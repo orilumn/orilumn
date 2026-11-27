@@ -10,10 +10,13 @@ import java.util.Properties
 val appVersionName: String = providers.gradleProperty("orilumn.versionName").get()
 
 /**
- * Release 签名材料按优先级取两处：
+ * 签名材料按优先级取两处：
  * 1. 环境变量（CI 从 Secrets 注入，见 `.github/workflows/build-release.yml`）；
  * 2. 仓库根 `keystore/`（已被 `.gitignore` 排除、随项目目录同步到其他开发机）。
- * 两处都没有时 release 回退 debug 签名 —— 只能本机安装调试，换机器会因签名不符无法覆盖安装。
+ *
+ * **debug 与 release 共用这一把钥匙**：装过发布包的设备上可以直接覆盖安装调试包（反之亦然），
+ * 不必先卸载（卸载会连书库、阅读进度、分页表一起清掉）。只有两处都没有时才退回本机
+ * `~/.android/debug.keystore`，保证新克隆的仓库、无 Secrets 的 CI 仍然能构建。
  */
 val localKeystoreFile: File? = rootProject.file("keystore/orilum-release.jks").takeIf { it.isFile }
 val localKeystoreCred: File? = rootProject.file("keystore/orilum-release.cred.txt").takeIf { it.isFile }
@@ -55,10 +58,10 @@ android {
         }
     }
 
-    // Release 签名材料由 GitHub Actions 在运行时从 Secrets 解码注入（不入库）；
+    // 签名材料由 GitHub Actions 在运行时从 Secrets 解码注入（不入库）；
     // 本地则读仓库根 `keystore/`（不入库、随项目目录同步），两边用同一把钥匙。
     // 读取环境变量：KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD。
-    // 两处都没有时 signingConfig 保持为空，release 回退用 debug 签名以便安装调试。
+    // 两处都没有时 signingConfig 保持为空，debug / release 都回退本机 debug 钥匙以便构建。
     signingConfigs {
         create("release") {
             val envKeystoreFile = System.getenv("KEYSTORE_FILE")
@@ -78,6 +81,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 与 release 同一把钥匙（见文件头注释）：装过发布包的设备能直接覆盖装调试包。
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

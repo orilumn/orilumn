@@ -294,10 +294,17 @@ class SoftHyphenTest {
                     checked++
                 }
                 if (i < lines.size - 1) {
-                    assertEquals(
-                        "含连字符的 JUSTIFY 中部行也必须铺满版心（版心 $w 行 ${bl.range}）",
-                        w, p.visibleRight, 0.5f,
-                    )
+                    // 2026-11-28：纯西文断词行的词内缝封顶 0.05em ⇒ 允许留右缘缺口。
+                    // 判据改成「没铺满必须如实报封顶」；缺口本身的大小由
+                    // JustifySlackPriorityTest 的封顶锁钉死，这里不重复实现分配规则。
+                    if (p.visibleRight < w - 0.5f) {
+                        assertTrue(
+                            "版心 $w 行 ${bl.range} 留缺口 ${w - p.visibleRight} 却没报封顶",
+                            p.justifyCapped,
+                        )
+                    } else {
+                        assertEquals("未封顶的 JUSTIFY 中部行铺满版心", w, p.visibleRight, 0.5f)
+                    }
                 }
             }
             assertTrue("版心 $w 下至少要有一行断词收尾，否则这把锁验的是空气（断点 ${lines.map { it.range }}）", checked >= 1)
@@ -353,10 +360,18 @@ class SoftHyphenTest {
                             p.hyphenWidth > 0f,
                         )
                         val hyX = al.hyphenXOf(p)
+                        // 连字符贴在**本行落墨右缘**（= trailStartX）；2026-11-28 起词内缝封顶，
+                        // 纯西文行可以短于版心，但「短了就必须报 capped」仍不可破。
                         assertEquals(
-                            "[$label w=$w ls=$ls] 连字符右缘必须等于版心右缘",
-                            w, hyX + p.hyphenWidth, 0.5f,
+                            "[$label w=$w ls=$ls] 连字符右缘必须贴住本行落墨右缘",
+                            p.trailStartX, hyX + p.hyphenWidth, 0.01f,
                         )
+                        if (hyX + p.hyphenWidth < w - 0.5f) {
+                            assertTrue(
+                                "[$label w=$w ls=$ls] 留缺口 ${w - hyX - p.hyphenWidth} 却没报封顶",
+                                p.justifyCapped,
+                            )
+                        }
                         // 槽位复用时，连字符**就是**最后一个可见字位（SHY 槽位被改写成
                     // 连字符宽），故不存在「它前面的空当」，`gap` 天然为 −hyphenWidth。
                     // 只有「外接字位」（K-L 音节断词）才有真正的前置间隙可比。

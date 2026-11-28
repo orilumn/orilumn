@@ -1662,9 +1662,14 @@ class LineWindowDrawer(
             val hx = aligner.hyphenXOf(placement)
             val lastIdx = endExcl - 1
             val band = bands.lastOrNull { it.start <= lastIdx && lastIdx < it.end }
-            if (hx >= 0f && band != null && lastIdx >= start) {
+            // ⚠ `mergeBands` 只在有 color/font/shift run 时才产段；整行纯文本（没有任何 run）
+            // 时 bands 为空。此前把 `band != null` 当画连字符的前提 ⇒ 纯文本行的音节点
+            // 明明预留了宽度、也标了 `hyphenAtEnd`，却整块跳过落墨（实测 Rust 书
+            // `version con|trol` 裸切无 `-`，而 `<em>Minimal Lan|guage</em>` 有 run ⇒ 正常画）。
+            // 段只决定「用什么 face/墨色/基线画」，不是「要不要画」：没有段就退回行级样式。
+            if (hx >= 0f && lastIdx >= start) {
                 // face/墨色/基线位移取**行末字所属的那段**：`<code>` 里的断词要按等宽面画连字符。
-                val run = band.font
+                val run = band?.font
                 val sizePx = run?.fontPxOr(line.fontSizePx) ?: line.fontSizePx
                 val famList = run?.families ?: line.families
                 val wt = run?.weight ?: line.weight
@@ -1675,11 +1680,13 @@ class LineWindowDrawer(
                     run?.monospace ?: line.monospace, run?.tag ?: line.tag,
                 )
                 val font = gs.font
-                val y = baseY - (band.shiftEm ?: 0f) * line.fontSizePx
+                val y = baseY - (band?.shiftEm ?: 0f) * line.fontSizePx
                 // 与逐字轨同一个 kerning 增量：簇位行末比 Aligner 略紧，连字符跟着一起挪，
                 // 否则 JUSTIFY 行会出现「末字与连字符之间凭空一个空当」（实测 ≤ 几 px）。
                 val hxK = hx + kernEndDelta
-                val paint = org.jetbrains.skia.Paint().apply { color = withAlpha(band.argb ?: line.inkColor, line.alpha) }
+                val paint = org.jetbrains.skia.Paint().apply {
+                    color = withAlpha(band?.argb ?: line.inkColor, line.alpha)
+                }
                 // 合成斜体（`font-style: italic` 但无斜体面）：连字符同属该 run，必须一起斜切。
                 drawOblique(canvas, y, gs.oblique) {
                     canvas.drawString(HYPHEN_GLYPH.toString(), paintX + hxK, y, font, paint)

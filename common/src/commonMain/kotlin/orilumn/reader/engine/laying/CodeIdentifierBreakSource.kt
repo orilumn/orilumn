@@ -10,11 +10,21 @@ package orilumn.reader.engine.laying
  * 也破坏代码可读性。**浏览器对代码同样不套 `hyphenation: auto`**，而是用
  * `overflow-wrap: break-word` 硬切（即本仓 R1 已有的兜底）。
  *
- * 故本 source 只在**两类自然边界**上给断点，不碰词内部：
+ * 故本 source 按下面的**优先级**给断点；每一级只在上一级对当前空白串没有产出时才启用：
  *
- * 1. **分隔符之后**：`_` `.` `:` `/` `→`（U+2192）等标识符/成员访问分隔处（`foo_.bar` / `foo._bar`）。
- * 2. **驼峰交界**：小写/数字 → 大写（`parse|Config|File`、`get|User|By|Id`）。
- *    camelCase 命名法自带的词边界，读者天然认得。
+ * 1. **分隔符之后**：`.` `\` `/` `-` `_` `,` 等标点/运算符字符。
+ *    - 首字符除外：串首那个分隔符后面不标（`".foo"` 不会断成 `"."` ‖ `"foo"`）；
+ *    - 连续标点视作**一个整体**，只在最后一个后面断：`a///b` 标 `///` 之后，`x->y` 标 `->` 之后，
+ *      `a::b` 标 `::` 之后，`a?:b`、`a??b`、`a==>b`、`a&&b` 同理。这一条用「连续非字母数字的
+ *      ASCII/Latin 标点算一组」的通用规则，不必穷举编程语言的运算符。簇**中间**由代码语境的
+ *      禁则单源（[isBreakOpportunityInCode] / [CodeKinsokuBreakSource]）统一否决 ——
+ *      否则 `-` 在 `breakAfter` 里会放行 `x-|>`（`-` 之后）。散文侧仍走原 [isBreakOpportunity]，
+ *      T2d 实测的 `/|(` `]|(` 等格子零回归。
+ * 2. **驼峰交界**：小写/数字 → 大写（`parse|Config|File`、`get|User|By|Id`），
+ *    不含连续大写（`HTTPServer` 不断）。
+ * 3. **英文与数字的交界**：`abc|123`、`123|abc`。
+ * 4. 都没有 ⇒ 不额外给断点，由断行器的 **R1 core** 在英文数字串的任意位置硬切
+ *    （「允许在任意位置断行」由兜底承担，不在本 source 里造一批固定 chunk 断点）。
  *
  * ## 为什么不改禁则表，而是加一个 source
  *
@@ -46,25 +56,51 @@ package orilumn.reader.engine.laying
  */
 object CodeIdentifierBreakSource : BreakOpportunitySource {
 
-    /** 标识符分隔符：其后可断（`foo_.bar`、`foo._bar`、`a::b`、`x->y`）。 */
-    private const val SEPARATORS = "_.:/>\u2192"
-
     override fun mark(text: CharSequence, into: BreakOpportunitySet) {
         val n = text.length
         if (n < 2) return
-        for (i in 1 until n) {
-            val prev = text[i - 1]
-            val next = text[i]
-            // ① 分隔符之后。
-            if (prev in SEPARATORS) {
-                into.mark(i)
-                continue
-            }
-            // ② 驼峰交界：小写或数字 → 大写（`parse|Config`）。**不含连续大写**（`HTTPServer` 不断）。
-            if (isLower(prev) && isUpper(next)) into.mark(i)
+        var from = 0
+        while (from < n) {
+            while (from < n && text[from].isWhitespace()) from++
+            if (from >= n) break
+            var to = from
+            while (to < n && !text[to].isWhitespace()) to++
+            markRun(text, from, to, into)
+            from = to
         }
     }
 
-    private fun isLower(c: Char): Boolean = c in 'a'..'z' || c in '0'..'9'
-    private fun isUpper(c: Char): Boolean = c in 'A'..'Z'
+    /** 给一个空白串标断点；四级规则按优先级短路。 */
+    private fun markRun(text: CharSequence, from: Int, to: Int, into: BreakOpportunitySet) {
+        // ① 标点/运算符之后：把连续标点（如 `->`、`::`、`??`、`==>`、`///`）整体扫成一段，
+        //    只在最后一个之后标一次。簇中间的断点由禁则单源否决（isLatinPunctuation 两侧皆真）。
+        var sawSeparator = false
+        var k = from
+        while (k < to) {
+            if (!isLatinPunctuation(text[k])) {
+                k++
+                continue
+            }
+            val clusterStart = k
+            while (k < to && isLatinPunctuation(text[k])) k++ // k = 簇末的下一个下标
+            val pos = k
+            if (pos >= text.length) continue // 段末不是「两字符之间」（BreakOpportunitySet 的约定）
+            if (clusterStart == from && pos == clusterStart + 1) continue // 首字符除外：".foo" 不在 "." 后断
+            into.mark(pos)
+            sawSeparator = true
+        }
+        if (sawSeparator) return
+
+        // ② 驼峰交界：小写或数字 → 大写（`parse|Config`）。**不含连续大写**（`HTTPServer` 不断）。
+        //    判据与散文侧复合词共用（[LatinIdentifierBoundaries]），防止两套规则漂移。
+        val camel = LatinIdentifierBoundaries.camel(text, from, to)
+        if (camel.isNotEmpty()) {
+            for (p in camel) into.mark(p)
+            return
+        }
+
+        // ③ 英文 ↔ 数字交界：两种方向都算（`abc|123`、`123|abc`）。
+        for (p in LatinIdentifierBoundaries.letterDigit(text, from, to)) into.mark(p)
+        // ④ 都没有 ⇒ 交给 R1 core 任意位置硬切，这里不添固定 chunk 断点。
+    }
 }

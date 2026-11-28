@@ -478,6 +478,29 @@ class SoftHyphenTest {
     }
 
     @Test
+    fun `K-L hyphen is drawn on a plain text line with no font or color runs`() {
+        // 回归：整行纯文本没有任何 run ⇒ mergeBands 返回空表。绘制侧曾把「找到 band」
+        // 当成画连字符的前提，于是断行侧预留了宽、也标了 hyphenAtEnd，行尾却整块跳过落墨。
+        // 实测症状：Rust 书 `version con|trol` 裸切无 `-`，而 `<em>Minimal Lan|guage</em>`
+        // 有 FontRun ⇒ 正常画。band 只决定样式，不是画不画的开关。
+        val text = "hyphenation"
+        val line = broken(text, 200).first()
+        assertTrue("该行应断在音节点（实测 ${line.range} / ${line.hyphenAtEnd}）", line.hyphenAtEnd)
+        val p = al.align(
+            text, line.range, fs, 200f, 0f, "p", fam, 400, false, false, hyphenAtEnd = true,
+        )
+        val hyX = al.hyphenXOf(p)
+        assertTrue("连字符左缘应在行内（实测 $hyX）", hyX > 0f)
+        assertTrue(
+            "纯文本行（无 run）的连字符位置必须有墨（hyphenX=$hyX）",
+            hasInk(
+                drawLine(text, line.range, hyphenAtEnd = true, width = 200),
+                hyX.toInt(), hyX.toInt() + p.hyphenWidth.toInt() + 4,
+            ),
+        )
+    }
+
+    @Test
     fun `broken SHY draws a hyphen inked at the placement position`() {
         val text = "hy${SOFT_HYPHEN}phen"
         // 断在 SHY 上：`hy­` 独占一行 ⇒ SHY 字位被复用成连字符槽位。

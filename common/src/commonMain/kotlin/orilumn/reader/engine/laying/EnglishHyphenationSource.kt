@@ -23,6 +23,13 @@ package orilumn.reader.engine.laying
  * 绘制侧据此**落墨**。与软连字符（`&shy;`，[SoftHyphenBreakSource]）是同一类断点：
  * 区别仅在于 SHY 的槽位是那个字符本身，而 K-L 断词没有槽位、要在行末**外新增**一个字位。
  *
+ * ## 复合词：K-L 音节点要过一遍结构性边界
+ *
+ * `PowerShell` 的 K-L 断点是 `[3, 5]`（`Pow|er|Shell`），但用户口径是「`Pow` 后面不能断」：
+ * 复合词只能在**词素之间**断（`Power|Shell`），不能在词素内部断。故 [markWord] 对含驼峰 /
+ * 字母数字交界的段只保留落在结构性边界上的音节点；判据来自 [LatinIdentifierBoundaries]，
+ * 与 [CodeIdentifierBreakSource] 同一份。`_` / `-` 连接的词素本就被本类按非字母切开，不受影响。
+ *
  * ## 语言来源
  *
  * 目前统一按 `en`（[Hyphenator] 只有 en 表）。接入元素 `lang` 属性是下一步 ——
@@ -68,8 +75,17 @@ object EnglishHyphenationSource {
                 var e = s
                 while (e < word.length && isLatin(word[e])) e++
                 if (e - s >= MIN_WORD) {
+                    val seg = word.subSequence(s, e)
+                    // 复合词（`PowerShell` / `fooBar` / `getHTTPResponse`）只在**词素边界**断：
+                    // K-L 在单个词素内部给的音节点（PowerShell 的 `Pow|er`）全部屏蔽，否则会断成
+                    // `Pow-` / `erShell` —— 用户明确「`Pow` 后面不能断」。`_` / `-` 连接的词素
+                    // 已被 markWord 按非字母切开，这里只处理同一个字母段里的驼峰 / 数字交界。
+                    // 判据与代码标识符共用 [LatinIdentifierBoundaries]，避免两处规则漂移。
+                    val structural = LatinIdentifierBoundaries.camel(seg)
+                    val hasStructure = structural.isNotEmpty()
                     // 音节断点 = **要补连字符**的断点（与 `&shy;` 同类），故用 markHyphen。
-                    for (p in Hyphenator.hyphenate(word.subSequence(s, e).toString(), lang = lang)) {
+                    for (p in Hyphenator.hyphenate(seg.toString(), lang = lang)) {
+                        if (hasStructure && p !in structural) continue
                         into.markHyphen(base + s + p)
                     }
                 }

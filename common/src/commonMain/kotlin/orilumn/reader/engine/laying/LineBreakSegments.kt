@@ -17,10 +17,27 @@ package orilumn.reader.engine.laying
  * @param noBreakAfter 不许在其**后**断的字符集（LB14 开括/引号类）。
  * @param breakAfter 其**后**必可断的字符集（LB 连字符类、B2 类；即使两侧都不是宽字/空白）。
  */
+/**
+ * 是否算「连续标点簇」的成员：非字母数字、非空白、非控制、非软连字符，且落在 BMP 拉丁区
+ * （`< U+3000`，含 `→` U+2192 与通用标点区）。CJK 与全角标点不进来——那边的禁则由三张表管。
+ *
+ * 供禁则单源（否决簇中间）与 [CodeIdentifierBreakSource]（在簇末标断点）共用同一判据，
+ * 避免两处对「什么是标点」理解不一致。
+ */
+internal fun isLatinPunctuation(c: Char): Boolean =
+    c.code < 0x3000 && !c.isLetterOrDigit() && !c.isWhitespace() && !c.isISOControl() && c != '\u00AD'
+
 class KinsokuRules(
     val noBreakBefore: String,
     val noBreakAfter: String,
     val breakAfter: String,
+    /**
+     * 代码语境专用：连续标点（`->`、`::`、`??`、`///` 等）算一个整体，中间不许断。
+     *
+     * 散文侧**不开**：T2d 实测 `/|(`、`]|(` 等两侧非宽的格子 Skia 可断，开在这里会破坏 parity。
+     * 代码侧必须开：`-` 在 `breakAfter` 里，不开就会在 `x-|>` 这种运算符中间放断点。
+     */
+    val vetoPunctuationCluster: Boolean = false,
 ) {
     /**
      * 位置 [i]（`text[i-1]` 与 `text[i]` 之间）是否可断——**单源判定**。
@@ -39,6 +56,11 @@ class KinsokuRules(
         if (isHighSurrogate(prev) && isLowSurrogate(next)) return false
         if (isDocumentSpace(prev) || isDocumentSpace(next)) return true
         if (noBreakBefore.indexOf(next) >= 0 || noBreakAfter.indexOf(prev) >= 0) return false
+        // 代码语境：连续标点中间一律不断（`x->y` 的 `-|>`、`a///b` 的头两个 `/`）。**否决**，
+        // 放在 `breakAfter` 放行之前：`-` `/` `]` 在 `breakAfter` 里，不拦就会在运算符中间开口子。
+        // 只判「相邻两个都是标点」——它们必然同属一个连续簇；簇末（标点 | 字母/数字）不在此列，
+        // 仍由 [CodeIdentifierBreakSource] 在 `->` / `::` / `??` 等**整体之后**标断点。
+        if (vetoPunctuationCluster && isLatinPunctuation(prev) && isLatinPunctuation(next)) return false
         // 软连字符之后可断（UAX#14 class BA「break after」）。**置禁则之后**是刻意的：
         // 否则 `a&shy;。` 会把句号丢到行首破禁则；词内字符本就不触发禁则，故不损失词内断点。
         // 「补连字符」这件事不在这里判定，由 [SoftHyphenBreakSource] 另标 [BreakOpportunitySet.markHyphen]。
@@ -107,6 +129,14 @@ class KinsokuRules(
             noBreakAfter = "([{\"“‘’（【『「〈《〔［｛｢",
             breakAfter = "-‐‑…‥—–/”]",
         )
+
+        /** 代码语境：三张表与 [ZH_EN] 完全相同，只多开「连续标点中间不断」这一条否决。 */
+        val ZH_EN_CODE: KinsokuRules = KinsokuRules(
+            noBreakBefore = ZH_EN.noBreakBefore,
+            noBreakAfter = ZH_EN.noBreakAfter,
+            breakAfter = ZH_EN.breakAfter,
+            vetoPunctuationCluster = true,
+        )
     }
 }
 
@@ -120,6 +150,15 @@ class KinsokuRules(
  */
 fun isBreakOpportunity(text: CharSequence, i: Int): Boolean =
     KinsokuRules.ZH_EN.allowsBreakAt(text, i)
+
+/**
+ * **代码语境**的断点判定（排版层上，禁则单源）：同 [isBreakOpportunity]，额外否决连续标点簇中间。
+ *
+ * 与散文版分开是刻意的：散文要守住 T2d 实测的 `/|(` `]|(` 等可断格，代码则必须
+ * 把 `->` `::` `??` 这类运算符当整体。两版共用同一份三张表，只差这一个布尔开关。
+ */
+fun isBreakOpportunityInCode(text: CharSequence, i: Int): Boolean =
+    KinsokuRules.ZH_EN_CODE.allowsBreakAt(text, i)
 
 /**
  * **可挤压的全角收尾标点**（标点挤压的候选集，纯字符类判定，**不含量**）。

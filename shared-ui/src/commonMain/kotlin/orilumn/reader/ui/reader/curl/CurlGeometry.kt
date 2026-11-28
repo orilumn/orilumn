@@ -321,25 +321,63 @@ data class CurlPull(
  * 代价：竖向几乎不动、横向很长的拖动倾斜很小——那本来就是竖直折痕，横折痕不在
  * [CurlShape]（两端落在页上下边）的表达范围内。
  */
-internal fun leanOf(pull: CurlPull, pageW: Float, pageH: Float): Float {
+/**
+ * 起手自动播放那一段的倾斜符号：只跟翻页方向（近端／远端）走。
+ *
+ * 与 [followLeanOf] 分开算：两段要的不是同一个符号，详见 `FlipController` 里两段 lean 的交接。
+ */
+internal fun introLeanOf(pull: CurlPull, pageW: Float, pageH: Float): Float =
+    leanWithSide(pull, pageW, pageH, pull.direction)
+
+/**
+ * 跟手那一段的倾斜符号：只跟起手半边走（页边 +1 / 折痕 −1），与翻页方向无关。
+ */
+internal fun followLeanOf(pull: CurlPull, pageW: Float, pageH: Float): Float =
+    leanWithSide(pull, pageW, pageH, if (pull.anchor == CurlAnchor.Edge) 1 else -1)
+
+/**
+ * 接手之后的倾斜：以上一帧（起手动画结束）的倾角与手指位置为起点，只按**后续**竖位移增减。
+ *
+ * 远端起步时手指方向与近端相反，若仍从按下点重算绝对倾角，接手那一帧就会翻到反方向。
+ * 从接手状态起算则两段完全重合，之后的运动也与近端同一套。
+ */
+internal fun followLeanFrom(
+    pull: CurlPull,
+    pageW: Float,
+    pageH: Float,
+    baseLean: Float,
+    baseY: Float,
+): Float = leanWithSide(
+    pull, pageW, pageH,
+    if (pull.anchor == CurlAnchor.Edge) 1 else -1,
+    baseLean, baseY,
+)
+
+/** 旧调用方的别名：跟手口径。 */
+internal fun leanOf(pull: CurlPull, pageW: Float, pageH: Float): Float =
+    followLeanOf(pull, pageW, pageH)
+
+private fun leanWithSide(
+    pull: CurlPull,
+    pageW: Float,
+    pageH: Float,
+    side: Int,
+    baseLean: Float = 0f,
+    baseY: Float = Float.NaN,
+): Float {
     // 两种锚点都从按下点量：页边锚点的 from 是页右缘的材料点，不是拖动起点（见 KDoc）。
     val dx = pull.to.x - pull.press.x
-    val dy = pull.to.y - pull.press.y
-    val len = kotlin.math.hypot(dx, dy)
-    if (len < 1f || !len.isFinite()) return 0f
+    val dyFromPress = pull.to.y - pull.press.y
+    val len = kotlin.math.hypot(dx, dyFromPress)
+    if (len < 1f || !len.isFinite()) return baseLean
     val w = pageW.coerceAtLeast(1f)
     val h = pageH.coerceAtLeast(1f)
     val tiltW = w * CURL_TILT_WIDTH
-    // lean = −u_y/u_x · h/(2·tiltW)。u_x 会越过按下点换号，横向符号改用起手那一侧
-    // （direction = −sign(起手 u_x)）锁住，横向分母改用外向行程的最大值（spanX）——
-    // 收回时折痕只平移、不转正（见 KDoc）。
-    //
-    // 页边锚点（右半边）例外：纸始终是被「页右缘往左拉」，翻上页与翻下页在屏幕上的倾斜
-    // 符号相同（读者 2026-11-26：「右侧翻上页…与右侧翻下页的动作方向完全不同，以翻下页的
-    // 动作方向为准」）。折痕锚点（左半边）起手横滑方向就是翻页方向，仍由 direction 定符号。
-    val side = if (pull.anchor == CurlAnchor.Edge) 1 else pull.direction
+    // lean = base + side · u_y/|u_x| · h/(2·tiltW)。横向分母用外向行程的最大值（spanX），
+    // 收回时折痕只平移、不转正（见 KDoc）；`side` 由调用方按起手半边给。
+    val dy = pull.to.y - if (baseY.isNaN()) pull.press.y else baseY
     val ax = (if (pull.spanX > 0f) pull.spanX else kotlin.math.abs(dx)).coerceAtLeast(1e-4f)
-    val wanted = side * dy / ax * h / (2f * tiltW)
+    val wanted = baseLean + side * dy / ax * h / (2f * tiltW)
     val cap = verticalLeanCap(pull, tiltW)
     return leanWithinPageEnds(pull, w, h, wanted.coerceIn(-cap, cap))
 }

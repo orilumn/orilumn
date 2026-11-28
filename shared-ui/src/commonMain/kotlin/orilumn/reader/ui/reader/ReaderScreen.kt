@@ -4232,7 +4232,7 @@ fun ReaderScreen(
                     // 方向/进度/倾斜/是否在结算，全部传闭包：只在 draw 相位读 ⇒ 动画期间不重组阅读面。
                     direction = { ctl.direction.value },
                     progress = { if (ctl.slideActive(slideEnabled)) ctl.progress.value else 0f },
-                    lean = { ctl.curlLean.value },
+                    lean = { ctl.curlDrawLean.value },
                     // 跟手拖动（起手页边点 → 手指页坐标）：非 null 时折痕改由「纸边压在手指上」
                     // 反解，只对下一页生效、松手即清（见 FlipController.curlPull）。
                     pull = { ctl.curlPull.value },

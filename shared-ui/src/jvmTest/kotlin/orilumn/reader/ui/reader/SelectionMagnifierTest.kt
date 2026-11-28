@@ -122,4 +122,46 @@ class SelectionMagnifierTest {
             clearance >= 24f,
         )
     }
+
+    /**
+     * 下拉书签松手后弹簧会上冲到负值，把整页抬高；绘制、命中、放大镜必须减掉同一个位移。
+     * 漏掉它时平板上长按选字与镜面会一起偏到手指上方一两行。
+     */
+    @Test
+    fun `bookmark spring overshoot keeps hit and lens on the finger`() {
+        val shift = 0f
+        val pull = -120f // 回弹上冲：整页被抬高 120px
+        val screenFinger = Offset(500f, 400f)
+        val layerY = pageLayerTranslateY(shift, pull)
+        val compensation = -layerY
+
+        // 命中侧：屏幕 y 减掉整层位移，落在手指真正压着的那一行。
+        assertEquals(screenFinger.y + compensation, pageYFromScreenY(screenFinger.y, shift, pull), 0.001f)
+
+        // 放大镜：镜心换回屏幕坐标后仍与没下拉时重合。
+        val plainCenter = magnifierCenter(screenFinger, bounds, radius, offset, inset)
+        val pulledCenter = magnifierCenter(
+            magnifierLayerFinger(screenFinger, compensation),
+            magnifierLayerBounds(1000f, 800f, compensation, sheetTopPx = 800f),
+            radius, offset, inset,
+        )
+        assertEquals(plainCenter.x, pulledCenter.x, 0.001f)
+        assertEquals("镜面跟着整页跑了：${pulledCenter.y + layerY}", plainCenter.y, pulledCenter.y + layerY, 0.001f)
+    }
+
+    /** 绘制位移与命中换算互为反函数：任一为正、为负都不能各自记一套口径。 */
+    @Test
+    fun `page layer translation and hit conversion are inverses`() {
+        for (shift in listOf(0f, 80f, 620f)) {
+            for (pull in listOf(-120f, 0f, 340f)) {
+                val screenY = 500f
+                assertEquals(
+                    "shift=$shift pull=$pull",
+                    screenY - pageLayerTranslateY(shift, pull),
+                    pageYFromScreenY(screenY, shift, pull),
+                    0.001f,
+                )
+            }
+        }
+    }
 }

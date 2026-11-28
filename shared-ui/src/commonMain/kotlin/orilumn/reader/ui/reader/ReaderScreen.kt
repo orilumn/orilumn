@@ -1124,6 +1124,15 @@ fun ReaderScreen(
         currentOnLightCommit(light)
     }
 
+    /**
+     * 屏幕 y → 页坐标 y：整层画在 [pageLayerTranslateY] 上，命中侧必须减掉同一个位移。
+     *
+     * 卡片让位（[inputShiftPx]）与下拉书签（[bookmarkPull]）都在这条位移里；漏掉后者，
+     * 平板上书签回弹上冲时整页被抬高，长按选字与放大镜会一起偏到手指上方一两行。
+     */
+    fun pageYFromScreen(yPx: Float): Float =
+        pageYFromScreenY(yPx, inputShiftPx, bookmarkPull.value)
+
     /** 当前页屏幕坐标 → 章内字符偏移；长按、拖选、链接命中三方共用。 */
     fun charOffsetAt(p: ReaderPos, xPx: Float, yPx: Float): Int? {
         val lines = currentHost.pageLines(p) ?: return null
@@ -1143,8 +1152,7 @@ fun ReaderScreen(
             shift = shift,
             contentLeft = profile.marginLeft.toFloat(),
             xPx = xPx,
-            // 卡片让位时整页上推了 inputShiftPx：屏幕 y 换算回页坐标要加回同一个数（D-28）。
-            yPx = yPx + inputShiftPx,
+            yPx = pageYFromScreen(yPx),
         )
     }
 
@@ -1167,7 +1175,7 @@ fun ReaderScreen(
             frameLead = frameLead,
             contentTop = profile.marginTop.toFloat(),
         ) ?: return null
-        return selectionSideOffset(lines, shift, yPx + inputShiftPx, direction)
+        return selectionSideOffset(lines, shift, pageYFromScreen(yPx), direction)
     }
 
     /** 当前页上的选区几何；无选区/跨章/页无行时 null。 */
@@ -1201,8 +1209,8 @@ fun ReaderScreen(
     fun selectionHandleAt(xPx: Float, yPx: Float, widthPx: Float, heightPx: Float): SelectionHandle? {
         val p = openPos ?: return null
         val g = selectionGeometryAt(p, widthPx, heightPx) ?: return null
-        // 几何是页坐标；卡片让位时整页上推了 inputShiftPx，屏幕 y 加回同一个数再比（D-28）。
-        val pageY = yPx + inputShiftPx
+        // 几何是页坐标；屏幕 y 要减掉整层位移（卡片让位 + 下拉书签）才能比。
+        val pageY = pageYFromScreen(yPx)
         fun hit(center: Offset?): Boolean =
             center != null && hypot(xPx - center.x, pageY - center.y) <= selectionHandleHitPx
         return when {
@@ -1245,8 +1253,8 @@ fun ReaderScreen(
         val top = profile.marginTop.toFloat()
         val right = (widthPx - profile.marginRight).coerceAtLeast(left)
         val bottom = (heightPx - profile.marginBottom).coerceAtLeast(top)
-        // 屏幕 y 换算回页坐标（卡片让位时整页上推了 inputShiftPx，与 charOffsetAt 同口径）。
-        val pageY = yPx + inputShiftPx
+        // 屏幕 y 换算回页坐标（与 charOffsetAt 同一条单源，别再手写偏移量）。
+        val pageY = pageYFromScreen(yPx)
         if (xPx < left || xPx > right || pageY < top || pageY > bottom) return false
         val offset = charOffsetAt(p, xPx, yPx) ?: return false
         val hit = annotationState.annotationAt(offset) ?: return false
@@ -4187,7 +4195,7 @@ fun ReaderScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationY = -shiftNow + bookmarkPull.value
+                        translationY = pageLayerTranslateY(shiftNow, bookmarkPull.value)
                     }
                     .background(Color(profile.bgColor)),
             ) {
@@ -4298,11 +4306,14 @@ fun ReaderScreen(
             ) {
                 SelectionMagnifier(
                     content = pageContent,
-                    // 这一层被「卡片让位」上推了 shiftNow，指针给的却是屏幕坐标：两端都换算成
-                    // 层坐标，镜面才跟得住手指（少这一步，镜面会离手指差一整段顶推量）。
-                    finger = magnifierLayerFinger(fingerNow, shiftNow),
+                    // 这一层的真实位移是「卡片让位 + 下拉书签」，指针给的却是屏幕坐标：
+                    // 两端都换算成层坐标，镜面才跟得住手指（漏掉书签上冲量，镜面跟着整页抬高）。
+                    finger = magnifierLayerFinger(
+                        fingerNow,
+                        -pageLayerTranslateY(shiftNow, bookmarkPull.value),
+                    ),
                     bounds = magnifierLayerBounds(
-                        pxWidth, pxHeight, shiftNow,
+                        pxWidth, pxHeight, -pageLayerTranslateY(shiftNow, bookmarkPull.value),
                         sheetTopPx = if (menuOn) sheetTopPx else pxHeight,
                     ),
                     contentLeft = contentLeft,

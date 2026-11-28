@@ -367,19 +367,23 @@ private fun leanWithSide(
 ): Float {
     // 两种锚点都从按下点量：页边锚点的 from 是页右缘的材料点，不是拖动起点（见 KDoc）。
     val dx = pull.to.x - pull.press.x
-    val dyFromPress = pull.to.y - pull.press.y
-    val len = kotlin.math.hypot(dx, dyFromPress)
+    // 接手后从接手位置量位移：近端与按下点相同，远端不再受「越过按下点高度」的影响。
+    val referenceY = if (baseY.isNaN()) pull.press.y else baseY
+    val dy = pull.to.y - referenceY
+    val len = kotlin.math.hypot(dx, dy)
     if (len < 1f || !len.isFinite()) return baseLean
     val w = pageW.coerceAtLeast(1f)
     val h = pageH.coerceAtLeast(1f)
     val tiltW = w * CURL_TILT_WIDTH
     // lean = base + side · u_y/|u_x| · h/(2·tiltW)。横向分母用外向行程的最大值（spanX），
     // 收回时折痕只平移、不转正（见 KDoc）；`side` 由调用方按起手半边给。
-    val dy = pull.to.y - if (baseY.isNaN()) pull.press.y else baseY
+    // 行程上限管的是**接手后的增量**，不是总倾角：远端起步若按按下点算，手指越过按下点
+    // 高度时上限缩到零，会把已经接手的倾角硬拽回去，过一段又恢复，看着就是倾角反向一抖。
     val ax = (if (pull.spanX > 0f) pull.spanX else kotlin.math.abs(dx)).coerceAtLeast(1e-4f)
-    val wanted = baseLean + side * dy / ax * h / (2f * tiltW)
-    val cap = verticalLeanCap(pull, tiltW)
-    return leanWithinPageEnds(pull, w, h, wanted.coerceIn(-cap, cap))
+    val rawDelta = side * dy / ax * h / (2f * tiltW)
+    val cap = verticalLeanCap(pull, tiltW, referenceY)
+    val wanted = baseLean + rawDelta.coerceIn(-cap, cap)
+    return leanWithinPageEnds(pull, w, h, wanted)
 }
 
 /**
@@ -449,10 +453,15 @@ private fun leanWithinPageEnds(pull: CurlPull, w: Float, h: Float, lean: Float):
  * 页宽」；中等行程放开得更快，是为了页角折起来之后折痕仍垂直于手指轨迹。
  *
  * 限额只在跟手时用（结算期间没有手指，倾斜听 [settleLeanFade] / [settleLeanRewind] 的扶正
- * 系数，见文件头「头尾扶正」）。
+ * 系数，见文件头「头尾扶正」）。接手之后按手指距**接手位置**的行程算：限额约束的是增量，
+ * 否则远端起步时手指越过按下点高度，限额缩到零会把接手时已有的倾角拽回去。
  */
-internal fun verticalLeanCap(pull: CurlPull, tiltW: Float): Float {
-    val dy = kotlin.math.abs(pull.to.y - pull.press.y)
+internal fun verticalLeanCap(
+    pull: CurlPull,
+    tiltW: Float,
+    fromY: Float = pull.press.y,
+): Float {
+    val dy = kotlin.math.abs(pull.to.y - fromY)
     val r = dy / tiltW.coerceAtLeast(1e-3f) / CURL_LEAN_FULL_TRAVEL
     return (CURL_LEAN_MAX * r * r).coerceAtMost(CURL_LEAN_MAX)
 }

@@ -3226,7 +3226,6 @@ fun ReaderScreen(
                                         "auto-flip boundary dir=$side ch=${p.chapter} " +
                                             "sel=${selection.start}-${selection.endExclusive}",
                                     )
-                                    snackbar.show(if (side > 0) "已到章末" else "已到章首")
                                     return@launch
                                 }
                                 if (!selection.hasSelection) return@launch

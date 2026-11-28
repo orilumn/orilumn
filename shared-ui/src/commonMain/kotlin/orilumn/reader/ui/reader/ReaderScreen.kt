@@ -1178,6 +1178,55 @@ fun ReaderScreen(
         return selectionSideOffset(lines, shift, pageYFromScreen(yPx), direction)
     }
 
+    /**
+     * 当前页的跨页触发区：上下贴着**实际内容首 / 末**（行、插图、盒背景），不贴屏幕角。
+     *
+     * 翻页后新页内容边界会变，所以判定方向时每次都现算；回差只用左右带（见 [SelectionFlipZone]），
+     * 不受新页内容 y 变化影响。
+     */
+    fun selectionFlipZoneNow(widthPx: Float, heightPx: Float): SelectionFlipZone? {
+        val p = openPos ?: return null
+        val lines = currentHost.pageLines(p) ?: return null
+        val images = runCatching { currentHost.pageImages(p) }.getOrNull()
+        val backgrounds = runCatching { currentHost.pageBackgrounds(p) }.getOrNull()
+        val frameLead = runCatching { currentHost.pageFrameLead(p) }.getOrDefault(0)
+        val top = profile.marginTop.toFloat()
+        val shift = readerPageShift(
+            lines = lines,
+            pageImages = images,
+            pageBackgrounds = backgrounds,
+            frameLead = frameLead,
+            contentTop = top,
+        ) ?: return null
+        val edges = selectionContentEdgeY(lines, images, backgrounds, shift) ?: return null
+        val left = profile.marginLeft.toFloat()
+        val right = (widthPx - profile.marginRight).coerceAtLeast(left)
+        val bottom = (heightPx - profile.marginBottom).coerceAtLeast(top)
+        return selectionFlipZone(
+            widthPx = widthPx,
+            contentLeftPx = left,
+            contentRightPx = right,
+            pastTextPx = SELECTION_AUTO_FLIP_PAST_TEXT_DP * density,
+            edgePx = SELECTION_AUTO_FLIP_EDGE_DP * density,
+            // 盒背景可能延伸出版心；角点夹在本页可见内容里，别让触发带跑到屏幕外。
+            contentStartYPx = edges.first.coerceAtLeast(top),
+            contentEndYPx = edges.second.coerceAtMost(bottom),
+            cornerPx = SELECTION_AUTO_FLIP_CORNER_DP * density,
+            moveEpsPx = SELECTION_AUTO_FLIP_MOVE_DP * density,
+        )
+    }
+
+    /** 手指此刻是否落在内容首/末的角上、并正朝那一侧走；y 与命中同口径（已减页层位移）。 */
+    fun selectionFlipSideNow(
+        xPx: Float,
+        yPx: Float,
+        dxPx: Float,
+        dyPx: Float,
+        widthPx: Float,
+        heightPx: Float,
+    ): Int =
+        selectionFlipZoneNow(widthPx, heightPx)?.directionOf(xPx, pageYFromScreen(yPx), dxPx, dyPx) ?: 0
+
     /** 当前页上的选区几何；无选区/跨章/页无行时 null。 */
     fun selectionGeometryAt(p: ReaderPos, widthPx: Float, heightPx: Float): SelectionPageGeometry? {
         if (!selection.hasSelection || selection.chapter != p.chapter) return null
@@ -3059,15 +3108,9 @@ fun ReaderScreen(
                     val contentTopPx = profile.marginTop.toFloat()
                     val contentRightPx = (size.width - profile.marginRight).toFloat().coerceAtLeast(contentLeftPx)
                     val contentBottomPx = (size.height - profile.marginBottom).toFloat().coerceAtLeast(contentTopPx)
-                    // 自动翻页触发带按**正文缘**算：越过正文再往外 8dp 才算进带，边距小的书
-                    // 不会「拖到行末就翻页」；边距窄到放不下时退回屏幕最外 12dp 的保底带。
-                    val autoFlipZone = selectionFlipZone(
-                        widthPx = size.width.toFloat(),
-                        contentLeftPx = contentLeftPx,
-                        contentRightPx = contentRightPx,
-                        pastTextPx = SELECTION_AUTO_FLIP_PAST_TEXT_DP * density,
-                        edgePx = SELECTION_AUTO_FLIP_EDGE_DP * density,
-                    )
+                    // 回差用的左右带按**正文缘**算（越过正文 8dp；窄边距退回屏幕外沿 12dp）。
+                    // 方向判定每次现算：上下角贴的是本页内容首/末，翻页后会变。
+                    val autoFlipZone = selectionFlipZoneNow(size.width.toFloat(), size.height.toFloat())
                     val autoFlipRearmPx = SELECTION_AUTO_FLIP_REARM_DP * density
                     val pageScrollEdgePx = PAGE_SCROLL_EDGE_DP * density
                     val mouseTextDown = mouse && !barsOwned && !coverVisible && !ctl.isBusy() &&
@@ -3343,6 +3386,8 @@ fun ReaderScreen(
                                 change.consume()
                                 break
                             }
+                            val fingerDx = change.position.x - lastFingerX
+                            val fingerDy = change.position.y - lastFingerY
                             lastFingerX = change.position.x
                             lastFingerY = change.position.y
                             if (!mouse) magnifierFinger = Offset(lastFingerX, lastFingerY)
@@ -3353,10 +3398,14 @@ fun ReaderScreen(
                             }
                             extendSelectionAt(lastFingerX, lastFingerY, size.width.toFloat())
                             // 一次进入只翻一页：退回正文区（回差）才重新上膛。
-                            if (autoFlipZone.hasLeftBand(lastFingerX, autoFlipRearmPx)) {
+                            if (autoFlipZone?.hasLeftBand(lastFingerX, autoFlipRearmPx) == true) {
                                 autoFlipArmed = true
                             }
-                            autoFlipSide = autoFlipZone.directionOf(lastFingerX)
+                            // 只有贴着内容首/末的手指、且正朝那一角走，才允许跨页。
+                            autoFlipSide = selectionFlipSideNow(
+                                lastFingerX, lastFingerY, fingerDx, fingerDy,
+                                size.width.toFloat(), size.height.toFloat(),
+                            )
                             scheduleAutoFlip(autoFlipSide)
                             // 手柄拖到视口上下边界 ⇒ 整页滚（卡片开着时视口只到卡片上沿）。
                             val scrollDir = when {
@@ -3387,13 +3436,18 @@ fun ReaderScreen(
                                         "mouse-drag ch=${selection.chapter} " +
                                             "sel=${selection.start}-${selection.endExclusive}",
                                     )
+                                    val fingerDx = change.position.x - lastFingerX
+                                    val fingerDy = change.position.y - lastFingerY
                                     lastFingerX = change.position.x
                                     lastFingerY = change.position.y
                                     extendSelectionAt(lastFingerX, lastFingerY, size.width.toFloat())
-                                    if (autoFlipZone.hasLeftBand(lastFingerX, autoFlipRearmPx)) {
+                                    if (autoFlipZone?.hasLeftBand(lastFingerX, autoFlipRearmPx) == true) {
                                         autoFlipArmed = true
                                     }
-                                    autoFlipSide = autoFlipZone.directionOf(lastFingerX)
+                                    autoFlipSide = selectionFlipSideNow(
+                                        lastFingerX, lastFingerY, fingerDx, fingerDy,
+                                        size.width.toFloat(), size.height.toFloat(),
+                                    )
                                     scheduleAutoFlip(autoFlipSide)
                                 }
                             }

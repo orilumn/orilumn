@@ -35,64 +35,114 @@ class SelectionAutoFlipTest {
         xLeft = xLeft,
     )
 
+    private fun zone(
+        widthPx: Float = 1000f,
+        contentLeftPx: Float = 100f,
+        contentRightPx: Float = 900f,
+        pastTextPx: Float = 16f,
+        edgePx: Float = 24f,
+        startY: Float = 100f,
+        endY: Float = 700f,
+        cornerPx: Float = 40f,
+    ): SelectionFlipZone = selectionFlipZone(
+        widthPx, contentLeftPx, contentRightPx, pastTextPx, edgePx,
+        startY, endY, cornerPx, moveEpsPx = 1f,
+    )
+
     @Test
     fun `flip band starts past the text column not at the screen edge`() {
         // 正文 100..900，触发带从正文缘再往外 16px（左右各一条），屏幕保底带 24px。
-        val zone = selectionFlipZone(
-            widthPx = 1000f,
-            contentLeftPx = 100f,
-            contentRightPx = 900f,
-            pastTextPx = 16f,
-            edgePx = 24f,
-        )
-        assertEquals(-1, zone.directionOf(0f))
-        assertEquals(-1, zone.directionOf(84f))
-        assertEquals(0, zone.directionOf(85f))
-        assertEquals(0, zone.directionOf(500f))
-        assertEquals(0, zone.directionOf(915f))
-        assertEquals(1, zone.directionOf(916f))
-        assertEquals(1, zone.directionOf(1000f))
+        // 内容首末 100/700，贴角范围 40px ⇒ 上角 y<=140、下角 y>=660。
+        val z = zone()
+        assertEquals(-1, z.directionOf(0f, 100f, -4f, 0f))
+        assertEquals(-1, z.directionOf(84f, 140f, -4f, 0f))
+        assertEquals(0, z.directionOf(85f, 100f, -4f, 0f))
+        assertEquals(0, z.directionOf(500f, 100f, -4f, 0f))
+        assertEquals(0, z.directionOf(915f, 700f, 4f, 0f))
+        assertEquals(1, z.directionOf(916f, 660f, 4f, 0f))
+        assertEquals(1, z.directionOf(1000f, 700f, 4f, 0f))
     }
 
     @Test
     fun `line end stays out of the band with default margins`() {
         // 默认边距 50dp、屏宽 1200px、密度 2 ⇒ 正文右缘在 1100px；行末的字不该落进触发带。
-        val zone = selectionFlipZone(
+        val z = zone(
             widthPx = 1200f,
             contentLeftPx = 100f,
             contentRightPx = 1100f,
             pastTextPx = 8f * 2f,
             edgePx = 12f * 2f,
+            startY = 100f,
+            endY = 800f,
         )
-        assertEquals(0, zone.directionOf(1100f))
-        assertEquals(0, zone.directionOf(1090f))
-        assertEquals(1, zone.directionOf(1116f))
+        assertEquals(0, z.directionOf(1100f, 760f, 4f, 0f))
+        assertEquals(0, z.directionOf(1090f, 760f, 4f, 0f))
+        assertEquals(1, z.directionOf(1116f, 760f, 4f, 0f))
     }
 
     @Test
     fun `zero margins fall back to a screen edge band`() {
-        val zone = selectionFlipZone(
-            widthPx = 1000f,
-            contentLeftPx = 0f,
-            contentRightPx = 1000f,
-            pastTextPx = 16f,
-            edgePx = 24f,
-        )
-        assertEquals(24f, zone.left)
-        assertEquals(976f, zone.right)
-        assertEquals(-1, zone.directionOf(10f))
-        assertEquals(1, zone.directionOf(990f))
+        val z = zone(contentLeftPx = 0f, contentRightPx = 1000f)
+        assertEquals(24f, z.left)
+        assertEquals(976f, z.right)
+        assertEquals(-1, z.directionOf(10f, 100f, -4f, 0f))
+        assertEquals(1, z.directionOf(990f, 700f, 4f, 0f))
     }
 
     @Test
     fun `re-arming needs the finger back inside the text column`() {
-        val zone = selectionFlipZone(1000f, 100f, 900f, 16f, 24f)
-        // 带里（含边界）不算退回正文区。
-        assertEquals(false, zone.hasLeftBand(84f, 6f))
-        assertEquals(false, zone.hasLeftBand(90f, 6f))
-        assertEquals(true, zone.hasLeftBand(91f, 6f))
-        assertEquals(true, zone.hasLeftBand(909f, 6f))
-        assertEquals(false, zone.hasLeftBand(910f, 6f))
+        val z = zone()
+        // 带里（含边界）不算退回正文区；回差只看 x，不受内容首末 y 变化影响。
+        assertEquals(false, z.hasLeftBand(84f, 6f))
+        assertEquals(false, z.hasLeftBand(90f, 6f))
+        assertEquals(true, z.hasLeftBand(91f, 6f))
+        assertEquals(true, z.hasLeftBand(909f, 6f))
+        assertEquals(false, z.hasLeftBand(910f, 6f))
+    }
+
+    @Test
+    fun `only the content corners with an outward move flip`() {
+        val z = zone()
+        // 左右带里但不是内容首末：整条竖带不再能翻（原来沿任意一行拖到页边都会误翻）。
+        assertEquals(0, z.directionOf(10f, 400f, -4f, 0f))
+        assertEquals(0, z.directionOf(990f, 400f, 4f, 0f))
+        // 到了角上但方向相反 / 停住：都不算「想跨页」。
+        assertEquals(0, z.directionOf(10f, 100f, 4f, 0f))
+        assertEquals(0, z.directionOf(10f, 100f, 0f, 4f))
+        assertEquals(0, z.directionOf(990f, 700f, -4f, 0f))
+        assertEquals(0, z.directionOf(990f, 700f, 0f, -4f))
+        assertEquals(0, z.directionOf(10f, 100f, -0.5f, 0f))
+        // 左上朝左 / 朝上，右下朝右 / 朝下：才成立。
+        assertEquals(-1, z.directionOf(10f, 100f, -2f, 0f))
+        assertEquals(-1, z.directionOf(10f, 100f, 0f, -2f))
+        assertEquals(1, z.directionOf(990f, 700f, 2f, 0f))
+        assertEquals(1, z.directionOf(990f, 700f, 0f, 2f))
+    }
+
+    @Test
+    fun `content edges include images so blank corners still trigger`() {
+        val lines = listOf(line("Hello", 0..4, yTop = 200, charBase = 0))
+        val image = orilumn.reader.engine.skia.PageImage(
+            src = "pic.png", chapterHref = "a.xhtml", xLeft = 0,
+            yTop = 100, yBottom = 180, widthPx = 200, heightPx = 80,
+        )
+        assertEquals(100f to 240f, selectionContentEdgeY(lines, listOf(image), null, 0))
+        // shift 与命中同口径：章节绝对 Y 减页位移。
+        assertEquals(100f to 140f, selectionContentEdgeY(lines, null, null, 100))
+    }
+
+    @Test
+    fun `empty page has no content edges`() {
+        assertNull(selectionContentEdgeY(emptyList(), null, null, 0))
+    }
+
+    @Test
+    fun `short page splits at the middle so a y cannot trigger both sides`() {
+        val z = zone(startY = 100f, endY = 140f, cornerPx = 40f)
+        assertEquals(-1, z.directionOf(10f, 100f, -4f, 0f))
+        assertEquals(0, z.directionOf(10f, 130f, -4f, 0f))
+        assertEquals(1, z.directionOf(990f, 140f, 4f, 0f))
+        assertEquals(0, z.directionOf(990f, 110f, 4f, 0f))
     }
 
     @Test

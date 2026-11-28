@@ -1,20 +1,34 @@
 package orilumn.reader.ui.reader
 
 import orilumn.reader.engine.skia.DrawLine
+import orilumn.reader.engine.skia.PageBackground
+import orilumn.reader.engine.skia.PageImage
 import orilumn.reader.engine.text.preprocess.CjkLatinSpacing
 import kotlin.math.exp
 
 /**
- * 选区拖到页边后自动翻页的触发带（dp）。
+ * 选区跨页的左右触发带（dp）。
  *
- * 触发带按**正文**算，不按屏幕边算：手指要越过正文左/右缘再往外 [SELECTION_AUTO_FLIP_PAST_TEXT_DP]
+ * 带按**正文**算，不按屏幕边算：手指要越过正文左/右缘再往外 [SELECTION_AUTO_FLIP_PAST_TEXT_DP]
  * 才算进带。按屏幕边算时，边距小的书（边距滑块最小 0）整条行末都落在带里，拖到行末就误翻页。
  *
  * 页边距窄到放不下 [SELECTION_AUTO_FLIP_PAST_TEXT_DP] 时，退回屏幕最外
  * [SELECTION_AUTO_FLIP_EDGE_DP] 的保底带 —— 零边距的书仍然能跨页，代价是带子会压住最后几个字。
+ *
+ * 竖向不再是一整条带：只有**内容首的左上角**能往回翻、**内容末的右下角**能往前翻。
  */
 internal const val SELECTION_AUTO_FLIP_PAST_TEXT_DP: Float = 8f
 internal const val SELECTION_AUTO_FLIP_EDGE_DP: Float = 12f
+
+/**
+ * 贴内容首 / 末的竖向范围（dp）：角点按本页**实际内容边界**算，不按屏幕四角
+ * （首行缩进、末行很短、角上只有插图甚至全空时，屏幕角上根本没有字）。
+ * 手指 y 落在内容首往下 / 内容末往上这个范围里才算贴角。
+ */
+internal const val SELECTION_AUTO_FLIP_CORNER_DP: Float = 24f
+
+/** 「手指正朝这一角走」的最小单帧位移（dp）：停住或反向抖动都不算，滤掉误触。 */
+internal const val SELECTION_AUTO_FLIP_MOVE_DP: Float = 1f
 
 /** 翻过一页后要退回正文区多远才重新上膛（dp）：回差，避免手指停在边界上来回抖着连翻。 */
 internal const val SELECTION_AUTO_FLIP_REARM_DP: Float = 6f
@@ -95,35 +109,79 @@ internal fun pageFlingDecay(vPxPerSec: Float, dtSec: Float): Float =
     vPxPerSec * exp(-PAGE_FLING_FRICTION_PER_S * dtSec)
 
 /**
- * 翻页触发带（屏幕坐标）：`x <= left` 或 `x >= right` 才算进带。
+ * 跨页选区触发区：左右仍按正文缘算带，上下贴着**本页内容首 / 末**。
  *
- * 用**正文缘**而不是屏幕边：手柄贴在版心内缘，手指继续往页边距里拖才进入触发带，
- * 与「拖到页边缘」的移动端习惯一致；边距再窄也不会让行末的字落进带里。
+ * 原来整条左右竖带都能翻，读者沿任意一行拖到页边就会误翻（真机反馈）。现在只有两个角成立：
+ * 内容首的左上角 → 上一页，内容末的右下角 → 下一页，且手指必须正朝那一角走。
  */
-internal data class SelectionFlipZone(val left: Float, val right: Float) {
+internal data class SelectionFlipZone(
+    val left: Float,
+    val right: Float,
+    /** 左上角带的下沿（页 y）：手指 y 小于等于它才算贴着内容首。 */
+    val top: Float,
+    /** 右下角带的上沿（页 y）：手指 y 大于等于它才算贴着内容末。 */
+    val bottom: Float,
+    /** 单帧朝外位移的门限（px），滤掉静止与抖动。 */
+    val moveEpsPx: Float,
+) {
 
-    /** 手指 x 的翻页方向：-1 左（上一页）/ 1 右（下一页）/ 0 不在带内。 */
-    fun directionOf(xPx: Float): Int = when {
-        xPx <= left -> -1
-        xPx >= right -> 1
+    /** -1 = 左上角翻上一页，1 = 右下角翻下一页，0 = 不该翻（含所有非角落位置）。 */
+    fun directionOf(xPx: Float, yPx: Float, dxPx: Float, dyPx: Float): Int = when {
+        xPx <= left && yPx <= top && selectionFlipMoves(-1, dxPx, dyPx, moveEpsPx) -> -1
+        xPx >= right && yPx >= bottom && selectionFlipMoves(1, dxPx, dyPx, moveEpsPx) -> 1
         else -> 0
     }
 
     /**
-     * 手指是否已经退回正文区（离带内边界至少 [insetPx]）。
-     *
-     * 翻过一页后必须满足这一条才重新上膛：手指停在带里（哪怕只动 y）不会再翻，
-     * 于是「拖到页边」与「翻几页」是一一对应的，不会按住不动就连翻。
+     * 回差仍**只看 x**（带内边界退开 [insetPx] 才算退回正文区）：
+     * 翻页后新页的内容首末 y 会变，用 y 判回差会让停在角上的手指被误判成「已退出角」。
      */
     fun hasLeftBand(xPx: Float, insetPx: Float): Boolean =
         xPx > left + insetPx && xPx < right - insetPx
 }
 
+/** 手指是否朝这一角走：上一页看左上（dx / dy 为负），下一页看右下（为正）。 */
+internal fun selectionFlipMoves(
+    direction: Int,
+    dxPx: Float,
+    dyPx: Float,
+    epsPx: Float,
+): Boolean {
+    val dxOut = if (direction < 0) -dxPx else dxPx
+    val dyOut = if (direction < 0) -dyPx else dyPx
+    return dxOut >= epsPx || dyOut >= epsPx
+}
+
 /**
- * 按正文左右缘算出触发带。
+ * 本页内容的首 / 末页 y，与 [readerPageShift] 同口径：行、插图、盒背景都算。
+ * 首行缩进、末行很短、角上只有插图时仍贴得到真实内容边缘，不会误判成屏幕角。
+ */
+internal fun selectionContentEdgeY(
+    lines: List<DrawLine>,
+    images: List<PageImage>?,
+    backgrounds: List<PageBackground>?,
+    shift: Int,
+): Pair<Float, Float>? {
+    val first = listOfNotNull(
+        lines.minOfOrNull { it.yTop },
+        images?.minOfOrNull { it.yTop },
+        backgrounds?.minOfOrNull { it.yTop },
+    ).minOrNull() ?: return null
+    val last = listOfNotNull(
+        lines.maxOfOrNull { it.yBottom },
+        images?.maxOfOrNull { it.yBottom },
+        backgrounds?.maxOfOrNull { it.yBottom },
+    ).maxOrNull() ?: return null
+    return (first - shift).toFloat() to (last - shift).toFloat()
+}
+
+/**
+ * 按正文左右缘与内容首末算出触发区。
  *
- * 正常情况：正文缘再往外 [pastTextPx]。页边距窄到放不下时退回屏幕最外 [edgePx] 的保底带
+ * 左右带：正文缘再往外 [pastTextPx]；页边距窄到放不下时退回屏幕最外 [edgePx] 的保底带
  * （零边距的书仍可跨页；此时带子不可避免地压住最后几个字，这是「还能翻」的代价）。
+ * 上下带：内容首往下 [cornerPx] 与内容末往上 [cornerPx]，内容太短互相压住时夹到中线，
+ * 两个角各管半页，不会同一处左右都能翻。
  */
 internal fun selectionFlipZone(
     widthPx: Float,
@@ -131,11 +189,18 @@ internal fun selectionFlipZone(
     contentRightPx: Float,
     pastTextPx: Float,
     edgePx: Float,
+    contentStartYPx: Float,
+    contentEndYPx: Float,
+    cornerPx: Float,
+    moveEpsPx: Float,
 ): SelectionFlipZone {
     val left = (contentLeftPx - pastTextPx).takeIf { it >= edgePx } ?: edgePx
     val right = (contentRightPx + pastTextPx).takeIf { it <= widthPx - edgePx }
         ?: (widthPx - edgePx)
-    return SelectionFlipZone(left, right)
+    val mid = (contentStartYPx + contentEndYPx) / 2f
+    val top = (contentStartYPx + cornerPx).coerceAtMost(mid)
+    val bottom = (contentEndYPx - cornerPx).coerceAtLeast(mid)
+    return SelectionFlipZone(left, right, top, bottom, moveEpsPx)
 }
 
 /** 当前页是否已顶到本章首/末页（自动翻页到此停住，不跨章）。 */

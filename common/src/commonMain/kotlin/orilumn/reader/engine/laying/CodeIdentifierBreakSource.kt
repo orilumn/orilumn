@@ -10,6 +10,10 @@ package orilumn.reader.engine.laying
  * 也破坏代码可读性。**浏览器对代码同样不套 `hyphenation: auto`**，而是用
  * `overflow-wrap: break-word` 硬切（即本仓 R1 已有的兜底）。
  *
+ * ⚠ 例外：**没有结构边界的独立英文单词**（`customers`）不归本 source 管，由
+ * [CodePlainWordHyphenationSource] 按音节断并补连字符。本 source 只处理有分隔符 / 驼峰 /
+ * 数字交界的**标识符**；四级全不中的纯字母串在这里仍然不给断点，让给那条例外。
+ *
  * 故本 source 按下面的**优先级**给断点；每一级只在上一级对当前空白串没有产出时才启用：
  *
  * 1. **分隔符之后**：`.` `\` `/` `-` `_` `,` 等标点/运算符字符。

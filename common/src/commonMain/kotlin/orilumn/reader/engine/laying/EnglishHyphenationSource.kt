@@ -12,6 +12,8 @@ package orilumn.reader.engine.laying
  * 「散文位置」由 [orilumn.reader.engine.skia.InhouseParagraphBreaker] 判定，两种形态：
  * ① 叶块不是代码（`tag` ∉ `CODE_TAGS`）且该位置**不在**任何行内代码 run 内；
  * ② 行内代码 run 与散文相接的**边界位置**（判据见 [RegionScopedBreakSource]）。
+ * ⚠ 例外：行内代码里的**独立英文单词**由 [CodePlainWordHyphenationSource] 在同一分区里按音节断；
+ * 那是有结构边界的标识符被本 source 屏蔽后，为「普通英文词也该能断」留的口子，两者判据互斥。
  * ⚠ Q18 之前只判 ①，于是行内 `<code>` 内部也拿到了本 source（真机实测 `wrapping_add`
  * 被断成 `wrap` ‖ `ping_add`）—— 与 [CodeIdentifierBreakSource] 的规则直接冲突。
  *

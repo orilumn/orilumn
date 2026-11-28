@@ -9,6 +9,7 @@ import orilumn.reader.engine.laying.CodeKinsokuBreakSource
 import orilumn.reader.engine.laying.BrokenLine
 import orilumn.reader.engine.laying.BreakOpportunitySource
 import orilumn.reader.engine.laying.CodeIdentifierBreakSource
+import orilumn.reader.engine.laying.CodePlainWordHyphenationSource
 import orilumn.reader.engine.laying.EnglishHyphenationSource
 import orilumn.reader.engine.laying.InlineBoxEdge
 import orilumn.reader.engine.laying.InlineBoxRun
@@ -91,6 +92,17 @@ class InhouseParagraphBreaker(
         listOf(CodeKinsokuBreakSource) + SoftHyphenBreakSource + CodeIdentifierBreakSource
 
     /**
+     * **行内** `<code>` run 内区的 source 集 = [codeSources] + [CodePlainWordHyphenationSource]。
+     *
+     * 多出来的那条只给「没有结构的独立英文单词」（`customers`）音节断点并补连字符；
+     * 标识符（`wrapping_add` / `wrappingAdd` / `abc123`）被它自己的判据挡掉，仍走 [codeSources]。
+     *
+     * **只用于分区路径的内区**：整块代码（`<pre>` 等）仍走 [codeSources]，逐值零回归。
+     */
+    private fun inlineCodeSources(): List<BreakOpportunitySource> =
+        codeSources() + CodePlainWordHyphenationSource
+
+    /**
      * **散文语境**的 source 集：禁则 + 软连字符 + [EnglishHyphenationSource]（K-L 音节断点，R2 的落点）。
      *
      * S7：`lang` 未声明（空）时按 en —— 书库里绝大多数非中文段落是英文，
@@ -139,7 +151,8 @@ class InhouseParagraphBreaker(
      * 1. **叶块本身就是代码**（tag ∈ [CODE_TAGS]）→ 整段 [codeSources]，**不分区**。
      *    刻意不分区：`<pre>` 里可以嵌 `<em>`/`<span>`（那些 run 的 tag 不是代码 tag），
      *    一旦分区它们就会落进散文规则、被音节断词切开 —— 而 `pre` 整块都是代码，**不能**切。
-     * 2. **有行内代码 run** → [RegionScopedBreakSource] 按 [codeInteriorMask] 分区。
+     * 2. **有行内代码 run** → [RegionScopedBreakSource] 按 [codeInteriorMask] 分区，
+     *    内区用 [inlineCodeSources]（标识符断点 + 独立英文单词的音节断点）。
      * 3. **都没有** → 整段 [proseSources]（与本轮改动前**逐值相同**，普通段落零回归）。
      *
      * 已知缺口（不在本轮）：`class="highlight"` 的代码块 tag 仍是 `p`，靠 tag 判不出来 ——
@@ -151,7 +164,7 @@ class InhouseParagraphBreaker(
             ?: return BreakOpportunitySet.of(text, proseSources())
         return BreakOpportunitySet.of(
             text,
-            listOf(RegionScopedBreakSource(mask, inner = codeSources(), outer = proseSources())),
+            listOf(RegionScopedBreakSource(mask, inner = inlineCodeSources(), outer = proseSources())),
         )
     }
 

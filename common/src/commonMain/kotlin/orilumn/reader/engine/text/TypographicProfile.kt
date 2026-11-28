@@ -149,8 +149,9 @@ data class TypographicProfile(
          * (View.getWidth); the whole lower engine works in physical pixels — both conventions match.
          */
         fun build(s: ReaderSettings, density: Float = 1f): TypographicProfile {
-            // 切排版主题时，withLayoutTheme 按目标模式重置本书全部私有排版项（字号、正文字体 /
-            // 标题字体及其字重、行距、段间距、疏密、缩进、页边距、字距）；全局项不动。
+            // 切排版主题时，withLayoutTheme 按目标模式重置本书私有排版项（字号、正文字体 /
+            // 标题字体及其字重、行距、段间距、疏密、缩进、字距）；四向页边距属于读者几何，
+            // 任何主题切换都不动（保留默认值或读者已调过的值）。全局项不动。
             // 不可调的基线（字体族、首行缩进、对齐）仍由主题层 `traditional.css` / `modern.css` 声明。
             // 此处一律原样透传存储值：滑块值即生效值，用户拖滑块永远是最高优先级。
             // 原书设置 = `layoutTheme == "original"` ⇒ 主题层整张不加载，书自己的 CSS 说了算。
@@ -193,21 +194,24 @@ data class TypographicProfile(
         }
 
         /**
-         * 切排版主题：**按目标模式重置整本书的排版参数**，只保留全局设置。
+         * 切排版主题：**按目标模式重置本书的排版参数**，但保留全局设置与读者几何（四向页边距）。
          * 详见 `docs/设置模型整改计划.md` §3.5。
          *
          * 重置范围（全部是本书私有项）：
          * - 字体：正文 / 标题字族与它们的按槽字重（全局的衬线 / 无衬线 / 等宽三槽不动）；
          * - 字号：`fontSize` / `fontScale`；
-         * - 间距页：首行缩进、行距、段间距、疏密、四向页边距；
+         * - 间距页：首行缩进、行距、段间距、疏密；
          * - 文字页：字间距、混排字距。
+         *
+         * **四向页边距不在重置范围**：它要么是默认值，要么是读者自己调过的值；现代 / 传统 /
+         * 原书三者互切一律原样保留，不读书的 CSS，也不因切到原书模式而回退或套用书的页边距。
          *
          * 各模式自己的预设：
          * - 传统：行距 [TRADITIONAL_LINE_SPACING]，段间距 0（p/li 边距清零，靠主题层缩进分
          *   段落），疏密 100；缩进 / 字族仍由主题层 `traditional.css` 声明，读者层不钉显式值。
          * - 现代：行距 [MODERN_LINE_SPACING]，段间距不声明（听主题层的 `p,li{margin:1em 0}`），
          *   疏密 100；缩进 / 字族由 `modern.css` 声明。
-         * - 原书设置：所有排版项回到「不声明」，书的 CSS 重新说了算。
+         * - 原书设置：排版项回到「不声明」，书的 CSS 重新说了算；页边距仍保持读者的现值。
          *
          * **全局项一律不碰**：`fontSerif` / `fontSans` / `fontCode`、亮度、阅读主题、笔记族、
          * 开关族都不在此范围。三个全局槽只挑字族，字重由排版主题决定。
@@ -239,10 +243,11 @@ data class TypographicProfile(
                 lineSpacing = lineSpacing,
                 paragraphSpacing = paragraphSpacing,
                 paragraphGap = base.paragraphGap,
-                marginTop = base.marginTop,
-                marginBottom = base.marginBottom,
-                marginLeft = base.marginLeft,
-                marginRight = base.marginRight,
+                // 页边距：读者几何，保留默认值或读者已调过的值，任何主题切换都不动。
+                marginTop = s.marginTop,
+                marginBottom = s.marginBottom,
+                marginLeft = s.marginLeft,
+                marginRight = s.marginRight,
                 // 文字页。
                 letterSpacing = base.letterSpacing,
                 cjkLatinSpacing = base.cjkLatinSpacing,

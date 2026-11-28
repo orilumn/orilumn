@@ -9,8 +9,9 @@ import org.junit.Test
 
 /**
  * 排版主题 (layoutTheme) 的新语义（`docs/设置模型整改计划.md` §3.5）：
- * 切模式按目标模式**重置本书全部排版参数**（字号、字体、行距、字距、段距、缩进、页边距），
- * 全局项（亮度 / 阅读主题 / 笔记族 / 三个全局字体槽）不动；再次点击当前模式是无操作。
+ * 切模式按目标模式**重置本书的排版参数**（字号、字体、行距、字距、段距、缩进），四向页边距
+ * 属于读者几何，任何模式互切（含切到原书）都原样保留；全局项（亮度 / 阅读主题 / 笔记族 /
+ * 三个全局字体槽）不动；再次点击当前模式是无操作。
  * 字体与缩进等基线由主题层样式表（tier 42）或书提供，读者层只写该模式确实要覆盖的可调值。
  */
 class TypographicProfileThemeTest {
@@ -57,7 +58,7 @@ class TypographicProfileThemeTest {
     }
 
     @Test
-    fun `theme switch resets every book-local typography control`() {
+    fun `theme switch resets typography but keeps page margins`() {
         val dirty = ReaderSettings.DEFAULT.copy(
             layoutTheme = "original",
             fontSize = 22, fontScale = 40.0,
@@ -77,7 +78,7 @@ class TypographicProfileThemeTest {
         assertEquals("", modern.fontTitle)
         assertEquals(base.fontWeightAnchors, modern.fontWeightAnchors)
         assertEquals(base.fontWeightAnchorsBySlot, modern.fontWeightAnchorsBySlot)
-        // 字号、间距、页边距与文字页全部重置。
+        // 字号、间距与文字页全部重置；页边距是读者几何，保持原值。
         assertEquals(base.fontSize, modern.fontSize)
         assertEquals(base.fontScale, modern.fontScale, 1e-9)
         assertEquals(TypographicProfile.MODERN_LINE_SPACING, modern.lineSpacing!!, 1e-9)
@@ -86,10 +87,10 @@ class TypographicProfileThemeTest {
         assertEquals(base.firstLineIndent, modern.firstLineIndent)
         assertEquals(base.letterSpacing, modern.letterSpacing)
         assertEquals(base.cjkLatinSpacing, modern.cjkLatinSpacing, 1e-9)
-        assertEquals(base.marginTop, modern.marginTop)
-        assertEquals(base.marginBottom, modern.marginBottom)
-        assertEquals(base.marginLeft, modern.marginLeft)
-        assertEquals(base.marginRight, modern.marginRight)
+        assertEquals(dirty.marginTop, modern.marginTop)
+        assertEquals(dirty.marginBottom, modern.marginBottom)
+        assertEquals(dirty.marginLeft, modern.marginLeft)
+        assertEquals(dirty.marginRight, modern.marginRight)
         // 全局字体槽保持原样。
         assertEquals("GlobalSerif", modern.fontSerif)
         assertEquals("GlobalSans", modern.fontSans)
@@ -104,7 +105,7 @@ class TypographicProfileThemeTest {
     }
 
     @Test
-    fun `original mode also resets every book-local typography control`() {
+    fun `original mode also keeps page margins`() {
         val dirty = ReaderSettings.DEFAULT.copy(
             layoutTheme = "modern",
             fontSize = 22, fontScale = 40.0,
@@ -130,10 +131,31 @@ class TypographicProfileThemeTest {
         assertEquals(base.firstLineIndent, s.firstLineIndent)
         assertEquals(base.letterSpacing, s.letterSpacing)
         assertEquals(base.cjkLatinSpacing, s.cjkLatinSpacing, 1e-9)
-        assertEquals(base.marginTop, s.marginTop)
-        assertEquals(base.marginBottom, s.marginBottom)
-        assertEquals(base.marginLeft, s.marginLeft)
-        assertEquals(base.marginRight, s.marginRight)
+        assertEquals(dirty.marginTop, s.marginTop)
+        assertEquals(dirty.marginBottom, s.marginBottom)
+        assertEquals(dirty.marginLeft, s.marginLeft)
+        assertEquals(dirty.marginRight, s.marginRight)
+    }
+
+    @Test
+    fun `page margins stay unchanged for every theme switch`() {
+        val dirty = ReaderSettings.DEFAULT.copy(
+            layoutTheme = "modern",
+            marginTop = 170, marginBottom = 130, marginLeft = 115, marginRight = 105,
+        )
+        for (target in listOf("original", "modern", "traditional")) {
+            val s = TypographicProfile.withLayoutTheme(dirty, target)
+            assertEquals("[$target] 上边距不变", dirty.marginTop, s.marginTop)
+            assertEquals("[$target] 下边距不变", dirty.marginBottom, s.marginBottom)
+            assertEquals("[$target] 左边距不变", dirty.marginLeft, s.marginLeft)
+            assertEquals("[$target] 右边距不变", dirty.marginRight, s.marginRight)
+        }
+        // 默认边距也一样：切主题后仍等于预设，不会被回退成别的几何。
+        val defaults = TypographicProfile.withLayoutTheme(ReaderSettings.DEFAULT, "original")
+        assertEquals(ReaderSettings.DEFAULT.marginTop, defaults.marginTop)
+        assertEquals(ReaderSettings.DEFAULT.marginBottom, defaults.marginBottom)
+        assertEquals(ReaderSettings.DEFAULT.marginLeft, defaults.marginLeft)
+        assertEquals(ReaderSettings.DEFAULT.marginRight, defaults.marginRight)
     }
 
     @Test
@@ -221,7 +243,7 @@ class TypographicProfileThemeTest {
     }
 
     @Test
-    fun `original preset clears every book-local typography override`() {
+    fun `original preset clears book-local typography overrides without touching margins`() {
         val dirty = ReaderSettings.DEFAULT.copy(
             layoutTheme = "modern",
             fontSize = 22, fontScale = 40.0,
@@ -247,10 +269,11 @@ class TypographicProfileThemeTest {
         assertEquals(d.cjkLatinSpacing, s.cjkLatinSpacing, 1e-9)
         // 首行缩进回到「不声明」，本书重新完全听书（含悬挂缩进）。
         assertEquals(d.firstLineIndent, s.firstLineIndent)
-        assertEquals(d.marginTop, s.marginTop)
-        assertEquals(d.marginBottom, s.marginBottom)
-        assertEquals(d.marginLeft, s.marginLeft)
-        assertEquals(d.marginRight, s.marginRight)
+        // 页边距是读者几何：保留读者已调过的值。
+        assertEquals(dirty.marginTop, s.marginTop)
+        assertEquals(dirty.marginBottom, s.marginBottom)
+        assertEquals(dirty.marginLeft, s.marginLeft)
+        assertEquals(dirty.marginRight, s.marginRight)
     }
 
     @Test

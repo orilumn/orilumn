@@ -87,9 +87,8 @@ class CurlPageImages {
  *
  * @param direction 翻页方向（+1 下一页 / -1 上一页）
  * @param progress 归一化进度（0..1）
- * @param lean 折痕倾斜量（0 = 竖直折痕，见 `FlipController.curlLean`）：拖动中是
- *   拖动方向换算出来的**斜率**（`curl/leanOf`），斜拖时折痕垂直于手指轨迹；结算期间保持
- *   松手那一刻的值
+ * @param lean 折痕倾斜量（0 = 竖直折痕，见 `FlipController.curlDrawLean`）：起手自动播放时
+ *   由方向定、跟手后由起手半边定，交接帧两者重合；结算期间保持松手那一刻的值
  * @param pull 本次拖动的起点与此刻手指（页坐标）；非 null 时折痕跟着手指反解，抓什么由
  *   起手那一刻定的锚点决定（右半边 = 纸边压手指，左半边 = 折痕穿手指，见 `CurlAnchor`）。
  *   **上一页同样跟手**，两个方向共用这一套。

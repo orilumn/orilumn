@@ -23,7 +23,8 @@ import orilumn.reader.ui.reader.curl.CurlAnchor
 import orilumn.reader.ui.reader.curl.CurlPull
 import orilumn.reader.ui.reader.curl.PULL_INTRO_MS
 import orilumn.reader.ui.reader.curl.anchoredProgress
-import orilumn.reader.ui.reader.curl.leanOf
+import orilumn.reader.ui.reader.curl.followLeanFrom
+import orilumn.reader.ui.reader.curl.introLeanOf
 import orilumn.reader.ui.reader.curl.pullEngage
 import orilumn.reader.ui.reader.curl.settleFoldProgress
 import orilumn.reader.ui.reader.curl.settleLeanFade
@@ -107,11 +108,16 @@ class FlipController(
     /**
      * 折痕倾斜量（[orilumn.reader.ui.reader.curl.CurlShape.lean] 的输入，0 = 竖直折痕）。
      *
-     * 拖动中由 [updateCurlPull] 跟着拖动方向实时算（见 `curl/leanOf`）——**是斜率**，
-     * 不是旧版 `dy/|d|` 的正弦：斜拖时只有斜率才让折痕真的垂直于手指轨迹。松手后保持，
-     * 结算从同一个角度接着走，折痕不会跳一下。
+     * 拖动中由 [updateCurlPull] 实时算（起手按翻页方向，接手后按后续位移增减）——**是斜率**，
+     * 不是旧版 `dy/|d|` 的正弦。松手后保持，结算从同一个角度接着走，折痕不会跳一下。
      */
     val curlLean: MutableFloatState = mutableFloatStateOf(0f)
+
+    /**
+     * 绘制时真正用的倾斜量：起手自动播放阶段用 [introLeanOf]，接手帧记下那一刻的值，
+     * 此后只随手指后续位移变化——与 [curlLean] 始终一致（结算也认它）。
+     */
+    val curlDrawLean: MutableFloatState = mutableFloatStateOf(0f)
 
     /**
      * 本次手势里**外向**（沿翻页方向）走得最远的横向距离（px，只增不减，见
@@ -172,6 +178,14 @@ class FlipController(
      * 从静止位置滑到锚点位置（见 [pullEngage]），到位后完全交给手指。
      */
     private var pullIntroNanos = 0L
+
+    /**
+     * 起手动画结束那一帧的倾角与手指 y：从这一刻起倾斜只按**后续**竖位移增减，
+     * 不再从按下点重算（远端起步方向与近端相反，重算会让接手帧翻到反方向）。
+     */
+    private var leanHandoffDone = false
+    private var leanHandoffValue = 0f
+    private var leanHandoffY = 0f
 
     /** 锚点记录时的那一页尺寸（反解要用页高算折痕斜率），随 [curlAnchor] 一起写。 */
     private var anchorPageW = 0f
@@ -306,6 +320,7 @@ class FlipController(
         direction.value = 0
         curlPull.value = null
         curlSpanX = 0f
+        leanHandoffDone = false
         curlAnchor.value = null
         curlFade.value = Float.NaN
         curlLeanFade.value = Float.NaN
@@ -432,7 +447,9 @@ class FlipController(
         progress.value = 0f
         curlPull.value = null
         curlLean.value = 0f
+        curlDrawLean.value = 0f
         curlSpanX = 0f
+        leanHandoffDone = false
         curlAnchor.value = null
         curlFade.value = Float.NaN
         curlLeanFade.value = Float.NaN
@@ -550,7 +567,21 @@ class FlipController(
             spanX = curlSpanX,
         )
         curlPull.value = pull
-        curlLean.value = leanOf(pull, pageW, pageH)
+        // 开头那段听翻页方向（近端/远端），到位时把那一帧的倾角与手指位置记下来；
+        // 之后只按后续位移增减（同一套跟手算法，不再从按下点重算绝对倾角）。
+        val introLean = introLeanOf(pull, pageW, pageH)
+        val drawLean = when {
+            !leanHandoffDone && blend >= 1f -> {
+                leanHandoffDone = true
+                leanHandoffValue = introLean
+                leanHandoffY = y
+                introLean
+            }
+            leanHandoffDone -> followLeanFrom(pull, pageW, pageH, leanHandoffValue, leanHandoffY)
+            else -> introLean
+        }
+        curlLean.value = drawLean
+        curlDrawLean.value = drawLean
         curlAnchor.value = Offset(x, y)
     }
 
@@ -620,7 +651,9 @@ class FlipController(
         val visibleFrom = if (targetReady()) anchoredProgressNow() else null
         curlAnchor.value = null
         // 起止点清掉，但 [curlLean] 保留：结算从松手那一刻的折痕角度接着走，形状不跳变。
+        // 绘制那份也对齐回来：松手后没有 intro，结算只认跟手口径。
         curlPull.value = null
+        curlDrawLean.value = curlLean.value
         if (targetReady()) {
             settle(decision, velocityX, pageW, fromProgress = visibleFrom)
             return
@@ -779,6 +812,8 @@ class FlipController(
         progress.value = 0f
         curlPull.value = null
         curlLean.value = 0f
+        curlDrawLean.value = 0f
+        leanHandoffDone = false
         curlAnchor.value = null
         curlFade.value = Float.NaN
         curlLeanFade.value = Float.NaN

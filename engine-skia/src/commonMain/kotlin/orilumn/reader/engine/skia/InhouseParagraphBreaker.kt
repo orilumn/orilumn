@@ -5,9 +5,11 @@ import orilumn.reader.engine.laying.SoftHyphenBreakSource
 import orilumn.reader.engine.css.TextAlign
 import orilumn.reader.engine.laying.BaselineShift
 import orilumn.reader.engine.laying.BreakOpportunitySet
+import orilumn.reader.engine.laying.CodeKinsokuBreakSource
 import orilumn.reader.engine.laying.BrokenLine
 import orilumn.reader.engine.laying.BreakOpportunitySource
 import orilumn.reader.engine.laying.CodeIdentifierBreakSource
+import orilumn.reader.engine.laying.CodePlainWordHyphenationSource
 import orilumn.reader.engine.laying.EnglishHyphenationSource
 import orilumn.reader.engine.laying.InlineBoxEdge
 import orilumn.reader.engine.laying.InlineBoxRun
@@ -39,7 +41,9 @@ import orilumn.reader.engine.text.preprocess.CjkLatinSpacing
  *     但末尾一个未终结的换行不产幻影行。
  *
  * **R1 core**（长串/URL 断行，S2(c) 不接线 F11/F12 时的兜底语义）：无可用断点且该单元放不下时，
- * **每个位置都算断点 + 贪心填满**（不是「塞不下就溢出」）。规格见 §2.2 的 R1 core 行为表。
+ * **每个位置都算断点 + 贪心填满**（不是「塞不下就溢出」）。唯一例外：溢出点在西文词内部时，
+ * 词不是从行首起就退到整个词之前（复合词不在词素内部断），词从行首起只在装得下的音节点断并补 `-`。
+ * 规格见 §2.2 的 R1 core 行为表。
  *
  * **量宽同源**（S2(a)）：宽度全部来自 [SkiaRunMeasurer]，与 S4 Aligner、S5 逐字绘制同一个取宽口。
  * 本类是生产**唯一**的断行实现：历史上与 SkParagraph 实现做过 T1 逐值等价对照，那套实现已随运行期开关一并删除。
@@ -75,16 +79,28 @@ class InhouseParagraphBreaker(
      * S7 + Q18：**代码语境**的 source 集 —— 整块代码（叶块 tag ∈ [CODE_TAGS]）与**行内代码 run**
      * （[codeInteriorMask] 掩码出的内区）**共用这一个**，保证「同一个引擎对同一种代码只给一套规则」。
      *
-     * 组成：禁则（[breakSources]）+ 软连字符（[SoftHyphenBreakSource]，两个区都要 —— `&shy;` 是
-     * **作者显式写进正文的**断点意图，即使它出现在 `<code>` 里也是有意的）+ [CodeIdentifierBreakSource]
-     * （标识符分隔符后 + 驼峰交界）。**不给**音节断词：代码标识符按音节断是错的
+     * 组成：[CodeKinsokuBreakSource]（禁则 + 代码语境专属的「连续标点中间不断」否决，三张表与
+     * 散文相同）+ 软连字符（[SoftHyphenBreakSource]，两个区都要 —— `&shy;` 是**作者显式写进正文的**
+     * 断点意图，即使它出现在 `<code>` 里也是有意的）+ [CodeIdentifierBreakSource]
+     * （标点簇之后 / 驼峰交界 / 英文数字交界）。**不给**音节断词：代码标识符按音节断是错的
      * （`parse_config_file` → `parse_con-fig_file`；见 [CodeIdentifierBreakSource] KDoc）。
      *
      * 行内代码**也**注入 [CodeIdentifierBreakSource]（Q18②，实测已定）：否则窄版心下 R1 会硬切在
      * 字母中间（`wrapping_add_w` ‖ `ith_capacity_c`），正是用户报的那一类难看。
      */
     private fun codeSources(): List<BreakOpportunitySource> =
-        breakSources + SoftHyphenBreakSource + CodeIdentifierBreakSource
+        listOf(CodeKinsokuBreakSource) + SoftHyphenBreakSource + CodeIdentifierBreakSource
+
+    /**
+     * **行内** `<code>` run 内区的 source 集 = [codeSources] + [CodePlainWordHyphenationSource]。
+     *
+     * 多出来的那条只给「没有结构的独立英文单词」（`customers`）音节断点并补连字符；
+     * 标识符（`wrapping_add` / `wrappingAdd` / `abc123`）被它自己的判据挡掉，仍走 [codeSources]。
+     *
+     * **只用于分区路径的内区**：整块代码（`<pre>` 等）仍走 [codeSources]，逐值零回归。
+     */
+    private fun inlineCodeSources(): List<BreakOpportunitySource> =
+        codeSources() + CodePlainWordHyphenationSource
 
     /**
      * **散文语境**的 source 集：禁则 + 软连字符 + [EnglishHyphenationSource]（K-L 音节断点，R2 的落点）。
@@ -135,7 +151,8 @@ class InhouseParagraphBreaker(
      * 1. **叶块本身就是代码**（tag ∈ [CODE_TAGS]）→ 整段 [codeSources]，**不分区**。
      *    刻意不分区：`<pre>` 里可以嵌 `<em>`/`<span>`（那些 run 的 tag 不是代码 tag），
      *    一旦分区它们就会落进散文规则、被音节断词切开 —— 而 `pre` 整块都是代码，**不能**切。
-     * 2. **有行内代码 run** → [RegionScopedBreakSource] 按 [codeInteriorMask] 分区。
+     * 2. **有行内代码 run** → [RegionScopedBreakSource] 按 [codeInteriorMask] 分区，
+     *    内区用 [inlineCodeSources]（标识符断点 + 独立英文单词的音节断点）。
      * 3. **都没有** → 整段 [proseSources]（与本轮改动前**逐值相同**，普通段落零回归）。
      *
      * 已知缺口（不在本轮）：`class="highlight"` 的代码块 tag 仍是 `p`，靠 tag 判不出来 ——
@@ -147,7 +164,7 @@ class InhouseParagraphBreaker(
             ?: return BreakOpportunitySet.of(text, proseSources())
         return BreakOpportunitySet.of(
             text,
-            listOf(RegionScopedBreakSource(mask, inner = codeSources(), outer = proseSources())),
+            listOf(RegionScopedBreakSource(mask, inner = inlineCodeSources(), outer = proseSources())),
         )
     }
 
@@ -461,6 +478,8 @@ class InhouseParagraphBreaker(
      *    `填充填   填充填` @350 断在 `[0,6)`（"填充填␣␣␣" 判定宽 300），若把行内 3 个空格也免掉则断在 `[0,7)`。
      *  - **`\n` 硬断**，行区间不含它；行首「预领」的 `\n` 跳过 → `a\n\nb` 得 2 行不是 3 行。
      *  - **R1 core**：所有断点（含连字符）都装不下才在此断开（贪心填满，不是溢出）。
+     *    但溢出点落在**西文词内部**时先守复合词纪律：词不是从行首起 ⇒ 退到整个词之前
+     *    （`PowerShell` 不会被切成 `Pow` ‖ `erShell`）；词从行首起 ⇒ 只在装得下的 K-L 音节点断并补 `-`。
      *    见类 KDoc 的行为规格。
      *  - **断词断点的连字符宽只在「本行真断在那里」时计入**（[hyphenW]）：断点候选的判定宽
      *    是 `hang + hyphenW[brk-1]`，**不是**把连字符宽焊进 `adv`（第一版焊进 `adv` 导致
@@ -520,6 +539,10 @@ class InhouseParagraphBreaker(
         // 断点历史缓冲（整趟共用，逐行只重置计数）。定长：回退深度需求见 KDoc（2 就够，取 4 留抖动余量）。
         val oppIdx = IntArray(OPP_HISTORY)
         val oppW = FloatArray(OPP_HISTORY)
+        // 本行逐位置的判定宽 `[s, p)`（[hang] 的历史快照）。R1 core 要退到「整个词之前」或
+        // 「能连同连字符放下的音节点」时必须按位置量宽，不能拿溢出点那一个 `hang` 代替。
+        // 整趟共用、逐行覆写；下标 `p` = 已消费 `[s, p)`，故 `prefixW[n]` 也要有槽位。
+        val prefixW = FloatArray(n + 1)
         var s = 0
         var first = true
         while (s < n) {
@@ -594,6 +617,7 @@ class InhouseParagraphBreaker(
                     //   但那是 `isSqueezableClosingPunct` 的性质在**替这条兜底** —— 一旦候选表变宽就现形。
                     capAcc += squeezeW[i]
                     trail = if (sp) trail + w else 0f
+                    prefixW[i + 1] = hang
                     i++
                     // **含该断点自己的连字符宽**：断在这里 ⇒ 行尾真会多一个 `-` ⇒ 它占版心。
                     if (opp.opportunityAt(i)) {
@@ -640,7 +664,39 @@ class InhouseParagraphBreaker(
                             // 从最近的断点**往回退**，取第一个装得下的（贪心的定义，见 KDoc）。
                             var k = oppN - 1
                             while (k >= 0 && (oppIdx[k] <= s || oppW[k] > avail)) k--
-                            if (k >= 0) { brkIsOpp = true; oppIdx[k] } else i   // 退无可退 → R1 core：填满即断
+                            if (k >= 0) {
+                                brkIsOpp = true
+                                oppIdx[k]
+                            } else {
+                                // R1 core 之前先守「复合词不在词素内部断」（用户口径：`Pow` 后不能断）。
+                                // 只有溢出点落在西文词内部时才介入；标点/汉字/CJK 边界一律维持原 R1。
+                                var b = i
+                                if (i > s && CjkLatinSpacing.isWestern(text[i - 1].code) &&
+                                    CjkLatinSpacing.isWestern(text[i].code)
+                                ) {
+                                    var ws = i - 1
+                                    while (ws > s && CjkLatinSpacing.isWestern(text[ws - 1].code)) ws--
+                                    if (ws > s) {
+                                        // 词不是从行首起：先把**整个词**挪到下一行，绝不在词素内部切。
+                                        // 先找 `ws` 之前（含）最近、且连同连字符都装得下的合法断点；
+                                        // 找不到就直接退到词首（词首必装得下：`prefixW[ws] ≤ prefixW[i] ≤ avail`）。
+                                        var p = ws
+                                        while (p > s &&
+                                            (!opp.opportunityAt(p) || prefixW[p] + hyphenW[p - 1] > avail)
+                                        ) p--
+                                        if (p > s) { brkIsOpp = true; b = p } else if (prefixW[ws] <= avail) b = ws
+                                    } else {
+                                        // 词从行首起（词本身比版心宽）：只认 K-L 给的音节点，且连字符宽要预留。
+                                        // 音节点一个都装不下 ⇒ 只能 R1 硬切，此时不补连字符 —— 补了就超版心。
+                                        var p = i - 1
+                                        while (p > s &&
+                                            (!opp.isHyphenAt(p) || prefixW[p] + hyphenW[p - 1] > avail)
+                                        ) p--
+                                        if (p > s) { brkIsOpp = true; b = p }
+                                    }
+                                }
+                                b
+                            }
                         }
                     }
                 }

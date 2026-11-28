@@ -166,9 +166,10 @@ internal fun graftKerningOnto(
                     if (l >= 0) acc += plan.per[l]
                     out[i] += acc
                 }
-                // ⚠ `plan.placed ≤ deficit`（三级封顶且无级 3 槽时会**严格小于**）⇒ 这一行
-                //   停在距版心 `deficit − placed` 处。**这是有意的**：回填是「补回被 kerning
-                //   收掉的量」，宁可少补也不把字撑开；旧版等额回填则一定会补满。
+                // ⚠ `plan.placed ≤ deficit`：无级 3 槽（纯汉字行）**或**级 3 已到 0.05em 封顶
+                //   （纯西文行，2026-11-28 起）都会严格小于 ⇒ 这一行停在距目标右缘
+                //   `deficit − placed` 处。**这是有意的**：回填是「补回被 kerning 收掉的量」，
+                //   宁可少补也不把字撑开；旧版等额回填则一定会补满。
             }
         }
     }

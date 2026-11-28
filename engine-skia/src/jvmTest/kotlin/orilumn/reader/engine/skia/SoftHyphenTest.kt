@@ -294,10 +294,17 @@ class SoftHyphenTest {
                     checked++
                 }
                 if (i < lines.size - 1) {
-                    assertEquals(
-                        "含连字符的 JUSTIFY 中部行也必须铺满版心（版心 $w 行 ${bl.range}）",
-                        w, p.visibleRight, 0.5f,
-                    )
+                    // 2026-11-28：纯西文断词行的词内缝封顶 0.05em ⇒ 允许留右缘缺口。
+                    // 判据改成「没铺满必须如实报封顶」；缺口本身的大小由
+                    // JustifySlackPriorityTest 的封顶锁钉死，这里不重复实现分配规则。
+                    if (p.visibleRight < w - 0.5f) {
+                        assertTrue(
+                            "版心 $w 行 ${bl.range} 留缺口 ${w - p.visibleRight} 却没报封顶",
+                            p.justifyCapped,
+                        )
+                    } else {
+                        assertEquals("未封顶的 JUSTIFY 中部行铺满版心", w, p.visibleRight, 0.5f)
+                    }
                 }
             }
             assertTrue("版心 $w 下至少要有一行断词收尾，否则这把锁验的是空气（断点 ${lines.map { it.range }}）", checked >= 1)
@@ -353,10 +360,18 @@ class SoftHyphenTest {
                             p.hyphenWidth > 0f,
                         )
                         val hyX = al.hyphenXOf(p)
+                        // 连字符贴在**本行落墨右缘**（= trailStartX）；2026-11-28 起词内缝封顶，
+                        // 纯西文行可以短于版心，但「短了就必须报 capped」仍不可破。
                         assertEquals(
-                            "[$label w=$w ls=$ls] 连字符右缘必须等于版心右缘",
-                            w, hyX + p.hyphenWidth, 0.5f,
+                            "[$label w=$w ls=$ls] 连字符右缘必须贴住本行落墨右缘",
+                            p.trailStartX, hyX + p.hyphenWidth, 0.01f,
                         )
+                        if (hyX + p.hyphenWidth < w - 0.5f) {
+                            assertTrue(
+                                "[$label w=$w ls=$ls] 留缺口 ${w - hyX - p.hyphenWidth} 却没报封顶",
+                                p.justifyCapped,
+                            )
+                        }
                         // 槽位复用时，连字符**就是**最后一个可见字位（SHY 槽位被改写成
                     // 连字符宽），故不存在「它前面的空当」，`gap` 天然为 −hyphenWidth。
                     // 只有「外接字位」（K-L 音节断词）才有真正的前置间隙可比。
@@ -475,6 +490,29 @@ class SoftHyphenTest {
         assertEquals("SHY 未断行时不得产生任何墨（它有真字形 glyph 271）；首个差异在 $firstDiff", 0, diff)
         // 对照：那一段确实有字（否则「全等」是因为都没画出来，锁是空的）。
         assertTrue("对照：h/y 必须有墨", hasInk(a, 0, 40))
+    }
+
+    @Test
+    fun `K-L hyphen is drawn on a plain text line with no font or color runs`() {
+        // 回归：整行纯文本没有任何 run ⇒ mergeBands 返回空表。绘制侧曾把「找到 band」
+        // 当成画连字符的前提，于是断行侧预留了宽、也标了 hyphenAtEnd，行尾却整块跳过落墨。
+        // 实测症状：Rust 书 `version con|trol` 裸切无 `-`，而 `<em>Minimal Lan|guage</em>`
+        // 有 FontRun ⇒ 正常画。band 只决定样式，不是画不画的开关。
+        val text = "hyphenation"
+        val line = broken(text, 200).first()
+        assertTrue("该行应断在音节点（实测 ${line.range} / ${line.hyphenAtEnd}）", line.hyphenAtEnd)
+        val p = al.align(
+            text, line.range, fs, 200f, 0f, "p", fam, 400, false, false, hyphenAtEnd = true,
+        )
+        val hyX = al.hyphenXOf(p)
+        assertTrue("连字符左缘应在行内（实测 $hyX）", hyX > 0f)
+        assertTrue(
+            "纯文本行（无 run）的连字符位置必须有墨（hyphenX=$hyX）",
+            hasInk(
+                drawLine(text, line.range, hyphenAtEnd = true, width = 200),
+                hyX.toInt(), hyX.toInt() + p.hyphenWidth.toInt() + 4,
+            ),
+        )
     }
 
     @Test

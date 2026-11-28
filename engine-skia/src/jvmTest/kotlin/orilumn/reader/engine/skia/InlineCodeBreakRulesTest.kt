@@ -238,4 +238,47 @@ class InlineCodeBreakRulesTest {
         assertEquals("`<pre>` 无 run 仍按代码规则：只允许 `_` 断点", listOf(afterUnderscore), preStarts)
         assertTrue("对照：`p` 无 run 走散文，音节断点必须生效（否则本对照无意义）", pStarts.any { it != afterUnderscore })
     }
+
+    // ---- 行内代码里的「独立英文单词」：按音节断、补连字符 ----
+
+    /** 在行内 `<code>` run 上扫版心，收集词内切点（位置 + 是否带连字符）。 */
+    private fun interiorCuts(word: String): Set<Pair<Int, Boolean>> {
+        val text = "判断出 $word 的类型"
+        val a = text.indexOf(word)
+        val b = a + word.length
+        val runs = listOf(codeRun(a, b))
+        val out = sortedSetOf<Pair<Int, Boolean>>(compareBy { it.first })
+        for (w in floor(text, "p", runs)..600) {
+            for (ln in lines(text, w, "p", runs)) {
+                val end = ln.range.last + 1
+                if (end > a && end < b) out += end to ln.hyphenAtEnd
+            }
+        }
+        return out
+    }
+
+    /**
+     * **独立单词**（`customers`，无分隔符/驼峰/数字）在行内 `<code>` 里必须按音节断，且补连字符。
+     *
+     * 这是 Kotlin 书那一行 `<code>customers</code>` 的锁：书的 `lang=zh` 让散文侧 K-L 不加载，
+     * 旧行为下整词挪行、任何版心都不在词内断。
+     */
+    @Test
+    fun inlineCodePlainWordBreaksAtSyllablesWithHyphen() {
+        val cuts = interiorCuts("customers")
+        assertTrue("独立单词必须有词内音节断点，实得 $cuts", cuts.any { it.second })
+        assertEquals("音节断点必须补连字符（不允许混进无连字符的硬切）", setOf<Boolean>(true), cuts.map { it.second }.toSet())
+    }
+
+    /**
+     * **标识符仍不走音节断词**：下划线 / 驼峰 / 数字 / 连续大写四类形态，
+     * 词内可以断（分别在 `_`、驼峰、数字交界，或 R1 硬切），但**绝不带连字符**。
+     */
+    @Test
+    fun inlineCodeIdentifiersStillCarryNoHyphen() {
+        for (word in listOf("wrapping_add", "wrappingAdd", "abc123", "HTTPServer")) {
+            val cuts = interiorCuts(word)
+            assertTrue("$word 的断点不得带连字符，实得 $cuts", cuts.none { it.second })
+        }
+    }
 }

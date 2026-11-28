@@ -135,6 +135,20 @@ object KinsokuBreakSource : BreakOpportunitySource {
 }
 
 /**
+ * **代码语境**的禁则源（排版层上）：三张表同 [KinsokuBreakSource]，额外否决连续标点簇中间。
+ *
+ * 为 `->` `::` `??` `==>` 等运算符服务 —— 不分开的话，`-` 在 `breakAfter` 表里会放行 `x-|>`。
+ * 散文侧继续用 [KinsokuBreakSource]，T2d 实测的 `/|(` `]|(` 等格子零回归。
+ */
+object CodeKinsokuBreakSource : BreakOpportunitySource {
+    override fun mark(text: CharSequence, into: BreakOpportunitySet) {
+        for (i in 1 until text.length) {
+            if (isBreakOpportunityInCode(text, i)) into.mark(i)
+        }
+    }
+}
+
+/**
  * **软连字符断点源**（`&shy;`，U+00AD）：标出每个 SHY **之后**的位置，并标记「需补连字符」。
  *
  * ## 为什么不并进 [KinsokuRules]

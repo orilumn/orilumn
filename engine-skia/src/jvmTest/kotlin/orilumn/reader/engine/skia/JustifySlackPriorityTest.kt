@@ -14,8 +14,14 @@ import orilumn.reader.engine.text.preprocess.CjkLatinGap
  * 旧实现 `extra = slack / gapCount` **均摊**：一行 `ab cd ef gh` 的 10 个槽里
  * **词内字母缝 4 个、词间空格只有 3 个**，均摊 ⇒ 单词被拉散（`a b`）、词距反而没变宽。
  * 给每一类缝一个**每槽上限**（词间空格 0.5em / CJK 字间 0.25em / 中英注入间隙 0.5em /
- * 词内字母缝无上限兜底），并让它们**按各自额度的同一比例出资**，才是
+ * 词内字母缝 0.05em 封顶兜底），并让它们**按各自额度的同一比例出资**，才是
  * 「两端对齐靠撑词距、撑不动才动字缝」这条排版常识的实现。
+ *
+ * ## 【2026-11-28】西文串内部「不到万不得已不拉伸」
+ *
+ * 用户口径：标识符、纯英文串、URL 等「只含字母/数字/英文标点」的字符串，内部字间距尽量不拉伸。
+ * 两条改动：① 级 3 的分类从「字母/数字两侧」放宽到「可打印 ASCII（含英文标点）两侧」；
+ * ② 级 3 从无上限改成 0.05em 封顶，超出的 slack 留右缘缺口（`justifyCapped`）。
  *
  * ## 【2026-10-03】为什么从「逐级瀑布」改成「按比例均摊」
  *
@@ -27,14 +33,14 @@ import orilumn.reader.engine.text.preprocess.CjkLatinGap
  * ## 为什么分成「纯判据锁」与「量画同源锁」两族
  *
  * - **纯判据锁**：[JustifySlack.levelOf] / [JustifySlack.plan] 是纯函数，**零字体依赖**、
- *   跨机器稳定，用来把**分类口径**与**各级额度**逐值钉死（`0.5 / 0.25 / 0.5 / ∞` em）。
+ *   跨机器稳定，用来把**分类口径**与**各级额度**逐值钉死（`0.5 / 0.25 / 0.5 / 0.05` em）。
  * - **量画同源锁**：走 [LineAligner]（**生产绘制器**），从 `xs` **反解**每槽实际增量。
  *   判据只认「`xs` 里到底加了多少」，**不看** [JustifySlack.Plan.per] 自己的说法 ——
  *   后者与 `xs` 分家正是这类分配逻辑最典型的失效方式。
  *
  * ## 额度是产品口径，写在这里免得被当魔数改掉
  *
- * 级 0/2 = `0.5em`、级 1 = `0.25em`、级 3 无上限。改任何一个都要同步改
+ * 级 0/2 = `0.5em`、级 1 = `0.25em`、级 3 = `0.05em`。改任何一个都要同步改
  * `docs/自建断行引擎-实施方案.md` S4 的 cap 条与 `docs/TODO-未尽事宜.md` Q22。
  *
  * ## 语料的槽位账（改动判据时先对这张账）
@@ -72,9 +78,13 @@ class JustifySlackPriorityTest {
         // ② 中英注入间隙：由滑块插出来的缝，优先级低于词间空格。
         assertEquals("注入间隙认成级 2", l2, lv("中a", 0, injected = true))
 
-        // ③ 西文词内字母缝：两侧都是西文字母/数字。
+        // ③ 西文串内部缝：两侧都是字母/数字/英文标点（可打印 ASCII，不含空白）。
         assertEquals("ab 的 a|b", l3, lv("abcd", 0))
         assertEquals("2026 的 2|0（数字算西文）", l3, lv("2026", 0))
+        assertEquals("标识符 foo_bar 的 o|_", l3, lv("foo_bar", 3))
+        assertEquals("URL 的 s|:", l3, lv("https://x.com", 5))
+        assertEquals("URL 的 /|/", l3, lv("https://x.com", 6))
+        assertEquals("URL 的 x|.", l3, lv("https://x.com", 8))
 
         // ④ 其余一律 CJK 字间。
         assertEquals("中|文", l1, lv("中文", 0))
@@ -83,17 +93,22 @@ class JustifySlackPriorityTest {
     }
 
     /**
-     * 两处**有意**的非对称边界（改它们要连带改 [JustifySlack.levelOf] 的 KDoc，反过来也一样）。
+     * 英文标点归西文串内部，但**中文侧不能被它带偏**；空格仍只记一次（三处有意边界）。
      *
-     * 记在案的原因：这两条都是「看起来该对称、实际不能对称」的选择，
-     * 下一个读代码的人会以为写错了。
+     * 2026-11-28 前 `-` 不是字母数字 ⇒ `abc-ated` 的标点两侧落 CJK 级（0.25em），
+     * 而同一个串里的字母缝落级 3 —— 同一个 URL / 标识符两套待遇，用户口径要求统一。
+     * 但 `中文-中文` 仍必须是真 CJK 缝：判据用的是「两侧都是西文串字符」，中文那侧不满足。
      */
     @Test
-    fun `连字符两侧与空格左侧都不算词间`() {
-        // (a) 连字符不是西文字母数字 ⇒ 两侧都落到 CJK 级（避免 `中文-中文` 被误判成词内）。
-        assertEquals("c|-", l1, JustifySlack.levelOf("abc-ated", 2))
-        assertEquals("-|a", l1, JustifySlack.levelOf("abc-ated", 3))
-        // (b) 空格只有「它之后那个槽」记级 0，左侧不记 ⇒ 额度不翻倍。
+    fun `英文标点归西文串内部但中文侧与空格左侧不跟`() {
+        // (a) 英文标点属于西文串：标识符 / URL 内部一律级 3。
+        assertEquals("c|-", l3, JustifySlack.levelOf("abc-ated", 2))
+        assertEquals("-|a", l3, JustifySlack.levelOf("abc-ated", 3))
+        // (b) 中文侧不得被半角标点带偏。
+        assertEquals("中文-中文 的 文|- 仍是 CJK 级", l1, JustifySlack.levelOf("中文-中文", 2))
+        assertEquals("中文-中文 的 -|中 仍是 CJK 级", l1, JustifySlack.levelOf("中文-中文", 3))
+        assertEquals("西文|全角标点仍是 CJK 级", l1, JustifySlack.levelOf("ab。", 1))
+        // (c) 空格只有「它之后那个槽」记级 0，左侧不记 ⇒ 额度不翻倍。
         assertEquals("b|␣ 不记级 0（额度只记一次）", l1, JustifySlack.levelOf("ab cd", 1))
         assertEquals("␣|c 记级 0", l0, JustifySlack.levelOf("ab cd", 2))
     }
@@ -117,16 +132,18 @@ class JustifySlackPriorityTest {
     @Test
     fun `SHY 槽标为不可拉伸但其余槽照常分级`() {
         val shy = '­'
-        val plan = JustifySlack.plan("ab${shy}c", 0, 3, emptyList(), fs, 100f)
+        // ⚠ slack 取 11 而不是原来的 100：差额 1 **不触及级 3 的 0.05em(=2px) 封顶**，
+        //   否则封顶一夹，SHY 槽是否被误算成可拉伸槽会得到同一个值，这把锁就失去分辨力。
+        val plan = JustifySlack.plan("ab${shy}c", 0, 3, emptyList(), fs, 11f)
         assertEquals("SHY 槽 = −1", -1, plan.levels[2])
         assertEquals("a|b 仍是词内", l3, plan.levels[0])
         assertEquals("b|␣ 是 CJK 级", l1, plan.levels[1])
-        // 账：级 1 有 1 槽（满额 0.25em×40 = 10）⇒ `C_finite = 10`，`slack = 100 > 10` ⇒ `r = 1`
-        // ⇒ 级 1 吃满 10，差额 90 全给唯一的级 3 槽。
-        // SHY 槽**不占级 3 的份额** —— 若它被算成可拉伸槽，这里会变成 45。
+        // 账：级 1 有 1 槽（满额 0.25em×40 = 10）⇒ `C_finite = 10`，`slack = 11 > 10` ⇒ `r = 1`
+        // ⇒ 级 1 吃满 10，差额 1 全给唯一的级 3 槽。
+        // SHY 槽**不占级 3 的份额** —— 若它被算成可拉伸槽，这里会变成 0.5。
         assertEquals("级 1 吃满 0.25em", 0.25f * fs, plan.per[l1], 1e-3f)
-        assertEquals("级 3 独吞差额的 90（SHY 槽不占份额）", 90f, plan.per[l3], 1e-3f)
-        assertEquals("全额落位", 100f, plan.placed, 1e-3f)
+        assertEquals("级 3 接差额 1（SHY 槽不占份额）", 1f, plan.per[l3], 1e-3f)
+        assertEquals("全额落位", 11f, plan.placed, 1e-3f)
     }
 
     /**
@@ -136,15 +153,19 @@ class JustifySlackPriorityTest {
      * 有限级满额容量 `C_finite = 3×0.5em + 3×0.25em = 90`，`slack = 120 > 90`
      * ⇒ `r = 1` ⇒ 级 0 = 20/槽、级 1 = 10/槽、差额 30 由级 3 四槽平分。
      *
-     * 这一把钉住 `0.5 / 0.25 / ∞` 三个数字**以及**「差额归兜底」这条规则。
+     * 这一把钉住 `0.5 / 0.25 / 0.05` 三个数字**以及**「差额归兜底、且兜底也封顶」这条规则。
+     *
+     * 2026-11-28 起：差额 30 按 4 槽本是 7.5/槽，但级 3 封顶 0.05em=2 ⇒ 实落 2/槽，
+     * 总落位 90 + 8 = 98，余 22 留右缘缺口。这正是「不到万不得已不拉英文串」的落点。
      */
     @Test
-    fun `slack 大过满额容量时有限级全开且级三接差额`() {
+    fun `slack 大过满额容量时有限级全开且级三也封顶留缺口`() {
         val plan = JustifySlack.plan("ab cd ef gh", 0, 10, emptyList(), fs, 120f)
         assertEquals("级 0 每槽封顶 0.5em", 0.5f * fs, plan.per[l0], 1e-3f)
         assertEquals("级 1 每槽封顶 0.25em", 0.25f * fs, plan.per[l1], 1e-3f)
-        assertEquals("级 3 分到差额的 30/4", 7.5f, plan.per[l3], 1e-3f)
-        assertEquals("slack 被全额落位", 120f, plan.placed, 1e-3f)
+        assertEquals("级 3 每槽封顶 0.05em", 0.05f * fs, plan.per[l3], 1e-3f)
+        assertEquals("落位 = 90 + 4×2，余 22 留缺口", 98f, plan.placed, 1e-3f)
+        assertEquals("缺口确实存在", 22f, 120f - plan.placed, 1e-3f)
     }
 
     /**
@@ -198,17 +219,19 @@ class JustifySlackPriorityTest {
     }
 
     /**
-     * **纯西文长词行（只有级 3 槽）**：`C_finite = 0` ⇒ `r` 无意义，级 3 独吞 `slack`。
+     * **纯西文长词行（只有级 3 槽）**：`C_finite = 0` ⇒ `r` 无意义，级 3 接 `slack`，
+     * 但每缝封顶 0.05em ⇒ 剩余留缺口。这是「URL / 标识符不被拉散」最直接的锁。
      *
-     * 这是比例公式唯一的除零入口，必须有一把锁钉它（否则 `slack / 0 = +∞` 会把
+     * 这也是比例公式唯一的除零入口，必须有一把锁钉它（否则 `slack / 0 = +∞` 会把
      * 有限级打成 `+∞` —— 本实现用 `capFinite > 0f` 挡住了）。
      */
     @Test
-    fun `没有有限级时兜底级独吞全部 slack`() {
+    fun `没有有限级时兜底级也只补到封顶并留缺口`() {
         val plan = JustifySlack.plan("abcdef", 0, 5, emptyList(), fs, 77f)
         for (k in 0 until 5) assertEquals("槽 $k 都是词内级", l3, plan.levels[k])
-        assertEquals("级 3 独吞 77/5", 77f / 5f, plan.per[l3], 1e-3f)
-        assertEquals("全额落位", 77f, plan.placed, 1e-3f)
+        assertEquals("级 3 每槽封顶 0.05em", 0.05f * fs, plan.per[l3], 1e-3f)
+        assertEquals("落位 = 5×2 = 10，余 67 留缺口", 10f, plan.placed, 1e-3f)
+        assertEquals("缺口确实存在", 67f, 77f - plan.placed, 1e-3f)
     }
 
     /** 级 2（中英注入间隙）确实被认出来，而不是被当成普通 CJK 级。 */
@@ -317,10 +340,10 @@ class JustifySlackPriorityTest {
      * **端到端：三级同时拿到额度**（纯判据锁那组数的真字体复核）。
      *
      * `slack = 120 > C_finite = 90` ⇒ `r = 1` ⇒ 级 0 = 20/槽、级 1 = 10/槽、
-     * 级 3 接差额 30/4 = 7.5/槽，右缘贴版心。
+     * 级 3 差额 30/4 本是 7.5/槽，但封顶 0.05em=2 ⇒ 实落 2/槽，余 22 留右缘缺口。
      */
     @Test
-    fun `端到端三级同时拿到额度`() {
+    fun `端到端三级同时拿到额度且级三封顶`() {
         val text = "ab cd ef gh"
         val nat = natural(text)
         val p = alignOne(text, nat + 120f, TextAlign.JUSTIFY)
@@ -332,9 +355,11 @@ class JustifySlackPriorityTest {
             assertEquals("级 1 槽 $k = 0.25em", 0.25f * fs, inc[k], 1e-2f)
         }
         for (k in listOf(0, 3, 6, 9)) {
-            assertEquals("级 3 槽 $k = 余量/4", 7.5f, inc[k], 1e-2f)
+            assertEquals("级 3 槽 $k = 封顶 0.05em", 0.05f * fs, inc[k], 1e-2f)
         }
-        assertEquals("全额铺满 ⇒ 右缘 == 版心", nat + 120f, p.visibleRight, 0.05f)
+        assertEquals("落位 98 ⇒ 右缘停在 natural + 98", nat + 98f, p.visibleRight, 0.05f)
+        assertTrue("确实没铺满（级 3 封顶的代价）", p.visibleRight < nat + 120f)
+        assertTrue("生产侧如实汇报封顶", p.justifyCapped)
     }
 
     /**
@@ -362,22 +387,24 @@ class JustifySlackPriorityTest {
     }
 
     /**
-     * **有兜底级就一定铺满**：即使 `slack` 巨大，末级（词内字母缝）无上限 ⇒ 右缘仍 == 版心。
+     * **有兜底级也只补到封顶**：即使 `slack` 巨大，级 3 每缝最多 0.05em ⇒ 余量留缺口。
      *
-     * 这是「cap 封顶 ≠ 放弃该行」的正向锁，与上一把（无兜底级 ⇒ 留缺口）成对。
+     * 与上一把（纯汉字行无兜底级 ⇒ 留缺口）成对：两者现在都是「宁可短一点也不撑散」，
+     * 只是额度来源不同 —— 一个是 CJK 级封顶，一个是西文串级封顶。
      */
     @Test
-    fun `有兜底级时巨大slack也铺满`() {
+    fun `有兜底级时巨大slack也只补到封顶`() {
         // 槽 0/1 = CJK 级（0.25em）、**槽 2 = 中英注入间隙**（`字|a`，0 档下宽为 0 但**仍是级 2**，
-        // 0.5em）、槽 3 = `a|b` 词内（无上限）。C_finite = 2×10 + 20 = 40。
+        // 0.5em）、槽 3 = `a|b` 词内（0.05em 封顶）。C_finite = 2×10 + 20 = 40，级 3 额度 2。
         val text = "中文字ab"
         val nat = natural(text)
         val p = alignOne(text, nat + 400f, TextAlign.JUSTIFY)
-        assertEquals("有级 3 ⇒ 全额铺满", nat + 400f, p.visibleRight, 0.05f)
+        assertEquals("落位 42 ⇒ 右缘停在 natural + 42", nat + 42f, p.visibleRight, 0.05f)
         val inc = increments(p)
         assertEquals("CJK 级封顶 0.25em", 0.25f * fs, inc[0], 1e-2f)
         assertEquals("注入间隙级封顶 0.5em", 0.5f * fs, inc[2], 1e-2f)
-        assertEquals("兜底级独吞差额 400 − 40", 360f, inc[3], 1e-2f)
+        assertEquals("兜底级封顶 0.05em", 0.05f * fs, inc[3], 1e-2f)
+        assertTrue("确实没铺满", p.visibleRight < nat + 400f)
     }
 
     /**
@@ -385,7 +412,8 @@ class JustifySlackPriorityTest {
      *
      * `"中文abc中"` 开滑块 0.25em：级 1 = 槽 0，级 2 = 槽 1/4，级 3 = 槽 2/3。
      * `C_finite = 10 + 2×20 = 50`，`slack = 60 > 50` ⇒ `r = 1` ⇒ 级 1 = 10、级 2 = 20/槽
-     * → 差额 10 由级 3 两槽平分。**三级同时非零**，所以「注入间隙没被认出来」这种退化一定会被抓到
+     * → 差额 10 由级 3 两槽平分（5/槽），但级 3 封顶 0.05em=2 ⇒ 实落 2/槽，余 6 留缺口。
+     * **三级同时非零**，所以「注入间隙没被认出来」这种退化一定会被抓到
      * （那时槽 1 会与槽 0 同级，拿到同一个 `r × 0.25em`，而 `0 档下间隙宽度为零但仍记级二`
      * 那把锁的值也就与本把完全相同，两把一起失去分辨力）。
      */
@@ -398,9 +426,9 @@ class JustifySlackPriorityTest {
         assertEquals("级 1 槽 0（中|文）封顶 0.25em", 0.25f * fs, inc[0], 1e-2f)
         assertEquals("级 2 槽 1（文|a）封顶 0.5em", 0.5f * fs, inc[1], 1e-2f)
         assertEquals("级 2 槽 4（c|中）封顶 0.5em", 0.5f * fs, inc[4], 1e-2f)
-        assertEquals("级 3 槽 2（a|b）分余量", 5f, inc[2], 1e-2f)
-        assertEquals("级 3 槽 3（b|c）分余量", 5f, inc[3], 1e-2f)
-        assertEquals("全额铺满", nat + 60f, p.visibleRight, 0.05f)
+        assertEquals("级 3 槽 2（a|b）封顶 0.05em", 0.05f * fs, inc[2], 1e-2f)
+        assertEquals("级 3 槽 3（b|c）封顶 0.05em", 0.05f * fs, inc[3], 1e-2f)
+        assertEquals("落位 54 ⇒ 余 6 留缺口", nat + 54f, p.visibleRight, 0.05f)
     }
 
     /**
@@ -434,7 +462,8 @@ class JustifySlackPriorityTest {
      * 若把 0 档当成「没有间隙」，0 档的拉伸行为就会与其它档分叉 —— 那是被删掉的特例换了个形式。
      *
      * 本例 `slack = 60`、`C_finite = 10 + 2×20 = 50` ⇒ `r = 1` ⇒ 级 1 = 10、级 2 = 20/槽、
-     * 差额 10 由级 3 两槽平分。与上一把（0.25em 档）的差别**只有槽 1/4 的级别来源**，
+     * 差额 10 由级 3 两槽平分，但级 3 封顶 0.05em=2 ⇒ 实落 2/槽。
+     * 与上一把（0.25em 档）的差别**只有槽 1/4 的级别来源**，
      * 数值恰好相同 —— 这正是「0 档 = 参数为 0 的那一档」的含义。
      *
      * **反向守卫**（不传 `gjkGaps` ⇒ 退回级 1）在 [注入间隙被认成级二] 的纯判据段里；
@@ -450,8 +479,8 @@ class JustifySlackPriorityTest {
         assertEquals("槽 0（中|文）是 CJK 级 0.25em", 10f, inc[0], 1e-2f)
         assertEquals("槽 1（文|a）0 档下仍是注入间隙级 0.5em", 20f, inc[1], 1e-2f)
         assertEquals("槽 4（c|中）同理", 20f, inc[4], 1e-2f)
-        assertEquals("词内槽分差额 10/2", 5f, inc[2], 1e-2f)
-        assertEquals("全额铺满", nat + 60f, p.visibleRight, 0.05f)
+        assertEquals("词内槽封顶 0.05em", 0.05f * fs, inc[2], 1e-2f)
+        assertEquals("落位 54 ⇒ 余 6 留缺口", nat + 54f, p.visibleRight, 0.05f)
     }
 
     /** 末行 / LEFT 行一个字节都不许被撑（优先级再高也不行）。 */

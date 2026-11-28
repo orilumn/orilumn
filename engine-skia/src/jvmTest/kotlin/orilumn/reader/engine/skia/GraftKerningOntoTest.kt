@@ -151,23 +151,27 @@ class GraftKerningOntoTest {
     }
 
     /**
-     * **JUSTIFY 补偿**：簇位轨收紧后末字右缘短了一截，必须**按间隙均摊补回到版心**。
+     * **JUSTIFY 补偿**：簇位轨收紧后末字右缘短了一截，必须**按间隙均摊补回到量出位置**。
      *
      * 改前真书实测：簇位 JUSTIFY 行 4876 行里 **965 行右缘缺口 > 1px**、最大 **17.29px**。
-     * 这把锁钉住「补回」这件事（缺口 > 1px 时右缘必须仍 == 版心）。
+     * 这把锁钉住「补回」这件事（收紧多少就补回多少）。
+     *
+     * ⚠ 目标从 `lineW` 改成 `p.visibleRight`：2026-11-28 起西文串内部封顶 0.05em，
+     * 纯西文行本身就留缺口，版心不再是 aligner 的目标右缘。补偿的职责是还原 kerning
+     * 收紧量（`deficit` 仍是 12），不是替 aligner 把行拉到版心。
      */
     @Test
-    fun `JUSTIFY 补偿后末字右缘仍贴版心`() {
+    fun `JUSTIFY 补偿后末字右缘回到量出位置`() {
         val text = text8()
         val p = placement(text)
         val gaps = FloatArray(7) { p.advs[it] }.also {
             it[1] = p.advs[1] - 6f
             it[4] = p.advs[4] - 6f
         }
-        val g = graft(p, track(p, gaps), text, lineW)
+        val g = graft(p, track(p, gaps), text, p.visibleRight)
         val lv = 7
         val wLast = p.advs[lv] // ls=0 ⇒ 墨宽 == advance
-        assertEquals("末字墨框右缘必须 == 版心", lineW, g.xs[lv] + wLast, 0.05f)
+        assertEquals("末字墨框右缘必须 == aligner 量出的右缘", p.visibleRight, g.xs[lv] + wLast, 0.05f)
         // 补偿必须**按间隙线性均摊**，不能整截堆在末字前面（否则前 6 个字挤成一团）。
         //
         // 下标口径：`gaps[k]` 是**槽 k 与槽 k+1 之间**的间隙，故它影响的是 `i = k + 1`。
@@ -215,14 +219,14 @@ class GraftKerningOntoTest {
         val text = "abcdef  " // 6 可见字 + 2 尾随空白
         val p = placement(text)
         val gaps = FloatArray(7) { p.advs[it] }.also { it[1] = p.advs[1] - 6f }
-        val g = graft(p, track(p, gaps), text, lineW)
-        // Aligner 把**尾随空白排在版心之外**（实测 `xs[6] = 400`、右缘 410；`visibleRight = 400`
-        // 取的是**末可见字** `xs[5] + advs[5]`）。⇒ 补偿锚点必须是末可见字 5：
-        // 拿末槽 7（右缘 420）当目标会**多补 20px**，把空白推出版心；拿 `lv-1` 判空白会漏补。
-        assertEquals("末可见字墨框右缘 == 版心", lineW, g.xs[5] + p.advs[5], 0.05f)
+        val g = graft(p, track(p, gaps), text, p.visibleRight)
+        // Aligner 把**尾随空白排在末可见字之外**，`visibleRight` 取的是末可见字 `xs[5] + advs[5]`。
+        // ⇒ 补偿锚点必须是末可见字 5：拿末槽 7 当目标会**多补两个空白的宽度**，把空白推出右缘；
+        // 拿 `lv-1` 判空白会漏补。
+        assertEquals("末可见字墨框右缘 == aligner 量出的右缘", p.visibleRight, g.xs[5] + p.advs[5], 0.05f)
         assertTrue(
-            "末可见字不得右溢（相对版心 $lineW，实得 ${g.xs[5] + p.advs[5]}）",
-            g.xs[5] + p.advs[5] <= lineW + 0.05f,
+            "末可见字不得右溢（实得 ${g.xs[5] + p.advs[5]}）",
+            g.xs[5] + p.advs[5] <= p.visibleRight + 0.05f,
         )
     }
 
@@ -276,9 +280,12 @@ class GraftKerningOntoTest {
         )
         val gaps = FloatArray(7) { p.advs[it] }.also { it[1] = p.advs[1] - 6f }
         val cnat = track(p, gaps)
-        val g = graftKerningOnto(p, cnat, text, 0, fs, lsEm, emptyList(), lineW)
+        val g = graftKerningOnto(p, cnat, text, 0, fs, lsEm, emptyList(), p.visibleRight)
         val lsPx = lsEm * fs
-        assertEquals("末字墨框右缘（advance 减 lsPx）== 版心", lineW, g.xs[7] + p.advs[7] - lsPx, 0.05f)
+        assertEquals(
+            "末字墨框右缘（advance 减 lsPx）== aligner 量出的右缘",
+            p.visibleRight, g.xs[7] + p.advs[7] - lsPx, 0.05f,
+        )
     }
 
     /**
@@ -299,10 +306,10 @@ class GraftKerningOntoTest {
         )
         val gaps = FloatArray(7) { p.advs[it] }.also { it[1] = p.advs[1] - 6f }
         val cnat = track(p, gaps)
-        val g = graftKerningOnto(p, cnat, text, 0, fs, lsEm, runs, lineW)
+        val g = graftKerningOnto(p, cnat, text, 0, fs, lsEm, runs, p.visibleRight)
         assertEquals(
-            "末字墨框右缘（按 code 段字号扣 lsPx）== 版心",
-            lineW, g.xs[7] + p.advs[7] - lsEm * codeFs, 0.05f,
+            "末字墨框右缘（按 code 段字号扣 lsPx）== aligner 量出的右缘",
+            p.visibleRight, g.xs[7] + p.advs[7] - lsEm * codeFs, 0.05f,
         )
     }
 
@@ -310,7 +317,7 @@ class GraftKerningOntoTest {
      * **补偿回填也走四级比例**（2026-10-03，与 [JustifySlack] 主拉伸同源、同口径）。
      *
      * 语料 `"ab cd ef gh"`（11 字、可回填槽 0..9）：级 0 = 槽 2/5/8（三个词间空格，cap 0.5em）、
-     * 级 1 = 槽 1/4/7（`字母|␣`，cap 0.25em）、级 3 = 槽 0/3/6/9（词内字母缝，无上限）。
+     * 级 1 = 槽 1/4/7（`字母|␣`，cap 0.25em）、级 3 = 槽 0/3/6/9（词内字母缝，0.05em 封顶）。
      *
      * 簇位轨只在**字符 0** 上收紧 6px ⇒ `deficit = 6`。有限级满额容量
      * `C_finite = 3×0.5em×40 + 3×0.25em×40 = 90` ⇒ **比例 `r = 6/90 = 1/15`**：

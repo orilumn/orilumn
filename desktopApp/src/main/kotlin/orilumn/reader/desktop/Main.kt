@@ -566,7 +566,13 @@ private fun DesktopRoot(
                     store = store,
                     settings = settings,
                     customs = customs,
-                    onBack = { openBook = null },
+                    onBack = {
+                        // 先记时间再回书架，返回时新顺序已经排好，读者看不到书架跳动。
+                        scope.launch {
+                            store.touchRead(book.id)
+                            openBook = null
+                        }
+                    },
                     onSettingsChange = { persistSettings(it) },
                     onSaveTheme = { preset ->
                         scope.launch {

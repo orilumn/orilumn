@@ -23,20 +23,20 @@ data class ShelfBook(
             (author ?: "").equals(otherAuthor ?: "", ignoreCase = true)
 }
 
-/** 书架排序：加入时间 / 阅读时间 / 书名。 */
+/** 书架排序：导入时间 / 最近阅读 / 书名。 */
 enum class ShelfSort { Added, Read, Name }
 
 /** 书架视图：封面网格 ↔ 图片列表。 */
 enum class ShelfView { Grid, CoverList }
 
-/** 排序的展示文案（加入时间/阅读时间/书名）。 */
+/** 排序的展示文案（导入时间/最近阅读/书名）。 */
 fun ShelfSort.label(): String = when (this) {
-    ShelfSort.Added -> "加入时间"
-    ShelfSort.Read -> "阅读时间"
+    ShelfSort.Added -> "导入时间"
+    ShelfSort.Read -> "最近阅读"
     ShelfSort.Name -> "书名"
 }
 
-/** 排序循环切换：加入时间 → 阅读时间 → 书名 → 加入时间。 */
+/** 排序循环切换：导入时间 → 最近阅读 → 书名 → 导入时间。 */
 fun ShelfSort.next(): ShelfSort = when (this) {
     ShelfSort.Added -> ShelfSort.Read
     ShelfSort.Read -> ShelfSort.Name

@@ -324,10 +324,8 @@ fun ShelfScreen(
                                         if (editMode) {
                                             selected = if (sel) selected - book.id else selected + book.id
                                         } else {
-                                            scope.launch {
-                                                repository.touchRead(book.id)
-                                                host.openBook(book)
-                                            }
+                                            // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
+                                            host.openBook(book)
                                         }
                                     },
                                     onLongClick = {
@@ -352,10 +350,8 @@ fun ShelfScreen(
                                         if (editMode) {
                                             selected = if (sel) selected - book.id else selected + book.id
                                         } else {
-                                            scope.launch {
-                                                repository.touchRead(book.id)
-                                                host.openBook(book)
-                                            }
+                                            // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
+                                            host.openBook(book)
                                         }
                                     },
                                     onLongClick = {

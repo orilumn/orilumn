@@ -1198,6 +1198,15 @@ class ReaderActivity : ComponentActivity() {
         finish()
     }
 
+    override fun onPause() {
+        super.onPause()
+        // 离开阅读页、书架重新可见之前记时间：开书/转场期间不写库，返回时顺序已排好，
+        // 读者不会看到书架在自己眼前重排。被系统直接杀死则保留上一次阅读时间。
+        if (bookId >= 0) {
+            lifecycleScope.launch(Dispatchers.IO) { repository.touchRead(bookId) }
+        }
+    }
+
     override fun onDestroy() {
         // 退出收口：最后定位的 finalize + 落盘（ReaderScreen 已防抖，这里兜底）。
         val host = tabletHost

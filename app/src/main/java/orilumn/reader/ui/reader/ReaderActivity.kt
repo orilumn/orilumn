@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import android.annotation.SuppressLint
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -162,6 +163,9 @@ class ReaderActivity : ComponentActivity() {
     private var settingsOpen by mutableStateOf(false)
     private var panelSettings by mutableStateOf(ReaderSettings.DEFAULT)
 
+    /** 界面外壳配色（颜色主题偏好）；上下栏显示时状态栏压在工具栏上，图标按它取反。 */
+    private var colorTheme = ColorThemeMode.System
+
     /** 设置面板字库列表（壳自持：开面板同步系统族 + 取全量表；增删改后重载）。 */
     private var fontEntries by mutableStateOf<List<FontEntry>>(emptyList())
     /** 系统字体扫描实时进度（方案 §2.4）：面板可见且扫描在途时非 null，喂共享面板显示「已 N / 共 M 族」。 */
@@ -262,6 +266,9 @@ class ReaderActivity : ComponentActivity() {
         reviewActive = effective.reviewMode
         Logger.w(TAG, "★ ReaderActivity onCreate path=${bookPath != null} bookId=$bookId")
 
+        // 先取颜色主题再收敛系统栏：上下栏显示时状态栏压在工具栏上，图标必须按外壳配色取。
+        val colorTheme = ColorThemeMode.fromName(settingsStore.load().colorTheme)
+        this.colorTheme = colorTheme
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applySystemBars()
         // 移除系统手势导航底线：禁用导航/状态栏对比度强制（否则部分 ROM 划线/铺底），配下面的 nav 隐藏，按 API 级别守卫。
@@ -305,7 +312,6 @@ class ReaderActivity : ComponentActivity() {
             insets
         }
 
-        val colorTheme = ColorThemeMode.fromName(settingsStore.load().colorTheme)
         setContent {
             OrilumnAppTheme(colorTheme) {
                 ReaderShell()
@@ -1140,7 +1146,7 @@ class ReaderActivity : ComponentActivity() {
         window.statusBarColor = Color.TRANSPARENT
         val c = barsController()
         c.show(WindowInsetsCompat.Type.systemBars())
-        syncBarIconTone()
+        syncBarIconTone(force = true)
     }
 
     /** 栏隐藏（阅读中）：controller.hide 为主（手势 pill 唯一可靠路径），legacy 标志位兼顾旧 ROM。 */
@@ -1156,22 +1162,31 @@ class ReaderActivity : ComponentActivity() {
         window.statusBarColor = Color.TRANSPARENT
         // 隐藏期间也必须同步：栏虽不可见，但 appearance 标志是持久的 —— 不更新的话，
         // 换书/切阅读主题后图标要等「栏重新显示」那一次才拿到新值（阅读中栏一直是隐藏的）。
-        syncBarIconTone()
+        // 上面的 legacy 标志位赋值会清掉 appearance，所以这里必须强制重发，不能被去重吞掉。
+        syncBarIconTone(force = true)
     }
 
     /**
      * 同步系统栏**图标明暗**（不碰显隐、不触发动画）。
      *
-     * 阅读页的状态栏是透明的，压在正文页面上而不是应用工具栏上（顶栏自己让出 statusBarInset），
-     * 所以图标按正文底色取反：浅色正文用深色图标，深色正文用浅色图标。
-     * 书架则按外壳底色取反；两端共用 [applyBarIconTone] 做最后的 native 设置，判据各自跟着实际背景。
-     * 只在判定翻转时才动（[barsLightToneApplied] 去重），拖底色滑块绝大多数帧零 native 调用。
+     * 判据只看图标下方**实际背景**：上下栏可见时顶栏背景上探到状态栏（工具栏自己让出
+     * statusBarInset），所以按界面外壳配色取反；上下栏收起（含面板打开）时状态栏压在正文上，
+     * 按正文底色取反。两端共用 [applyBarIconTone] 做最后的 native 设置。
+     * 只在判定翻转时才动（[barsLightToneApplied] 去重），拖底色滑块绝大多数帧零 native 调用；
+     * 显隐切换会重设 legacy 标志位并清掉 appearance，所以 [force] 的调用点无条件重发一次。
      */
-    private fun syncBarIconTone() {
-        val light = TypographicProfile.wantsLightBarIcons(effective)
-        if (light == barsLightToneApplied) return
-        barsLightToneApplied = light
-        barsController().applyBarIconTone(light)
+    private fun syncBarIconTone(force: Boolean = false) {
+        val shellDark = colorTheme.resolved(
+            resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        )
+        val lightBackground = if (barsVisible && settingsOpen.not() && panelPage == null) {
+            !shellDark
+        } else {
+            TypographicProfile.wantsLightBarIcons(effective)
+        }
+        if (!force && lightBackground == barsLightToneApplied) return
+        barsLightToneApplied = lightBackground
+        barsController().applyBarIconTone(lightBackground)
     }
 
     /**

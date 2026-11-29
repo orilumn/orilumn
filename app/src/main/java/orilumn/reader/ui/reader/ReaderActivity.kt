@@ -463,7 +463,10 @@ class ReaderActivity : ComponentActivity() {
                     nightActive = effective.scheme == "night",
                     onLightChange = { applyPhysicalBrightness(it) },
                     onLightCommit = { commitBrightness(it) },
-                    onBarsVisibleChanged = { barsVisible = it; applySystemBars() },
+                    onBarsVisibleChanged = { visible, instant ->
+                        barsVisible = visible
+                        applySystemBars(instant)
+                    },
                     externalPos = externalPos,
                     externalEpoch = externalEpoch,
                     fallbackPos = currentPos,
@@ -1143,11 +1146,11 @@ class ReaderActivity : ComponentActivity() {
     }
 
     /**
-     * 系统栏只随上下栏可见性收敛：点屏幕中间收栏、开目录/设置等面板之前都先走同一段收栏代码，
-     * 宿主只在这里统一响应，面板状态不再另起一条隐藏分支，三栏才能整体同步滑出。
+     * 系统栏只随上下栏可见性收敛：点屏幕中间收栏、开面板前直接收栏都走共享层同一段代码，
+     * 宿主只在这里统一响应；开面板那次带 instant，系统栏也不播滑出动画。
      */
-    private fun applySystemBars() {
-        if (barsVisible) showSystemChrome() else hideSystemChrome()
+    private fun applySystemBars(instant: Boolean = false) {
+        if (barsVisible) showSystemChrome() else hideSystemChrome(instant)
     }
 
     /** 同步当前状态栏/导航栏 inset（动画回调之外的静态时刻，如 create/resume/转屏）。 */
@@ -1169,16 +1172,28 @@ class ReaderActivity : ComponentActivity() {
         syncBarIconTone(force = true)
     }
 
-    /** 栏隐藏（阅读中）：controller.hide 为主（手势 pill 唯一可靠路径），legacy 标志位兼顾旧 ROM。 */
-    private fun hideSystemChrome() {
+    /**
+     * 栏隐藏（阅读中）：正常收栏用 controller 播滑出；开面板那次用 legacy 标志位让状态栏
+     * 立即消失，手势 pill 仍交给 controller（legacy 标志对手势导航无效）。
+     */
+    private fun hideSystemChrome(instant: Boolean = false) {
         syncSystemInsets()
         val c = barsController()
-        c.hide(WindowInsetsCompat.Type.systemBars())
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        if (instant) {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            c.hide(WindowInsetsCompat.Type.navigationBars())
+        } else {
+            c.hide(WindowInsetsCompat.Type.systemBars())
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        }
         window.statusBarColor = Color.TRANSPARENT
         // 隐藏期间也必须同步：栏虽不可见，但 appearance 标志是持久的 —— 不更新的话，
         // 换书/切阅读主题后图标要等「栏重新显示」那一次才拿到新值（阅读中栏一直是隐藏的）。

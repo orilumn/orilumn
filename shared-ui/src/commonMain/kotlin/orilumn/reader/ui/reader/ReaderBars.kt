@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -71,6 +72,8 @@ import orilumn.reader.ui.theme.uiScrimColor
 @Composable
 fun ReaderBars(
     visible: Boolean,
+    /** 开面板时工具栏直接消失、不等滑出动画；点屏幕中间收栏仍走动画。 */
+    instantExit: Boolean = false,
     statusBarInset: Dp = 0.dp,
     navigationBarInset: Dp = 0.dp,
     bookTitle: String,
@@ -156,7 +159,7 @@ fun ReaderBars(
             visible = visible,
             modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
             enter = slideInVertically(tween(BarsAnim)) { -it } + fadeIn(tween(BarsAnim)),
-            exit = slideOutVertically(tween(BarsAnim)) { -it } + fadeOut(tween(BarsAnim)),
+            exit = if (instantExit) ExitTransition.None else slideOutVertically(tween(BarsAnim)) { -it } + fadeOut(tween(BarsAnim)),
         ) {
             Box(
                 modifier = Modifier
@@ -192,7 +195,7 @@ fun ReaderBars(
             visible = visible,
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
             enter = slideInVertically(tween(BarsAnim)) { it } + fadeIn(tween(BarsAnim)),
-            exit = slideOutVertically(tween(BarsAnim)) { it } + fadeOut(tween(BarsAnim)),
+            exit = if (instantExit) ExitTransition.None else slideOutVertically(tween(BarsAnim)) { it } + fadeOut(tween(BarsAnim)),
         ) {
             Column(
                 modifier = Modifier

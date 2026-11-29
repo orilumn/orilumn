@@ -42,6 +42,9 @@ class CorrectionRulesTest {
         assertEquals(expected, values("『你好』"))
         assertEquals(expected, values("【你好】"))
         assertEquals(expected, values("\"你好\""))
+        // 中文弯引号也能当来源；与选区相同的那条会被自动去掉。
+        assertEquals(listOf("‘你好’", "你好"), values("“你好”"))
+        assertEquals(listOf("“你好”", "你好"), values("‘你好’"))
         // 短内容原样显示：三条候选一眼能看出换成了哪种引号。
         assertEquals(expected, labels("「你好」"))
     }

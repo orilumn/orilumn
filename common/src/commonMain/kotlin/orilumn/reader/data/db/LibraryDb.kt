@@ -1,5 +1,6 @@
 package orilumn.reader.data.db
 
+import app.cash.sqldelight.TransactionWithoutReturn
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import orilumn.reader.data.annotation.Annotation
@@ -339,6 +340,9 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     // ---- 纠错词典（schema v16；随包表 + 网络常见错别字表） ----
 
     fun correctionDictionaryCount(): Long = corrections.countRules().executeAsOne()
+
+    /** 种子一次写入一事务，避免老库升级时逐条提交拖慢开库。 */
+    internal fun withDbTransaction(block: TransactionWithoutReturn.() -> Unit) = db.transaction(body = block)
 
     fun correctionDictionaryEntries(): List<CorrectionDictionaryEntry> =
         corrections.allRules().executeAsList().map {

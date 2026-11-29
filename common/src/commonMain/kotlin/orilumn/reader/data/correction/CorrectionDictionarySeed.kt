@@ -36,20 +36,26 @@ object CorrectionDictionarySeed {
         return out
     }
 
-    /** 表为空时灌入种子；已有词条时什么都不做（幂等）。 */
+    /**
+     * 把种子并进表里（重复词条直接忽略）。
+     *
+     * 不能只在空表时灌：随包词表以后再加新条目（例如新增一对括号），老用户升级后也得拿到。
+     * 已存在的行不动，读者自己加的词条不会被覆盖。
+     */
     fun ensureSeeded(db: LibraryDb) {
-        if (db.correctionDictionaryCount() > 0) return
         val entries = mergedEntries()
-        for (entry in entries) {
-            db.insertCorrectionDictionaryEntry(
-                kind = entry.kind,
-                wrong = entry.wrong,
-                correct = entry.correct,
-                source = entry.source,
-                sortOrder = entry.sortOrder,
-            )
+        db.withDbTransaction {
+            for (entry in entries) {
+                db.insertCorrectionDictionaryEntry(
+                    kind = entry.kind,
+                    wrong = entry.wrong,
+                    correct = entry.correct,
+                    source = entry.source,
+                    sortOrder = entry.sortOrder,
+                )
+            }
         }
-        Logger.i(LOG_TAG, "纠错词典入库 ${entries.size} 条")
+        Logger.i(LOG_TAG, "纠错词典种子 ${entries.size} 条已并入")
     }
 
     /** 从数据库词条还原规则；坏正则跳过，不让一条写错拖垮整张词表。 */

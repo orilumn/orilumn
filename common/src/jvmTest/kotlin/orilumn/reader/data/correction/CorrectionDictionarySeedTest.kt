@@ -4,6 +4,7 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import orilumn.reader.data.db.LibraryDb
 import orilumn.reader.db.OrilumnDb
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,6 +25,8 @@ class CorrectionDictionarySeedTest {
 
         assertTrue(entries.any { it.kind == "word" && it.wrong == "按耐" && it.correct == "按捺" && it.source == "bundled" })
         assertTrue(entries.any { it.kind == "word" && it.wrong == "爱带" && it.correct == "爱戴" && it.source == "web" })
+        assertTrue(entries.any { it.kind == "bracket" && it.wrong == "“" && it.correct == "”" && it.source == "bundled" })
+        assertTrue(entries.any { it.kind == "bracket" && it.wrong == "‘" && it.correct == "’" && it.source == "bundled" })
         assertEquals(1, entries.count { it.wrong == "甘败下风" && it.correct == "甘拜下风" })
 
         val keys = entries.map { "${it.kind}\u0000${it.wrong}\u0000${it.correct}" }
@@ -43,5 +46,22 @@ class CorrectionDictionarySeedTest {
         assertTrue(rules.any { it.apply("爱带")?.value == "爱戴" })
         assertTrue(rules.any { it.apply("的")?.value == "地" })
         assertTrue(rules.any { it.apply("「你好」")?.value == "“你好”" })
+        assertTrue(rules.any { it.apply("“你好”")?.value == "‘你好’" })
+        assertTrue(rules.any { it.apply("‘你好’")?.value == "“你好”" })
+    }
+
+    @Test
+    fun `new seed entries are added to an already populated database`() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        val db = LibraryDb(OrilumnDb(driver))
+        // 模拟老库：弯引号那两行是后来才加进随包表的。
+        driver.execute(null, "DELETE FROM correction_dictionary WHERE wrong IN ('“', '‘');", 0)
+        assertFalse(db.correctionDictionaryEntries().any { it.wrong == "“" || it.wrong == "‘" })
+
+        CorrectionDictionarySeed.ensureSeeded(db)
+
+        assertTrue(db.correctionDictionaryEntries().any { it.wrong == "“" && it.correct == "”" })
+        assertTrue(db.correctionDictionaryEntries().any { it.wrong == "‘" && it.correct == "’" })
     }
 }

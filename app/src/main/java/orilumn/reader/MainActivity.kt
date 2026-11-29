@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openReader(bookId: Long, filePath: String) {
-        lifecycleScope.launch { repository.touchRead(bookId) }
+        // 最近阅读时间由阅读页真正打开时写入，书架点按阶段不写，避免排序提前变动。
         prefs.edit().putLong(KEY_LAST_BOOK_ID, bookId).apply()
         val i = Intent(this, ReaderActivity::class.java)
             .putExtra(EXTRA_BOOK_PATH, filePath)

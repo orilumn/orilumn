@@ -3014,6 +3014,10 @@ fun ReaderScreen(
                     val downX = down.position.x
                     val downY = down.position.y
                     val downTime = down.uptimeMillis
+                    // 中区点按是切栏，平板手指漂移动辄二三十像素；中区滑动阈值放宽到 3 倍，
+                    // 两侧点按区本就是翻页区，仍按普通 slop 响应快速轻扫。
+                    val downZone = ReaderMath.tapZone(downX, size.width.toFloat())
+                    val swipeSlop = ReaderMath.swipeThreshold(downZone, touchSlop)
                     // 栏区落点：手势归栏（按钮/滑条处理），翻页层只排空到抬起，
                     // 不消费、不翻页、不调亮度——点栏按钮漂移不再误翻页。
                     val barsOwned = ReaderMath.downInBars(
@@ -3528,9 +3532,16 @@ fun ReaderScreen(
                             // 状态与渲染层不同步。真机症状：快速翻页时同一内容"快速闪一下"
                             // （FLIPLAT 日志里 axis 定轴后紧跟一条 tap-flip，源页与滑动落定的
                             // 目标页一致 ⇒ 同一次手势既滑动又瞬切了一次）。
-                            else if (dragDir != 0) flipWithAnimation(dragDir)
+                            // 定轴可以在 2px 就发生（快速通道），但真翻页必须过 tap slop：
+                            // 中区轻点常带几像素手抖，没过 slop 就当点按切栏，不起滑动。
+                            else if (ReaderMath.committedDragDirection(
+                                    upDx, upDy, dragDir, swipeSlop,
+                                ) != 0
+                            ) {
+                                flipWithAnimation(dragDir)
+                            }
                             else if (upTime - downTime < ReaderMath.TAP_MAX_MS &&
-                                !ReaderMath.movedBeyondTapSlop(upDx, upDy) &&
+                                !ReaderMath.movedBeyondTapSlop(upDx, upDy, swipeSlop) &&
                                 // 菜单/遮罩等上层已经消费的点按不再落到翻页/切栏/链接。
                                 !change.isConsumed
                             ) {
@@ -3579,8 +3590,12 @@ fun ReaderScreen(
                                             "slop=${touchSlop.roundToInt()} lat=${(tAxis - tDown) / 1_000_000}ms",
                                     )
                                 }
-                                // L1 跟手：起手那一次 beginSlide（预取目标页），其后逐帧 updateSlide。
-                                if (currentSlideEnabled) {
+                                // L1 跟手：位移过了 tap slop 才起手落位（预取目标页）。
+                                // 早先定轴即起手，几像素手抖也会先改数据再回滚，中区点按看见
+                                // 「翻过去又弹回来」；现在没过 slop 的轻点不进滑动会话。
+                                if (currentSlideEnabled &&
+                                    ReaderMath.movedBeyondTapSlop(dx, dy, swipeSlop)
+                                ) {
                                     if (!slideActive) {
                                         // 先立旗再起手：起手这一步若抛异常，finally 仍能把会话收掉
                                         // （否则会话停在 Dragging，批注层被 isBusy 藏起、手势全被吞）。

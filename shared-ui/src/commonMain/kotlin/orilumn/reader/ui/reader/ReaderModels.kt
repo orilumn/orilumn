@@ -109,6 +109,31 @@ object ReaderMath {
     fun movedBeyondTapSlop(dx: Float, dy: Float, slop: Float = TAP_SLOP): Boolean =
         abs(dx) > slop || abs(dy) > slop
 
+    /**
+     * 定轴后是否真的按「拖动翻页」处理：轴本身可以早定（[gestureAxis] 的快速通道只要 2px），
+     * 但**起手落位与抬手翻页都必须等位移越过 tap slop**。
+     *
+     * 真机（平板，中间区域轻点）：`axis dir=-1 dx=6 dy=1 slop=20` 之后立刻 `tap-flip start`，
+     * 随后 `slide-end rollback ⇒ undo data`、BUSY-DROP、反向回滚一连串动作——读者只挪了
+     * 几个像素，却看见页面翻过去又弹回来。早先「轻微抖动不会真翻页」的前提是滑动会话
+     * 自己在 endDrag 里否决，但起手那次落位已经改了数据，否决路径反而制造了可见闪动。
+     * 故把「算不算拖动」统一到 [movedBeyondTapSlop]：没过 slop 就归一到点按（中区切栏）。
+     */
+    fun committedDragDirection(
+        dx: Float,
+        dy: Float,
+        axisDirection: Int,
+        slop: Float = TAP_SLOP,
+    ): Int = if (axisDirection != 0 && movedBeyondTapSlop(dx, dy, slop)) axisDirection else 0
+
+    /**
+     * 中区的滑动阈值比两侧高得多（3 倍）：两侧点按区本身就是翻页区，挪过普通 slop 即可当滑动；
+     * 中区点按是切栏，平板手指落下常带 20~42px 漂移，按普通 slop 会被当成滑动翻页。
+     * 真机：中区 `tap zone=0` 后 28px、42px 漂移都起手落位再回滚，页面闪一下甚至翻过去。
+     */
+    fun swipeThreshold(downZone: Int, slop: Float = TAP_SLOP): Float =
+        if (downZone == 0) slop * 3f else slop
+
     /** 阅读面键盘动作（桌面三端统一）：左右箭头翻页，Esc 等效中部点按。
      *  上/下箭头刻意不绑——将来滚动阅读模式用它们滚屏；面板内上下另走焦点遍历。 */
     enum class ReaderKeyAction { Prev, Next, MiddleTap }

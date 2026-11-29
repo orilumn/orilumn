@@ -50,10 +50,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.abs
+import orilumn.reader.ui.theme.appPalette
 
 /**
  * S28 阅读上下栏（平移自 Android `ReaderBars.kt`，行为/观感原样保留）：中部点按切换显示，
- * 深灰底 #303030，顶部 ‹书架 + 书名 + 章名，底部进度行（上一章/滑动条/百分比/下一章）+ 工具行
+ * 底色跟随颜色主题（深色=深灰、浅色=纸白），顶部 ‹书架 + 书名 + 章名，底部进度行（上一章/滑动条/百分比/下一章）+ 工具行
  * （目录 / 书签 / 笔记 / 修订 / 审阅 / 夜间 / 设置，图标见 `ReaderBarIcons.kt`）。
  *
  * 平台差异收敛点：原 `statusBarInsetPx`（Android 物理 px）改为 **Dp** [statusBarInset]；
@@ -101,6 +102,7 @@ fun ReaderBars(
     onTopBarSize: (androidx.compose.ui.unit.IntSize) -> Unit = {},
     onBottomBarSize: (androidx.compose.ui.unit.IntSize) -> Unit = {},
 ) {
+    val p = appPalette()
     // 拖动中的位置（松手后先保留，等外部进度追上来再交还）：右端数字/页码实时跟手。
     var seekPreview by remember { mutableStateOf<Float?>(null) }
     // 上下栏收起时清掉，免得下次打开还挂着上一次没落成的预览值。
@@ -129,7 +131,7 @@ fun ReaderBars(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(BarBg)
+                    .background(p.barBg)
                     .onSizeChanged(onTopBarSize),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -142,12 +144,12 @@ fun ReaderBars(
                     ) {
                         BackChip(onBack)
                         Text(
-                            text = bookTitle, color = BarFg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            text = bookTitle, color = p.barFg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
                         )
                         if (chapterTitle.isNotBlank()) {
                             Text(
-                                text = chapterTitle, color = BarSub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                text = chapterTitle, color = p.panelMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(start = 8.dp),
                             )
                         }
@@ -165,7 +167,7 @@ fun ReaderBars(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(BarBg)
+                    .background(p.barBg)
                     .onSizeChanged(onBottomBarSize),
             ) {
                 Row(
@@ -186,7 +188,7 @@ fun ReaderBars(
                     Text(
                         text = pageOfFraction(shown)?.toString()
                             ?: "${ReaderMath.progressPercent(shown)}%",
-                        color = BarFg,
+                        color = p.barFg,
                         fontSize = 12.sp,
                         maxLines = 1,
                         textAlign = TextAlign.End,
@@ -221,15 +223,16 @@ fun ReaderBars(
 /** 顶栏 "‹ 书架" 返回键：描边圆角，按下变灰。 */
 @Composable
 private fun BackChip(onClick: () -> Unit) {
+    val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Text(
-        text = "‹ 书架", color = BarFg, fontSize = 14.sp,
+        text = "‹ 书架", color = p.barFg, fontSize = 14.sp,
         modifier = Modifier
             .padding(end = 12.dp)
             .clip(RoundedCornerShape(6.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-            .background(if (pressed) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+            .border(1.dp, p.barFg.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+            .background(if (pressed) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -239,13 +242,14 @@ private fun BackChip(onClick: () -> Unit) {
 /** 底栏 "上一章/下一章" 纯文字按钮。 */
 @Composable
 private fun BarTextBtn(label: String, onClick: () -> Unit) {
+    val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Text(
-        text = label, color = BarFg, fontSize = 12.sp,
+        text = label, color = p.barFg, fontSize = 12.sp,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(if (pressed) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+            .background(if (pressed) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -259,13 +263,14 @@ private fun BarTextBtn(label: String, onClick: () -> Unit) {
  */
 @Composable
 private fun BarTool(icon: ImageVector, label: String, onClick: () -> Unit, active: Boolean = false) {
+    val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val iconColor = if (active) Gold else BarFg
+    val iconColor = if (active) p.accent else p.barFg
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (pressed) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+            .background(if (pressed) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -282,21 +287,13 @@ private fun BarTool(icon: ImageVector, label: String, onClick: () -> Unit, activ
                 modifier = Modifier.size(BarToolIconSize),
             )
         }
-        Text(text = label, color = BarFg, fontSize = 10.sp, lineHeight = 12.sp)
+        Text(text = label, color = p.barFg, fontSize = 10.sp, lineHeight = 12.sp)
     }
 }
 
 /** 每个按钮共用的图标槽位与图标边长：图标在槽内居中，槽高决定下方文字行的位置。 */
 private val BarToolIconSlot = 24.dp
 private val BarToolIconSize = 20.dp
-
-// ---- 条调色板（复刻旧 #bars 深灰 + 金色点缀） ----
-
-private val BarBg = Color(0xFF303030)
-private val BarFg = Color(0xFFF5F5F5)
-private val BarSub = Color(0xFFF5F5F5).copy(alpha = 0.85f)
-private val BarTrack = Color.White.copy(alpha = 0.28f)
-private val Gold = Color(0xFFC8A15A)
 
 /** 上下栏滑入/滑出时长（复刻旧 --bars-anim 240ms）。 */
 /** 顶/底栏滑入滑出时长（ms）：面板打开前等工具栏退场就按这个等。 */
@@ -312,6 +309,7 @@ private fun ThinSlider(
     onDragFraction: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val p = appPalette()
     // 拖动中的本地位置：圆点实时跟手；onSeek 释放/离屏才回调。
     var dragValue by remember { mutableFloatStateOf(fraction.coerceIn(0f, 1f)) }
     var dragging by remember { mutableStateOf(false) }
@@ -354,21 +352,21 @@ private fun ThinSlider(
                 .fillMaxWidth().height(4.dp)
                 .align(Alignment.CenterStart)
                 .clip(RoundedCornerShape(2.dp))
-                .background(BarTrack),
+                .background(p.barFg.copy(alpha = 0.28f)),
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth(frac).height(4.dp)
                 .align(Alignment.CenterStart)
                 .clip(RoundedCornerShape(2.dp))
-                .background(Gold),
+                .background(p.accent),
         )
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .offset(x = maxWidth * frac - 9.dp)
                 .size(18.dp)
-                .background(Gold, CircleShape),
+                .background(p.accent, CircleShape),
         )
     }
 }

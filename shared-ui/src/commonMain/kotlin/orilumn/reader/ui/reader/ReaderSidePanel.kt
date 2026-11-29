@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import orilumn.reader.ui.theme.appPalette
 
 /**
  * 左停靠抽屉的四页（D-23）：目录、书签、笔记与修订清单共用一个壳，`☰` 落目录页、`✎` 落笔记页，
@@ -63,7 +64,8 @@ fun ReaderSidePanel(
     revisionsContent: @Composable () -> Unit = {},
     bookmarksContent: @Composable () -> Unit = {},
 ) {
-    val p = paletteFor(scheme)
+    // scheme 保留在签名里兼容调用方；抽屉配色只跟界面外壳主题，不跟阅读页主题。
+    val p = readerPanelPalette(appPalette().dark)
     val slide = remember { Animatable(1f) }
     var mounted by remember { mutableStateOf(false) }
     var maskOn by remember { mutableStateOf(false) }

@@ -26,7 +26,9 @@ object SettingsScope {
     val GLOBAL: Set<String> = setOf(
         // 旧档遗留的主题名（新语义用 scheme + bgOverride，见 ReaderSettings.fromJson）。
         "theme",
-        // 阅读主题：白天/夜间、背景与墨色覆盖。
+        // 界面配色主题（书架 / 工具栏 / 面板，不影响阅读页正文背景）。
+        "colorTheme",
+        // 阅读主题：白天/夜间，背景与墨色覆盖。
         "scheme", "bgOverride", "fgOverride",
         // 亮度族：物理背光 / 遮罩 / 手势，与书无关。
         "brightness", "brightnessFollowSystem", "brightnessOffset", "eyeProtectionLevel",
@@ -140,6 +142,7 @@ fun ReaderSettings.onlyGlobal(): ReaderSettings {
  */
 fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     theme = next.theme,
+    colorTheme = next.colorTheme,
     scheme = next.scheme,
     bgOverride = next.bgOverride,
     fgOverride = next.fgOverride,

@@ -5,6 +5,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import orilumn.reader.data.book.BookImporter
@@ -17,12 +23,14 @@ import orilumn.reader.host.AndroidShelfRepository
 import orilumn.reader.io.AppRoot
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.App
+import orilumn.reader.ui.applyBarIconTone
 import orilumn.reader.ui.reader.EXTRA_BOOK_ID
 import orilumn.reader.ui.reader.EXTRA_BOOK_PATH
 import orilumn.reader.ui.reader.ReaderActivity
 import orilumn.reader.ui.shelf.ShelfSort
 import orilumn.reader.ui.shelf.ShelfView
-import orilumn.reader.ui.theme.OrilumnTheme
+import orilumn.reader.ui.theme.ColorThemeMode
+import orilumn.reader.ui.theme.OrilumnAppTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import okio.FileSystem
@@ -81,10 +89,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) maybeContinueLastBook()
 
         enableEdgeToEdge()
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
+        WindowInsetsControllerCompat(window, window.decorView).applyBarIconTone(true)
 
         val shelfRepository = AndroidShelfRepository(repository)
         val shelfHost = AndroidShelfHost(this, repository, importer)
@@ -96,7 +101,13 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(ShelfView.Grid)
 
         setContent {
-            OrilumnTheme {
+            var colorTheme by remember { mutableStateOf(ColorThemeMode.fromName(settingsStore.load().colorTheme)) }
+            val systemDark = isSystemInDarkTheme()
+            LaunchedEffect(colorTheme, systemDark) {
+                val dark = colorTheme.resolved(systemDark)
+                WindowInsetsControllerCompat(window, window.decorView).applyBarIconTone(!dark)
+            }
+            OrilumnAppTheme(colorTheme) {
                 App(
                     shelfRepository = shelfRepository,
                     shelfHost = shelfHost,
@@ -105,6 +116,11 @@ class MainActivity : ComponentActivity() {
                     onPersistSort = { prefs.edit().putString(KEY_SORT_NAME, it.name).apply() },
                     onPersistView = { prefs.edit().putString(KEY_SHELF_VIEW, it.name).apply() },
                     onOpenBook = { openReader(it.id, it.filePath) },
+                    colorTheme = colorTheme,
+                    onColorThemeChange = { mode ->
+                        colorTheme = mode
+                        settingsStore.save(settingsStore.load().copy(colorTheme = mode.settingName))
+                    },
                 )
             }
         }

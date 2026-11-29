@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import orilumn.reader.data.bookmark.Bookmark
+import orilumn.reader.ui.theme.appPalette
 
 /**
  * 书签清单的列表体（用户层）：由 [ReaderSidePanel] 的抽屉壳承载，与目录 / 笔记 / 修订同一抽屉。
@@ -65,7 +66,8 @@ fun ReaderBookmarkPanel(
     /** 宿主缓存的整本快照：给了就**首帧**直接排列表，抽屉不会先滑出半屏空白。 */
     initial: List<Bookmark>? = null,
 ) {
-    val p = paletteFor(scheme)
+    // scheme 保留在签名里兼容调用方；列表体配色只跟界面外壳主题。
+    val p = readerPanelPalette(appPalette().dark)
     var loaded by remember { mutableStateOf(initial?.let(::sortBookmarks)) }
     // 读取失败是独立状态：不能回退成空表，否则读者会以为书签全丢了。
     var loadFailed by remember { mutableStateOf(false) }

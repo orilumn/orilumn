@@ -72,10 +72,9 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.icons.AppIcons
-
-/** 书架顶部/底部栏配色：白底 + 深黑前景（与阅读面工具栏的深灰拉开，保持书架清爽）。 */
-private val BarGray = Color.White
-private val BarGrayFg = Color(0xFF1F1F1F)
+import orilumn.reader.ui.reader.BarIcons
+import orilumn.reader.ui.theme.ColorThemeMode
+import orilumn.reader.ui.theme.appPalette
 
 /** 「重复图书」弹窗数据：聚合的重复项 + 此前已完成的成功/失败计数。 */
 private data class DupPromptState(
@@ -101,7 +100,11 @@ fun ShelfScreen(
     initialView: ShelfView = ShelfView.Grid,
     onPersistSort: (ShelfSort) -> Unit = {},
     onPersistView: (ShelfView) -> Unit = {},
+    colorTheme: ColorThemeMode = ColorThemeMode.System,
+    onColorThemeChange: (ColorThemeMode) -> Unit = {},
 ) {
+    val p = appPalette()
+    var settingsOpen by remember { mutableStateOf(false) }
     var viewName by rememberSaveable { mutableStateOf(initialView.name) }
     var sortName by rememberSaveable { mutableStateOf(initialSort.name) }
     var editMode by rememberSaveable { mutableStateOf(false) }
@@ -169,12 +172,12 @@ fun ShelfScreen(
 
     Scaffold(
         modifier = modifier,
-        containerColor = BarGray,
+        containerColor = p.barBg,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Column(modifier = Modifier.fillMaxWidth().background(BarGray)) {
-                Spacer(modifier = Modifier.windowInsetsTopHeight(WindowInsets.statusBars).background(BarGray))
+            Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
+                Spacer(modifier = Modifier.windowInsetsTopHeight(WindowInsets.statusBars).background(p.barBg))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -188,7 +191,7 @@ fun ShelfScreen(
                             Icon(
                                 imageVector = AppIcons.ArrowBack,
                                 contentDescription = "返回",
-                                tint = BarGrayFg,
+                                tint = p.barFg,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
@@ -201,7 +204,7 @@ fun ShelfScreen(
                             Text(
                                 text = "返回书架",
                                 fontSize = 16.sp,
-                                color = BarGrayFg,
+                                color = p.barFg,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
@@ -216,13 +219,13 @@ fun ShelfScreen(
                             text = "书架",
                             fontSize = 19.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = BarGrayFg,
+                            color = p.barFg,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             text = sort.label() + " ▼",
                             fontSize = 14.sp,
-                            color = BarGrayFg,
+                            color = p.barFg,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
@@ -238,7 +241,7 @@ fun ShelfScreen(
                         Text(
                             text = "已选 ${selected.size}",
                             fontSize = 13.sp,
-                            color = BarGrayFg,
+                            color = p.barFg,
                             textAlign = TextAlign.End,
                             modifier = Modifier.padding(horizontal = 12.dp),
                         )
@@ -247,7 +250,7 @@ fun ShelfScreen(
             }
         },
         bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth().background(BarGray)) {
+            Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
                 Row(modifier = Modifier.fillMaxWidth().height(56.dp)) {
                     if (editMode) {
                         ToolItem(
@@ -273,6 +276,7 @@ fun ShelfScreen(
                             selected = emptySet()
                             editMode = false
                         })
+                        ToolItem(icon = BarIcons.Gear, label = "设置", onClick = { settingsOpen = true })
                     } else {
                         ToolItem(
                             icon = if (view == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
@@ -288,6 +292,7 @@ fun ShelfScreen(
                             editMode = !editMode
                             if (!editMode) selected = emptySet()
                         })
+                        ToolItem(icon = BarIcons.Gear, label = "设置", onClick = { settingsOpen = true })
                     }
                 }
                 val navBottom = WindowInsets.navigationBars.getBottom(LocalDensity.current)
@@ -382,15 +387,22 @@ fun ShelfScreen(
             }
 
             // 重复图书弹窗
-            dupPrompt?.let { p ->
+            dupPrompt?.let { prompt ->
                 AlertDialog(
                     onDismissRequest = { skipOverwrite() },
                     title = { Text("重复图书") },
-                    text = { Text("${p.items.joinToString("、") { it.second }}已存在，覆盖吗？") },
+                    text = { Text("${prompt.items.joinToString("、") { it.second }}已存在，覆盖吗？") },
                     confirmButton = { TextButton(onClick = { confirmOverwrite() }) { Text("覆盖") } },
                     dismissButton = { TextButton(onClick = { skipOverwrite() }) { Text("跳过") } },
                 )
             }
+
+            ShelfSettingsPanel(
+                visible = settingsOpen,
+                colorTheme = colorTheme,
+                onPickTheme = { mode -> onColorThemeChange(mode) },
+                onDismiss = { settingsOpen = false },
+            )
         }
     }
 }
@@ -401,6 +413,7 @@ fun ShelfScreen(
  */
 @Composable
 private fun RowScope.ToolItem(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Column(
@@ -413,7 +426,7 @@ private fun RowScope.ToolItem(icon: ImageVector, label: String, onClick: () -> U
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .background(if (pressed) Color(0x12000000) else Color.Transparent)
+                .background(if (pressed) p.pressed else Color.Transparent)
                 .clickable(interactionSource = interaction, indication = null, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
@@ -422,11 +435,11 @@ private fun RowScope.ToolItem(icon: ImageVector, label: String, onClick: () -> U
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = BarGrayFg,
+                    tint = p.barFg,
                     modifier = Modifier.size(22.dp),
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(text = label, fontSize = 12.sp, color = BarGrayFg, fontWeight = FontWeight.Medium)
+                Text(text = label, fontSize = 12.sp, color = p.barFg, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -440,6 +453,7 @@ private fun CoverThumb(
     loadCover: suspend (coverRef: String?) -> ImageBitmap?,
     modifier: Modifier = Modifier,
 ) {
+    val p = appPalette()
     val key = book.coverRef
     val bmp by produceState<ImageBitmap?>(null, book, loadCover) {
         value = if (key == null) null else loadCover(key)
@@ -455,13 +469,13 @@ private fun CoverThumb(
     } else {
         // 占位：灰底 + 书名的第一个字
         Box(
-            modifier = modifier.background(Color(0xFFEFECE4)),
+            modifier = modifier.background(p.placeholderBg),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = book.title.take(1),
                 fontSize = 28.sp,
-                color = Color(0xFF888888),
+                color = p.placeholderFg,
             )
         }
     }
@@ -477,6 +491,7 @@ private fun BookCoverGridItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val p = appPalette()
     Column(
         modifier = Modifier
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
@@ -489,7 +504,7 @@ private fun BookCoverGridItem(
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(6.dp))
-                .then(if (selected) Modifier.border(3.dp, Color(0xFF3B82F6), RoundedCornerShape(6.dp)) else Modifier),
+                .then(if (selected) Modifier.border(3.dp, p.accent, RoundedCornerShape(6.dp)) else Modifier),
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -497,7 +512,7 @@ private fun BookCoverGridItem(
             style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = BarGrayFg,
+            color = p.barFg,
         )
     }
 }
@@ -512,11 +527,12 @@ private fun CoverListRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val p = appPalette()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .then(if (selected) Modifier.background(Color(0x142563F7)) else Modifier)
+            .then(if (selected) Modifier.background(p.pressed) else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -536,13 +552,13 @@ private fun CoverListRow(
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = BarGrayFg,
+                color = p.barFg,
             )
             book.author?.let {
                 Text(
                     text = it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = p.panelMuted,
                 )
             }
         }
@@ -550,7 +566,7 @@ private fun CoverListRow(
             Text(
                 text = "✓",
                 fontSize = 22.sp,
-                color = Color(0xFF2563F7),
+                color = p.accent,
             )
         }
     }

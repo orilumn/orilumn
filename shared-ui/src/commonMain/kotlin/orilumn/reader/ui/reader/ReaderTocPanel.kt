@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import orilumn.reader.data.epub.TocItem
+import orilumn.reader.ui.theme.appPalette
 
 /**
  * S29 阅读目录抽屉的**列表体**（用户层）：由 [ReaderSidePanel] 的抽屉壳承载，
@@ -64,7 +65,8 @@ fun ReaderTocBody(
     /** 页数数据代际：磁盘表逐章补齐时它会变，目录开着也能看着页码一个个填上（默认不变）。 */
     pageNumberRevision: () -> Int = { 0 },
 ) {
-    val p = paletteFor(scheme)
+    // scheme 保留在签名里兼容调用方；目录配色只跟界面外壳主题。
+    val p = readerPanelPalette(appPalette().dark)
     var collapsed by remember { mutableStateOf(setOf<Int>()) }
 
     val rows = remember(toc) { flattenToc(toc) }

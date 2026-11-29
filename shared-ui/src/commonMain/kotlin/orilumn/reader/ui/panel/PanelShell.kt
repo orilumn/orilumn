@@ -1,0 +1,259 @@
+package orilumn.reader.ui.panel
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+import orilumn.reader.io.Logger
+import orilumn.reader.ui.reader.PanelGold
+import orilumn.reader.ui.reader.PanelMut
+import orilumn.reader.ui.reader.PanelNav
+import orilumn.reader.ui.reader.Palette
+import orilumn.reader.ui.reader.kbRing
+import orilumn.reader.ui.reader.panelHover
+
+/** Dark mask opacity over the page behind a right-docked panel. */
+private const val PanelMaskAlpha = 0.4f
+
+/** Panel slide and mask dim/lighten share this duration so they stay synchronized. */
+private const val PanelAnimMs = 280
+
+/**
+ * 右侧抽屉外壳（用户层·共享 UI）：阅读设置 / 书架设置共用同一套形态与动画。
+ *
+ * 责任边界：本壳只管遮罩、滑入滑出、宽度、承载区与统一的头部/分隔线；
+ * 内部行的业务（导航、提交、子页栈）由调用方通过 [header] / [content] 提供。
+ */
+@Composable
+fun PanelDrawer(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    backgroundColor: Color,
+    dividerColor: Color,
+    drawerModifier: Modifier = Modifier,
+    header: @Composable () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val slide = remember { Animatable(1f) }            // 1 = off-screen (right), 0 = docked
+    var mounted by remember { mutableStateOf(false) } // content composed only while shown
+    var maskOn by remember { mutableStateOf(false) }
+    val maskAlpha by animateFloatAsState(if (maskOn) 1f else 0f,
+        tween(PanelAnimMs, easing = FastOutSlowInEasing), label = "panelMask")
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            mounted = true
+            slide.snapTo(1f)
+            // Flip the mask and the slide target at the same instant so both animate together.
+            maskOn = true
+            slide.animateTo(0f, tween(PanelAnimMs, easing = FastOutSlowInEasing))
+        } else {
+            maskOn = false
+            slide.animateTo(1f, tween(PanelAnimMs, easing = FastOutSlowInEasing))
+            delay((PanelAnimMs + 20).toLong())
+            mounted = false
+        }
+    }
+
+    if (!mounted) return
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val drawerWidth = if (maxWidth < 600.dp) maxWidth * 0.85f else 360.dp
+        val drawerPx = remember(drawerWidth, density) { with(density) { drawerWidth.toPx() } }
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 退场动画中（mounted 但 !visible）遮罩立即停止拦截：否则关闭后 300ms 内的点按
+            // 被退场中的遮罩吃掉（"关面板后点左侧没反应"），还顺带触发第二次全书重排。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(maskAlpha)
+                    .background(Color.Black.copy(alpha = PanelMaskAlpha))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        enabled = visible,
+                        onClick = {
+                            Logger.d("Orilumn.TAP", "panel-mask tap → dismiss")
+                            onDismiss()
+                        },
+                    ),
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset((slide.value * drawerPx).roundToInt(), 0) }
+                    .width(drawerWidth)
+                    .fillMaxHeight()
+                    .background(backgroundColor)
+                    .then(drawerModifier)
+                    // 仅面板可见时消费点按：退场中已滑出屏幕，右侧触摸不再被它占住。
+                    .pointerInput(visible) { if (visible) detectTapGestures(onTap = {}) },
+            ) {
+                header()
+                PanelHLine(dividerColor, modifier = Modifier.fillMaxWidth())
+                Box(modifier = Modifier.weight(1f)) { content() }
+            }
+        }
+    }
+}
+
+/** 面板统一 1dp 分隔线（阅读设置与书架设置共用）。 */
+@Composable
+fun PanelHLine(color: Color, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.height(1.dp).background(color))
+}
+
+/**
+ * 面板统一头部（52dp、居中标题、左侧返回、右侧 ✕）——两套设置面板同一副骨架。
+ *
+ * [backActive] / [closeActive] 只用于字体页键盘按钮环的焦点高亮；普通面板保持 false。
+ */
+@Composable
+fun PanelHeader(
+    title: String,
+    p: Palette,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
+    backActive: Boolean = false,
+    closeActive: Boolean = false,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .padding(horizontal = 8.dp)
+            .background(p.bg),
+    ) {
+        if (onBack != null) {
+            // Larger tap target so the back tap is never missed and doesn't fall through to the close layer.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (backActive) p.rowActive else Color.Transparent)
+                    .focusProperties { canFocus = false }
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("‹", color = p.text, fontSize = 20.sp)
+            }
+        }
+        Text(
+            title,
+            color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.align(Alignment.Center),
+        )
+        Text(
+            "✕", color = p.text, fontSize = 18.sp,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(10.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (closeActive) p.rowActive else Color.Transparent)
+                .focusProperties { canFocus = false }
+                .clickable(onClick = onClose),
+        )
+    }
+}
+
+/** 面板通用下钻行（阅读设置与书架设置共用同一行视觉与导航反馈）。 */
+@Composable
+fun SetRow(
+    label: String,
+    value: String? = null,
+    onTap: () -> Unit,
+    p: Palette,
+    enabled: Boolean = true,
+    nav: PanelNav,
+    index: Int,
+) {
+    val clickSrc = remember { MutableInteractionSource() }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+                .alpha(if (enabled) 1f else 0.45f)
+                .clickable(enabled = enabled, interactionSource = clickSrc, indication = null, onClick = onTap)
+                .panelHover(nav, index)
+                .kbRing()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            if (value != null) {
+                Text(value, color = p.muted2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp).padding(end = 4.dp))
+            }
+            Text("›", color = p.chevron, fontSize = 14.sp)
+        }
+        PanelHLine(p.borderSoft, modifier = Modifier.padding(start = 16.dp, end = 16.dp))
+    }
+}
+
+/** 面板通用单选行（阅读设置的翻页模式页与书架的颜色主题页共用）。 */
+@Composable
+fun ThemeOpt(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    p: Palette,
+    nav: PanelNav,
+    index: Int,
+) {
+    val clickSrc = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .clickable(onClick = onClick, interactionSource = clickSrc, indication = null)
+            .panelHover(nav, index).kbRing().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 15.sp, color = if (selected) PanelGold else PanelMut,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+    }
+}

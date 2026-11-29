@@ -61,6 +61,7 @@ import orilumn.reader.engine.skia.ANNOTATION_UNDERLINE_THICKNESS_EM
 import orilumn.reader.engine.skia.DecorKind
 import orilumn.reader.engine.skia.DecorStroke
 import orilumn.reader.engine.skia.decorWaveGeometry
+import orilumn.reader.ui.theme.appPalette
 
 /**
  * 笔记清单的列表体（用户层，D-23）：由 [ReaderSidePanel] 的抽屉壳承载，与目录同一抽屉。
@@ -85,7 +86,8 @@ fun ReaderAnnotationPanel(
     /** 宿主缓存的整本标注快照：给了就**首帧**直接排列表，抽屉不会先滑出半屏空白。 */
     initial: List<Annotation>? = null,
 ) {
-    val p = paletteFor(scheme)
+    // scheme 保留在签名里兼容调用方；列表体配色只跟界面外壳主题。
+    val p = readerPanelPalette(appPalette().dark)
     var loaded by remember { mutableStateOf(initial) }
     var error by remember { mutableStateOf<String?>(null) }
     // 类型筛选（v2）：null = 全部；批注一格包含「本身就是批注」和「高亮/划线附带了批注文字」两种。

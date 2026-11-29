@@ -54,7 +54,9 @@ import orilumn.reader.engine.BookFileResolver
 import orilumn.reader.engine.text.SystemCjkSerif
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.engine.skia.SkiaFontPool
-import orilumn.reader.ui.theme.OrilumnTheme
+import orilumn.reader.ui.applyBarIconTone
+import orilumn.reader.ui.theme.ColorThemeMode
+import orilumn.reader.ui.theme.OrilumnAppTheme
 import orilumn.reader.io.AppRoot
 import orilumn.reader.io.Logger
 import kotlin.math.roundToInt
@@ -303,8 +305,9 @@ class ReaderActivity : ComponentActivity() {
             insets
         }
 
+        val colorTheme = ColorThemeMode.fromName(settingsStore.load().colorTheme)
         setContent {
-            OrilumnTheme {
+            OrilumnAppTheme(colorTheme) {
                 ReaderShell()
             }
         }
@@ -956,8 +959,7 @@ class ReaderActivity : ComponentActivity() {
         profile = TypographicProfile.build(next, dpDensity)
         // 字重不在此下发：它已是 UI 层（tier 44）声明，随 profile 进级联即生效。
         engine?.profile = profile
-        // 底色可能随滑块翻过暗/亮阈值 ⇒ 状态栏图标明暗得跟着换，否则拖到深色时看不见。
-        // 走 syncBarIconTone 而非 applySystemBars：后者会 show/hide 系统栏，逐帧调会抖。
+        // 正文底色滑条可能翻过明暗阈值，状态栏图标跟着换（只设 appearance，不碰显隐）。
         syncBarIconTone()
     }
 
@@ -1153,32 +1155,23 @@ class ReaderActivity : ComponentActivity() {
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
         window.statusBarColor = Color.TRANSPARENT
         // 隐藏期间也必须同步：栏虽不可见，但 appearance 标志是持久的 —— 不更新的话，
-        // 用户切夜间/调深背景后图标要等「栏重新显示」那一次才拿到新值（阅读中栏一直是隐藏的）。
+        // 换书/切阅读主题后图标要等「栏重新显示」那一次才拿到新值（阅读中栏一直是隐藏的）。
         syncBarIconTone()
     }
 
     /**
      * 同步系统栏**图标明暗**（不碰显隐、不触发动画）。
      *
-     * 工具栏可见时，系统状态栏/导航栏覆盖在应用自己的深色工具栏上（BarBg），
-     * 图标必须固定用浅色；工具栏隐藏时系统栏也隐藏，但边缘滑动会临时露出在阅读内容上，
-     * 这时按阅读内容的实际底色判定（单源 [TypographicProfile.wantsLightBarIcons]）。
-     *
-     * **为什么单独成函数、不并进 show/hide**：设置面板里拖背景色滑块会逐帧走 [liveApply]，
-     * 若那里调 `applySystemBars()` 就会反复 show/hide 系统栏 ⇒ 栏抖 + 每帧触发显隐动画。
-     * 这里只设 appearance 标志，且**只在判定翻转时才动**（[barsLightToneApplied] 去重），
-     * 于是拖滑块绝大多数帧零 native 调用。
+     * 阅读页的状态栏是透明的，压在正文页面上而不是应用工具栏上（顶栏自己让出 statusBarInset），
+     * 所以图标按正文底色取反：浅色正文用深色图标，深色正文用浅色图标。
+     * 书架则按外壳底色取反；两端共用 [applyBarIconTone] 做最后的 native 设置，判据各自跟着实际背景。
+     * 只在判定翻转时才动（[barsLightToneApplied] 去重），拖底色滑块绝大多数帧零 native 调用。
      */
     private fun syncBarIconTone() {
-        val overAppBar = barsVisible && !settingsOpen && panelPage == null
-        // overAppBar: 应用工具栏底色固定为深色，只能用浅色图标（false = light icons）。
-        val light = if (overAppBar) false else TypographicProfile.wantsLightBarIcons(effective)
+        val light = TypographicProfile.wantsLightBarIcons(effective)
         if (light == barsLightToneApplied) return
         barsLightToneApplied = light
-        barsController().apply {
-            isAppearanceLightStatusBars = light
-            isAppearanceLightNavigationBars = light
-        }
+        barsController().applyBarIconTone(light)
     }
 
     /**

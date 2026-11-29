@@ -171,6 +171,8 @@ data class ReaderSettings(
     val reviewMode: Boolean = false,
     /** [Style system] Font size relative to default: 0..100 slider, 50 = default 1.0 (see COMPANION mapping). */
     val fontScale: Double = DEFAULT_FONT_SCALE_PX18_5,
+    /** App chrome color theme: system | light | dark. Reading page background stays under [scheme]. */
+    val colorTheme: String = "system",
     /** [Style system] Day/night full color scheme: day | night. */
     val scheme: String = "day",
     /** [Style system] Independent background override (hex like "#f4f2ec"); empty string = follow [scheme] default background. */
@@ -587,6 +589,9 @@ data class ReaderSettings(
                 val hasScheme = o.containsKey("scheme")
                 val hasBg = o.containsKey("bgOverride")
                 val legacyTheme = SettingsJson.optString(o, "theme", "sepia")
+                val colorTheme = SettingsJson.optString(o, "colorTheme", d.colorTheme).let {
+                    if (it in setOf("system", "light", "dark")) it else d.colorTheme
+                }
                 val scheme = if (hasScheme) SettingsJson.optString(o, "scheme", d.scheme)
                 else if (legacyTheme == "dark") "night" else d.scheme
                 val bgOverride = when {
@@ -656,6 +661,7 @@ data class ReaderSettings(
                         d.coverStretch
                     },
                     fontScale = fontScale,
+                    colorTheme = colorTheme,
                     scheme = scheme,
                     bgOverride = bgOverride,
                     fgOverride = SettingsJson.optString(o, "fgOverride", d.fgOverride),

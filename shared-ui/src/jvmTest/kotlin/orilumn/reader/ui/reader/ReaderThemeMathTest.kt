@@ -189,6 +189,14 @@ class ReaderTocMathTest {
     }
 
     @Test
+    fun resolvePrefersDeepestUnanchoredRowInSameChapter() {
+        // NCX 的分组父项与实际小节指向同一文件且都不带锚点：应标在小节上，而非父项。
+        val rows = flattenToc(listOf(node("初学者", 2, children = listOf(node("你好世界", 2)))))
+        assertEquals(1, resolveTocCurrentRow(rows, 2, emptySet()))
+        assertEquals(1, resolveTocCurrentRow(rows, 2, setOf("-nubh3s_3")))
+    }
+
+    @Test
     fun resolveFallsBackToChapterHead() {
         val rows = flattenToc(chapterToc())
         assertEquals(0, resolveTocCurrentRow(rows, 0, emptySet()))

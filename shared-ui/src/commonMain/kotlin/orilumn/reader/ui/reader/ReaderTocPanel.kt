@@ -216,7 +216,8 @@ fun flattenToc(toc: List<TocItem>): List<TocRowData> {
  * 目录项1（用户层·共享）：当前阅读位置对应的扁平行。
  *
  * 同一章内可能有多行（章标题 + 章内子标题）：当页标题 id 命中时取文档序最末命中
- * （最深/最贴近阅读位置的子标题），无命中回退章首行，无章匹配返回 -1。
+ * （最深/最贴近阅读位置的子标题）。无命中时不能一律回退章首：NCX 常有分组父项与实际小节
+ * 指向同一个文件且都不带锚点，此时取同章内文档序最末的无锚点行；带锚点的子项仍在则回退章首。
  */
 fun resolveTocCurrentRow(
     rows: List<TocRowData>,
@@ -230,7 +231,9 @@ fun resolveTocCurrentRow(
         inChapter.lastOrNull { rows[it].item.fragment != null && rows[it].item.fragment in currentFragments }
             ?.let { return it }
     }
-    return inChapter.first()
+    // 分组父项与实际小节共用同一文件时都没有 fragment，锚点比对帮不上忙；
+    // 取文档序最末的无锚点行（即最贴近该文件的实际小节），否则才回退章首行。
+    return inChapter.lastOrNull { rows[it].item.fragment == null } ?: inChapter.first()
 }
 
 /**

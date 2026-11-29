@@ -56,12 +56,12 @@ fun ReaderTocBody(
     onSelect: (TocItem) -> Unit,
     onDismiss: () -> Unit,
     /**
-     * 各章首页的全书页码（章号 → 1 起；0/缺 = 暂不可算）。目录右侧的页码列，**能算的才显示**：
-     * 第 0 章排完就出第 0 章，前两章排完就出前两章……
+     * 目录每个扁平行的全书页码（扁平行号 → 1 起；0/缺 = 暂不可算）。章内子项按自己的
+     * 锚点/标题算页码，不再只有章首行有数字；算不出来就留白，不估。
      *
      * 默认空表 = 不显示页码（宿主未接这份数据）。
      */
-    chapterStartPages: () -> IntArray = { IntArray(0) },
+    tocItemStartPages: () -> IntArray = { IntArray(0) },
     /** 页数数据代际：磁盘表逐章补齐时它会变，目录开着也能看着页码一个个填上（默认不变）。 */
     pageNumberRevision: () -> Int = { 0 },
     /**
@@ -84,7 +84,7 @@ fun ReaderTocBody(
     // 目录页码（用户层）：随「页数代际」重取一次。引擎只回答「算得出来的那些章」，
     // 这里不做任何估算；还没轮到的章留白。
     val pageRev = pageNumberRevision()
-    val chapterStarts = remember(rows, pageRev) { chapterStartPages() }
+    val itemStarts = remember(rows, pageRev) { tocItemStartPages() }
     fun isVisible(rowIndex: Int): Boolean {
         var a = rows[rowIndex].parentIndex
         while (a >= 0) {
@@ -160,15 +160,9 @@ fun ReaderTocBody(
                 items(visibleRows.size, key = { visibleRows[it] }) { i ->
                     val rowIndex = visibleRows[i]
                     val row = rows[rowIndex]
-                    // 页码只标在「这一章的第一行」：同章的子标题共享章首页码，重复标一列相同的数
-                    // 没有信息量，还容易让读者以为那是子标题的页码。
-                    val firstRowOfChapter = i == 0 ||
-                        rows[visibleRows[i - 1]].item.index != row.item.index
-                    val pageNo = if (firstRowOfChapter) {
-                        chapterStarts.getOrNull(row.item.index ?: -1) ?: 0
-                    } else {
-                        0
-                    }
+                    // 每行按自己的扁平行号取页码：章首、章内子项各有各的落页（同章同页时
+                    // 数字相同也是各自的真实页码），引擎算不出来才留白。
+                    val pageNo = itemStarts.getOrNull(row.idx) ?: 0
                     TocRow(
                         // 当前项 = 打开时定位到的那一行（章内优先当页子标题，
                         // 无命中回退章首——比逐行 fragment 比对覆盖更全）。

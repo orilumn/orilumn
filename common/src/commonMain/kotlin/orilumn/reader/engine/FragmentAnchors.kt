@@ -1,5 +1,6 @@
 package orilumn.reader.engine
 
+import orilumn.reader.engine.html.HEADING_TAGS
 import orilumn.reader.engine.html.MarkupElement
 
 /**
@@ -94,6 +95,36 @@ fun contentFragmentIdCharStartWith(
         if (id in anchorKeysOf(el)) { hit = base; return base }
         var run = base
         if (el.isText) run += textLengthOf(el)
+        else for (c in el.children) run = walk(c, run)
+        return run
+    }
+    walk(markup, 0)
+    return hit?.toInt()
+}
+
+/**
+ * Char start of the first heading (`h1`–`h6`) whose visible text equals [label], or null.
+ *
+ * NCX entries for real subsections sometimes omit the fragment (e.g. both 「初学者」and「你好世界」
+ * point at the same `chap_0003.xhtml` with no `#id`). Matching the heading text lets the TOC page
+ * column give those rows their own page instead of leaving them blank. Non-heading text is ignored so
+ * a stray paragraph repeating the label can't hijack the anchor.
+ */
+fun contentHeadingCharStart(markup: MarkupElement, label: String): Int? {
+    val wanted = label.replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() } ?: return null
+    var hit: Long? = null
+    fun textOf(el: MarkupElement): String {
+        if (el.isText) return el.text
+        return buildString { for (c in el.children) append(textOf(c)) }
+    }
+    fun walk(el: MarkupElement, base: Long): Long {
+        if (hit != null) return base
+        if (el.tag in HEADING_TAGS && textOf(el).replace(Regex("\\s+"), " ").trim() == wanted) {
+            hit = base
+            return base
+        }
+        var run = base
+        if (el.isText) run += el.text.length.toLong()
         else for (c in el.children) run = walk(c, run)
         return run
     }

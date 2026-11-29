@@ -6987,6 +6987,68 @@ private fun finishCanonicalBackground(
         return chapterStartPagesOf(chapters.size) { i -> chapterPageCountAt(i, hash) }
     }
 
+    /**
+     * 目录每个扁平行的全书页码（1 起；0 = 暂不可算），顺序与 `flattenToc(toc())` 一致。
+     *
+     * 不再只给章首：带 fragment 的项按锚点算，无 fragment 的项按同名标题算，都落到
+     * 本项真正的起始页。无标题可认的分组项回退章首。与全书页码同一快照，未知就不估。
+     */
+    fun tocItemStartPages(): IntArray {
+        val hash = currentParamHash()
+        ensureDiskPageCounts(hash)
+        val chapterStarts = chapterStartPagesOf(chapters.size) { i -> chapterPageCountAt(i, hash) }
+        val toc = toc()
+        fun rowCount(items: List<orilumn.reader.data.epub.TocItem>): Int =
+            items.sumOf { 1 + rowCount(it.children) }
+        val out = IntArray(rowCount(toc))
+        val markupCache = HashMap<Int, MarkupElement?>()
+        val prepareCache = HashMap<Int, LightPrepare?>()
+        var cursor = 0
+
+        fun resolve(item: orilumn.reader.data.epub.TocItem): Int {
+            val chapter = item.index ?: return 0
+            if (chapter !in chapters.indices) return 0
+            val bookStart = chapterStarts.getOrNull(chapter)?.takeIf { it > 0 } ?: return 0
+            val pageStarts = canonicalPageStarts(chapter, hash)?.takeIf { it.isNotEmpty() } ?: return 0
+            val markup = markupCache.getOrPut(chapter) { unitAt(chapter)?.markup } ?: return bookStart
+            val char = if (!item.fragment.isNullOrBlank()) {
+                val prepare = prepareCache.getOrPut(chapter) { lightPrepareForAnchor(chapter, markup) }
+                prepare?.anchorCharStart(item.fragment!!)
+                    ?: contentFragmentIdCharStart(markup, item.fragment!!)
+            } else {
+                contentHeadingCharStart(markup, item.label)
+            } ?: 0
+            return bookStart + pageIndexForCharStart(pageStarts, char)
+        }
+
+        fun walk(items: List<orilumn.reader.data.epub.TocItem>) {
+            for (item in items) {
+                val row = cursor++
+                out[row] = resolve(item)
+                walk(item.children)
+            }
+        }
+        walk(toc)
+        return out
+    }
+
+    /** 本章正典分页的页首偏移；只认当前参数 + 内容版本，临时表不算正典。 */
+    private fun canonicalPageStarts(chapter: Int, hash: Long): IntArray? {
+        val unit = unitAt(chapter) ?: return null
+        unit.paginationTable?.takeIf {
+            it.paramHash == hash && it.contentRev == chapterContentRev(chapter)
+        }?.let { table -> return IntArray(table.pages.size) { i -> table.pages[i].charStart } }
+        val ip = unit.inProgress
+        if (ip != null && ip.paramHash == hash && ip.canonicalSlices.isNotEmpty()) {
+            return IntArray(ip.canonicalSlices.size) { i -> ip.canonicalSlices[i].charStart }
+        }
+        if (unit.inProgress == null && unit.pageSlices.isNotEmpty()) {
+            return IntArray(unit.pageSlices.size) { i -> unit.pageSlices[i].charStart }
+        }
+        if (zeroPageHash == hash && chapter in zeroPageChapters) return IntArray(0)
+        return null
+    }
+
     /** 全书总页数；有一章页数未知就 null（页脚暂不显示总数，留给后续决定）。 */
     fun bookTotalPages(): Int? {
         val hash = currentParamHash()
@@ -7716,15 +7778,18 @@ private fun finishCanonicalBackground(
      * P4-c2: [fragment] 在排版字符流中的起始偏移（轻 prepare 同塑形输入；裸文本兜底在外）。
      * 与 [linkTargetAt] 同一 prepare 口径（结构缓存复用，毫秒级），无命中回 null。
      */
-    private fun styledAnchorChar(chapter: Int, markup: MarkupElement, fragment: String): Int? {
+    private fun styledAnchorChar(chapter: Int, markup: MarkupElement, fragment: String): Int? =
+        lightPrepareForAnchor(chapter, markup)?.anchorCharStart(fragment)
+
+    /** One light prepare per chapter, reused by TOC page-number resolution for every fragment row. */
+    private fun lightPrepareForAnchor(chapter: Int, markup: MarkupElement): LightPrepare? {
         val unit = unitAt(chapter) ?: return null
         val bc = layouter as? BoxChapterLayouter ?: return null
         if (viewW <= 0 || viewH <= 0) return null
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
         val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
-        if (prepare.totalBlocks <= 0) return null
-        return prepare.anchorCharStart(fragment)
+        return prepare.takeIf { it.totalBlocks > 0 }
     }
 
     /** Normalized spine-href → chapter index (the [LinkTargets] lookup table for this book).

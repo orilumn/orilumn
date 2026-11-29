@@ -10,6 +10,9 @@ import orilumn.reader.data.book.Book
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.bookmark.BookmarkStore
+import orilumn.reader.data.correction.CorrectionDictionaryEntry
+import orilumn.reader.data.correction.CorrectionDictionarySeed
+import orilumn.reader.data.correction.CorrectionRules
 import orilumn.reader.data.font.FontFace
 import orilumn.reader.data.font.SystemFontFace
 import orilumn.reader.data.revision.RevisionStyles
@@ -41,6 +44,18 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val annotations = db.annotationsQueries
     private val revisions = db.textRevisionsQueries
     private val bookmarks = db.bookmarksQueries
+    private val corrections = db.correctionDictionaryQueries
+
+    init {
+        // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
+        // 迁移测试会停在旧版本上（表还没建），此时退回随包词表，不让词典拖垮开库。
+        runCatching {
+            CorrectionDictionarySeed.ensureSeeded(this)
+            CorrectionRules.install(CorrectionDictionarySeed.rules(this))
+        }.onFailure {
+            Logger.w("Orilumn.LibraryDb", "纠错词典未就绪，使用随包词表：${it.message}")
+        }
+    }
 
     fun observeBooks(sort: BookSort = BookSort.Added): Flow<List<Book>> {
         val flow = when (sort) {
@@ -320,6 +335,23 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         bookmarks.deleteBookmarksForBook(bookId)
         Unit
     }
+
+    // ---- 纠错词典（schema v16；随包表 + 网络常见错别字表） ----
+
+    fun correctionDictionaryCount(): Long = corrections.countRules().executeAsOne()
+
+    fun correctionDictionaryEntries(): List<CorrectionDictionaryEntry> =
+        corrections.allRules().executeAsList().map {
+            CorrectionDictionaryEntry(it.kind, it.wrong, it.correct, it.source, it.sort_order)
+        }
+
+    fun insertCorrectionDictionaryEntry(
+        kind: String,
+        wrong: String,
+        correct: String,
+        source: String,
+        sortOrder: Long,
+    ) = corrections.insertRule(kind, wrong, correct, source, sortOrder)
 
     // ---- 字体池（S34b；schema v5，F 系列加 hidden） ----
 

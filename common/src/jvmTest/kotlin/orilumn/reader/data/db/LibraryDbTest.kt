@@ -402,6 +402,7 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE annotations;", 0)
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
         driver.execute(null, "PRAGMA user_version = 6;", 0)
 
         OrilumnDb.Schema.migrate(driver, 6, OrilumnDb.Schema.version)
@@ -436,6 +437,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE annotations DROP COLUMN quote;", 0)
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
         driver.execute(null, "PRAGMA user_version = 7;", 0)
 
         OrilumnDb.Schema.migrate(driver, 7, OrilumnDb.Schema.version)
@@ -480,6 +482,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE annotations DROP COLUMN quote;", 0)
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
         driver.execute(null, "PRAGMA user_version = 8;", 0)
 
         OrilumnDb.Schema.migrate(driver, 8, OrilumnDb.Schema.version)
@@ -743,6 +746,7 @@ class LibraryDbTest {
         OrilumnDb.Schema.create(driver)
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
         driver.execute(null, "PRAGMA user_version = 10;", 0)
 
         OrilumnDb.Schema.migrate(driver, 10, OrilumnDb.Schema.version)
@@ -800,6 +804,7 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "ALTER TABLE text_revisions_old RENAME TO text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
         driver.execute(null, "PRAGMA user_version = 12;", 0)
 
         OrilumnDb.Schema.migrate(driver, 12, OrilumnDb.Schema.version)
@@ -1008,6 +1013,7 @@ class LibraryDbTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
         driver.execute(null, "PRAGMA user_version = 14;", 0)
 
         OrilumnDb.Schema.migrate(driver, 14, OrilumnDb.Schema.version)
@@ -1021,5 +1027,19 @@ class LibraryDbTest {
             assertTrue(saved.id > 0)
             assertEquals(listOf(saved), db.bookmarksForBook(book))
         }
+    }
+
+    @Test
+    fun migrate15to16AddsCorrectionDictionary() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        driver.execute(null, "DROP TABLE correction_dictionary;", 0)
+        driver.execute(null, "PRAGMA user_version = 15;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 15, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        assertTrue(db.correctionDictionaryCount() > 500)
+        assertTrue(db.correctionDictionaryEntries().any { it.wrong == "爱带" && it.correct == "爱戴" })
     }
 }

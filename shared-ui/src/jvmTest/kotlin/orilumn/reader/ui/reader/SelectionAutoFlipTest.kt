@@ -2,8 +2,10 @@ package orilumn.reader.ui.reader
 
 import orilumn.reader.engine.css.TextAlign
 import orilumn.reader.engine.skia.DrawLine
+import orilumn.reader.engine.skia.LineWindowDrawer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** D-8 / 3.3：选区拖到页边自动翻页的纯几何（触发带 + 新页靠边字接力）。 */
@@ -173,6 +175,35 @@ class SelectionAutoFlipTest {
         assertEquals(0, side(z,10f, 111f, -4f, 0f))
         assertEquals(0, side(z,990f, 589f, 4f, 0f))
         assertEquals(1, side(z,990f, 590f, 4f, 0f))
+    }
+
+    @Test
+    fun `flip zone anchors to the selected line not the page last line`() {
+        val lines = listOf(
+            line("0123456789", 0..9, yTop = 0, yBottom = 40, charBase = 0),
+            line("0123456789", 0..9, yTop = 40, yBottom = 80, charBase = 10),
+            line("01234", 0..4, yTop = 80, yBottom = 120, charBase = 20),
+        )
+        val drawer = LineWindowDrawer()
+        // 选区在第二行 14..17；触发边界要看这一行的首末字，不是选区自身首末字。
+        val first = drawer.decorLineRects(lines, 0, 10..10).first()
+        val last = drawer.decorLineRects(lines, 0, 19..19).last()
+        val selectedEnd = drawer.decorLineRects(lines, 0, 16..16).last()
+        val z = selectionFlipZoneFromDecor(
+            first = first,
+            last = last,
+            lines = lines,
+            contentLeft = 0f,
+            shift = 0,
+            cornerPx = 40f,
+            moveEpsPx = 1f,
+        )
+        // 右边界在本行真正的末字处，远在选区末字右侧；在选区里往右拖不该触发。
+        assertTrue(z.right > selectedEnd.rect.right)
+        assertEquals(0, side(z, selectedEnd.rect.right, 80f, 4f, 0f))
+        assertEquals(0, side(z, z.right - 1f, 80f, 4f, 0f))
+        assertEquals(1, side(z, z.right, 80f, 4f, 0f))
+        assertEquals(0, side(z, z.right, 39f, 4f, 0f))
     }
 
     private fun backZone(

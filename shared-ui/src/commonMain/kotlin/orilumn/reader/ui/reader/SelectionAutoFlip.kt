@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import orilumn.reader.engine.skia.DrawLine
+import orilumn.reader.engine.skia.LineDecorRect
 import orilumn.reader.engine.text.preprocess.CjkLatinSpacing
 import kotlin.math.exp
 
@@ -200,6 +201,43 @@ internal fun selectionFlipZone(
     val top = minOf(firstGlyphBottom + cornerPx, firstInnerLimit).coerceAtMost(mid)
     val bottom = maxOf(lastGlyphTop - cornerPx, lastInnerLimit).coerceAtLeast(mid)
     return SelectionFlipZone(left, right, top, bottom, moveEpsPx)
+}
+
+/**
+ * 从「选区在本页的那一段」的逐字矩形算触发区。
+ *
+ * **首 / 末字指选区所在行的首 / 末字**：选区停在中间某行时，右边远处的短末行不能把
+ * 触发带拽到手指底下；同时不能拿选区自身的末字当右边界——它跟着手指走，会让触发带
+ * 永远贴在手指后一个字，刚拖出两三个字就翻页（真机：倒数第二行选「他也找到了」直接跳页）。
+ *
+ * [first] / [last] 是选区首尾**各一个字**的矩形（由
+ * [orilumn.reader.engine.skia.LineWindowDrawer.decorLineRects] 量出），一个字宽才是容差单位；
+ * [lines] 是本页所有行，只为找相邻行、收窄上下容差。
+ */
+internal fun selectionFlipZoneFromDecor(
+    first: LineDecorRect,
+    last: LineDecorRect,
+    lines: List<DrawLine>,
+    contentLeft: Float,
+    shift: Int,
+    cornerPx: Float,
+    moveEpsPx: Float,
+): SelectionFlipZone {
+    val withChars = lines.filter { !it.range.isEmpty() }
+    val second = withChars.filter { it.yTop > first.line.yTop }.minByOrNull { it.yTop }
+    val previous = withChars.filter { it.yBottom < last.line.yBottom }.maxByOrNull { it.yBottom }
+    return selectionFlipZone(
+        firstGlyphLeft = contentLeft + first.rect.left,
+        firstGlyphRight = contentLeft + first.rect.right,
+        lastGlyphLeft = contentLeft + last.rect.left,
+        lastGlyphRight = contentLeft + last.rect.right,
+        firstGlyphBottom = first.rect.bottom - shift,
+        lastGlyphTop = last.rect.top - shift,
+        cornerPx = cornerPx,
+        moveEpsPx = moveEpsPx,
+        firstNextTopPx = second?.let { (it.yTop - shift).toFloat() },
+        lastPrevBottomPx = previous?.let { (it.yBottom - shift).toFloat() },
+    )
 }
 
 /**

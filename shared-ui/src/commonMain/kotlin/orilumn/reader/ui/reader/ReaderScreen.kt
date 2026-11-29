@@ -1179,16 +1179,20 @@ fun ReaderScreen(
     }
 
     /**
-     * 当前页的跨页触发区：贴**本页首字 / 末字的实走字位**，不是页边距、更不是屏幕角。
+     * 当前页的跨页触发区：贴**选区所在行的首字 / 末字的实走字位**，不是选区自身的首末字，
+     * 也不是页边距、屏幕角。
      *
-     * 首行缩进、末行很短时按页边算得先拖过一整块空白；这里直接量首尾字的矩形，各给一个字宽的
-     * 容差。翻页后新页首尾字位置会变，所以每次拖动都现算。
+     * 选区停在中间行时，右边远处的短末行不能把触发带拽到手指底下；选区末字又不能当右边界，
+     * 它跟着手指走会让触发带永远贴在手指后一个字，刚拖出两三个字就翻页。
+     * 整段选区跨满本页时自然退化成整页首末行；每次拖动都按当前选区所在行现算。
      */
     fun selectionFlipZoneNow(): SelectionFlipZone? {
         val p = openPos ?: return null
+        if (!selection.hasSelection || selection.chapter != p.chapter) return null
         val lines = currentHost.pageLines(p) ?: return null
-        val withChars = lines.filter { !it.range.isEmpty() }
-        if (withChars.isEmpty()) return null
+        val from = maxOf(p.slice.charStart, selection.start)
+        val toExclusive = minOf(p.slice.charEnd, selection.endExclusive)
+        if (toExclusive <= from) return null
         val images = runCatching { currentHost.pageImages(p) }.getOrNull()
         val backgrounds = runCatching { currentHost.pageBackgrounds(p) }.getOrNull()
         val frameLead = runCatching { currentHost.pageFrameLead(p) }.getOrDefault(0)
@@ -1199,32 +1203,28 @@ fun ReaderScreen(
             frameLead = frameLead,
             contentTop = profile.marginTop.toFloat(),
         ) ?: return null
-        val firstLine = withChars.minByOrNull { it.yTop } ?: return null
-        val lastLine = withChars.maxByOrNull { it.yBottom } ?: return null
-        // 行高可能比角容差还小：把相邻行的界也交给触发区，容差只吃到两行中线，
-        // 免得在倒数第二行往右拖就被当成贴末字右下、直接翻到下一页。
-        val secondLine = withChars.filter { it.yTop > firstLine.yTop }.minByOrNull { it.yTop }
-        val penultimateLine = withChars.filter { it.yBottom < lastLine.yBottom }.maxByOrNull { it.yBottom }
-        val firstChar = firstLine.charBase + firstLine.range.first
-        val lastChar = lastLine.charBase + lastLine.range.last
-        // 逐字实走轨（含缩进 / 连字收紧 / JUSTIFY 回填），与选区手柄同一份几何，
-        // 不用 fontSizePx 估首末字位置——末行只有几个字时估出来的右缘会差一大截。
-        val firstRect = selectionDrawer.decorRects(lines, p.chapter, firstChar..firstChar).firstOrNull()
+        // 锚在「选区所在行」的首字 / 末字，不是选区自身的首末字：选区末字跟着手指走，
+        // 拿它当边界会让触发带永远贴在手指后一个字，刚拖出两个字就翻页。
+        val withChars = lines.filter { !it.range.isEmpty() }
+        val firstLine = withChars.firstOrNull { it.charBase + it.range.last >= from } ?: return null
+        val lastLine = withChars.lastOrNull { it.charBase + it.range.first <= toExclusive - 1 }
             ?: return null
-        val lastRect = selectionDrawer.decorRects(lines, p.chapter, lastChar..lastChar).lastOrNull()
-            ?: return null
-        val contentLeft = profile.marginLeft.toFloat()
-        return selectionFlipZone(
-            firstGlyphLeft = contentLeft + firstRect.left,
-            firstGlyphRight = contentLeft + firstRect.right,
-            lastGlyphLeft = contentLeft + lastRect.left,
-            lastGlyphRight = contentLeft + lastRect.right,
-            firstGlyphBottom = firstRect.bottom - shift,
-            lastGlyphTop = lastRect.top - shift,
+        val firstTextChar = firstLine.charBase + firstLine.range.first
+        val lastTextChar = lastLine.charBase + lastLine.range.last
+        val firstDecor = selectionDrawer.decorLineRects(
+            lines, p.chapter, firstTextChar..firstTextChar,
+        ).firstOrNull() ?: return null
+        val lastDecor = selectionDrawer.decorLineRects(
+            lines, p.chapter, lastTextChar..lastTextChar,
+        ).lastOrNull() ?: return null
+        return selectionFlipZoneFromDecor(
+            first = firstDecor,
+            last = lastDecor,
+            lines = lines,
+            contentLeft = profile.marginLeft.toFloat(),
+            shift = shift,
             cornerPx = SELECTION_AUTO_FLIP_CORNER_DP * density,
             moveEpsPx = SELECTION_AUTO_FLIP_MOVE_DP * density,
-            firstNextTopPx = secondLine?.let { (it.yTop - shift).toFloat() },
-            lastPrevBottomPx = penultimateLine?.let { (it.yBottom - shift).toFloat() },
         )
     }
 

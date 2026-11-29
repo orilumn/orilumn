@@ -237,18 +237,21 @@ fun resolveTocCurrentRow(
 }
 
 /**
- * 目录项2a（用户层·共享）：打开时的初始折叠集合——默认全折叠，仅保留当前行所在
- * 顶层子树展开（"章" = depth 0 顶层节点；其嵌套子节点默认全展开）。
+ * 目录项2a（用户层·共享）：打开时的初始折叠集合——除当前行的祖先链外全部折叠。
+ * 只展开从顶层到当前项父目录的必经节点；同级的其他分支即使有子节点也收起，
+ * 用户手动点开的状态只活在这次面板实例里，下次重开按当前行重新算。
  */
 fun initialTocCollapsed(rows: List<TocRowData>, currentRow: Int): Set<Int> {
-    var root = -1
+    val ancestors = HashSet<Int>()
     if (currentRow in rows.indices) {
-        var a = currentRow
-        while (rows[a].parentIndex >= 0) a = rows[a].parentIndex
-        root = a
+        var a = rows[currentRow].parentIndex
+        while (a >= 0) {
+            ancestors += a
+            a = rows[a].parentIndex
+        }
     }
     return rows.indices.filter { i ->
-        rows[i].depth == 0 && rows[i].item.children.isNotEmpty() && i != root
+        rows[i].item.children.isNotEmpty() && i !in ancestors
     }.toSet()
 }
 

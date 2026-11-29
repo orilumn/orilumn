@@ -223,6 +223,23 @@ class ReaderTocMathTest {
     }
 
     @Test
+    fun initialCollapsedKeepsOnlyAncestorChainExpanded() {
+        val rows = flattenToc(
+            listOf(
+                node("root", 0, children = listOf(
+                    node("branch", 0, children = listOf(
+                        node("current", 0),
+                        node("siblingGroup", 0, children = listOf(node("leaf", 0))),
+                    )),
+                )),
+                node("otherGroup", 1, children = listOf(node("otherLeaf", 1))),
+            )
+        )
+        // current 在 2：root(0) 与 branch(1) 是必经父目录，兄弟分支与另一顶层都折叠。
+        assertEquals(setOf(3, 5), initialTocCollapsed(rows, 2))
+    }
+
+    @Test
     fun toggleAccordionOnTopLevel() {
         val rows = flattenToc(chapterToc())
         var collapsed = initialTocCollapsed(rows, 2) // {3}

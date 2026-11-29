@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -60,11 +61,12 @@ import orilumn.reader.ui.theme.uiScrimColor
 private const val PanelAnimMs = 280
 
 /**
- * 右侧抽屉外壳（用户层·共享 UI）：阅读设置 / 书架设置共用同一套形态与动画。
+ * 抽屉外壳（用户层·共享 UI）：阅读设置、书架设置与阅读左侧清单共用同一套形态与动画。
  *
  * 责任边界：本壳只管遮罩、滑入滑出、宽度、承载区与统一的头部/分隔线；遮罩深浅由调用方给
- * （阅读设置传夜间模式，书架设置传界面配色），壳自己不判断该用哪种规则。内部行的业务
- * （导航、提交、子页栈）由调用方通过 [header] / [content] 提供。
+ * （阅读面板传夜间模式，书架设置传界面配色），壳自己不判断该用哪种规则。停靠边由
+ * [drawerFromStart] 决定（默认右侧设置面板，左侧清单传 true），内部行的业务（导航、提交、
+ * 子页栈）由调用方通过 [header] / [content] 提供。
  */
 @Composable
 fun PanelDrawer(
@@ -74,13 +76,15 @@ fun PanelDrawer(
     dividerColor: Color,
     /** 被遮背景是不是暗的：true 得浅色遮罩，false 得深色遮罩。 */
     scrimDarkBackground: Boolean,
+    /** true = 左侧清单抽屉，false = 右侧设置抽屉（默认）。 */
+    drawerFromStart: Boolean = false,
     drawerModifier: Modifier = Modifier,
     header: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     val scrimColor = uiScrimColor(scrimDarkBackground)
-    val slide = remember { Animatable(1f) }            // 1 = off-screen (right), 0 = docked
+    val slide = remember { Animatable(1f) }            // 1 = off-screen, 0 = docked
     var mounted by remember { mutableStateOf(false) } // content composed only while shown
     var maskOn by remember { mutableStateOf(false) }
     val maskAlpha by animateFloatAsState(if (maskOn) 1f else 0f,
@@ -88,11 +92,9 @@ fun PanelDrawer(
 
     LaunchedEffect(visible) {
         if (visible) {
-            mounted = true
+            // 先钉在屏幕外再挂载：目录这类首帧较重的列表合成时，抽屉还在屏外。
             slide.snapTo(1f)
-            // Flip the mask and the slide target at the same instant so both animate together.
-            maskOn = true
-            slide.animateTo(0f, tween(PanelAnimMs, easing = FastOutSlowInEasing))
+            mounted = true
         } else {
             maskOn = false
             slide.animateTo(1f, tween(PanelAnimMs, easing = FastOutSlowInEasing))
@@ -100,11 +102,22 @@ fun PanelDrawer(
             mounted = false
         }
     }
+    // 滑入必须等内容挂载、且在屏幕外排完一帧后再起：目录这类首帧较重的列表若和动画同帧合成，
+    // 会吃掉大半时长，弹出速度就和设置面板不一样。两者统一等这一帧过去再同拍起滑入和遮罩。
+    LaunchedEffect(mounted, visible) {
+        if (mounted && visible) {
+            withFrameNanos { }
+            maskOn = true
+            slide.animateTo(0f, tween(PanelAnimMs, easing = FastOutSlowInEasing))
+        }
+    }
 
     if (!mounted) return
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val drawerWidth = if (maxWidth < 600.dp) maxWidth * 0.85f else 360.dp
         val drawerPx = remember(drawerWidth, density) { with(density) { drawerWidth.toPx() } }
+        val drawerEdge = if (drawerFromStart) Alignment.TopStart else Alignment.TopEnd
+        val drawerOffsetX = (if (drawerFromStart) -slide.value else slide.value) * drawerPx
         Box(modifier = Modifier.fillMaxSize()) {
             // 退场动画中（mounted 但 !visible）遮罩立即停止拦截：否则关闭后 300ms 内的点按
             // 被退场中的遮罩吃掉（"关面板后点左侧没反应"），还顺带触发第二次全书重排。
@@ -124,13 +137,13 @@ fun PanelDrawer(
             )
             Column(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset { IntOffset((slide.value * drawerPx).roundToInt(), 0) }
+                    .align(drawerEdge)
+                    .offset { IntOffset(drawerOffsetX.roundToInt(), 0) }
                     .width(drawerWidth)
                     .fillMaxHeight()
                     .background(backgroundColor)
                     .then(drawerModifier)
-                    // 仅面板可见时消费点按：退场中已滑出屏幕，右侧触摸不再被它占住。
+                    // 仅面板可见时消费点按：退场中已滑出屏幕，抽屉外侧触摸不再被它占住。
                     .pointerInput(visible) { if (visible) detectTapGestures(onTap = {}) },
             ) {
                 header()

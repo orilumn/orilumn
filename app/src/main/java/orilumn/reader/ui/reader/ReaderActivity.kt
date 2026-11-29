@@ -648,7 +648,7 @@ class ReaderActivity : ComponentActivity() {
         panelSettings = effective
         settingsOpen = true
         loadPanelFonts()
-        applySystemBars()
+        // 系统栏不在这里单独收：面板前置的收栏与点屏幕中间走同一段代码，宿主只认 barsVisible。
         // 面板读数（两端同调，共享 BookDocumentController.bookStyleReadings）。
         val c = engine
         val ch = currentPos?.chapter
@@ -783,7 +783,7 @@ class ReaderActivity : ComponentActivity() {
         settingsOpen = false
         panelPage = page
         panelLastPage = page
-        applySystemBars()
+        // 系统栏不在这里单独收：面板前置的收栏与点屏幕中间走同一段代码，宿主只认 barsVisible。
         Logger.w(TAG, "open side panel $page")
     }
 
@@ -1123,11 +1123,12 @@ class ReaderActivity : ComponentActivity() {
         if (hasFocus) applySystemBars()
     }
 
-    /** 系统栏按当前状态收敛：面板打开 → 隐藏；否则随上下栏可见性。 */
+    /**
+     * 系统栏只随上下栏可见性收敛：点屏幕中间收栏、开目录/设置等面板之前都先走同一段收栏代码，
+     * 宿主只在这里统一响应，面板状态不再另起一条隐藏分支，三栏才能整体同步滑出。
+     */
     private fun applySystemBars() {
-        if (settingsOpen || panelPage != null) hideSystemChrome()
-        else if (barsVisible) showSystemChrome()
-        else hideSystemChrome()
+        if (barsVisible) showSystemChrome() else hideSystemChrome()
     }
 
     /** 同步当前状态栏/导航栏 inset（动画回调之外的静态时刻，如 create/resume/转屏）。 */
@@ -1170,8 +1171,8 @@ class ReaderActivity : ComponentActivity() {
      * 同步系统栏**图标明暗**（不碰显隐、不触发动画）。
      *
      * 判据只看图标下方**实际背景**：上下栏可见时顶栏背景上探到状态栏（工具栏自己让出
-     * statusBarInset），所以按界面外壳配色取反；上下栏收起（含面板打开）时状态栏压在正文上，
-     * 按正文底色取反。两端共用 [applyBarIconTone] 做最后的 native 设置。
+     * statusBarInset），所以按界面外壳配色取反；上下栏收起时状态栏压在正文上，按正文底色取反。
+     * 面板打开前已先收栏，判据仍只看上下栏；两端共用 [applyBarIconTone] 做最后的 native 设置。
      * 只在判定翻转时才动（[barsLightToneApplied] 去重），拖底色滑块绝大多数帧零 native 调用；
      * 显隐切换会重设 legacy 标志位并清掉 appearance，所以 [force] 的调用点无条件重发一次。
      */
@@ -1179,7 +1180,7 @@ class ReaderActivity : ComponentActivity() {
         val shellDark = colorTheme.resolved(
             resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         )
-        val lightBackground = if (barsVisible && settingsOpen.not() && panelPage == null) {
+        val lightBackground = if (barsVisible) {
             !shellDark
         } else {
             TypographicProfile.wantsLightBarIcons(effective)

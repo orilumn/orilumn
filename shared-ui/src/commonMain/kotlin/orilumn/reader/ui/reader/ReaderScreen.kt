@@ -301,6 +301,8 @@ fun ReaderScreen(
     val curlEnabled = light.pageAnimationMode == "curl"
 
     val scope = rememberCoroutineScope()
+    // 收栏后延时开面板的那一次任务：重复点按取消前一次，避免 240ms 内连点开出两层抽屉。
+    var panelAfterBarsJob by remember { mutableStateOf<Job?>(null) }
     // 锚页事件串行漏斗：显示状态的唯一写入通道（见 AnchorFunnel）。所有改锚页位置的动作
     // （翻页/跳转/开书/外部落位/开链接）走它串行，后到按落定后的最新位置重取源，不再各算各的。
     val anchorFunnel = remember { AnchorFunnel() }
@@ -1795,6 +1797,15 @@ fun ReaderScreen(
         return openRevisionEdit(revision)
     }
 
+    /**
+     * 三栏整体退场的唯一入口：点屏幕中间收栏、开目录/设置/书签/笔记/修订面板之前都先走这里。
+     * 宿主只通过 [onBarsVisibleChanged] 收敛系统栏，不再在开面板时另走一条隐藏分支，
+     * 所以三条路的系统状态栏、标题栏和工具栏滑出节拍完全一致。
+     */
+    fun collapseBars() {
+        barsVisible = false
+    }
+
     fun onTap(xPx: Float, yPx: Float, widthPx: Float) {
         // 动画播放期间不响应点按：会话在飞时画面正被动画独占（`slideFromPos`/
         // `slideTargetPos` 锁着两页），此时翻页/切栏/跳链接会让像素与数据错位。
@@ -1811,7 +1822,7 @@ fun ReaderScreen(
         if (coverVisible) {
             when (ReaderMath.tapZone(xPx, widthPx)) {
                 1 -> flipWithAnimation(1)
-                else -> barsVisible = !barsVisible
+                else -> if (barsVisible) collapseBars() else barsVisible = true
             }
             return
         }
@@ -1891,20 +1902,30 @@ fun ReaderScreen(
             // 桌面鼠标单击与触摸同一套语义（2026-11-20 恢复桌面点击翻页）。
             -1 -> flipWithAnimation(-1)
             1 -> flipWithAnimation(1)
-            else -> barsVisible = !barsVisible
+            else -> if (barsVisible) collapseBars() else barsVisible = true
         }
     }
 
     /**
-     * 进目录/笔记/修订/设置面板：点下就开面板，工具栏同时在面板遮罩后退场。
-     *
-     * 以前是「先收栏、等 BarsAnim 走完再开面板」，读者会先看到约 240ms 的「点了没反应」，
-     * 抽屉才开始滑入；现在两步同一帧发起，面板不会盖在晾着的工具栏上（抽屉在栏之上），
-     * 而清单里点一条跳转时 `barsVisible` 早已是 false，落到的仍是干净的一页。
+     * 开面板前的统一前置动作：先 [collapseBars]（与点屏幕中间收栏同一段代码），
+     * 等上下栏按 [BarsAnim] 退完再开对应面板——收栏动作看得见，之后才分出各自的抽屉。
+     * 宿主只认 [onBarsVisibleChanged]，不在开面板时另走一条系统栏隐藏分支。
      */
-    fun hideBarsThen(action: () -> Unit) {
-        barsVisible = false
-        action()
+    fun collapseBarsThen(action: () -> Unit) {
+        panelAfterBarsJob?.cancel()
+        if (!barsVisible) {
+            panelAfterBarsJob = null
+            action()
+            return
+        }
+        collapseBars()
+        panelAfterBarsJob = scope.launch {
+            delay(BarsAnim.toLong())
+            // 延时期间又被中部点按把栏打回来的话，这次开面板作废。
+            if (barsVisible) return@launch
+            panelAfterBarsJob = null
+            action()
+        }
     }
 
     val touchSlop = LocalViewConfiguration.current.touchSlop
@@ -3802,23 +3823,23 @@ fun ReaderScreen(
                 bookTitle = currentHost.title(),
                 chapterTitle = "",
                 fraction = 0f,
-                onTapOutside = { barsVisible = false },
+                onTapOutside = { collapseBars() },
                 onBack = currentOnBack,
                 onPrev = { jumpChapter(-1) },
                 onNext = { jumpChapter(1) },
                 onSeek = ::seek,
                 onNight = currentOnNight,
-                onSettings = { hideBarsThen { currentOnSettings() } },
-                onToc = { hideBarsThen { currentOnToc() } },
-                // 书签 / 笔记：与设置 / 目录 / 修订同一拍——收栏与开清单同时发起（栏在抽屉之下
-                // 退场）。清单里点一条就是跳转；跳转一律从「工具栏已退出」的状态发起，
+                onSettings = { collapseBarsThen { currentOnSettings() } },
+                onToc = { collapseBarsThen { currentOnToc() } },
+                // 书签 / 笔记：与设置 / 目录 / 修订同路——先收栏、等栏退完再开清单，
+                // 收栏动作看得见。清单里点一条就是跳转；跳转一律从「工具栏已退出」的状态发起，
                 // 落位后读者看到的是干净的一页。
-                onBookmark = currentOnBookmark?.let { cb -> { hideBarsThen { cb() } } }
+                onBookmark = currentOnBookmark?.let { cb -> { collapseBarsThen { cb() } } }
                     ?: { snackbar.show("当前版本不支持书签") },
-                onNote = currentOnNote?.let { cb -> { hideBarsThen { cb() } } }
+                onNote = currentOnNote?.let { cb -> { collapseBarsThen { cb() } } }
                     ?: { snackbar.show("笔记（规划中）") },
-                // 修订：收栏与开清单同一帧发起（栏在抽屉之下退场，不会盖在晾着的工具栏上）。
-                onRevision = currentOnRevision?.let { cb -> { hideBarsThen { cb() } } },
+                // 修订：先收栏、等栏退完再开清单，收栏动作看得见。
+                onRevision = currentOnRevision?.let { cb -> { collapseBarsThen { cb() } } },
                 // 审阅：切换后栏要留着（按钮高亮本身就是「现在看的是改动痕迹」的指示）。
                 onReview = currentOnReview,
                 reviewActive = reviewActive,
@@ -4646,7 +4667,7 @@ fun ReaderScreen(
             // 亮度/护眼遮罩：纯绘制于画布之上、栏之下。
             ReaderLightMask(light = maskLight, modifier = Modifier.fillMaxSize())
             // 顶/底栏：中部点按切换；条外点击收起。
-            // 进面板：收栏与开面板同一帧发起；工具栏在抽屉之下退场，不会晾在面板边上。
+            // 进面板：与点屏幕中间共用同一段收栏代码，等栏退完再开抽屉，收栏动作看得见。
             ReaderBars(
                 visible = barsVisible,
                 statusBarInset = statusBarInset,
@@ -4654,7 +4675,7 @@ fun ReaderScreen(
                 bookTitle = currentHost.title(),
                 chapterTitle = chapterTitle,
                 fraction = fraction,
-                onTapOutside = { barsVisible = false },
+                onTapOutside = { collapseBars() },
                 onBack = currentOnBack,
                 onPrev = { jumpChapter(-1) },
                 onNext = { jumpChapter(1) },
@@ -4662,17 +4683,17 @@ fun ReaderScreen(
                 // 有完整页码就写页码（与落位同一换算），否则右端退回百分比。
                 pageOfFraction = { f -> currentHost.bookPageNumberAtFraction(f.toDouble()) },
                 onNight = currentOnNight,
-                onSettings = { hideBarsThen { currentOnSettings() } },
-                onToc = { hideBarsThen { currentOnToc() } },
-                // 书签 / 笔记：与设置 / 目录 / 修订同一拍——收栏与开清单同时发起（栏在抽屉之下
-                // 退场）。清单里点一条就是跳转；跳转一律从「工具栏已退出」的状态发起，
+                onSettings = { collapseBarsThen { currentOnSettings() } },
+                onToc = { collapseBarsThen { currentOnToc() } },
+                // 书签 / 笔记：与设置 / 目录 / 修订同路——先收栏、等栏退完再开清单，
+                // 收栏动作看得见。清单里点一条就是跳转；跳转一律从「工具栏已退出」的状态发起，
                 // 落位后读者看到的是干净的一页。
-                onBookmark = currentOnBookmark?.let { cb -> { hideBarsThen { cb() } } }
+                onBookmark = currentOnBookmark?.let { cb -> { collapseBarsThen { cb() } } }
                     ?: { snackbar.show("当前版本不支持书签") },
-                onNote = currentOnNote?.let { cb -> { hideBarsThen { cb() } } }
+                onNote = currentOnNote?.let { cb -> { collapseBarsThen { cb() } } }
                     ?: { snackbar.show("笔记（规划中）") },
-                // 修订：收栏与开清单同一帧发起（栏在抽屉之下退场，不会盖在晾着的工具栏上）。
-                onRevision = currentOnRevision?.let { cb -> { hideBarsThen { cb() } } },
+                // 修订：先收栏、等栏退完再开清单，收栏动作看得见。
+                onRevision = currentOnRevision?.let { cb -> { collapseBarsThen { cb() } } },
                 // 审阅：切换后栏要留着（按钮高亮本身就是「现在看的是改动痕迹」的指示）。
                 onReview = currentOnReview,
                 reviewActive = reviewActive,

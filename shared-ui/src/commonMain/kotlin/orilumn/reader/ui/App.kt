@@ -10,6 +10,7 @@ import orilumn.reader.ui.shelf.ShelfRepository
 import orilumn.reader.ui.shelf.ShelfScreen
 import orilumn.reader.ui.shelf.ShelfSort
 import orilumn.reader.ui.shelf.ShelfView
+import orilumn.reader.ui.theme.ColorThemeMode
 
 /**
  * S31 androidApp 瘦身入口：shared-ui 根 composable。
@@ -33,6 +34,8 @@ fun App(
     onPersistSort: (ShelfSort) -> Unit = {},
     onPersistView: (ShelfView) -> Unit = {},
     onOpenBook: (ShelfBook) -> Unit = {},
+    colorTheme: ColorThemeMode = ColorThemeMode.System,
+    onColorThemeChange: (ColorThemeMode) -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     ShelfScreen(
@@ -48,5 +51,7 @@ fun App(
         initialView = initialView,
         onPersistSort = onPersistSort,
         onPersistView = onPersistView,
+        colorTheme = colorTheme,
+        onColorThemeChange = onColorThemeChange,
     )
 }

@@ -257,6 +257,7 @@ class SettingsPersistenceScopeTest {
     /** 让某个全局字段取一个与预设不同的值；未登记的字段直接报错。 */
     private fun mutateGlobal(field: String, s: ReaderSettings): ReaderSettings = when (field) {
         "theme" -> s.copy(theme = if (s.theme == "sepia") "white" else "sepia")
+        "colorTheme" -> s.copy(colorTheme = if (s.colorTheme == "system") "dark" else "system")
         "scheme" -> s.copy(scheme = if (s.scheme == "day") "night" else "day")
         "bgOverride" -> s.copy(bgOverride = "#101010")
         "fgOverride" -> s.copy(fgOverride = "#eeeeee")

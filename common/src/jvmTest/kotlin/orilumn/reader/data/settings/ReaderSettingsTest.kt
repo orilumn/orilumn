@@ -23,6 +23,13 @@ class ReaderSettingsTest {
     }
 
     @Test
+    fun `color theme parses known values and rejects unknown values`() {
+        assertEquals("dark", ReaderSettings.fromJson("""{"colorTheme":"dark"}""").colorTheme)
+        assertEquals("light", ReaderSettings.fromJson("""{"colorTheme":"light"}""").colorTheme)
+        assertEquals("system", ReaderSettings.fromJson("""{"colorTheme":"pink"}""").colorTheme)
+    }
+
+    @Test
     fun `default highlight slots mirror underline colors with 20 percent alpha`() {
         val underline = ReaderSettings.DEFAULT_UNDERLINE_COLOR_SLOTS
         val highlight = ReaderSettings.DEFAULT_HIGHLIGHT_COLOR_SLOTS
@@ -302,7 +309,7 @@ class ReaderSettingsTest {
             "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans",
             "fontWeightAnchors", "fontWeightAnchorsBySlot",
             "useUserScripts", "pageAnimationMode", "autoContinue", "pageNum", "coverStretch",
-            "fontScale", "scheme", "bgOverride", "fgOverride", "layoutTheme",
+            "fontScale", "colorTheme", "scheme", "bgOverride", "fgOverride", "layoutTheme",
             "highlightColorSlots", "underlineColorSlots",
             "highlightDefaultSlot", "underlineDefaultSlot",
             "annotationLastKind", "annotationLastLineStyle",

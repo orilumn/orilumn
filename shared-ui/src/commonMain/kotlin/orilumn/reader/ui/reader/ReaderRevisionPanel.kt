@@ -42,6 +42,7 @@ import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.revision.CharDiff
 import orilumn.reader.engine.revision.ReviewOverlay
 import orilumn.reader.engine.revision.RevisionBlocks
+import orilumn.reader.ui.theme.appPalette
 
 /**
  * 修订清单的列表体（用户层，v3.2 的清单形态）：由 [ReaderSidePanel] 的抽屉壳承载，
@@ -78,7 +79,8 @@ fun ReaderRevisionPanel(
      */
     excerptOf: ((TextRevision) -> ReviewOverlay.Excerpt?)? = null,
 ) {
-    val p = paletteFor(scheme)
+    // scheme 保留在签名里兼容调用方；列表体配色只跟界面外壳主题。
+    val p = readerPanelPalette(appPalette().dark)
     var loaded by remember { mutableStateOf(initial) }
     // 读取失败是**独立状态**：以前回退成空表，读者看到「还没有修改过正文」，以为记录丢了。
     var loadFailed by remember { mutableStateOf(false) }

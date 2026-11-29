@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import android.annotation.SuppressLint
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -54,7 +55,9 @@ import orilumn.reader.engine.BookFileResolver
 import orilumn.reader.engine.text.SystemCjkSerif
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.engine.skia.SkiaFontPool
-import orilumn.reader.ui.theme.OrilumnTheme
+import orilumn.reader.ui.applyBarIconTone
+import orilumn.reader.ui.theme.ColorThemeMode
+import orilumn.reader.ui.theme.OrilumnAppTheme
 import orilumn.reader.io.AppRoot
 import orilumn.reader.io.Logger
 import kotlin.math.roundToInt
@@ -121,6 +124,9 @@ class ReaderActivity : ComponentActivity() {
     /** 抽屉最后显示的页：关闭时 `panelPage` 为 null，退场动画仍要显示原页而不是跳回目录。 */
     private var panelLastPage by mutableStateOf(ReaderPanelPage.Toc)
 
+    /** 目录当页标题高亮：开面板后后台算，避免整章标记遍历卡在抽屉首帧里。 */
+    private var panelFragments by mutableStateOf<Set<String>>(emptySet())
+
     /** 标注外部变更号：清单里删掉一条后 +1，阅读面据此重读当前章、屏幕装饰同步消失。 */
     private var annotationsEpoch by mutableIntStateOf(0)
 
@@ -159,6 +165,9 @@ class ReaderActivity : ComponentActivity() {
 
     private var settingsOpen by mutableStateOf(false)
     private var panelSettings by mutableStateOf(ReaderSettings.DEFAULT)
+
+    /** 界面外壳配色（颜色主题偏好）；上下栏显示时状态栏压在工具栏上，图标按它取反。 */
+    private var colorTheme = ColorThemeMode.System
 
     /** 设置面板字库列表（壳自持：开面板同步系统族 + 取全量表；增删改后重载）。 */
     private var fontEntries by mutableStateOf<List<FontEntry>>(emptyList())
@@ -260,6 +269,9 @@ class ReaderActivity : ComponentActivity() {
         reviewActive = effective.reviewMode
         Logger.w(TAG, "★ ReaderActivity onCreate path=${bookPath != null} bookId=$bookId")
 
+        // 先取颜色主题再收敛系统栏：上下栏显示时状态栏压在工具栏上，图标必须按外壳配色取。
+        val colorTheme = ColorThemeMode.fromName(settingsStore.load().colorTheme)
+        this.colorTheme = colorTheme
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applySystemBars()
         // 移除系统手势导航底线：禁用导航/状态栏对比度强制（否则部分 ROM 划线/铺底），配下面的 nav 隐藏，按 API 级别守卫。
@@ -304,7 +316,7 @@ class ReaderActivity : ComponentActivity() {
         }
 
         setContent {
-            OrilumnTheme {
+            OrilumnAppTheme(colorTheme) {
                 ReaderShell()
             }
         }
@@ -451,7 +463,10 @@ class ReaderActivity : ComponentActivity() {
                     nightActive = effective.scheme == "night",
                     onLightChange = { applyPhysicalBrightness(it) },
                     onLightCommit = { commitBrightness(it) },
-                    onBarsVisibleChanged = { barsVisible = it; applySystemBars() },
+                    onBarsVisibleChanged = { visible, instant ->
+                        barsVisible = visible
+                        applySystemBars(instant)
+                    },
                     externalPos = externalPos,
                     externalEpoch = externalEpoch,
                     fallbackPos = currentPos,
@@ -467,9 +482,7 @@ class ReaderActivity : ComponentActivity() {
             // R3 收敛：目录与标注共用同一个左侧抽屉（D-23）；返回键由壳承载（S31，不进面板）。
             val tocItems = engine?.toc() ?: emptyList()
             val tocTitles = remember(tocItems) { chapterTitlesOf(tocItems) }
-            val fragments = currentPos?.let { p ->
-                engine?.currentPageFragmentIds(p.chapter, p.slice.charStart, p.slice.charEnd) ?: emptySet()
-            } ?: emptySet()
+            val fragments = panelFragments
             BackHandler(enabled = panelPage != null) { closePanel() }
             ReaderSidePanel(
                 visible = panelPage != null,
@@ -639,7 +652,7 @@ class ReaderActivity : ComponentActivity() {
         panelSettings = effective
         settingsOpen = true
         loadPanelFonts()
-        applySystemBars()
+        // 系统栏不在这里单独收：面板前置的收栏与点屏幕中间走同一段代码，宿主只认 barsVisible。
         // 面板读数（两端同调，共享 BookDocumentController.bookStyleReadings）。
         val c = engine
         val ch = currentPos?.chapter
@@ -774,8 +787,26 @@ class ReaderActivity : ComponentActivity() {
         settingsOpen = false
         panelPage = page
         panelLastPage = page
-        applySystemBars()
+        if (page == ReaderPanelPage.Toc) refreshPanelFragments()
+        // 系统栏不在这里单独收：面板前置的收栏与点屏幕中间走同一段代码，宿主只认 barsVisible。
         Logger.w(TAG, "open side panel $page")
+    }
+
+    /** 目录当页标题高亮放后台算：整章标记遍历不再卡在抽屉首帧，弹出速度才和设置面板一致。 */
+    private fun refreshPanelFragments() {
+        val c = engine
+        val pos = currentPos
+        if (c == null || pos == null) {
+            panelFragments = emptySet()
+            return
+        }
+        val chapter = pos.chapter
+        val charStart = pos.slice.charStart
+        val charEnd = pos.slice.charEnd
+        lifecycleScope.launch(Dispatchers.Default) {
+            val ids = c.currentPageFragmentIds(chapter, charStart, charEnd)
+            withContext(Dispatchers.Main) { panelFragments = ids }
+        }
     }
 
     private fun closePanel() {
@@ -956,8 +987,7 @@ class ReaderActivity : ComponentActivity() {
         profile = TypographicProfile.build(next, dpDensity)
         // 字重不在此下发：它已是 UI 层（tier 44）声明，随 profile 进级联即生效。
         engine?.profile = profile
-        // 底色可能随滑块翻过暗/亮阈值 ⇒ 状态栏图标明暗得跟着换，否则拖到深色时看不见。
-        // 走 syncBarIconTone 而非 applySystemBars：后者会 show/hide 系统栏，逐帧调会抖。
+        // 正文底色滑条可能翻过明暗阈值，状态栏图标跟着换（只设 appearance，不碰显隐）。
         syncBarIconTone()
     }
 
@@ -1115,11 +1145,12 @@ class ReaderActivity : ComponentActivity() {
         if (hasFocus) applySystemBars()
     }
 
-    /** 系统栏按当前状态收敛：面板打开 → 隐藏；否则随上下栏可见性。 */
-    private fun applySystemBars() {
-        if (settingsOpen || panelPage != null) hideSystemChrome()
-        else if (barsVisible) showSystemChrome()
-        else hideSystemChrome()
+    /**
+     * 系统栏只随上下栏可见性收敛：点屏幕中间收栏、开面板前直接收栏都走共享层同一段代码，
+     * 宿主只在这里统一响应；开面板那次带 instant，系统栏也不播滑出动画。
+     */
+    private fun applySystemBars(instant: Boolean = false) {
+        if (barsVisible) showSystemChrome() else hideSystemChrome(instant)
     }
 
     /** 同步当前状态栏/导航栏 inset（动画回调之外的静态时刻，如 create/resume/转屏）。 */
@@ -1138,47 +1169,59 @@ class ReaderActivity : ComponentActivity() {
         window.statusBarColor = Color.TRANSPARENT
         val c = barsController()
         c.show(WindowInsetsCompat.Type.systemBars())
-        syncBarIconTone()
+        syncBarIconTone(force = true)
     }
 
-    /** 栏隐藏（阅读中）：controller.hide 为主（手势 pill 唯一可靠路径），legacy 标志位兼顾旧 ROM。 */
-    private fun hideSystemChrome() {
+    /**
+     * 栏隐藏（阅读中）：正常收栏用 controller 播滑出；开面板那次用 legacy 标志位让状态栏
+     * 立即消失，手势 pill 仍交给 controller（legacy 标志对手势导航无效）。
+     */
+    private fun hideSystemChrome(instant: Boolean = false) {
         syncSystemInsets()
         val c = barsController()
-        c.hide(WindowInsetsCompat.Type.systemBars())
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        if (instant) {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            c.hide(WindowInsetsCompat.Type.navigationBars())
+        } else {
+            c.hide(WindowInsetsCompat.Type.systemBars())
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        }
         window.statusBarColor = Color.TRANSPARENT
         // 隐藏期间也必须同步：栏虽不可见，但 appearance 标志是持久的 —— 不更新的话，
-        // 用户切夜间/调深背景后图标要等「栏重新显示」那一次才拿到新值（阅读中栏一直是隐藏的）。
-        syncBarIconTone()
+        // 换书/切阅读主题后图标要等「栏重新显示」那一次才拿到新值（阅读中栏一直是隐藏的）。
+        // 上面的 legacy 标志位赋值会清掉 appearance，所以这里必须强制重发，不能被去重吞掉。
+        syncBarIconTone(force = true)
     }
 
     /**
      * 同步系统栏**图标明暗**（不碰显隐、不触发动画）。
      *
-     * 工具栏可见时，系统状态栏/导航栏覆盖在应用自己的深色工具栏上（BarBg），
-     * 图标必须固定用浅色；工具栏隐藏时系统栏也隐藏，但边缘滑动会临时露出在阅读内容上，
-     * 这时按阅读内容的实际底色判定（单源 [TypographicProfile.wantsLightBarIcons]）。
-     *
-     * **为什么单独成函数、不并进 show/hide**：设置面板里拖背景色滑块会逐帧走 [liveApply]，
-     * 若那里调 `applySystemBars()` 就会反复 show/hide 系统栏 ⇒ 栏抖 + 每帧触发显隐动画。
-     * 这里只设 appearance 标志，且**只在判定翻转时才动**（[barsLightToneApplied] 去重），
-     * 于是拖滑块绝大多数帧零 native 调用。
+     * 判据只看图标下方**实际背景**：上下栏可见时顶栏背景上探到状态栏（工具栏自己让出
+     * statusBarInset），所以按界面外壳配色取反；上下栏收起时状态栏压在正文上，按正文底色取反。
+     * 面板打开前已先收栏，判据仍只看上下栏；两端共用 [applyBarIconTone] 做最后的 native 设置。
+     * 只在判定翻转时才动（[barsLightToneApplied] 去重），拖底色滑块绝大多数帧零 native 调用；
+     * 显隐切换会重设 legacy 标志位并清掉 appearance，所以 [force] 的调用点无条件重发一次。
      */
-    private fun syncBarIconTone() {
-        val overAppBar = barsVisible && !settingsOpen && panelPage == null
-        // overAppBar: 应用工具栏底色固定为深色，只能用浅色图标（false = light icons）。
-        val light = if (overAppBar) false else TypographicProfile.wantsLightBarIcons(effective)
-        if (light == barsLightToneApplied) return
-        barsLightToneApplied = light
-        barsController().apply {
-            isAppearanceLightStatusBars = light
-            isAppearanceLightNavigationBars = light
+    private fun syncBarIconTone(force: Boolean = false) {
+        val shellDark = colorTheme.resolved(
+            resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        )
+        val lightBackground = if (barsVisible) {
+            !shellDark
+        } else {
+            TypographicProfile.wantsLightBarIcons(effective)
         }
+        if (!force && lightBackground == barsLightToneApplied) return
+        barsLightToneApplied = lightBackground
+        barsController().applyBarIconTone(lightBackground)
     }
 
     /**

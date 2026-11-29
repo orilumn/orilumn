@@ -11,6 +11,9 @@ import orilumn.reader.ui.reader.ThemePreset
 import orilumn.reader.ui.shelf.ShelfBook
 import orilumn.reader.ui.shelf.ShelfSort
 import orilumn.reader.ui.shelf.ShelfView
+import orilumn.reader.ui.theme.ColorThemeMode
+import orilumn.reader.ui.theme.OrilumnAppTheme
+import orilumn.reader.ui.theme.appPalette
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -251,6 +254,10 @@ fun main(args: Array<String>) {
         // 为什么连放置态也要记：最大化用户占多数。只记浮动几何的话，每次启动都得先按浮动尺寸
         // 排一遍、再拉满重排一遍 —— 记住最大化，启动即按工作区尺寸一次排好、命中磁盘表。
         val store = remember { DesktopShelfStore(DesktopPaths.root) }
+        // 界面配色主题（全局设置，与阅读主题分开）：桌面端 "跟随系统" 由 CMP foundation 的
+        // LocalSystemTheme 探测操作系统外观，不需要在这里写平台分支。
+        val globalSettingsStore = remember { ReaderSettingsStore(DesktopPaths.settingsDir.absolutePath) }
+        var colorTheme by remember { mutableStateOf(ColorThemeMode.fromName(globalSettingsStore.load().colorTheme)) }
         // 窗口装饰一律用系统默认的（标题栏、圆角、阴影、缩放热区、光标、贴边全归窗口管理器 /
         // AppKit）。自绘窗口壳（无边框 + 自绘标题栏 + 透明圆角投影）已撤：那条路要把缩放热区、
         // 缩放光标、拖动、全屏、透明底子一样样自己补，每一样都要跟平台惯例对齐，代价远大于收益。
@@ -414,12 +421,12 @@ fun main(args: Array<String>) {
                     geometryApplied.value = true
                 }
             }
-            MaterialTheme {
-                // 新露出来的那条区域交给 X11 立刻填成页面底色（而不是默认的黑）：窗口被拉大
+            OrilumnAppTheme(colorTheme) {
+                // 新露出来的那条区域交给 X11 立刻填成窗口底色（而不是默认的黑）：窗口被拉大
                 // 的那一瞬间，这一条还没被任何一帧画到，读者看到的就是「先拉出一条黑线」。
                 // 给窗口和它的绘制面都设上同一个不透明底色，X11 在 expose 时按它填充 —— 于是
-                // 就算这一帧还没画完，露出来的也是纸色，不是黑色。
-                val pageBg = MaterialTheme.colorScheme.background
+                // 就算这一帧还没画完，露出来的也是与当前主题一致的底色，不是黑色。
+                val pageBg = appPalette().barBg
                 SideEffect {
                     val w = awtWin ?: return@SideEffect
                     val fill = java.awt.Color(pageBg.toArgb(), true)
@@ -432,6 +439,9 @@ fun main(args: Array<String>) {
                     DesktopRoot(
                         store = store,
                         startupPath = startupPath,
+                        settingsStore = globalSettingsStore,
+                        colorTheme = colorTheme,
+                        onColorThemeChange = { colorTheme = it },
                     )
                 }
             }
@@ -443,8 +453,10 @@ fun main(args: Array<String>) {
 private fun DesktopRoot(
     store: DesktopShelfStore,
     startupPath: String?,
+    settingsStore: ReaderSettingsStore,
+    colorTheme: ColorThemeMode,
+    onColorThemeChange: (ColorThemeMode) -> Unit,
 ) {
-    val settingsStore = remember { ReaderSettingsStore(DesktopPaths.settingsDir.absolutePath) }
     // 双层设置（与平板同规则，共享实现）：全局 + 每书 overlay。
     val settingsPersist = remember {
         PerBookSettings(settingsStore, BookSettingsStore(DesktopPaths.settingsDir.absolutePath))
@@ -551,6 +563,11 @@ private fun DesktopRoot(
                 onPersistSort = { store.savePref(PREF_SORT, it.name) },
                 onPersistView = { store.savePref(PREF_VIEW, it.name) },
                 onOpenBook = { openBook = it },
+                colorTheme = colorTheme,
+                onColorThemeChange = { mode ->
+                    persistSettings(settings.copy(colorTheme = mode.settingName))
+                    onColorThemeChange(mode)
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         } else if (readerSettingsBook != openBook!!.id) {

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import orilumn.reader.data.epub.TocItem
+import orilumn.reader.ui.theme.appPalette
 
 /**
  * S29 阅读目录抽屉的**列表体**（用户层）：由 [ReaderSidePanel] 的抽屉壳承载，
@@ -64,10 +65,16 @@ fun ReaderTocBody(
     /** 页数数据代际：磁盘表逐章补齐时它会变，目录开着也能看着页码一个个填上（默认不变）。 */
     pageNumberRevision: () -> Int = { 0 },
 ) {
-    val p = paletteFor(scheme)
-    var collapsed by remember { mutableStateOf(setOf<Int>()) }
-
+    // scheme 保留在签名里兼容调用方；目录配色只跟界面外壳主题。
+    val p = readerPanelPalette(appPalette().dark)
     val rows = remember(toc) { flattenToc(toc) }
+    // 目录项1（用户层）：打开定位到当前阅读位置对应的目录项（章内优先最末命中的子标题）。
+    val targetRow = remember(rows, currentChapter, currentFragments) {
+        resolveTocCurrentRow(rows, currentChapter, currentFragments)
+    }
+    // 首帧就按「仅当前章展开」折叠：否则列表先按全展开排一遍，再为跳到靠后的当前项
+    // 量一遍前面的几百行，抽屉起滑前就被测量占满。后续高亮回填不重置读者手风琴状态。
+    var collapsed by remember(rows) { mutableStateOf(initialTocCollapsed(rows, targetRow)) }
     // 目录页码（用户层）：随「页数代际」重取一次。引擎只回答「算得出来的那些章」，
     // 这里不做任何估算；还没轮到的章留白。
     val pageRev = pageNumberRevision()
@@ -80,25 +87,28 @@ fun ReaderTocBody(
         }
         return true
     }
-    // 目录项1（用户层）：打开定位到当前阅读位置对应的目录项（章内优先最末命中的子标题）。
-    val targetRow = remember(rows, currentChapter, currentFragments) {
-        resolveTocCurrentRow(rows, currentChapter, currentFragments)
-    }
 
-    val listState = rememberLazyListState()
+    // 列表只装当前可见的行（其余章首帧已折叠）。初始索引必须用**可见下标**：
+    // 用扁平行号会让 LazyColumn 仍去数前面几百个被隐藏的槽位，白等一场测量。
+    val visibleRows = remember(rows, collapsed) { rows.indices.filter(::isVisible) }
+    val targetVisible = visibleRows.indexOf(targetRow)
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (targetVisible - 2).coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = 0,
+    )
     val scope = rememberCoroutineScope()
     // 与设置共用同一套面板导航状态机（PanelNav）：activeIdx 共享高亮，kbHold 仲裁悬停。
-    // 有效行 = 未被折叠隐藏（isVisible）；移动/跟随滚动/悬停认领全部走共享实现。
+    // 列表里都是可见行，导航直接用可见下标；移动/跟随滚动/悬停认领全部走共享实现。
     val nav = remember { PanelNav() }
-    fun moveActive(dir: Int) = nav.move(dir, 1, rows.size, ::isVisible) {
+    fun moveActive(dir: Int) = nav.move(dir, 1, visibleRows.size, { true }) {
         scope.ensureListVisible(listState, it, dir)
     }
     fun clampActive() {
         val a = nav.activeIdx ?: return
-        if (a !in rows.indices || !isVisible(a)) {
-            nav.activeIdx = PanelNav.resolve(a, 1, 1, rows.size, ::isVisible)
-                ?: PanelNav.resolve(a, -1, 1, rows.size, ::isVisible)
-                ?: rows.indices.firstOrNull(::isVisible)
+        if (a !in visibleRows.indices) {
+            nav.activeIdx = PanelNav.resolve(a, 1, 1, visibleRows.size, { true })
+                ?: PanelNav.resolve(a, -1, 1, visibleRows.size, { true })
+                ?: visibleRows.indices.firstOrNull()
         }
     }
 
@@ -106,16 +116,11 @@ fun ReaderTocBody(
     // 列表体随抽屉打开而组合、随退场动画结束而卸载，所以打开时的初始化就是 LaunchedEffect(Unit)。
     val bodyFr = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        // 目录项2（用户层）：每次打开重置为"仅当前章展开"，不沿用上次手风琴状态。
-        collapsed = initialTocCollapsed(rows, targetRow)
-        if (targetRow >= 0) {
-            try { listState.scrollToItem((targetRow - 2).coerceAtLeast(0)) } catch (_: Exception) {}
-        }
         // 共享高亮起点：静置鼠标所在行优先认领（行 hover effect 在动画期间认领），
         // 无鼠标才落当前项/首行——键盘从鼠标行或当前项接着走，不是从顶部重来。
         if (nav.activeIdx == null) {
-            nav.activeIdx = (if (targetRow >= 0 && isVisible(targetRow)) targetRow else null)
-                ?: rows.indices.firstOrNull(::isVisible)
+            nav.activeIdx = (if (targetVisible >= 0) targetVisible else null)
+                ?: visibleRows.indices.firstOrNull()
         }
         nav.releaseHold()
         bodyFr.requestFocus()
@@ -130,8 +135,8 @@ fun ReaderTocBody(
                 onUp = { moveActive(-1) },
                 onDown = { moveActive(1) },
                 onEnter = {
-                    nav.activeIdx?.takeIf { it in rows.indices && isVisible(it) }
-                        ?.let { onSelect(rows[it].item) }
+                    nav.activeIdx?.takeIf { it in visibleRows.indices }
+                        ?.let { onSelect(rows[visibleRows[it]].item) }
                 },
                 onEscape = onDismiss,
             )
@@ -146,13 +151,13 @@ fun ReaderTocBody(
                 modifier = Modifier.fillMaxWidth().fillMaxSize()
                     .clearKbHoldOnMove { nav.releaseHold() },
             ) {
-                items(rows.size, key = { i -> i }) { rowIndex ->
-                    if (!isVisible(rowIndex)) return@items
+                items(visibleRows.size, key = { visibleRows[it] }) { i ->
+                    val rowIndex = visibleRows[i]
                     val row = rows[rowIndex]
                     // 页码只标在「这一章的第一行」：同章的子标题共享章首页码，重复标一列相同的数
                     // 没有信息量，还容易让读者以为那是子标题的页码。
-                    val firstRowOfChapter = rowIndex == 0 ||
-                        rows[rowIndex - 1].item.index != row.item.index
+                    val firstRowOfChapter = i == 0 ||
+                        rows[visibleRows[i - 1]].item.index != row.item.index
                     val pageNo = if (firstRowOfChapter) {
                         chapterStarts.getOrNull(row.item.index ?: -1) ?: 0
                     } else {
@@ -174,7 +179,7 @@ fun ReaderTocBody(
                         },
                         onSelect = { onSelect(row.item) },
                         nav = nav,
-                        index = rowIndex,
+                        index = i,
                     )
                 }
             }

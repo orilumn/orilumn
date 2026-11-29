@@ -76,6 +76,12 @@ import orilumn.reader.engine.css.CssDefaults
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.io.Logger
 import orilumn.reader.net.FontUploadServer
+import orilumn.reader.ui.panel.PanelDrawer
+import orilumn.reader.ui.panel.PanelHeader
+import orilumn.reader.ui.panel.PanelHLine
+import orilumn.reader.ui.panel.SetRow
+import orilumn.reader.ui.panel.ThemeOpt
+import orilumn.reader.ui.theme.appPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -173,7 +179,8 @@ fun ReaderSettingsPanel(
      */
     hasKeyboard: Boolean = true,
 ) {
-    val p = paletteFor(settings.scheme)
+    // 面板是界面外壳：深浅取颜色主题，不取阅读页的 day/night。
+    val p = readerPanelPalette(appPalette().dark)
         .let { if (hasKeyboard) it else it.copy(rowActive = Color.Transparent) }
     val stack = remember { mutableStateListOf<Sub>(Sub.Home) }
     val current = stack.last()
@@ -210,31 +217,7 @@ fun ReaderSettingsPanel(
         }
     }
 
-    // Panel slide + mask dim/lighten, **synchronized**: the mask ramps at the SAME time and with the
-    // SAME duration as the panel slide, so they move together instead of the mask trailing the panel.
-    val density = LocalDensity.current
-    val slide = remember { Animatable(1f) }            // 1 = off-screen (right), 0 = docked
-    var mounted by remember { mutableStateOf(false) } // content composed only while shown
-    var maskOn by remember { mutableStateOf(false) }
-    val maskAlpha by animateFloatAsState(if (maskOn) 1f else 0f,
-        tween(PanelAnimMs, easing = FastOutSlowInEasing), label = "panelMask")
-    LaunchedEffect(visible) {
-        if (visible) {
-            mounted = true
-            slide.snapTo(1f)
-            // Flip the mask and the slide target at the same instant so both animate together.
-            maskOn = true
-            slide.animateTo(0f, tween(PanelAnimMs, easing = FastOutSlowInEasing))
-        } else {
-            maskOn = false
-            slide.animateTo(1f, tween(PanelAnimMs, easing = FastOutSlowInEasing))
-            delay((PanelAnimMs + 20).toLong())                     // wait for both to finish before unmounting
-            mounted = false
-        }
-    }
-
-    if (mounted) {
-        // 与目录同款：焦点落抽屉容器只做按键捕获，移动走 activeIdx 状态。
+    // 与目录同款：焦点落抽屉容器只做按键捕获，移动走 activeIdx 状态。
         val drawerFr = remember { FocusRequester() }
         val scope = rememberCoroutineScope()
         // 子页切换即重置：列表状态重建（滚动归零），active 回首行。
@@ -251,7 +234,7 @@ fun ReaderSettingsPanel(
             // 字重页进入时目标族保留（先设值后压栈，同一次重组；离页才清）。
             if (current != Sub.WeightPicker) weightPickFamily = null
         }
-        LaunchedEffect(mounted, current, visible) {
+        LaunchedEffect(current, visible) {
             // 取焦点只在面板可见时：退出（visible=false）即便因子页栈重置导致 current 变化，
             // 也不得抢回焦点——否则正好压住阅读面的夺回（二级面板遮罩退出后方向键失灵即此）。
             if (visible) drawerFr.requestFocus()
@@ -801,112 +784,61 @@ fun ReaderSettingsPanel(
             moveActive(1)
         }
 
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val drawerWidth = if (maxWidth < 600.dp) maxWidth * 0.85f else 360.dp
-            val drawerPx = remember(drawerWidth, density) { with(density) { drawerWidth.toPx() } }
-            Box(modifier = Modifier.fillMaxSize()) {
-                // Dark mask over the area left of the panel; shown only after docking, faded before sliding out.
-                // 退场动画中（mounted 但 !visible）遮罩立即停止拦截：否则关闭后 300ms 内的点按
-                // 被退场中的遮罩吃掉（"关面板后点左侧没反应"），还顺带触发第二次全书重排。
-                // 诊断：遮罩点按落盘，与 Orilumn.TAP 对账。
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(maskAlpha)
-                        .background(Color.Black.copy(alpha = PanelMaskAlpha))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() }, indication = null,
-                            enabled = visible,
-                            onClick = {
-                                Logger.d("Orilumn.TAP", "panel-mask tap → dismiss")
-                                onDismiss()
-                            },
-                        ),
-                )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset { IntOffset((slide.value * drawerPx).roundToInt(), 0) }
-                        .width(drawerWidth)
-                        .fillMaxHeight()
-                        .background(p.bg)
-                        .focusRequester(drawerFr)
-                        .focusTarget()
-                        .panelKeyEvents(
-                            onUp = {
-                                if (inFontButtons()) jumpFontTo(keys.lastIndex, keys.lastIndex)
-                                else onUpActive()
-                            },
-                            onDown = {
-                                if (inFontButtons()) jumpFontTo(fontStartIdx, fontStartIdx)
-                                else onDownActive()
-                            },
-                            onEnter = ::onEnterActive,
-                            onEscape = ::onEscape,
-                            onLeft = ::onLeftActive,
-                            onRight = ::onRightActive,
-                            onTab = ::onTabActive,
-                            onPgUp = { pageFonts(-1) },
-                            onPgDn = { pageFonts(1) },
-                            onHome = {
-                                if (current == Sub.TextFont && keys.isNotEmpty()) {
-                                    jumpFontTo(fontStartIdx, fontStartIdx)
-                                }
-                            },
-                            onEnd = {
-                                if (current == Sub.TextFont && keys.isNotEmpty()) {
-                                    jumpFontTo(keys.lastIndex, keys.lastIndex)
-                                }
-                            },
-                        )
-                        // 点按消费（不抢焦点）：杂散点按不穿透到遮罩关闭层。
-                        // 仅面板可见时消费——退场动画中已滑出屏幕，不再占右侧触摸。
-                        .pointerInput(visible) { if (visible) detectTapGestures(onTap = {}) },
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .padding(horizontal = 8.dp)
-                            .background(p.bg),
-                    ) {
-                        if (stack.size > 1) {
-                            // Larger tap target so the back tap is never missed and doesn't fall through to the close layer.
-                            // 字体页 Tab 环焦点态同行级高亮；按钮不抢焦点（回车留给导航）。
-                            val backFocused = current == Sub.TextFont &&
-                                fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first } == "back"
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (backFocused) p.rowActive else Color.Transparent)
-                                    .focusProperties { canFocus = false }
-                                    .clickable { stack.removeAt(stack.lastIndex) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("‹", color = p.text, fontSize = 20.sp)
-                            }
+        PanelDrawer(
+            visible = visible,
+            onDismiss = onDismiss,
+            backgroundColor = p.bg,
+            dividerColor = p.borderSoft,
+            // 阅读面遮罩跟夜间模式：夜间（暗底）用浅色遮罩，日间用深色遮罩。
+            scrimDarkBackground = settings.scheme == "night",
+            drawerModifier = Modifier
+                .focusRequester(drawerFr)
+                .focusTarget()
+                .panelKeyEvents(
+                    onUp = {
+                        if (inFontButtons()) jumpFontTo(keys.lastIndex, keys.lastIndex)
+                        else onUpActive()
+                    },
+                    onDown = {
+                        if (inFontButtons()) jumpFontTo(fontStartIdx, fontStartIdx)
+                        else onDownActive()
+                    },
+                    onEnter = ::onEnterActive,
+                    onEscape = ::onEscape,
+                    onLeft = ::onLeftActive,
+                    onRight = ::onRightActive,
+                    onTab = ::onTabActive,
+                    onPgUp = { pageFonts(-1) },
+                    onPgDn = { pageFonts(1) },
+                    onHome = {
+                        if (current == Sub.TextFont && keys.isNotEmpty()) {
+                            jumpFontTo(fontStartIdx, fontStartIdx)
                         }
-                        Text(
-                            // 字体页是四个槽位共用的：批注字体单独标题，别让读者以为在改正文字体。
-                            if (current == Sub.TextFont && slotKey == "noteFont") "批注字体" else current.title,
-                            color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                        val closeFocused = current == Sub.TextFont &&
-                            fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first } == "close"
-                        Text("✕", color = p.text, fontSize = 18.sp, modifier = Modifier
-                            .align(Alignment.CenterEnd).padding(10.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (closeFocused) p.rowActive else Color.Transparent)
-                            .focusProperties { canFocus = false }
-                            .clickable(onClick = onDismiss))
-                    }
-                    HLine(p, modifier = Modifier.fillMaxWidth())
-                    Box(modifier = Modifier.weight(1f)) {
-                        val onMove: () -> Unit = { nav.releaseHold() }
-                        when (current) {
+                    },
+                    onEnd = {
+                        if (current == Sub.TextFont && keys.isNotEmpty()) {
+                            jumpFontTo(keys.lastIndex, keys.lastIndex)
+                        }
+                    },
+                ),
+            header = {
+                PanelHeader(
+                    title = if (current == Sub.TextFont && slotKey == "noteFont") "批注字体" else current.title,
+                    p = p,
+                    onClose = onDismiss,
+                    onBack = if (stack.size > 1) {
+                        { stack.removeAt(stack.lastIndex) }
+                    } else null,
+                    // 字体页 Tab 环焦点态同行级高亮；按钮不抢焦点（回车留给导航）。
+                    backActive = current == Sub.TextFont &&
+                        fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first } == "back",
+                    closeActive = current == Sub.TextFont &&
+                        fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first } == "close",
+                )
+            },
+        ) {
+            val onMove: () -> Unit = { nav.releaseHold() }
+            when (current) {
                             Sub.Home -> HomePage(
                                 s, keys, nav, onMove, listState, onCommitTypography, onCommitLight,
                                 customs, p, brightnessSupported,
@@ -1011,10 +943,6 @@ fun ReaderSettingsPanel(
                             )
                         }
                     }
-                }
-            }
-        }
-    }
 }
 
 /**
@@ -2133,50 +2061,7 @@ private fun AnnotationSlotSwatch(
 // ================= Base widgets =================
 
 @Composable
-private fun HLine(p: Palette, modifier: Modifier = Modifier) {
-    Box(modifier = modifier.height(1.dp).background(p.borderSoft))
-}
-
-/**
- * 键盘焦点环见 `PanelNav.kt`（[kbRing]，目录/设置共用）。
- */
-
-@Composable
-private fun SetRow(
-    label: String,
-    value: String? = null,
-    onTap: () -> Unit,
-    p: Palette,
-    enabled: Boolean = true,
-    nav: PanelNav,
-    index: Int,
-) {
-    // 行禁默认 ripple/hover 指示（与目录同款）：框架自带悬停灰会和 active 高亮各行其是，
-    // 唯一高亮只走 activeIdx。
-    val clickSrc = remember { MutableInteractionSource() }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
-                .alpha(if (enabled) 1f else 0.45f)
-                .clickable(enabled = enabled, interactionSource = clickSrc, indication = null, onClick = onTap)
-                .panelHover(nav, index)
-                .kbRing()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(label, color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            if (value != null) {
-                Text(value, color = p.muted2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 150.dp).padding(end = 4.dp))
-            }
-            Text("›", color = p.chevron, fontSize = 14.sp)
-        }
-        HLine(p, modifier = Modifier.padding(start = 16.dp, end = 16.dp))
-    }
-}
+private fun HLine(p: Palette, modifier: Modifier = Modifier) = PanelHLine(p.borderSoft, modifier)
 
 @Composable
 private fun SetSwitch(
@@ -2377,34 +2262,6 @@ private fun UiSlider(
         )
     }
 }
-
-@Composable
-private fun ThemeOpt(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    p: Palette,
-    nav: PanelNav,
-    index: Int,
-) {
-    val clickSrc = remember { MutableInteractionSource() }
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
-            .clickable(onClick = onClick, interactionSource = clickSrc, indication = null)
-            .panelHover(nav, index).kbRing().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, fontSize = 15.sp, color = if (selected) PanelGold else PanelMut,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-    }
-}
-
-/** Dark mask opacity over the reading page behind the settings panel. */
-private const val PanelMaskAlpha = 0.4f
-
-/** Panel slide and mask dim/lighten share this duration so they stay synchronized. */
-private const val PanelAnimMs = 280
 
 /**
  * 笔记页「恢复默认颜色池」按下后保持高亮反馈的时长（ms）。

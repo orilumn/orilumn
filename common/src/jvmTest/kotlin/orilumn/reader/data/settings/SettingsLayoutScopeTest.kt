@@ -72,7 +72,7 @@ class SettingsLayoutScopeTest {
      * 注意与**标注色槽**区分：后者是新建标注的墨色快照，不参与页面配色，已登记为无重排字段。
      */
     private val inertFields = listOf(
-        "theme", "scheme", "bgOverride", "fgOverride", "schemaVersion",
+        "theme", "colorTheme", "scheme", "bgOverride", "fgOverride", "schemaVersion",
     )
 
     /** 造一个「只把该字段改成明显不同的值」的实例。 */
@@ -136,6 +136,7 @@ class SettingsLayoutScopeTest {
         "fontWeightAnchorsBySlot" -> s.copy(fontWeightAnchorsBySlot = s.fontWeightAnchorsBySlot + ("body" to 700))
 
         "theme" -> s.copy(theme = if (s.theme == "sepia") "light" else "sepia")
+        "colorTheme" -> s.copy(colorTheme = if (s.colorTheme == "system") "dark" else "system")
         "scheme" -> s.copy(scheme = if (s.scheme == "day") "night" else "day")
         "bgOverride" -> s.copy(bgOverride = if (s.bgOverride.isEmpty()) "#123456" else "")
         "fgOverride" -> s.copy(fgOverride = if (s.fgOverride == "#000000") "#fefefe" else "#000000")

@@ -4,8 +4,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * S29 阅读面板共用调色板（复刻旧 `--ui-*` 日/夜配色），设置抽屉与 TOC 抽屉共用同一 Palette，
- * 由 [ReaderSettings.scheme] 决定。内部使用——不在任何公共签名暴露。
+ * 阅读面板共用调色板（复刻旧 `--ui-*` 日/夜配色），设置抽屉与 TOC 抽屉共用同一 Palette。
+ * 面板属于界面外壳，深浅由**颜色主题**决定，不再跟阅读页正文的主题走；
+ * 阅读主题（day/night）仍由 ReaderSettings 管，只在面板里作为设置项出现。内部使用——不在公共签名暴露。
  */
 data class Palette(
     val bg: Color, val text: Color, val border: Color, val borderSoft: Color,
@@ -26,6 +27,9 @@ internal fun paletteFor(scheme: String): Palette = when (scheme) {
         Color(0xFFEFECE4), Color(0xFFFFFFFF), Color(0xFFE3DFD5), Color(0xFF999999), Color(0xFF888888), Color(0xFFBBBBBB),
         Color(0xFFC9C4BA), Color(0xFFE7E3D9), Color(0xFFF0EDE6), Color(0xFFFAF3E6), Color(0xFF8A5F1F), Color(0xFFC8A15A))
 }
+
+/** 面板调色只认界面外壳深浅；[scheme] 参数仍保留在面板签名里给阅读主题设置项用。 */
+internal fun readerPanelPalette(dark: Boolean): Palette = paletteFor(if (dark) "night" else "day")
 
 /** Self-drawn slider thumb diameter and radius (solid circle). */
 internal val SliderThumbSize = 18.dp

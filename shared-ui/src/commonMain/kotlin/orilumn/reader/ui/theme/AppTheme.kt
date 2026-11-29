@@ -1,0 +1,137 @@
+package orilumn.reader.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.Color
+
+/** 界面配色偏好：跟随系统 / 固定浅色 / 固定深色。只管界面外壳，阅读页正文背景仍由阅读主题控制。 */
+enum class ColorThemeMode {
+    System, Light, Dark;
+
+    companion object {
+        fun fromName(name: String?): ColorThemeMode = when (name) {
+            "light" -> Light
+            "dark" -> Dark
+            else -> System
+        }
+    }
+
+    /** 是否真正走深色外壳；[System] 由平台决定（CMP 的桌面 actual 会读系统外观设置）。 */
+    fun resolved(systemDark: Boolean): Boolean = when (this) {
+        System -> systemDark
+        Light -> false
+        Dark -> true
+    }
+
+    val settingName: String get() = when (this) {
+        System -> "system"
+        Light -> "light"
+        Dark -> "dark"
+    }
+}
+
+/** 界面外壳统一调色板；面板与工具栏共用，避免书架 / 阅读面各自硬编码一套颜色。 */
+data class AppPalette(
+    val dark: Boolean,
+    val barBg: Color,
+    val barFg: Color,
+    val panelBg: Color,
+    val panelFg: Color,
+    val panelMuted: Color,
+    val panelBorder: Color,
+    val panelCardBg: Color,
+    val divider: Color,
+    val accent: Color,
+    val pressed: Color,
+    val placeholderBg: Color,
+    val placeholderFg: Color,
+)
+
+private val AppPaletteLight = AppPalette(
+    dark = false,
+    barBg = Color(0xFFFAF9F6),
+    barFg = Color(0xFF232323),
+    panelBg = Color(0xFFFBF9F5),
+    panelFg = Color(0xFF2B2B2B),
+    panelMuted = Color(0xFF777777),
+    panelBorder = Color(0xFFE2DED5),
+    panelCardBg = Color(0xFFF2EFE8),
+    divider = Color(0xFFE2DED5),
+    accent = Color(0xFFA87832),
+    pressed = Color(0x14A87832),
+    placeholderBg = Color(0xFFEDEAE2),
+    placeholderFg = Color(0xFF8A8378),
+)
+
+private val AppPaletteDark = AppPalette(
+    dark = true,
+    barBg = Color(0xFF1C1C1E),
+    barFg = Color(0xFFE8E8E8),
+    panelBg = Color(0xFF222224),
+    panelFg = Color(0xFFE8E8E8),
+    panelMuted = Color(0xFF9A9A9A),
+    panelBorder = Color(0xFF343438),
+    panelCardBg = Color(0xFF2B2B2E),
+    divider = Color(0xFF323236),
+    accent = Color(0xFFC8A15A),
+    pressed = Color(0x22C8A15A),
+    placeholderBg = Color(0xFF303034),
+    placeholderFg = Color(0xFF8A8A8A),
+)
+
+/** 取当前界面外壳调色板；必须在 [OrilumnAppTheme] 之下调用。 */
+val LocalAppPalette = compositionLocalOf<AppPalette> { error("OrilumnAppTheme 未提供 AppPalette") }
+
+@Composable
+@ReadOnlyComposable
+fun appPalette(): AppPalette = LocalAppPalette.current
+
+/** 供阅读面板复用的同一套日/夜配色（阅读面板原本按阅读主题取色，现在跟随界面配色）。 */
+fun paletteForAppTheme(dark: Boolean): AppPalette = if (dark) AppPaletteDark else AppPaletteLight
+
+/**
+ * 全应用统一外壳主题（用户层·跨平台共享）。
+ *
+ * 桌面端 `isSystemInDarkTheme()` 的 CMP actual 从 `LocalSystemTheme` 取系统外观，macOS / Windows /
+ * Linux 都由 Compose Desktop 探测操作系统设置；Android actual 取系统夜间模式。因此 [ColorThemeMode.System]
+ * 两端都是真跟随系统，不需要各端另写探测代码。
+ */
+@Composable
+fun OrilumnAppTheme(mode: ColorThemeMode, content: @Composable () -> Unit) {
+    val dark = mode.resolved(isSystemInDarkTheme())
+    val palette = paletteForAppTheme(dark)
+    val scheme = if (dark) {
+        darkColorScheme(
+            primary = palette.accent,
+            onPrimary = Color(0xFF1C1C1E),
+            background = palette.panelBg,
+            onBackground = palette.panelFg,
+            surface = palette.panelCardBg,
+            onSurface = palette.panelFg,
+            surfaceVariant = palette.panelBg,
+            onSurfaceVariant = palette.panelMuted,
+            outline = palette.panelBorder,
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.accent,
+            onPrimary = Color.White,
+            background = palette.panelBg,
+            onBackground = palette.panelFg,
+            surface = palette.panelCardBg,
+            onSurface = palette.panelFg,
+            surfaceVariant = palette.panelBg,
+            onSurfaceVariant = palette.panelMuted,
+            outline = palette.panelBorder,
+        )
+    }
+    CompositionLocalProvider(LocalAppPalette provides palette) {
+        MaterialTheme(colorScheme = scheme, content = content)
+    }
+}

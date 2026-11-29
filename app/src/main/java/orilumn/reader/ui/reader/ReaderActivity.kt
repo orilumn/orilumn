@@ -124,6 +124,9 @@ class ReaderActivity : ComponentActivity() {
     /** 抽屉最后显示的页：关闭时 `panelPage` 为 null，退场动画仍要显示原页而不是跳回目录。 */
     private var panelLastPage by mutableStateOf(ReaderPanelPage.Toc)
 
+    /** 目录当页标题高亮：开面板后后台算，避免整章标记遍历卡在抽屉首帧里。 */
+    private var panelFragments by mutableStateOf<Set<String>>(emptySet())
+
     /** 标注外部变更号：清单里删掉一条后 +1，阅读面据此重读当前章、屏幕装饰同步消失。 */
     private var annotationsEpoch by mutableIntStateOf(0)
 
@@ -476,9 +479,7 @@ class ReaderActivity : ComponentActivity() {
             // R3 收敛：目录与标注共用同一个左侧抽屉（D-23）；返回键由壳承载（S31，不进面板）。
             val tocItems = engine?.toc() ?: emptyList()
             val tocTitles = remember(tocItems) { chapterTitlesOf(tocItems) }
-            val fragments = currentPos?.let { p ->
-                engine?.currentPageFragmentIds(p.chapter, p.slice.charStart, p.slice.charEnd) ?: emptySet()
-            } ?: emptySet()
+            val fragments = panelFragments
             BackHandler(enabled = panelPage != null) { closePanel() }
             ReaderSidePanel(
                 visible = panelPage != null,
@@ -783,8 +784,26 @@ class ReaderActivity : ComponentActivity() {
         settingsOpen = false
         panelPage = page
         panelLastPage = page
+        if (page == ReaderPanelPage.Toc) refreshPanelFragments()
         // 系统栏不在这里单独收：面板前置的收栏与点屏幕中间走同一段代码，宿主只认 barsVisible。
         Logger.w(TAG, "open side panel $page")
+    }
+
+    /** 目录当页标题高亮放后台算：整章标记遍历不再卡在抽屉首帧，弹出速度才和设置面板一致。 */
+    private fun refreshPanelFragments() {
+        val c = engine
+        val pos = currentPos
+        if (c == null || pos == null) {
+            panelFragments = emptySet()
+            return
+        }
+        val chapter = pos.chapter
+        val charStart = pos.slice.charStart
+        val charEnd = pos.slice.charEnd
+        lifecycleScope.launch(Dispatchers.Default) {
+            val ids = c.currentPageFragmentIds(chapter, charStart, charEnd)
+            withContext(Dispatchers.Main) { panelFragments = ids }
+        }
     }
 
     private fun closePanel() {

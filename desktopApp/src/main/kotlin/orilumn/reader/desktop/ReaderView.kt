@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
@@ -102,6 +103,8 @@ fun ReaderView(
     var panelPage by remember(book) { mutableStateOf<ReaderPanelPage?>(null) }
     /** 抽屉最后显示的页：关闭后退场动画仍显示原页，不跳回目录。 */
     var panelLastPage by remember(book) { mutableStateOf(ReaderPanelPage.Toc) }
+    /** 目录当页标题高亮：开面板后后台算，避免整章标记遍历卡在抽屉首帧。 */
+    var panelFragments by remember(book) { mutableStateOf<Set<String>>(emptySet()) }
     /** 标注外部变更号：清单删除后 +1，阅读面重读当前章、屏幕装饰同步消失。 */
     var annotationsEpoch by remember(book) { mutableStateOf(0) }
     /** 书签外部变更号：清单里添加 / 删除后 +1，阅读面据此重读当前页图案。 */
@@ -233,6 +236,14 @@ fun ReaderView(
             onDispose { (snapshot.delegate as? DesktopReaderHost)?.close() }
         }
         val desktopHost = snapshot.delegate as? DesktopReaderHost
+        LaunchedEffect(panelPage, currentPos) {
+            val pos = currentPos
+            if (panelPage != ReaderPanelPage.Toc || pos == null || desktopHost == null) return@LaunchedEffect
+            val ids = withContext(Dispatchers.Default) {
+                desktopHost.currentPageFragmentIds(pos.chapter, pos.slice.charStart, pos.slice.charEnd)
+            }
+            panelFragments = ids
+        }
         // 重排锚点必须在**真实落位**之后取（用户层·桌面壳）。
         //
         // 桌面的「本书设置」是开书后才异步读出来的（书架点开 → 先挂阅读面 → 再套本书 overlay，
@@ -579,10 +590,8 @@ fun ReaderView(
                     toc = panelToc,
                     currentChapter = currentPos?.chapter ?: 0,
                     scheme = settings.scheme,
-                    // 目录项1（用户层）：桌面此前没传当页标题 id，一直只能定位到章首；现与平板同口径。
-                    currentFragments = currentPos?.let { pos ->
-                        desktopHost?.currentPageFragmentIds(pos.chapter, pos.slice.charStart, pos.slice.charEnd)
-                    } ?: emptySet(),
+                    // 目录项1（用户层）：与平板同口径；当页标题 id 开面板后后台算，不占抽屉首帧。
+                    currentFragments = panelFragments,
                     onSelect = { item ->
                         val idx = item.index ?: return@ReaderTocBody
                         panelPage = null

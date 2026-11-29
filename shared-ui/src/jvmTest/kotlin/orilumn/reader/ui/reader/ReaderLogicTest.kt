@@ -121,6 +121,25 @@ class ReaderLogicTest {
     }
 
     @Test
+    fun `sub-slop jitter must not become a committed drag flip`() {
+        // 定轴早（2px）是为了跟手，但中区轻点常带 4~17px 手抖：
+        // 真机 axis dir=-1 dx=6 dy=1 之后跟着 tap-flip start / rollback，页面闪一下又弹回。
+        assertEquals(0, ReaderMath.committedDragDirection(4f, 0f, 1))
+        assertEquals(0, ReaderMath.committedDragDirection(6f, 1f, -1))
+        assertEquals(0, ReaderMath.committedDragDirection(17f, 0f, -1))
+        // 真的挪过 slop 就照旧翻：左滑下一页、右滑上一页。
+        assertEquals(1, ReaderMath.committedDragDirection(-40f, 5f, 1))
+        assertEquals(-1, ReaderMath.committedDragDirection(40f, 5f, -1))
+        // 中区阈值放宽到 3 倍：两侧轻扫仍按普通 slop，中区 42px 漂移仍算点按。
+        assertEquals(20f, ReaderMath.swipeThreshold(-1, 20f))
+        assertEquals(20f, ReaderMath.swipeThreshold(1, 20f))
+        assertEquals(60f, ReaderMath.swipeThreshold(0, 20f))
+        assertEquals(0, ReaderMath.committedDragDirection(28f, 0f, -1, 60f))
+        assertEquals(0, ReaderMath.committedDragDirection(42f, 0f, -1, 60f))
+        assertEquals(-1, ReaderMath.committedDragDirection(70f, 0f, -1, 60f))
+    }
+
+    @Test
     fun verticalBrightnessAllowed_onlyInEnabledEdgeZones() {
         assertEquals(true, ReaderMath.verticalBrightnessAllowed(-1, leftEnabled = true, rightEnabled = false))
         assertEquals(true, ReaderMath.verticalBrightnessAllowed(1, leftEnabled = false, rightEnabled = true))

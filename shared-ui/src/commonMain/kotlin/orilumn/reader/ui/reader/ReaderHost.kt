@@ -164,6 +164,14 @@ interface ReaderHost {
     fun chapterStartPages(): IntArray = IntArray(0)
 
     /**
+     * 目录每个扁平行的全书页码（章号 → 1 起；0 = 暂不可算），顺序与 `flattenToc(toc())` 一致。
+     * 章首行与章内子项各自按自己的锚点/标题定位，不再只有章首有页码。
+     *
+     * 默认空数组 = 宿主尚未实现（目录不显示页码）。
+     */
+    fun tocItemStartPages(): IntArray = IntArray(0)
+
+    /**
      * 全书页码数据的代际。宿主用 **Compose 快照状态**实现它，阅读面在组合期读——后台把各章页数
      * 补齐（或本章正典表刚落）时它一变，页码才能在**读者静置不翻页**时也自己出现/更新。
      *

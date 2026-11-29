@@ -63,6 +63,32 @@ fun pageIndexForChar(
     return if (idx >= 0) idx else pages.lastIndex
 }
 
+/**
+ * Page index from a canonical table's page-start offsets alone (directory page numbers: we only
+ * need which page a heading lands on, not its end boundary). Last `charStart <= targetChar` wins,
+ * with the first page for positions before the head and the last page for positions past the tail.
+ */
+fun pageIndexForCharStart(starts: IntArray, targetChar: Int): Int {
+    if (starts.isEmpty()) {
+        Logger.w("Orilumn.PAGE", "pageIndexForCharStart on empty table target=$targetChar")
+        return 0
+    }
+    if (targetChar < 0) Logger.w("Orilumn.PAGE", "pageIndexForCharStart negative target=$targetChar")
+    var lo = 0
+    var hi = starts.lastIndex
+    var ans = 0
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (starts[mid] <= targetChar) {
+            ans = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return ans
+}
+
 /** Pure decision for ONE backward temp-nav step, free of Android/layout dependencies so it is JVM
  *  unit-testable. Encodes 缺陷A's contract: the CURRENT POINTER POSITION alone decides whether a
  *  backward flip is an in-chapter step ([TempNavBackwardStep.Move]) — even after the chapter head was

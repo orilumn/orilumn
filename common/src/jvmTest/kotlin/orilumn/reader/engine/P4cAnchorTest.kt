@@ -52,6 +52,14 @@ class P4cAnchorTest {
     }
 
     @Test
+    fun `heading text resolves subsection without a TOC fragment`() {
+        val h = MarkupElement("h1", children = listOf(text("你好 世界\n")))
+        val m = MarkupElement("body", children = listOf(text("intro\n"), h)).also { fill(it, null) }
+        assertEquals(6, contentHeadingCharStart(m, "你好 世界"))
+        assertEquals(null, contentHeadingCharStart(m, "别的标题"))
+    }
+
+    @Test
     fun `excluded subtree contributes no chars`() {
         val m = tree()
         // Exclude the first paragraph: "intro "(6) vanishes, anchor shifts to 4.

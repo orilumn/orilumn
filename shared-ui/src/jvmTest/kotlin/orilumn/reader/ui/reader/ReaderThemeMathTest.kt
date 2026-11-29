@@ -189,6 +189,14 @@ class ReaderTocMathTest {
     }
 
     @Test
+    fun resolvePrefersDeepestUnanchoredRowInSameChapter() {
+        // NCX 的分组父项与实际小节指向同一文件且都不带锚点：应标在小节上，而非父项。
+        val rows = flattenToc(listOf(node("初学者", 2, children = listOf(node("你好世界", 2)))))
+        assertEquals(1, resolveTocCurrentRow(rows, 2, emptySet()))
+        assertEquals(1, resolveTocCurrentRow(rows, 2, setOf("-nubh3s_3")))
+    }
+
+    @Test
     fun resolveFallsBackToChapterHead() {
         val rows = flattenToc(chapterToc())
         assertEquals(0, resolveTocCurrentRow(rows, 0, emptySet()))
@@ -212,6 +220,23 @@ class ReaderTocMathTest {
         // 扁平目录无可折叠节点 → 空集合。
         val flat = flattenToc(listOf(node("a", 0), node("b", 1)))
         assertTrue(initialTocCollapsed(flat, 0).isEmpty())
+    }
+
+    @Test
+    fun initialCollapsedKeepsOnlyAncestorChainExpanded() {
+        val rows = flattenToc(
+            listOf(
+                node("root", 0, children = listOf(
+                    node("branch", 0, children = listOf(
+                        node("current", 0),
+                        node("siblingGroup", 0, children = listOf(node("leaf", 0))),
+                    )),
+                )),
+                node("otherGroup", 1, children = listOf(node("otherLeaf", 1))),
+            )
+        )
+        // current 在 2：root(0) 与 branch(1) 是必经父目录，兄弟分支与另一顶层都折叠。
+        assertEquals(setOf(3, 5), initialTocCollapsed(rows, 2))
     }
 
     @Test

@@ -56,17 +56,23 @@ fun ReaderTocBody(
     onSelect: (TocItem) -> Unit,
     onDismiss: () -> Unit,
     /**
-     * 各章首页的全书页码（章号 → 1 起；0/缺 = 暂不可算）。目录右侧的页码列，**能算的才显示**：
-     * 第 0 章排完就出第 0 章，前两章排完就出前两章……
+     * 目录每个扁平行的全书页码（扁平行号 → 1 起；0/缺 = 暂不可算）。章内子项按自己的
+     * 锚点/标题算页码，不再只有章首行有数字；算不出来就留白，不估。
      *
      * 默认空表 = 不显示页码（宿主未接这份数据）。
      */
-    chapterStartPages: () -> IntArray = { IntArray(0) },
+    tocItemStartPages: () -> IntArray = { IntArray(0) },
     /** 页数数据代际：磁盘表逐章补齐时它会变，目录开着也能看着页码一个个填上（默认不变）。 */
     pageNumberRevision: () -> Int = { 0 },
+    /**
+     * 设备是否有物理键盘：无键盘时焦点行背景置透明——平板触摸落下的 active 底色会被误认成
+     * 第二个「当前项」，而唯一当前项只由金字标识。缺省 true（桌面恒有键盘，零改动）。
+     */
+    hasKeyboard: Boolean = true,
 ) {
     // scheme 保留在签名里兼容调用方；目录配色只跟界面外壳主题。
     val p = readerPanelPalette(appPalette().dark)
+        .let { if (hasKeyboard) it else it.copy(rowActive = Color.Transparent) }
     val rows = remember(toc) { flattenToc(toc) }
     // 目录项1（用户层）：打开定位到当前阅读位置对应的目录项（章内优先最末命中的子标题）。
     val targetRow = remember(rows, currentChapter, currentFragments) {
@@ -78,7 +84,7 @@ fun ReaderTocBody(
     // 目录页码（用户层）：随「页数代际」重取一次。引擎只回答「算得出来的那些章」，
     // 这里不做任何估算；还没轮到的章留白。
     val pageRev = pageNumberRevision()
-    val chapterStarts = remember(rows, pageRev) { chapterStartPages() }
+    val itemStarts = remember(rows, pageRev) { tocItemStartPages() }
     fun isVisible(rowIndex: Int): Boolean {
         var a = rows[rowIndex].parentIndex
         while (a >= 0) {
@@ -154,15 +160,9 @@ fun ReaderTocBody(
                 items(visibleRows.size, key = { visibleRows[it] }) { i ->
                     val rowIndex = visibleRows[i]
                     val row = rows[rowIndex]
-                    // 页码只标在「这一章的第一行」：同章的子标题共享章首页码，重复标一列相同的数
-                    // 没有信息量，还容易让读者以为那是子标题的页码。
-                    val firstRowOfChapter = i == 0 ||
-                        rows[visibleRows[i - 1]].item.index != row.item.index
-                    val pageNo = if (firstRowOfChapter) {
-                        chapterStarts.getOrNull(row.item.index ?: -1) ?: 0
-                    } else {
-                        0
-                    }
+                    // 每行按自己的扁平行号取页码：章首、章内子项各有各的落页（同章同页时
+                    // 数字相同也是各自的真实页码），引擎算不出来才留白。
+                    val pageNo = itemStarts.getOrNull(row.idx) ?: 0
                     TocRow(
                         // 当前项 = 打开时定位到的那一行（章内优先当页子标题，
                         // 无命中回退章首——比逐行 fragment 比对覆盖更全）。
@@ -216,7 +216,8 @@ fun flattenToc(toc: List<TocItem>): List<TocRowData> {
  * 目录项1（用户层·共享）：当前阅读位置对应的扁平行。
  *
  * 同一章内可能有多行（章标题 + 章内子标题）：当页标题 id 命中时取文档序最末命中
- * （最深/最贴近阅读位置的子标题），无命中回退章首行，无章匹配返回 -1。
+ * （最深/最贴近阅读位置的子标题）。无命中时不能一律回退章首：NCX 常有分组父项与实际小节
+ * 指向同一个文件且都不带锚点，此时取同章内文档序最末的无锚点行；带锚点的子项仍在则回退章首。
  */
 fun resolveTocCurrentRow(
     rows: List<TocRowData>,
@@ -230,22 +231,27 @@ fun resolveTocCurrentRow(
         inChapter.lastOrNull { rows[it].item.fragment != null && rows[it].item.fragment in currentFragments }
             ?.let { return it }
     }
-    return inChapter.first()
+    // 分组父项与实际小节共用同一文件时都没有 fragment，锚点比对帮不上忙；
+    // 取文档序最末的无锚点行（即最贴近该文件的实际小节），否则才回退章首行。
+    return inChapter.lastOrNull { rows[it].item.fragment == null } ?: inChapter.first()
 }
 
 /**
- * 目录项2a（用户层·共享）：打开时的初始折叠集合——默认全折叠，仅保留当前行所在
- * 顶层子树展开（"章" = depth 0 顶层节点；其嵌套子节点默认全展开）。
+ * 目录项2a（用户层·共享）：打开时的初始折叠集合——除当前行的祖先链外全部折叠。
+ * 只展开从顶层到当前项父目录的必经节点；同级的其他分支即使有子节点也收起，
+ * 用户手动点开的状态只活在这次面板实例里，下次重开按当前行重新算。
  */
 fun initialTocCollapsed(rows: List<TocRowData>, currentRow: Int): Set<Int> {
-    var root = -1
+    val ancestors = HashSet<Int>()
     if (currentRow in rows.indices) {
-        var a = currentRow
-        while (rows[a].parentIndex >= 0) a = rows[a].parentIndex
-        root = a
+        var a = rows[currentRow].parentIndex
+        while (a >= 0) {
+            ancestors += a
+            a = rows[a].parentIndex
+        }
     }
     return rows.indices.filter { i ->
-        rows[i].depth == 0 && rows[i].item.children.isNotEmpty() && i != root
+        rows[i].item.children.isNotEmpty() && i !in ancestors
     }.toSet()
 }
 

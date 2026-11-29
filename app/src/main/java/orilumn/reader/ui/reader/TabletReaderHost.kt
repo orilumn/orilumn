@@ -131,6 +131,8 @@ class TabletReaderHost(
 
     override fun chapterStartPages(): IntArray = controller.chapterStartPages()
 
+    override fun tocItemStartPages(): IntArray = controller.tocItemStartPages()
+
     override fun pageNumberRevision(): Int = pageNumberTick
 
     override fun tocIndex(chapter: Int): Int =

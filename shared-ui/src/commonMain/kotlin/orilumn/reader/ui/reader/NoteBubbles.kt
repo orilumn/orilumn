@@ -1031,9 +1031,10 @@ internal enum class NoteCandidateScope {
  *   整行顶到版心右缘的行也生成右页边距那一列，只是名次排在四个角之后（2026-10-27）。
  * - **右下 / 右上** 的横向基准是**末行第一个字向右一个汉字**；**左下 / 左上** 是
  *   **末行末字符向左一个汉字**。它们都不再贴整个选区的左右缘（§0.2）。
- *   量的是**选区矩形**（选区正文的边），不是逐字墨迹（2026-10-28 用户定口）：斜体 / 标点后面
- *   那截后侧留白属于选区，按墨迹量会把框白往左推；引线走廊的宽度由布线侧按同一把尺子保证
- *   （见 [routeNoteArrow] 的 `cornerInk`）。
+ *   这个「一个字」从**逐字墨迹**的首 / 末字量起（2026-11-29 用户定口，撤销 2026-10-28
+ *   「按选区矩形量」的旧口径）：句末「。」的整字盒右缘比墨迹宽半格，按整字盒量会把框白推远。
+ *   引线的 0.5em 收角仍按选区矩形量（引线规则第 4 条，见 [routeNoteArrow] 的 `cornerInk`），
+ *   两把尺子分开；墨迹口径只会让横向走廊更宽，不会把引线挤没。
  * - 留白分两档（[NOTE_MARGIN_TIER_PREFERRED] / [NOTE_MARGIN_TIER_FAR_MIN]）：空间够时四周 1em；
  *   不够只把**远离正文那一侧**收到 0.1em。**正上 / 正下**近侧的 1em 是竖线引线空档，
  *   一律保留，推不出就不给这个方向；**四个斜向**近侧固定 2px——横向错开的那一个字才是
@@ -1168,16 +1169,21 @@ internal fun noteCandidates(
         .sortedBy { it.left }
     val firstGlyph = baseGlyphs.firstOrNull() ?: note.rects.minByOrNull { it.left } ?: return emptyList()
     val lastGlyph = baseGlyphs.lastOrNull() ?: note.rects.maxByOrNull { it.right } ?: return emptyList()
-    // 「首字符右移一个汉字」/「末字符右移一个汉字」：斜向摆法的横向基准（§0.2）。
-    // 2026-10-25 用户定口：**左上 / 左下看选区最右缘再往左一个字**（= 倒数第二个字的右缘），
-    // 不是末字的左缘——框的右缘只有落在它左边，才叫「左上 / 左下」；越过它就是「正上方 / 正下方」。
+    // 「首字符右移一个汉字」/「末字符左移一个汉字」：斜向摆法的横向基准（§0.2）。
+    // 2026-10-25 用户定口：**左上 / 左下看末行末字再往左一个字**，不是末字的左缘——
+    // 框的右缘只有落在它左边，才叫「左上 / 左下」；越过它就是「正上方 / 正下方」。
     //
-    // 2026-10-28 用户定口：量的是**选区正文右缘**（选区矩形，斜体末尾那截后侧留白也算选区的一部分），
-    // 框右缘只比它往左一个字，不要按逐字墨迹再往左挪——那会把框白推一截（真机斜体差 33px）。
-    // 引线走廊不够宽不是布点的问题，是布线那把尺子的问题：布线也必须用**选区矩形**量 0.5em 收角
-    // （见 [routeNoteArrow] 的 cornerInk），两边同源，走廊自然是一个字减 0.5em。
-    val cornerRightX = firstGlyph.left + charW
-    val cornerLeftX = lastGlyph.right - charW
+    // 2026-11-29 用户定口（撤销 2026-10-28「按选区矩形量」）：这一个字从**逐字墨迹**的首 / 末字
+    // 量起。「。」的整字盒右缘比墨迹宽半格，按整字盒量会把框白推远一截（斜体末尾更明显）。
+    // 引线 0.5em 收角仍按选区矩形量（引线规则第 4 条，见 [routeNoteArrow] 的 cornerInk），
+    // 两把尺子分开；按墨迹摆框只会把横向走廊放宽，不会把引线挤没。
+    val baseInk = note.arrowInk
+        .filter { nearestLineIndex(it, lines) == base }
+        .sortedBy { it.left }
+    val firstInk = baseInk.firstOrNull() ?: firstGlyph
+    val lastInk = baseInk.lastOrNull() ?: lastGlyph
+    val cornerRightX = firstInk.left + charW
+    val cornerLeftX = lastInk.right - charW
 
     // 规则 3 / 4（2026-10-25 用户定口）：
     // - 只有右侧离版心还有 1em 以上空档 ⇒ 正右首选；
@@ -1582,6 +1588,9 @@ internal fun noteCandidates(
     /**
      * 正右：近侧固定 1em（水平引线要从这段空档出去），远侧 0.5em / 2px。
      *
+     * 这 1em 从**末字墨迹右缘**量起（缺省回退行盒右缘）：正文以「。」结尾时末字的
+     * advance 盒右缘比墨迹右缘宽出半格，按行盒量会把框白推远一截。
+     *
      * 上下两条边不是「与正文的间距」，沿用空白自带的纵向 0.1em 最小缝即可——
      * 留白档只管**摆放方向横向**那两侧。
      *
@@ -1597,7 +1606,7 @@ internal fun noteCandidates(
         ring: Int,
         tier: Int,
     ) {
-        val x = row.rect.right + metrics.sideGap
+        val x = row.inkRight + metrics.sideGap
         val far = farExtraX(tier)
         val left = max(x, f.left)
         val maxW = f.right - far - left
@@ -1624,9 +1633,9 @@ internal fun noteCandidates(
         }
     }
 
-    /** 正左：与正右对称（含规则第 6 条：页边距那一列最多折两行）。 */
+    /** 正左：与正右对称（1em 从首字墨迹左缘量起，含规则第 6 条：页边距那一列最多折两行）。 */
     fun emitLeft(f: Rect, rowIndex: Int, row: NoteTextLine, ring: Int, tier: Int) {
-        val x = row.rect.left - metrics.sideGap
+        val x = row.inkLeft - metrics.sideGap
         val far = farExtraX(tier)
         val right = min(x, f.right)
         val maxW = right - f.left - far
@@ -2170,6 +2179,13 @@ internal data class NoteTextLine(
      */
     val inkTop: Float = rect.top,
     val inkBottom: Float = rect.bottom,
+    /**
+     * 这一行首字 / 末字墨迹的左右缘（缺省 = 行盒）：
+     * 行盒端点是字的 advance 盒，正文以「。」结尾时末半格是空的——正右 / 正左的 1em
+     * 从墨迹缘量起，批注才不会白空一截（2026-11-29 用户定口，见规则第 13 条）。
+     */
+    val inkLeft: Float = rect.left,
+    val inkRight: Float = rect.right,
 )
 
 /**
@@ -2743,8 +2759,9 @@ internal fun noteBubblePlacements(
         } else {
             emptyList()
         }
-        // 斜向横向基准的尺子 = 布点用的选区矩形（取同一个目标行）：布点按「选区缘 ± 一个字」摆框，
-        // 引线的 0.5em 收角也得按选区矩形量，两边同源走廊才稳定是一个字减 0.5em。
+        // 引线的 0.5em 收角按**选区矩形**量（引线规则第 4 条，取同一个目标行）：
+        // 布点的一个字已改按逐字墨迹量（2026-11-29），两把尺子分开；墨迹口径只会把横向走廊放宽，
+        // 这里的收角不必跟着改。
         val inkRects = inkById[b.annotationId]?.rects.orEmpty()
         val cornerInk = if (anchorRow in lines.indices) {
             inkRects.filter { nearestLineIndex(it, lines) == anchorRow }
@@ -5019,11 +5036,10 @@ internal fun routeNoteArrow(
     rowBoxEntry: Boolean = false,
     underlineBands: List<Rect> = emptyList(),
     /**
-     * 斜向（四个角）横向基准的**选区矩形**（一行一个框，来自 `NoteInk.rects`）。
+     * 斜向（四个角）引线收角用的**选区矩形**（一行一个框，来自 `NoteInk.rects`）。
      *
-     * 布点把框摆在「选区右 / 左缘 ± 一个汉字」，引线量 0.5em 收角时也必须用同一把尺子：
-     * 拿逐字墨迹量，斜体末尾那截后侧留白会把走廊吃掉（真机「使用 var」走廊只剩个位数像素，
-     * L 形折线折不出来，退化成贴着框的一条 2px 直线）。空 = 退回逐字墨迹的并集。
+     * 引线规则第 4 条的 0.5em 从这里量；布点的一个字自 2026-11-29 起改按逐字墨迹量，
+     * 两把尺子分开，走廊只会更宽。空 = 退回逐字墨迹的并集。
      */
     cornerInk: List<Rect> = emptyList(),
     /** 本页所有读者标注划线的落墨带（含本条自己的，见 [underlineBands]），空 = 只有自己的要避。 */
@@ -5040,7 +5056,7 @@ internal fun routeNoteArrow(
 ): NoteArrow? {
     if (inkRects.isEmpty() || bubble.width <= 0f || bubble.height <= 0f) return null
     val anchor = rectUnion(inkRects)
-    // 斜向横向基准用的「选区」：与布点同源（选区矩形），不是字墨迹。
+    // 引线的 0.5em 收角用选区矩形量（引线规则第 4 条）；布点的一个字已改按逐字墨迹量。
     val cornerAnchor = if (cornerInk.isEmpty()) anchor else rectUnion(cornerInk)
     // 框已经贴住原文：连一根线的位置都没有，画出来只会压在字上。
     // 量的是**要指的那一行**（[targetInk]）：多行选区首行比末行长时，贴在末行右侧的框
@@ -6426,8 +6442,8 @@ private fun cornerEntryX(
 ): Float {
     val singleRow = abs(anchor.center.y - glyph.center.y) <= max(anchor.height, glyph.height) * 0.25f
     val h = cornerRowEm(anchor, glyph)
-    // 横向区间量**选区矩形**（[xAnchor]）：与布点的「选区缘 ± 一个字」同源，
-    // 走廊 = 一个字 − 0.5em，稳定折得出 L 形。
+    // 横向区间量**选区矩形**（[xAnchor]）：引线规则第 4 条的 0.5em；
+    // 布点的一个字已改按逐字墨迹量（2026-11-29），两把尺子分开，走廊只会更宽。
     val lo = xAnchor.left + h * 0.5f
     val hi = xAnchor.right - h * 0.5f
     val nearEnd = glyph.center.x > xAnchor.center.x
@@ -6455,7 +6471,7 @@ private fun arrowSideEntries(
     glyph: Rect,
     anchor: Rect,
     box: Rect = glyph,
-    /** 斜向横向基准的尺子（选区矩形）；其余方向仍按字墨迹的 [anchor]。 */
+    /** 斜向引线收角的尺子（选区矩形）；其余方向仍按字墨迹的 [anchor]。 */
     xAnchor: Rect = anchor,
     /** 附近障碍：沿边取点时拿它们的边当候选（贴着字缝穿出去）。 */
     obstacles: List<Rect> = emptyList(),
@@ -6499,7 +6515,8 @@ private fun arrowSideEntries(
             val y = verticalEntryEdge(box, above = above, noTouch = noTouch)
             val gap = if (above) y - bubble.bottom else bubble.top - y
             // 落点唯一确定（近端、离选区角 0.5em），不再交给路由器挑比例——
-            // 同样缩进要画出同样的引线（2026-10-27）。斜向的「选区角」按选区矩形量（[xAnchor]）。
+            // 同样缩进要画出同样的引线（2026-10-27）。斜向的「选区角」按选区矩形量（[xAnchor]），
+            // 与布点改按逐字墨迹的一个字分开。
             val h = cornerRowEm(anchor, glyph)
             val (ilo, ihi) = bandOf(xAnchor.left + h * 0.5f, xAnchor.right - h * 0.5f)
             out += ArrowEntry(

@@ -347,10 +347,12 @@ private fun computePageNotes(
     // 表格整体暂时没有只读几何入口（D-29 前置），先不传。
     // 折叠所有批注时整页只有小图标：图标只认「这段原文的右下角」，四类障碍、逐字墨迹、
     // 行的块序号一概用不上 —— 全部跳过（这是本页最贵的一笔几何）。
-    val pageInk = if (collapseAll) {
+    // 本页逐字墨迹只量一次：布点障碍横向收到首末字墨迹、正右 / 正左从它量 1em，
+    // 箭头避让也用同一份（同一个字一个框）。
+    val pageGlyphs = if (collapseAll) {
         emptyList()
     } else {
-        pageInkRects(
+        pageGlyphRects(
             drawer = drawer,
             lines = lines,
             chapter = chapter,
@@ -361,6 +363,25 @@ private fun computePageNotes(
             frameLead = content.pageFrameLead,
             contentLeft = contentLeft,
             contentTop = contentTop,
+        )
+    }
+    val pageInk = if (collapseAll) {
+        emptyList()
+    } else {
+        trimTextLineInkX(
+            pageInkRects(
+                drawer = drawer,
+                lines = lines,
+                chapter = chapter,
+                charStart = charStart,
+                charEnd = charEnd,
+                pageImages = content.pageImages,
+                pageBackgrounds = content.pageBackgrounds,
+                frameLead = content.pageFrameLead,
+                contentLeft = contentLeft,
+                contentTop = contentTop,
+            ),
+            pageGlyphs,
         ) + pageMarkerRects(
             drawer = drawer,
             lines = lines,
@@ -411,19 +432,8 @@ private fun computePageNotes(
             pageBackgrounds = content.pageBackgrounds,
             shift = shift,
             contentLeft = contentLeft,
-            // 箭头要能穿两字之间与标点前后：另给一份逐字墨迹（方案 §6.3）。
-            arrowInk = pageGlyphRects(
-                drawer = drawer,
-                lines = lines,
-                chapter = chapter,
-                charStart = charStart,
-                charEnd = charEnd,
-                pageImages = content.pageImages,
-                pageBackgrounds = content.pageBackgrounds,
-                frameLead = content.pageFrameLead,
-                contentLeft = contentLeft,
-                contentTop = contentTop,
-            ),
+            // 箭头要能穿两字之间与标点前后：逐字墨迹（方案 §6.3）。
+            arrowInk = pageGlyphs,
             // 布点阶梯要「隔几行 / 本段」：带上每行的块序号与行序（方案 §1.5）。
             textLines = pageTextLines(
                 drawer = drawer,
@@ -436,6 +446,7 @@ private fun computePageNotes(
                 frameLead = content.pageFrameLead,
                 contentLeft = contentLeft,
                 contentTop = contentTop,
+                glyphInk = pageGlyphs,
             ),
             arrowLines = annotationLines,
         )

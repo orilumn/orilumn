@@ -67,6 +67,33 @@ internal fun pageInkRects(
 }
 
 /**
+ * 一行首末字墨迹的左右缘（页坐标）。
+ *
+ * 行盒右缘是末字的 advance 盒：正文以「。」结尾时，那半格空白被算进行宽，
+ * 旁注的左右留白就会空出一大截。这里取这一行**所有字**的墨迹并集横向两端
+ * （行内词缝仍被整段覆盖，不当空白）；量不到字时返回 null，调用方退回行盒。
+ * 与上下墨迹同一口径（[tightLineInk]），只收两端、不挖中间。
+ */
+internal fun lineInkX(glyphs: List<Rect>, line: Rect): Pair<Float, Float>? {
+    var left = Float.MAX_VALUE
+    var right = -Float.MAX_VALUE
+    for (g in glyphs) {
+        if (g.center.y < line.top || g.center.y > line.bottom) continue
+        if (g.right <= line.left || g.left >= line.right) continue
+        left = minOf(left, maxOf(g.left, line.left))
+        right = maxOf(right, minOf(g.right, line.right))
+    }
+    return if (right > left) left to right else null
+}
+
+/** 正文行的横向两端收到首末字墨迹（用于布点障碍；列表圆点等没有字的框原样保留）。 */
+internal fun trimTextLineInkX(lines: List<Rect>, glyphs: List<Rect>): List<Rect> =
+    lines.map { line ->
+        val (left, right) = lineInkX(glyphs, line) ?: return@map line
+        Rect(left, line.top, right, line.bottom)
+    }
+
+/**
  * 一段章内区间在本页覆盖到的**正文行**（一行一个框 + 所属块序号），供旁注按行布点。
  *
  * 与 [pageInkRects] 同一套几何与换算，区别只是**保留行身份**：旁注布点要按行分组、
@@ -83,21 +110,27 @@ internal fun pageTextLines(
     frameLead: Int,
     contentLeft: Float,
     contentTop: Float,
+    /** 本页逐字墨迹（页坐标，[pageGlyphRects] 的结果）：正右 / 正左的 1em 从它量起。 */
+    glyphInk: List<Rect> = emptyList(),
 ): List<NoteTextLine> {
     if (charEnd <= charStart || lines.isEmpty()) return emptyList()
     val shift = readerPageShift(lines, pageImages, pageBackgrounds, frameLead, contentTop)
         ?: return emptyList()
     return drawer.decorLineRects(lines, chapter, charStart..(charEnd - 1))
         .mapIndexed { index, item ->
+            val rect = Rect(
+                left = contentLeft + item.rect.left,
+                top = item.rect.top - shift,
+                right = contentLeft + item.rect.right,
+                bottom = item.rect.bottom - shift,
+            )
+            val (inkLeft, inkRight) = lineInkX(glyphInk, rect) ?: (rect.left to rect.right)
             NoteTextLine(
-                rect = Rect(
-                    left = contentLeft + item.rect.left,
-                    top = item.rect.top - shift,
-                    right = contentLeft + item.rect.right,
-                    bottom = item.rect.bottom - shift,
-                ),
+                rect = rect,
                 blockId = item.line.blockId,
                 index = index,
+                inkLeft = inkLeft,
+                inkRight = inkRight,
             )
         }
 }

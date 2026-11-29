@@ -163,7 +163,9 @@ internal data class SelectionFlipApproach(
  *
  * 左右各给一个字宽的容差：首字「左侧再加一个字宽」、末字「右侧再退一个字宽」，
  * 手指不用精确压在字形边缘上。上下各给 [cornerPx]，盖住左上方 / 右下方，
- * 但不会碰到下一行去；整页只有一行时上下带夹到中线，同一处不会左右都能翻。
+ * 但横向容差再大也只到相邻行的中线，不会碰到下一行去——行高比容差还小时尤其要收，
+ * 否则在倒数第二行往右拖就会被当成「贴末字右下」直接翻页。
+ * 整页只有一行时上下带夹到中线，同一处不会左右都能翻。
  */
 internal fun selectionFlipZone(
     firstGlyphLeft: Float,
@@ -174,14 +176,29 @@ internal fun selectionFlipZone(
     lastGlyphTop: Float,
     cornerPx: Float,
     moveEpsPx: Float,
+    /** 第二行的行顶（页坐标）；给 null 时按老口径只受 [cornerPx] 限制。 */
+    firstNextTopPx: Float? = null,
+    /** 倒数第二行的行底（页坐标）；给 null 时按老口径只受 [cornerPx] 限制。 */
+    lastPrevBottomPx: Float? = null,
 ): SelectionFlipZone {
     val firstWidth = (firstGlyphRight - firstGlyphLeft).coerceAtLeast(1f)
     val lastWidth = (lastGlyphRight - lastGlyphLeft).coerceAtLeast(1f)
     val left = firstGlyphLeft + firstWidth
     val right = maxOf(lastGlyphRight - lastWidth, left + 1f)
     val mid = (firstGlyphBottom + lastGlyphTop) / 2f
-    val top = (firstGlyphBottom + cornerPx).coerceAtMost(mid)
-    val bottom = (lastGlyphTop - cornerPx).coerceAtLeast(mid)
+    // 往行内的容差最多吃到与相邻行的中线，绝不越过那一行去。
+    val firstInnerLimit = if (firstNextTopPx != null && firstNextTopPx > firstGlyphBottom) {
+        (firstGlyphBottom + firstNextTopPx) / 2f
+    } else {
+        firstGlyphBottom + cornerPx
+    }
+    val lastInnerLimit = if (lastPrevBottomPx != null && lastGlyphTop > lastPrevBottomPx) {
+        (lastPrevBottomPx + lastGlyphTop) / 2f
+    } else {
+        lastGlyphTop - cornerPx
+    }
+    val top = minOf(firstGlyphBottom + cornerPx, firstInnerLimit).coerceAtMost(mid)
+    val bottom = maxOf(lastGlyphTop - cornerPx, lastInnerLimit).coerceAtLeast(mid)
     return SelectionFlipZone(left, right, top, bottom, moveEpsPx)
 }
 

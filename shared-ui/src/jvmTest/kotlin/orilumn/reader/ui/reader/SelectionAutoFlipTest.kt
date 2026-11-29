@@ -43,8 +43,19 @@ class SelectionAutoFlipTest {
         firstBottom: Float = 140f,
         lastTop: Float = 660f,
         cornerPx: Float = 40f,
+        firstNextTop: Float? = null,
+        lastPrevBottom: Float? = null,
     ): SelectionFlipZone = selectionFlipZone(
-        firstLeft, firstRight, lastLeft, lastRight, firstBottom, lastTop, cornerPx, moveEpsPx = 1f,
+        firstGlyphLeft = firstLeft,
+        firstGlyphRight = firstRight,
+        lastGlyphLeft = lastLeft,
+        lastGlyphRight = lastRight,
+        firstGlyphBottom = firstBottom,
+        lastGlyphTop = lastTop,
+        cornerPx = cornerPx,
+        moveEpsPx = 1f,
+        firstNextTopPx = firstNextTop,
+        lastPrevBottomPx = lastPrevBottom,
     )
 
     private fun side(
@@ -147,6 +158,21 @@ class SelectionAutoFlipTest {
         assertEquals(0, side(z,10f, 151f, -4f, 0f))
         assertEquals(1, side(z,990f, 160f, 4f, 0f))
         assertEquals(0, side(z,990f, 149f, 4f, 0f))
+    }
+
+    @Test
+    fun `corner tolerance stops at the neighbouring line midpoint`() {
+        // 行高只有 20 而角容差给到 60：倒数第二行不能被误当成末字右下角。
+        val z = zone(
+            firstBottom = 100f, lastTop = 600f, cornerPx = 60f,
+            firstNextTop = 120f, lastPrevBottom = 580f,
+        )
+        assertEquals(110f, z.top)
+        assertEquals(590f, z.bottom)
+        assertEquals(-1, side(z,10f, 110f, -4f, 0f))
+        assertEquals(0, side(z,10f, 111f, -4f, 0f))
+        assertEquals(0, side(z,990f, 589f, 4f, 0f))
+        assertEquals(1, side(z,990f, 590f, 4f, 0f))
     }
 
     private fun backZone(

@@ -1201,6 +1201,10 @@ fun ReaderScreen(
         ) ?: return null
         val firstLine = withChars.minByOrNull { it.yTop } ?: return null
         val lastLine = withChars.maxByOrNull { it.yBottom } ?: return null
+        // 行高可能比角容差还小：把相邻行的界也交给触发区，容差只吃到两行中线，
+        // 免得在倒数第二行往右拖就被当成贴末字右下、直接翻到下一页。
+        val secondLine = withChars.filter { it.yTop > firstLine.yTop }.minByOrNull { it.yTop }
+        val penultimateLine = withChars.filter { it.yBottom < lastLine.yBottom }.maxByOrNull { it.yBottom }
         val firstChar = firstLine.charBase + firstLine.range.first
         val lastChar = lastLine.charBase + lastLine.range.last
         // 逐字实走轨（含缩进 / 连字收紧 / JUSTIFY 回填），与选区手柄同一份几何，
@@ -1219,6 +1223,8 @@ fun ReaderScreen(
             lastGlyphTop = lastRect.top - shift,
             cornerPx = SELECTION_AUTO_FLIP_CORNER_DP * density,
             moveEpsPx = SELECTION_AUTO_FLIP_MOVE_DP * density,
+            firstNextTopPx = secondLine?.let { (it.yTop - shift).toFloat() },
+            lastPrevBottomPx = penultimateLine?.let { (it.yBottom - shift).toFloat() },
         )
     }
 

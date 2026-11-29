@@ -501,6 +501,7 @@ class ReaderActivity : ComponentActivity() {
                         // 目录页码：只给「算得出来」的章；磁盘表逐章补齐时代际变化，目录跟着刷新。
                         chapterStartPages = { tabletHost?.chapterStartPages() ?: IntArray(0) },
                         pageNumberRevision = { tabletHost?.pageNumberRevision() ?: 0 },
+                        hasKeyboard = resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS,
                     )
                 },
                 bookmarksContent = {

@@ -64,9 +64,15 @@ fun ReaderTocBody(
     chapterStartPages: () -> IntArray = { IntArray(0) },
     /** 页数数据代际：磁盘表逐章补齐时它会变，目录开着也能看着页码一个个填上（默认不变）。 */
     pageNumberRevision: () -> Int = { 0 },
+    /**
+     * 设备是否有物理键盘：无键盘时焦点行背景置透明——平板触摸落下的 active 底色会被误认成
+     * 第二个「当前项」，而唯一当前项只由金字标识。缺省 true（桌面恒有键盘，零改动）。
+     */
+    hasKeyboard: Boolean = true,
 ) {
     // scheme 保留在签名里兼容调用方；目录配色只跟界面外壳主题。
     val p = readerPanelPalette(appPalette().dark)
+        .let { if (hasKeyboard) it else it.copy(rowActive = Color.Transparent) }
     val rows = remember(toc) { flattenToc(toc) }
     // 目录项1（用户层）：打开定位到当前阅读位置对应的目录项（章内优先最末命中的子标题）。
     val targetRow = remember(rows, currentChapter, currentFragments) {

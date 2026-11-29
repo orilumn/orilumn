@@ -48,6 +48,11 @@ class CorrectionDictionarySeedTest {
         assertTrue(rules.any { it.apply("「你好」")?.value == "“你好”" })
         assertTrue(rules.any { it.apply("“你好”")?.value == "‘你好’" })
         assertTrue(rules.any { it.apply("‘你好’")?.value == "“你好”" })
+        val quoted = rules.first { it.apply("「你好」")?.value == "“你好”" }.apply("「你好」")!!
+        assertEquals(listOf(0 until 1, 3 until 4), quoted.changedRanges)
+        assertTrue(rules.any { it.apply("哎")?.value == "唉" })
+        assertTrue(rules.any { it.apply("唉呀")?.value == "哎呀" })
+        assertTrue(rules.any { it.apply("唉呦")?.value == "哎呦" })
     }
 
     @Test

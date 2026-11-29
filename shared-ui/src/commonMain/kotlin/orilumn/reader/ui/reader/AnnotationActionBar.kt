@@ -35,9 +35,12 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -64,7 +67,7 @@ import orilumn.reader.engine.skia.decorWaveGeometry
  * 不看屏幕 dp 阈值。
  *
  * 正文修改模式下色槽整排隐藏，`修订` 右边那片空白用来放**纠错候选词**（见 [CorrectionRules]）：
- * 绿色文字、点一下即提交，不用再点 `确定`。
+ * 改写的字绿色、没动的字正文黑，点一下即提交，不用再点 `确定`。
  *
  * 类别名本身就是样张：「高亮」二字垫当前高亮色，「划线」二字按当前**线型与线色**画一笔。
  * 线型行只画线不写字。点色槽 = 落笔（新建或改色）；点线型 = **只选中**，落笔交给色槽或 `确定`。
@@ -94,8 +97,8 @@ internal fun AnnotationActionBar(
      * 纠错候选（修订模式，见 [CorrectionRules]）：词典命中**当前选区整段**时非空。
      *
      * 摆在「高亮 / 划线 / 修订」右边那片空白里（修订模式下色槽整排隐藏，那里本来就空着），
-     * 绿色文字，**点一下就提交修订**，不用再点「确定」。长内容只显示首尾引号（`“…”`），
-     * 提交的仍是完整文字（见 [CorrectionCandidate]）。
+     * 真正改写的字绿色、没动的字正文黑，**点一下就提交修订**，不用再点「确定」。
+     * 长内容只显示首尾引号（`“…”`），提交的仍是完整文字（见 [CorrectionCandidate]）。
      */
     corrections: List<CorrectionCandidate> = emptyList(),
     onPickCorrection: (String) -> Unit = {},
@@ -184,7 +187,7 @@ internal fun AnnotationActionBar(
         },
         // 纠错候选只在正文修改模式出现：那里没有色槽，`修订` 右边本来就是空的。
         corrections = if (editMode && corrections.isNotEmpty()) {
-            { CorrectionRow(words = corrections, onPick = onPickCorrection) }
+            { CorrectionRow(words = corrections, unchangedColor = palette.text, onPick = onPickCorrection) }
         } else {
             null
         },
@@ -483,20 +486,26 @@ private fun LineStyleRow(
 private val MENU_LABEL_FONT = 14.sp
 
 /**
- * 纠错候选词（见 [CorrectionRules]）：绿色文字，**点一下就提交修订**（不用再点 `确定`）。
+ * 纠错候选词（见 [CorrectionRules]）：**点一下就提交修订**（不用再点 `确定`）。
  *
- * 只出现在正文修改模式，紧跟在 `修订` 右边、整段靠左；绿色与审阅视图里「新写进去的字」
- * 同一支绿，读者一眼看出这是「改后」的样子。
+ * 只出现在正文修改模式，紧跟在 `修订` 右边、整段靠左。候选里**真正改写的字**用绿色
+ * （与审阅视图「新写进去的字」同一支绿），没动的字照常用正文黑——正则只换一部分时，
+ * 一眼就能看出要改的是哪几个字；字面量整词替换则整段都是绿色。
  *
  * **一行放得下就显示完整候选；放不下才把中间内容收成中文省略号 `……`**（`“………”` / `‘……’` /
  * `……`）——提交的仍是完整文字。判定用实测文字宽度，不看字数：窄屏早收、宽屏晚收。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CorrectionRow(words: List<CorrectionCandidate>, onPick: (String) -> Unit) {
+private fun CorrectionRow(
+    words: List<CorrectionCandidate>,
+    unchangedColor: Color,
+    onPick: (String) -> Unit,
+) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val textStyle = remember { TextStyle(fontSize = MENU_LABEL_FONT, fontWeight = FontWeight.Medium) }
+    val changedStyle = remember { SpanStyle(color = Color(REVIEW_INSERTED_ARGB)) }
     BoxWithConstraints {
         // 完整候选 + 各自左右留白 + 格间距，超过一行可用宽度才收省略号。
         val collapsed = remember(words, constraints.maxWidth, density) {
@@ -513,9 +522,19 @@ private fun CorrectionRow(words: List<CorrectionCandidate>, onPick: (String) -> 
             verticalArrangement = Arrangement.spacedBy(CORRECTION_GAP),
         ) {
             words.forEach { word ->
+                val display = if (collapsed) word.collapsedLabel else word.label
+                val ranges = if (collapsed) word.collapsedChangedRanges else word.changedRanges
+                val styled = buildAnnotatedString {
+                    append(display)
+                    for (range in ranges) {
+                        val start = range.first.coerceIn(0, display.length)
+                        val end = (range.last + 1).coerceIn(start, display.length)
+                        if (end > start) addStyle(changedStyle, start, end)
+                    }
+                }
                 Text(
-                    text = if (collapsed) word.collapsedLabel else word.label,
-                    color = Color(REVIEW_INSERTED_ARGB),
+                    text = styled,
+                    color = unchangedColor,
                     fontSize = MENU_LABEL_FONT,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,

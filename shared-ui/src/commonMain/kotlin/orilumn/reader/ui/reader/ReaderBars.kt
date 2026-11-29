@@ -11,6 +11,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,23 +110,44 @@ fun ReaderBars(
     onBottomBarSize: (androidx.compose.ui.unit.IntSize) -> Unit = {},
 ) {
     val p = appPalette()
+    val touchSlopPx = LocalViewConfiguration.current.touchSlop
+    val currentOnTapOutside by rememberUpdatedState(onTapOutside)
     // 拖动中的位置（松手后先保留，等外部进度追上来再交还）：右端数字/页码实时跟手。
     var seekPreview by remember { mutableStateOf<Float?>(null) }
     // 上下栏收起时清掉，免得下次打开还挂着上一次没落成的预览值。
     LaunchedEffect(visible) { if (!visible) seekPreview = null }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 条外区域：遮罩按夜间模式取反色（夜间浅、日间深）压在书页上，同时吃掉点按 → 收起上下栏。
-        // 顶/底栏在它之后绘制，所以遮罩只露在中间书页区域。
+        // 条外区域：遮罩按夜间模式取反色（夜间浅、日间深）压在书页上。顶/底栏在它之后绘制，
+        // 所以遮罩只露在中间书页区域。工具栏可见时这里吞掉**所有**手势：点按仍收起上下栏，
+        // 滑动翻页彻底到不了书页；只有上下栏按钮因为绘制在遮罩之上仍能正常点。
         AnimatedVisibility(visible = visible, enter = fadeIn(tween(160)), exit = fadeOut(tween(200))) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(uiScrimColor(nightActive).copy(alpha = UiScrimAlpha))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                        onClick = onTapOutside,
-                    ),
+                    .pointerInput(visible) {
+                        if (!visible) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            down.consume()
+                            var dragged = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.changes.isEmpty()) break
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change != null &&
+                                    (abs(change.position.x - down.position.x) > touchSlopPx ||
+                                        abs(change.position.y - down.position.y) > touchSlopPx)
+                                ) {
+                                    dragged = true
+                                }
+                                event.changes.forEach { it.consume() }
+                                if (event.changes.none { it.pressed }) break
+                            }
+                            if (!dragged) currentOnTapOutside()
+                        }
+                    },
             )
         }
         // 顶栏：从顶部滑入/滑出 + 淡入淡出。背景上探到顶（状态栏之后由 insets 顶出），

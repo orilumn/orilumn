@@ -31,14 +31,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
+import orilumn.reader.ui.theme.uiScrimColor
 
 /**
  * 左停靠抽屉的四页（D-23）：目录、书签、笔记与修订清单共用一个壳，`☰` 落目录页、`✎` 落笔记页，
@@ -50,7 +51,7 @@ enum class ReaderPanelPage { Toc, Bookmarks, Annotations, Revisions }
  * 阅读侧边抽屉的共用壳（用户层）：遮罩 + 滑入动画 + 顶部四页控件 + ✕。
  *
  * 外观常量沿用原目录抽屉（顶条 52dp、宽度 <600dp 时 85% 否则 360dp、滑入 280ms、
- * 遮罩 40% 黑），**不因抽壳改手感**；各页的列表体各自处理键盘与焦点。
+ * 遮罩 40% 且按夜间模式取反色），**不因抽壳改手感**；各页的列表体各自处理键盘与焦点。
  */
 @Composable
 fun ReaderSidePanel(
@@ -64,8 +65,10 @@ fun ReaderSidePanel(
     revisionsContent: @Composable () -> Unit = {},
     bookmarksContent: @Composable () -> Unit = {},
 ) {
-    // scheme 保留在签名里兼容调用方；抽屉配色只跟界面外壳主题，不跟阅读页主题。
-    val p = readerPanelPalette(appPalette().dark)
+    // 抽屉本体配色跟界面外壳；遮罩跟阅读夜间模式（夜间浅、日间深），两者各管各的。
+    val darkShell = appPalette().dark
+    val p = readerPanelPalette(darkShell)
+    val scrimColor = uiScrimColor(scheme == "night")
     val slide = remember { Animatable(1f) }
     var mounted by remember { mutableStateOf(false) }
     var maskOn by remember { mutableStateOf(false) }
@@ -98,7 +101,7 @@ fun ReaderSidePanel(
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(maskAlpha)
-                        .background(Color.Black.copy(alpha = 0.4f))
+                        .background(scrimColor.copy(alpha = UiScrimAlpha))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() }, indication = null,
                             onClick = onDismiss,

@@ -53,9 +53,8 @@ import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.Palette
 import orilumn.reader.ui.reader.kbRing
 import orilumn.reader.ui.reader.panelHover
-
-/** Dark mask opacity over the page behind a right-docked panel. */
-private const val PanelMaskAlpha = 0.4f
+import orilumn.reader.ui.theme.UiScrimAlpha
+import orilumn.reader.ui.theme.uiScrimColor
 
 /** Panel slide and mask dim/lighten share this duration so they stay synchronized. */
 private const val PanelAnimMs = 280
@@ -63,8 +62,9 @@ private const val PanelAnimMs = 280
 /**
  * 右侧抽屉外壳（用户层·共享 UI）：阅读设置 / 书架设置共用同一套形态与动画。
  *
- * 责任边界：本壳只管遮罩、滑入滑出、宽度、承载区与统一的头部/分隔线；
- * 内部行的业务（导航、提交、子页栈）由调用方通过 [header] / [content] 提供。
+ * 责任边界：本壳只管遮罩、滑入滑出、宽度、承载区与统一的头部/分隔线；遮罩深浅由调用方给
+ * （阅读设置传夜间模式，书架设置传界面配色），壳自己不判断该用哪种规则。内部行的业务
+ * （导航、提交、子页栈）由调用方通过 [header] / [content] 提供。
  */
 @Composable
 fun PanelDrawer(
@@ -72,11 +72,14 @@ fun PanelDrawer(
     onDismiss: () -> Unit,
     backgroundColor: Color,
     dividerColor: Color,
+    /** 被遮背景是不是暗的：true 得浅色遮罩，false 得深色遮罩。 */
+    scrimDarkBackground: Boolean,
     drawerModifier: Modifier = Modifier,
     header: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
+    val scrimColor = uiScrimColor(scrimDarkBackground)
     val slide = remember { Animatable(1f) }            // 1 = off-screen (right), 0 = docked
     var mounted by remember { mutableStateOf(false) } // content composed only while shown
     var maskOn by remember { mutableStateOf(false) }
@@ -109,7 +112,7 @@ fun PanelDrawer(
                 modifier = Modifier
                     .fillMaxSize()
                     .alpha(maskAlpha)
-                    .background(Color.Black.copy(alpha = PanelMaskAlpha))
+                    .background(scrimColor.copy(alpha = UiScrimAlpha))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         enabled = visible,

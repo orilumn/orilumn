@@ -50,11 +50,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.abs
+import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
+import orilumn.reader.ui.theme.uiScrimColor
 
 /**
  * S28 阅读上下栏（平移自 Android `ReaderBars.kt`，行为/观感原样保留）：中部点按切换显示，
- * 底色跟随颜色主题（深色=深灰、浅色=纸白），顶部 ‹书架 + 书名 + 章名，底部进度行（上一章/滑动条/百分比/下一章）+ 工具行
+ * 底色跟随颜色主题（深色=深灰、浅色=纸白），上下栏露出时中间书页压一层遮罩（夜间浅色、日间深色）；
+ * 顶部 ‹书架 + 书名 + 章名，底部进度行（上一章/滑动条/百分比/下一章）+ 工具行
  * （目录 / 书签 / 笔记 / 修订 / 审阅 / 夜间 / 设置，图标见 `ReaderBarIcons.kt`）。
  *
  * 平台差异收敛点：原 `statusBarInsetPx`（Android 物理 px）改为 **Dp** [statusBarInset]；
@@ -109,11 +112,13 @@ fun ReaderBars(
     LaunchedEffect(visible) { if (!visible) seekPreview = null }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 条外空白：吃掉点按 → 收起上下栏（中部点按语义）。
+        // 条外区域：遮罩按夜间模式取反色（夜间浅、日间深）压在书页上，同时吃掉点按 → 收起上下栏。
+        // 顶/底栏在它之后绘制，所以遮罩只露在中间书页区域。
         AnimatedVisibility(visible = visible, enter = fadeIn(tween(160)), exit = fadeOut(tween(200))) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(uiScrimColor(nightActive).copy(alpha = UiScrimAlpha))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = onTapOutside,

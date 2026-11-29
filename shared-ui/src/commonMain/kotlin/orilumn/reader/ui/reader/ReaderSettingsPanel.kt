@@ -789,6 +789,8 @@ fun ReaderSettingsPanel(
             onDismiss = onDismiss,
             backgroundColor = p.bg,
             dividerColor = p.borderSoft,
+            // 阅读面遮罩跟夜间模式：夜间（暗底）用浅色遮罩，日间用深色遮罩。
+            scrimDarkBackground = settings.scheme == "night",
             drawerModifier = Modifier
                 .focusRequester(drawerFr)
                 .focusTarget()

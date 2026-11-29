@@ -99,6 +99,8 @@ fun ShelfSettingsPanel(
         onDismiss = onDismiss,
         backgroundColor = p.bg,
         dividerColor = p.borderSoft,
+        // 书架遮罩仍按界面配色取反色（深色界面用浅色遮罩），与阅读面各管各的。
+        scrimDarkBackground = appPalette().dark,
         drawerModifier = Modifier
             .focusRequester(drawerFr)
             .focusTarget()

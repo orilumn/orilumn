@@ -171,8 +171,11 @@ class ChapterRevisionMap(
     fun renderedSegmentInterval(r: TextRevision): IntRange {
         val range = recordedWholeRange(r) ?: return renderedInterval(r)
         val start = toRendered(range.first, crossInsertions = true)
-        val end = segmentEndExclusive(r, range.last + 1) { at, cross -> toRendered(at, cross) }
-            ?: return renderedInterval(r)
+        val end = segmentEndExclusive(
+            r,
+            range.last + 1,
+            convert = { at, cross -> toRendered(at, cross) },
+        ) ?: return renderedInterval(r)
         return start until maxOf(start, end)
     }
 
@@ -190,8 +193,14 @@ class ChapterRevisionMap(
         r: TextRevision,
         origEnd: Int,
         convert: (original: Int, crossInsertions: Boolean) -> Int,
+        /**
+         * 这段修订在**当前空间**的末尾有没有它自己的插入。渲染空间只看纯插入（新字原地换掉
+         * 原区间）；审阅空间还包括「选一段正文、在末尾另起一行」这种非纯插入——新字与绿 ¶
+         * 同样排在这条修订的末尾（见 [reviewSegmentInterval]）。
+         */
+        ownInsertionAtEnd: (TextRevision) -> Boolean = { it.isInsertion },
     ): Int? {
-        val ownsEnd = r.isInsertion && r.charStart == origEnd
+        val ownsEnd = r.charEnd == origEnd && ownInsertionAtEnd(r)
         if (!ownsEnd) return convert(origEnd, false)
         val crowded = revisions.any { it != r && it.isInsertion && it.charStart == origEnd }
         if (crowded) return null
@@ -569,8 +578,16 @@ class ChapterRevisionMap(
             val origStart = explicit.first
             val origEnd = explicit.last + 1
             val start = toReview(origStart, crossInsertions = false)
-            // 终点压着这条修订自己的插入时要把那截新字算进来（见 [segmentEndExclusive]）。
-            var end = segmentEndExclusive(r, origEnd) { at, cross -> toReview(at, cross) } ?: return minimal
+            // 终点压着这条修订自己的插入时要把那截新字算进来（见 [segmentEndExclusive]）：
+            // 末尾另起一行写的新内容 / 绿 ¶ 虽然落库成非纯插入，也排在这一段的末尾。
+            var end = segmentEndExclusive(
+                r,
+                origEnd,
+                { at, cross -> toReview(at, cross) },
+                ownInsertionAtEnd = { x ->
+                    x.isInsertion || overlay(x)?.insertions?.any { it.at == x.originalLength } == true
+                },
+            ) ?: return minimal
             // 整段终点正好贴着**下一条**修订：越过它起点的插入属于下一条，不能算进这一段
             // （`toReview(…, true)` 会把那个点的插入算进来）。
             val next = revisions.firstOrNull { it != r && it.charStart == origEnd }

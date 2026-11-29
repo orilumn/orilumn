@@ -480,7 +480,7 @@ internal fun AnnotationSheet(
                                 .onSizeChanged { fieldHeightPx = it.height },
                             textStyle = NoteTextStyle.copy(color = p.text),
                             visualTransformation = visual,
-                            // 光标用正文墨色，不用批注色：高亮色槽是 45% 透明度的荧光笔底色（`0x73…`），
+                            // 光标用正文墨色，不用批注色：高亮色槽默认是 20% 透明度的荧光笔底色（`0x33…`），
                             // 拿它画光标压在卡片的浅底上几乎看不见。
                             cursorBrush = if (selfCaret) SolidColor(Color.Transparent) else SolidColor(p.text),
                             onTextLayout = { textLayout = it },

@@ -1,4 +1,4 @@
--- 正文修订（schema v14；迁移见 10.sqm / 11.sqm / 12.sqm / 13.sqm）。
+-- 正文修订（schema v16；迁移见 10.sqm / 11.sqm / 12.sqm / 13.sqm）。
 --
 -- 一条修订 = 原书坐标里的一个区间 [charStart, charEnd) 换成 text。
 -- 与标注（Annotations.sq）/ PageSlice / ReadingLocator 同一个坐标空间：章号 + 章内原书字符偏移，

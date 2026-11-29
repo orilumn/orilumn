@@ -314,6 +314,57 @@ class ChapterRevisionMapTest {
     }
 
     @Test
+    fun segmentIntervalCoversTheWholeNewLineAppendedAtTheRecordedEnd() {
+        // 用户复报：选中一段正文，在末尾另起一行写新内容。落库的是覆盖原段落的非纯插入，
+        // 段界（¶）与新行文字都排在这条修订的末尾。普通视图的整段区间含这段新行，
+        // 审阅视图的整段区间也必须含——否则绿字画得出来，点上去却命不中这条修订。
+        val r = TextRevision(
+            id = 1,
+            bookId = 1,
+            chapter = 1,
+            charStart = 0,
+            charEnd = 2,
+            text = "甲乙${RevisionBlocks.SEPARATOR}新行",
+            originalText = "甲乙",
+            editedText = "甲乙\n新行",
+            editRange = 0 until 2,
+            delta = 2,
+        )
+        val map = ChapterRevisionMap(listOf(r), originalTexts = mapOf(r to "甲乙"))
+        assertEquals(0 until 5, map.reviewInterval(r))
+        assertEquals(0 until 4, map.renderedSegmentInterval(r))
+        assertEquals("审阅视图的新行也要能点开这条修订", 0 until 5, map.reviewSegmentInterval(r))
+    }
+
+    @Test
+    fun segmentIntervalCoversTheWholeAppendedTableRow() {
+        // 整表修订在末尾加一行也一样：对照里新行是老表末尾的一处绿色插入，
+        // 整段区间必须框住它，审阅模式下点新行才开得了这张表的卡片。
+        val cell = { s: Int, e: Int -> TableCellInfo(s, e, header = false) }
+        val old = TableReviewPlan.RowInfo("ab", listOf(cell(0, 1), cell(1, 2)))
+        val added = TableReviewPlan.RowInfo("cd", listOf(cell(0, 1), cell(1, 2)))
+        val plan = TableReview.plan(listOf(old), listOf(old, added), listOf(0, -1))!!
+        val r = TextRevision(
+            id = 1,
+            bookId = 1,
+            chapter = 1,
+            charStart = 0,
+            charEnd = 2,
+            text = "abcd",
+            editRange = 0 until 2,
+            delta = 2,
+        )
+        val map = ChapterRevisionMap(
+            listOf(r),
+            originalTexts = mapOf(r to "ab"),
+            structuralIds = setOf(r.id),
+            structuralPlans = mapOf(r to plan.overlay),
+        )
+        assertEquals(0 until 4, map.reviewInterval(r))
+        assertEquals("审阅视图的新行也要能点开整表修订", 0 until 4, map.reviewSegmentInterval(r))
+    }
+
+    @Test
     fun segmentIntervalStopsBeforeAnotherInsertionAtTheRecordedEnd() {
         // 整段末尾那一点上还压着**别的**修订的插入：那是邻条的字，不能吞进这一段。
         // 退回最小修订（区间与卡片文字都短，但不会误删邻条）。

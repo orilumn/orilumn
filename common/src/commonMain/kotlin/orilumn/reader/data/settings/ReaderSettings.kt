@@ -283,7 +283,7 @@ data class ReaderSettings(
     /**
      * 旁注文字用**标注自身的颜色**（默认关 = 跟随正文墨色）。
      *
-     * 标注色往往很浅（高亮 45% 透明度），压在白纸上是浅色字；读者要的就是「字也跟着那条
+     * 标注色往往很浅（高亮默认 20% 透明度），压在白纸上是浅色字；读者要的就是「字也跟着那条
      * 高亮/划线一个颜色」时才打开。落盘口径同 [noteBorder]。
      */
     val noteTextSameColor: Boolean = false,
@@ -451,7 +451,7 @@ data class ReaderSettings(
          * 当前持久化结构版本。每有一处**只对新语义成立**的一次性迁移就 +1，
          * 并在 [fromJson] 里补一段 `if (stored < N) …`。
          */
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 4
 
         /** 标注色槽数量（高亮 / 划线各自一组）。 */
         const val ANNOTATION_COLOR_SLOT_COUNT = 5
@@ -464,18 +464,6 @@ data class ReaderSettings(
         const val MIN_NOTE_FONT_SCALE = 0.5f
         const val MAX_NOTE_FONT_SCALE = 2.0f
 
-        /**
-         * 高亮默认色槽：琥珀荧光笔，约 45% 不透明度（`0x73`）。
-         * 其余四格为常用荧光色，透明度同样取 45%，便于直接使用。
-         */
-        val DEFAULT_HIGHLIGHT_COLOR_SLOTS: List<Int> = listOf(
-            0x73FFD54F, // 琥珀
-            0x7381C784, // 绿
-            0x7364B5F6, // 蓝
-            0x73F48FB1, // 粉
-            0x73FFB74D, // 橙
-        )
-
         /** 划线默认色槽：不透明红；其余四格为常用深色，保证细线清晰。 */
         val DEFAULT_UNDERLINE_COLOR_SLOTS: List<Int> = listOf(
             0xFFE53935.toInt(), // 红
@@ -484,6 +472,42 @@ data class ReaderSettings(
             0xFF8E24AA.toInt(), // 紫
             0xFFFB8C00.toInt(), // 橙
         )
+
+        /**
+         * 高亮默认色槽：与划线**同一组颜色、同一顺序**，只把不透明度改成 20%（`0x33`）。
+         * 读者在高亮与划线之间切换时，颜色不必重新认一遍，只有墨色 / 铺底的差别。
+         */
+        val DEFAULT_HIGHLIGHT_COLOR_SLOTS: List<Int> =
+            DEFAULT_UNDERLINE_COLOR_SLOTS.map { (it and 0x00FFFFFF) or (0x33 shl 24) }
+
+        /** v1 出厂高亮色池（琥珀 / 绿 / 蓝 / 粉 / 橙，45% 透明度），只用于迁移识别。 */
+        private val LEGACY_HIGHLIGHT_COLOR_SLOTS: List<Int> = listOf(
+            0x73FFD54F, 0x7381C784, 0x7364B5F6, 0x73F48FB1, 0x73FFB74D,
+        )
+
+        /** v2/v3 出厂高亮色池（与划线同色同序，35% 透明度），只用于 v4 迁移识别。 */
+        private val PREVIOUS_HIGHLIGHT_COLOR_SLOTS: List<Int> =
+            DEFAULT_UNDERLINE_COLOR_SLOTS.map { (it and 0x00FFFFFF) or (0x59 shl 24) }
+
+        /**
+         * 高亮出厂色池迁移：旧 45% 色池与上一版 35% 色池逐格换成 20% 版本，
+         * 读者自己调过的格子原样保留（真机上常见「只改了第一格、其余仍是出厂色」）。
+         *
+         * v2 曾要求五格全匹配才换，只改过一格的设备把版本号写成 2 却留下旧色，v3 补跑逐格迁移；
+         * v4 是透明度从 35% 降到 20% 的同一套路子，两代出厂值都认。
+         */
+        private fun migrateHighlightColorSlots(stored: List<Int>, storedVersion: Int): List<Int> =
+            if (storedVersion >= 4) {
+                stored
+            } else {
+                stored.mapIndexed { i, color ->
+                    when (color) {
+                        LEGACY_HIGHLIGHT_COLOR_SLOTS[i], PREVIOUS_HIGHLIGHT_COLOR_SLOTS[i] ->
+                            DEFAULT_HIGHLIGHT_COLOR_SLOTS[i]
+                        else -> color
+                    }
+                }
+            }
 
         /** Default set: factory values when no customization has been made. */
         val DEFAULT = ReaderSettings()
@@ -648,7 +672,10 @@ data class ReaderSettings(
                     showHiddenFonts = SettingsJson.optBoolean(o, "showHiddenFonts", d.showHiddenFonts),
                     fontWeightAnchors = SettingsJson.optWeightAnchors(o, "fontWeightAnchors"),
                     fontWeightAnchorsBySlot = SettingsJson.optWeightAnchorsMap(o, "fontWeightAnchorsBySlot", d.fontWeightAnchorsBySlot),
-                    highlightColorSlots = SettingsJson.optIntList(o, "highlightColorSlots", d.highlightColorSlots),
+                    highlightColorSlots = migrateHighlightColorSlots(
+                        SettingsJson.optIntList(o, "highlightColorSlots", d.highlightColorSlots),
+                        SettingsJson.optInt(o, "schemaVersion", 0),
+                    ),
                     underlineColorSlots = SettingsJson.optIntList(o, "underlineColorSlots", d.underlineColorSlots),
                     highlightDefaultSlot = SettingsJson.optInt(o, "highlightDefaultSlot", d.highlightDefaultSlot)
                         .coerceIn(0, d.highlightColorSlots.lastIndex),

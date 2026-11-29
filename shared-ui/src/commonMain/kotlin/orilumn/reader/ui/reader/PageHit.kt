@@ -7,6 +7,19 @@ import orilumn.reader.engine.skia.PageBackground
 import orilumn.reader.engine.skia.PageImage
 
 /**
+ * 页面整层的竖向位移（px）：卡片让位把页上推 [shiftPx]，下拉书签把页下移 [pullPx]。
+ *
+ * 绘制侧只有这一处 translationY，命中侧必须用它的反号换算；写成函数是为了让两边
+ * 不可能各记一套——曾因命中侧只补了卡片让位、漏掉下拉书签的上冲量，平板上长按选字
+ * 与放大镜一起偏到手指上方一两行。
+ */
+internal fun pageLayerTranslateY(shiftPx: Float, pullPx: Float): Float = -shiftPx + pullPx
+
+/** 屏幕 y → 页坐标 y：页层画在 [pageLayerTranslateY] 上，反解就是减去这个位移。 */
+internal fun pageYFromScreenY(screenY: Float, shiftPx: Float, pullPx: Float): Float =
+    screenY - pageLayerTranslateY(shiftPx, pullPx)
+
+/**
  * 章节绝对 Y → 页面坐标的位移（用户层几何单源）。
  *
  * 画布、链接点按、选区覆盖层、手柄、放大镜都必须走这一口：锚点取本页行/图最小者，

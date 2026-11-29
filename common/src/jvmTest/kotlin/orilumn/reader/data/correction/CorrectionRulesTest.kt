@@ -36,14 +36,52 @@ class CorrectionRulesTest {
     }
 
     @Test
+    fun `ai interjections follow the requested directions`() {
+        assertEquals(listOf("唉"), values("哎"))
+        assertEquals(listOf("哎"), values("唉"))
+        assertEquals(listOf("哎呀"), values("唉呀"))
+        assertEquals(listOf("唉呀"), values("哎呀"))
+        // “唉呦”只指向“哎呦”；反过来不推荐错写。
+        assertEquals(listOf("哎呦"), values("唉呦"))
+        assertTrue(values("哎呦").isEmpty())
+    }
+
+    @Test
     fun `bracket gives quote variants and bare text`() {
         val expected = listOf("“你好”", "‘你好’", "你好")
         assertEquals(expected, values("「你好」"))
         assertEquals(expected, values("『你好』"))
         assertEquals(expected, values("【你好】"))
         assertEquals(expected, values("\"你好\""))
+        // 中文弯引号也能当来源；与选区相同的那条会被自动去掉。
+        assertEquals(listOf("‘你好’", "你好"), values("“你好”"))
+        assertEquals(listOf("“你好”", "你好"), values("‘你好’"))
         // 短内容原样显示：三条候选一眼能看出换成了哪种引号。
         assertEquals(expected, labels("「你好」"))
+    }
+
+    @Test
+    fun `only rewritten characters are marked as changed`() {
+        // 字面量整词替换：整段都是改后。
+        assertEquals(listOf(0 until 1), CorrectionRules.candidatesFor("的").first().changedRanges)
+        // 正则只换了首尾，中间捕获组照搬：只有首尾上绿。
+        val regex = CorrectionRules.candidatesFor("123", listOf("regex ([0-9]+) => 第\$1页")).single()
+        assertEquals("第123页", regex.value)
+        assertEquals(listOf(0 until 1, 4 until 5), regex.changedRanges)
+        assertEquals(regex.changedRanges, regex.collapsedChangedRanges)
+    }
+
+    @Test
+    fun `bracket candidate keeps content black even when collapsed`() {
+        val quoted = CorrectionRules.candidatesFor("「你好」").first()
+        assertEquals("“你好”", quoted.value)
+        assertEquals(listOf(0 until 1, 3 until 4), quoted.changedRanges)
+        assertEquals(listOf(0 until 1, 3 until 4), quoted.collapsedChangedRanges)
+        // 去引号那条只剩原文内容，全文都不用改，自然全黑。
+        val bare = CorrectionRules.candidatesFor("「你好」").last()
+        assertEquals("你好", bare.value)
+        assertTrue(bare.changedRanges.isEmpty())
+        assertTrue(bare.collapsedChangedRanges.isEmpty())
     }
 
     @Test

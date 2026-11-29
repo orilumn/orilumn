@@ -65,17 +65,18 @@ internal fun magnifierCenter(
 }
 
 /**
- * 卡片让位（D-28）把整层上推了 [shiftPx]，而指针事件给的是**屏幕坐标**（手感层没跟着平移，
- * 命中侧是「屏幕 y + 同一个位移」换算回页坐标）。放大镜画在被上推的那一层里，
- * 所以手指也要加上同一个位移，镜面才不会离手指差一整段顶推量。
+ * 指针是**屏幕坐标**，放大镜画在被平移的页层里：把手指 y 加上 [shiftPx]（= 整层位移的反号，
+ * 见 `pageLayerTranslateY`）换到层坐标，镜面才不会离手指差一整段位移。
+ *
+ * 不只有卡片让位：下拉书签的回弹上冲同样会抬高整页，漏掉它就和漏掉卡片让位一个症状。
  */
 internal fun magnifierLayerFinger(finger: Offset, shiftPx: Float): Offset =
     Offset(finger.x, finger.y + shiftPx)
 
 /**
- * 放大镜可用范围（层坐标）：整版可见区跟着 [shiftPx] 整体下移，卡片开着时再让到卡片上沿
- * [sheetTopPx] —— 贴顶翻到手指下方时，镜面才不会钻进卡片底下（也才不会按屏幕顶去夹，
- * 让圆被裁掉半截）。
+ * 放大镜可用范围（层坐标）：整版可见区跟着 [shiftPx]（整层位移的反号）整体平移，卡片开着时
+ * 再让到卡片上沿 [sheetTopPx] —— 贴顶翻到手指下方时，镜面才不会钻进卡片底下（也才不会按
+ * 屏幕顶去夹，让圆被裁掉半截）。
  */
 internal fun magnifierLayerBounds(
     pxWidth: Float,

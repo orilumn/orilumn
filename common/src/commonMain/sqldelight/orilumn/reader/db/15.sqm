@@ -1,0 +1,13 @@
+-- 纠错词典（15→16）：随包词表与网络常见错别字表合并去重后落到 correction_dictionary。
+-- 规则种类、原文与候选分开存，读者将来导入 / 自定义词条也走这张表。见 CorrectionDictionary.sq。
+CREATE TABLE correction_dictionary(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  wrong TEXT NOT NULL,
+  correct TEXT NOT NULL,
+  source TEXT NOT NULL,
+  sort_order INTEGER NOT NULL,
+  UNIQUE(kind, wrong, correct)
+);
+
+CREATE INDEX correction_dictionary_wrong ON correction_dictionary(wrong);

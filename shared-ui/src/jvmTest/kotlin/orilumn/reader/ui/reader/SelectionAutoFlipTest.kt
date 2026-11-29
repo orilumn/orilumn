@@ -35,64 +35,192 @@ class SelectionAutoFlipTest {
         xLeft = xLeft,
     )
 
+    private fun zone(
+        firstLeft: Float = 100f,
+        firstRight: Float = 118f,
+        lastLeft: Float = 882f,
+        lastRight: Float = 900f,
+        firstBottom: Float = 140f,
+        lastTop: Float = 660f,
+        cornerPx: Float = 40f,
+        firstNextTop: Float? = null,
+        lastPrevBottom: Float? = null,
+    ): SelectionFlipZone = selectionFlipZone(
+        firstGlyphLeft = firstLeft,
+        firstGlyphRight = firstRight,
+        lastGlyphLeft = lastLeft,
+        lastGlyphRight = lastRight,
+        firstGlyphBottom = firstBottom,
+        lastGlyphTop = lastTop,
+        cornerPx = cornerPx,
+        moveEpsPx = 1f,
+        firstNextTopPx = firstNextTop,
+        lastPrevBottomPx = lastPrevBottom,
+    )
+
+    private fun side(
+        z: SelectionFlipZone,
+        x: Float,
+        y: Float,
+        dx: Float,
+        dy: Float,
+        approach: SelectionFlipApproach = SelectionFlipApproach(),
+    ): Int = approach.update(z, x, y, dx, dy).direction(z.moveEpsPx)
+
     @Test
-    fun `flip band starts past the text column not at the screen edge`() {
-        // 正文 100..900，触发带从正文缘再往外 16px（左右各一条），屏幕保底带 24px。
-        val zone = selectionFlipZone(
-            widthPx = 1000f,
-            contentLeftPx = 100f,
-            contentRightPx = 900f,
-            pastTextPx = 16f,
-            edgePx = 24f,
-        )
-        assertEquals(-1, zone.directionOf(0f))
-        assertEquals(-1, zone.directionOf(84f))
-        assertEquals(0, zone.directionOf(85f))
-        assertEquals(0, zone.directionOf(500f))
-        assertEquals(0, zone.directionOf(915f))
-        assertEquals(1, zone.directionOf(916f))
-        assertEquals(1, zone.directionOf(1000f))
+    fun `trigger sticks to the first and last glyph not the page margin`() {
+        // 首字 100..118、末字 882..900：左触发边界 118（首字左边 + 一个字宽），右边界 882。
+        val z = zone()
+        assertEquals(-1, side(z,118f, 140f, -4f, 0f))
+        assertEquals(0, side(z,119f, 140f, -4f, 0f))
+        assertEquals(-1, side(z,118f, 180f, -4f, 0f))
+        assertEquals(0, side(z,118f, 181f, -4f, 0f))
+        assertEquals(0, side(z,881f, 660f, 4f, 0f))
+        assertEquals(1, side(z,882f, 660f, 4f, 0f))
+        assertEquals(1, side(z,882f, 620f, 4f, 0f))
+        assertEquals(0, side(z,882f, 619f, 4f, 0f))
     }
 
     @Test
-    fun `line end stays out of the band with default margins`() {
-        // 默认边距 50dp、屏宽 1200px、密度 2 ⇒ 正文右缘在 1100px；行末的字不该落进触发带。
-        val zone = selectionFlipZone(
-            widthPx = 1200f,
-            contentLeftPx = 100f,
-            contentRightPx = 1100f,
-            pastTextPx = 8f * 2f,
-            edgePx = 12f * 2f,
-        )
-        assertEquals(0, zone.directionOf(1100f))
-        assertEquals(0, zone.directionOf(1090f))
-        assertEquals(1, zone.directionOf(1116f))
+    fun `short last line triggers at its own last glyph`() {
+        // 末行只有几个字：末字右缘 218，触发边界 200 —— 不用拖到版心右缘 900。
+        val z = zone(lastLeft = 200f, lastRight = 218f)
+        assertEquals(0, side(z,199f, 660f, 4f, 0f))
+        assertEquals(1, side(z,200f, 660f, 4f, 0f))
+        assertEquals(1, side(z,900f, 660f, 4f, 0f))
     }
 
     @Test
-    fun `zero margins fall back to a screen edge band`() {
-        val zone = selectionFlipZone(
-            widthPx = 1000f,
-            contentLeftPx = 0f,
-            contentRightPx = 1000f,
-            pastTextPx = 16f,
-            edgePx = 24f,
-        )
-        assertEquals(24f, zone.left)
-        assertEquals(976f, zone.right)
-        assertEquals(-1, zone.directionOf(10f))
-        assertEquals(1, zone.directionOf(990f))
+    fun `indented first line triggers at its own first glyph`() {
+        val z = zone(firstLeft = 200f, firstRight = 218f)
+        assertEquals(0, side(z,219f, 140f, -4f, 0f))
+        assertEquals(-1, side(z,218f, 140f, -4f, 0f))
     }
 
     @Test
-    fun `re-arming needs the finger back inside the text column`() {
-        val zone = selectionFlipZone(1000f, 100f, 900f, 16f, 24f)
-        // 带里（含边界）不算退回正文区。
-        assertEquals(false, zone.hasLeftBand(84f, 6f))
-        assertEquals(false, zone.hasLeftBand(90f, 6f))
-        assertEquals(true, zone.hasLeftBand(91f, 6f))
-        assertEquals(true, zone.hasLeftBand(909f, 6f))
-        assertEquals(false, zone.hasLeftBand(910f, 6f))
+    fun `one char tolerance uses the real glyph width`() {
+        val z = zone(firstLeft = 100f, firstRight = 140f)
+        assertEquals(140f, z.left)
+        assertEquals(-1, side(z,140f, 140f, -4f, 0f))
+        assertEquals(0, side(z,141f, 140f, -4f, 0f))
+    }
+
+    @Test
+    fun `re-arming needs the finger back between the two glyph edges`() {
+        val z = zone()
+        assertEquals(false, z.hasLeftBand(118f, 6f))
+        assertEquals(false, z.hasLeftBand(124f, 6f))
+        assertEquals(true, z.hasLeftBand(125f, 6f))
+        assertEquals(true, z.hasLeftBand(875f, 6f))
+        assertEquals(false, z.hasLeftBand(882f, 6f))
+    }
+
+    @Test
+    fun `only the glyph corners with an outward move flip`() {
+        val z = zone()
+        // 左右靠边但不是首末字所在行：整条竖带不再能翻。
+        assertEquals(0, side(z,10f, 400f, -4f, 0f))
+        assertEquals(0, side(z,990f, 400f, 4f, 0f))
+        // 到了角上但方向相反 / 停住：都不算「想跨页」。
+        assertEquals(0, side(z,10f, 140f, 4f, 0f))
+        assertEquals(0, side(z,10f, 140f, 0f, 4f))
+        assertEquals(0, side(z,990f, 660f, -4f, 0f))
+        assertEquals(0, side(z,990f, 660f, 0f, -4f))
+        assertEquals(0, side(z,10f, 140f, -0.5f, 0f))
+        // 左上朝左 / 朝上，右下朝右 / 朝下：才成立。
+        assertEquals(-1, side(z,10f, 140f, -2f, 0f))
+        assertEquals(-1, side(z,10f, 140f, 0f, -2f))
+        assertEquals(1, side(z,990f, 660f, 2f, 0f))
+        assertEquals(1, side(z,990f, 660f, 0f, 2f))
+    }
+
+    @Test
+    fun `approach stays latched while the finger rests in the corner`() {
+        val z = zone()
+        // 朝左上攒够趋势后，手指停在角上（最后一帧位移 0）不能把翻页取消掉。
+        var a = SelectionFlipApproach().update(z, 10f, 140f, -4f, 0f)
+        assertEquals(-1, a.direction(z.moveEpsPx))
+        a = a.update(z, 10f, 140f, 0f, 0f)
+        assertEquals(-1, a.direction(z.moveEpsPx))
+        // 微幅回正只是扣减，不该一下撤销。
+        a = a.update(z, 10f, 140f, 0.5f, 0f)
+        assertEquals(-1, a.direction(z.moveEpsPx))
+        // 离开角点才清零，下次重新攒。
+        a = a.update(z, 500f, 400f, 0f, 0f)
+        assertEquals(0, a.direction(z.moveEpsPx))
+        assertEquals(0, SelectionFlipApproach().update(z, 10f, 140f, 4f, 0f).direction(z.moveEpsPx))
+    }
+
+    @Test
+    fun `short page splits at the middle so a y cannot trigger both sides`() {
+        val z = zone(firstBottom = 140f, lastTop = 160f, cornerPx = 40f)
+        assertEquals(-1, side(z,10f, 140f, -4f, 0f))
+        assertEquals(0, side(z,10f, 151f, -4f, 0f))
+        assertEquals(1, side(z,990f, 160f, 4f, 0f))
+        assertEquals(0, side(z,990f, 149f, 4f, 0f))
+    }
+
+    @Test
+    fun `corner tolerance stops at the neighbouring line midpoint`() {
+        // 行高只有 20 而角容差给到 60：倒数第二行不能被误当成末字右下角。
+        val z = zone(
+            firstBottom = 100f, lastTop = 600f, cornerPx = 60f,
+            firstNextTop = 120f, lastPrevBottom = 580f,
+        )
+        assertEquals(110f, z.top)
+        assertEquals(590f, z.bottom)
+        assertEquals(-1, side(z,10f, 110f, -4f, 0f))
+        assertEquals(0, side(z,10f, 111f, -4f, 0f))
+        assertEquals(0, side(z,990f, 589f, 4f, 0f))
+        assertEquals(1, side(z,990f, 590f, 4f, 0f))
+    }
+
+    private fun backZone(
+        widthPx: Float = 1000f,
+        contentLeftPx: Float = 100f,
+        contentRightPx: Float = 900f,
+        pastTextPx: Float = 16f,
+        edgePx: Float = 24f,
+    ): SelectionFlipZone = selectionFlipBackZone(
+        widthPx, contentLeftPx, contentRightPx, pastTextPx, edgePx,
+    )
+
+    @Test
+    fun `flip back only needs the page edge on the side facing the original page`() {
+        val b = backZone()
+        // 回翻恢复成原来的条件：整条竖带都算，y 不限、也不用朝外走。
+        assertEquals(-1, side(b, 84f, 400f, 0f, 0f))
+        assertEquals(-1, side(b, 10f, 140f, 0f, 0f))
+        assertEquals(1, side(b, 916f, 400f, 0f, 0f))
+        assertEquals(1, side(b, 990f, 660f, 0f, 0f))
+        // 还没到页边就不能翻。
+        assertEquals(0, side(b, 85f, 400f, -8f, 0f))
+        assertEquals(0, side(b, 915f, 400f, 8f, 0f))
+    }
+
+    @Test
+    fun `flip back edge falls back to the screen edge with zero margins`() {
+        val b = backZone(contentLeftPx = 0f, contentRightPx = 1000f)
+        assertEquals(24f, b.left)
+        assertEquals(976f, b.right)
+        assertEquals(-1, side(b, 12f, 400f, 0f, 0f))
+        assertEquals(1, side(b, 988f, 400f, 0f, 0f))
+        assertEquals(0, side(b, 25f, 400f, 0f, 0f))
+    }
+
+    @Test
+    fun `only the reverse side uses the relaxed edge band`() {
+        val strict = zone()
+        val back = backZone()
+        // 本次手势还没翻过：两侧都按贴字位区，防误触。
+        assertEquals(strict, selectionFlipZoneFor(strict, back, 0, 10f, 400f))
+        assertEquals(strict, selectionFlipZoneFor(strict, back, 0, 990f, 660f))
+        // 刚翻到下一页（lastSide=1）：向左回翻那一侧用宽松带，向右仍是贴字位区。
+        assertEquals(back, selectionFlipZoneFor(strict, back, 1, 10f, 400f))
+        assertEquals(strict, selectionFlipZoneFor(strict, back, 1, 990f, 400f))
+        // 刚翻到上一页（lastSide=-1）：反过来。
+        assertEquals(back, selectionFlipZoneFor(strict, back, -1, 990f, 400f))
+        assertEquals(strict, selectionFlipZoneFor(strict, back, -1, 10f, 660f))
     }
 
     @Test

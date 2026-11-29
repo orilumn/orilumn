@@ -16,7 +16,7 @@ class NoteInkTest {
 
     @Test
     fun `浅底上的浅色高亮压暗到达标`() {
-        val palePink = 0x73FFB3B3 // 高亮槽：45% 透明度的浅粉
+        val palePink = 0x73FFB3B3 // 示例高亮色：45% 透明度的浅粉
         val ink = noteInkColor(palePink, dayBg)
         assertTrue("日间浅底必须够深", contrastRatio(ink, dayBg) >= NOTE_INK_MIN_CONTRAST - 1e-6)
         assertTrue(
@@ -63,7 +63,7 @@ class NoteInkTest {
     @Test
     fun `开了批注底色时按混色后的底算`() {
         // 浅粉标底色铺在象牙白上：混完的底比纸面更亮更粉，浅粉字压上去更糊。
-        val palePink = 0x7381C784 // 45% 透明度的浅绿高亮
+        val palePink = 0x7381C784 // 45% 透明度的示例浅绿高亮
         val backdrop = blendOver(dayBg, palePink or 0xFF000000.toInt(), NOTE_BUBBLE_BG_ALPHA)
         val ink = noteInkColor(palePink, backdrop)
         assertTrue("压在铺底色上也要达标", contrastRatio(ink, backdrop) >= NOTE_INK_MIN_CONTRAST - 1e-6)

@@ -39,7 +39,7 @@ enum class DecorStroke {
 /**
  * 章内装饰区间：`[start, endExclusive)`，与 `PageSlice` / `ReadingLocator` 同源。
  *
- * [argb] 含 alpha；高亮默认约 45% 不透明度。`thicknessPx` / `offsetPx` 为空时按行字号取默认值
+ * [argb] 含 alpha；高亮默认约 20% 不透明度。`thicknessPx` / `offsetPx` 为空时按行字号取默认值
  * （见 [LineWindowDrawer]），给将来「划线粗细可调」留口。
  *
  * **区间是章内全局字符偏移**，不是某一行的局部下标；[projectDecor] 会按行裁切，

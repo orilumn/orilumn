@@ -11,6 +11,10 @@
 --   v8 annotations += lineStyle（划线线型：实线 / 波浪 / 虚线；旧版的删除线已移除，读到按实线）
 --   v9 annotations += quote（标注清单的原文摘录快照）
 --   v10 研究期短暂存在过的 note 类型统一改写成 highlight（批注并入高亮/划线做附件）
+--   v11 text_revisions 落库（正文修改）
+--   v12 修订补原文列；v13 补整段新文字列；v14 补行内样式列
+--   v15 bookmarks 页级书签表
+--   v16 correction_dictionary 纠错词典（随包词表 + 网络常见错别字表合并去重）
 --
 -- 本文件恒为最新终态；老库经 .sqm 逐级迁移，新库由 Schema.create() 一次建全。
 

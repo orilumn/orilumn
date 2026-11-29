@@ -217,6 +217,43 @@ class NoteBubblesTest {
         assertTrue(b.widthPx > 0f)
     }
 
+    /** 正文以「。」收尾：行盒右缘是整字 advance 的末端，1em 要从墨迹右缘量。 */
+    @Test
+    fun `right side gap starts at the trailing glyph ink`() {
+        val line = rect(0f, 0f, 200f, 40f)
+        val anchor = rect(160f, 5f, 180f, 35f)
+        val bubbles = place(
+            notes = listOf(noteInk(1, listOf(anchor))),
+            // 生产路径里布点障碍的横向两端也收到首末字墨迹（行内词缝仍整段挡住）。
+            textInk = listOf(Rect(0f, 0f, 180f, 40f)),
+            textLines = listOf(NoteTextLine(rect = line, index = 0, inkRight = 180f)),
+        )
+        val b = bubbles.single()
+        assertEquals("留白应从末字墨迹右缘量起", 180f + noteMetrics.sideGap, b.leftPx, 0.5f)
+    }
+
+    /** 左侧同理：行首缩进 / 引号的 advance 空白不算，从首字墨迹左缘往左留 1em。 */
+    @Test
+    fun `left side gap starts at the leading glyph ink`() {
+        val line = rect(100f, 0f, 500f, 40f)
+        val anchor = rect(130f, 5f, 160f, 35f)
+        val left = candidates(
+            noteInk(1, listOf(anchor)),
+            listOf(rect(0f, 0f, 128f, 800f)),
+            listOf(NoteTextLine(rect = line, index = 0, inkLeft = 130f)),
+        ).first { it.side == NoteSide.LEFT }
+        assertEquals("留白应从首字墨迹左缘量起", 130f - noteMetrics.sideGap, left.rect.right, 0.5f)
+    }
+
+    /** 只收行两端的 advance 空白；行内词缝仍被障碍整段盖住，不算能放批注的空白。 */
+    @Test
+    fun `text line trims only its outer ends to glyph ink`() {
+        val line = rect(0f, 0f, 100f, 40f)
+        val glyphs = listOf(rect(0f, 10f, 20f, 30f), rect(60f, 10f, 80f, 30f))
+        assertEquals(Rect(0f, 0f, 80f, 40f), trimTextLineInkX(listOf(line), glyphs).single())
+        assertEquals(listOf(line), trimTextLineInkX(listOf(line), emptyList()))
+    }
+
     @Test
     fun `mid line selection with text after it stays near the selection`() {
         // 2026-10-27 用户定口：位置改为就近。所选文字后面还有字时，行尾右侧的空白
@@ -3431,7 +3468,7 @@ class NoteBubblesTest {
     /**
      * 折叠态小图标的底色必须是**实色**。
      *
-     * 高亮色自带 45% 透明度（那是给正文铺底用的）。照原样铺记号，底下的划线 / 正文会透上来，
+     * 示例高亮色自带 45% 透明度（那是给正文铺底用的）。照原样铺记号，底下的划线 / 正文会透上来，
      * 用户看到的就是「高亮压在图标上面」（2026-11-02 真机）。合成到纸面后与纸上所见一致，
      * 但完全不透明；三点按**合成后**的明暗取色，否则浅底会挑出纸色三点（几乎看不见）。
      */
@@ -3807,15 +3844,14 @@ class NoteBubblesTest {
     }
 
     /**
-     * 2026-10-28 用户定口：斜向「错开一个字」量的是**选区正文右缘**（选区矩形），不是逐字墨迹。
+     * 2026-11-29 用户定口（撤销 2026-10-28）：斜向「错开一个字」从**逐字墨迹**量，不从选区矩形量。
      *
-     * 斜体字后面那截后侧留白也属于选区（真机「使用 var」的选区右缘比 'r' 的墨迹宽 33px）。
-     * 按墨迹量会把框往左白推一截；按选区量，框右缘正好落在选区右缘左一个汉字处。
-     * 引线走廊不会因此变窄——布线侧也改成按选区矩形量 0.5em 收角（`cornerInk`），
-     * 走廊 = 一个字 − 0.5em，L 形照常折得出来。
+     * 选区矩形右缘 330 含末字后侧留白 30px，墨迹右缘 300。框右缘从墨迹往左一个汉字 = 280，
+     * 不再把那截留白算成正文。引线的 0.5em 收角仍按选区矩形量（引线规则第 4 条），
+     * 落点 320、横向走廊 40px，L 形照常折得出来。
      */
     @Test
-    fun `corner offset measures the selection box and the L corridor stays half an em`() {
+    fun `corner offset measures the glyph ink and the L corridor stays wide enough`() {
         val row = rect(100f, 0f, 600f, 20f)
         // 逐字墨迹：10 个字各 20 宽，右缘 300。
         val glyphs = (0 until 10).map { rect(100f + it * 20f, 0f, 120f + it * 20f, 20f) }
@@ -3837,16 +3873,18 @@ class NoteBubblesTest {
         )
         val belowLeft = cands.filter { it.side == NoteSide.BELOW_LEFT && it.ring == 0 }
         assertTrue("左下没生成：${cands.map { "${it.side}#${it.ring}" }}", belowLeft.isNotEmpty())
-        // 选区右缘 330 − 一个汉字 20 = 310（按墨迹会是 300 − 20 = 280，那是白往左推 30px）。
+        // 墨迹右缘 300 − 一个汉字 20 = 280，不再按选区右缘 330 算成 310。
         assertEquals(
-            "横向基准要按选区矩形量（选区右缘 330 − 一个汉字 20）：" +
+            "横向基准要按逐字墨迹量（墨迹右缘 300 − 一个汉字 20）：" +
                 "right=${belowLeft.first().rect.right}",
-            310f,
+            280f,
             belowLeft.first().rect.right,
             0.5f,
         )
 
-        val bubble = belowLeft.first().rect
+        // 箭头这半段单独给一个中心在行右半的框（沿用用例原本「指行尾」的前提）：
+        // 候选框本身很长、中心越过行中线会改指行首，那是另一个口径，不在这个用例里验。
+        val bubble = rect(180f, belowLeft.first().rect.top, 280f, belowLeft.first().rect.bottom)
         val arrow = routeNoteArrow(
             bubble = bubble,
             inkRects = glyphs,
@@ -3859,10 +3897,15 @@ class NoteBubblesTest {
         )
         assertTrue("四角要折 L，不能退化成一点：$arrow", arrow is NoteArrow.Elbow)
         val pts = arrowPoints(arrow!!)
-        // 走廊按选区矩形量：落点 = 选区右缘 − 0.5em = 320，框右缘 310，横段正好 10px（半个 em）。
+        // 引线收角仍按选区矩形量：落点 = 选区右缘 − 0.5em = 320，框右缘 280，横段 40px。
         val legX = pts[pts.size - 1].x
         assertEquals("竖段要落在选区右缘左半个 em 处：$arrow", 320f, legX, 0.5f)
-        assertEquals("横段就是半个 em 的走廊：$arrow", 10f, abs(legX - bubble.right), 0.5f)
+        assertEquals(
+            "横向走廊 = 一个字 + 选区后侧留白 − 0.5em = 40px：$arrow",
+            40f,
+            abs(legX - bubble.right),
+            0.5f,
+        )
         val tail = abs(pts[pts.size - 1].y - pts[pts.size - 2].y)
         assertTrue("末段竖线要够画箭头（≥8px）：$arrow", tail >= 8f)
     }

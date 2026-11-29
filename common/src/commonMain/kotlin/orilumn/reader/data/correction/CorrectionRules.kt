@@ -1,13 +1,14 @@
 package orilumn.reader.data.correction
 
 import orilumn.reader.data.assets.BundledAssets
+import orilumn.reader.engine.revision.CharDiff
 import orilumn.reader.io.Logger
 
 /**
  * 修订卡片的**纠错词典**（用户层数据：只给读者挑词，不进排版、不进渲染）。
  *
- * 词条不写死在代码里，全部来自 `common/src/commonMain/resources/text/corrections.txt`：
- * 随包发布一份默认词表，将来读者自定义 / 导入的词条按同一格式追加即可（见 [candidatesFor] 的
+ * 词条不写死在代码里：随包文本表（含网络常见错别字表）在开库时合并去重后落进数据库，
+ * 候选词从数据库读；读者自定义 / 导入的词条按同一格式追加即可（见 [candidatesFor] 的
  * `extraRules`）。解析是纯文本 + 纯函数，可单测。
  *
  * 匹配口径**只有一种**：选区必须**整段**命中（字面量整词相等，或正则 `matchEntire`）。
@@ -20,7 +21,8 @@ import orilumn.reader.io.Logger
  * word  按耐 => 按捺             定向：左边是常见错写，右边是正确写法（反方向不给）
  * regex 「([^「」]+)」 => “$1”   正则：整段匹配，$1 / ${1} 引用捕获组，$$ 表示一个 $
  * bracket 「 」                   成对符号：整段是「左 + 内容 + 右」时给三条候选
- *                                （“内容” / ‘内容’ / 内容，即换成双引号、单引号、去掉两边）
+ *                                （“内容” / ‘内容’ / 内容，即换成双引号、单引号、去掉两边；
+ *                                来源对还包括 『』、【】、英文直引号与中文弯引号 “ ” / ‘ ’）
  * ```
  * 不带前缀的行按 `word` 处理（手写词表时少打两个字，也不会因为正则元字符误伤）。
  */
@@ -41,16 +43,30 @@ object CorrectionRules {
     }
 
     /**
+     * 数据库里的词典：宿主开库后由 [CorrectionDictionarySeed] 灌入并安装。
+     * 没装时退回随包表，单测与尚未开库的启动路径都能独立工作。
+     */
+    @Volatile
+    private var installed: List<CorrectionRule>? = null
+
+    private val active: List<CorrectionRule> get() = installed ?: bundled
+
+    /** 用数据库词条替换当前词典（整份替换，不是追加）。 */
+    internal fun install(rules: List<CorrectionRule>) {
+        installed = rules
+    }
+
+    /**
      * 选区对应的候选词（按词表顺序，去重，且不含选区自己）。
      *
      * 每条候选带 `value`（点下去提交的完整文字）、`label`（完整显示形态）与
      * `collapsedLabel`（一行放不下时的显示形态：中间内容收成省略号 `……`）。
      *
-     * @param extraRules 读者自定义 / 导入的词条（与随包词表同一格式，逐行）。为空时只查随包词表。
+     * @param extraRules 读者自定义 / 导入的词条（与随包词表同一格式，逐行）。为空时只查当前词表。
      */
     fun candidatesFor(selection: String, extraRules: List<String> = emptyList()): List<CorrectionCandidate> {
         if (selection.isEmpty()) return emptyList()
-        val rules = if (extraRules.isEmpty()) bundled else bundled + parseRules(extraRules)
+        val rules = if (extraRules.isEmpty()) active else active + parseRules(extraRules)
         val out = ArrayList<CorrectionCandidate>(2)
         for (rule in rules) {
             val candidate = rule.apply(selection) ?: continue
@@ -67,13 +83,60 @@ object CorrectionRules {
  *
  * [value] 是点下去真正写进正文的文字（完整、不做任何截断）；[label] 是完整显示形态；
  * [collapsedLabel] 是一行放不下时的显示形态——只把中间内容换成省略号 `……`，提交的仍是 [value]。
+ *
+ * [changedRanges] / [collapsedChangedRanges] 标出**真正变了**的字：其余照常显示（黑色），
+ * 只有这些区间上绿色。字面量词条本来就是整词替换，默认整段都算改后；正则 / 括号规则靠
+ * 逐字对齐或已知的引号位置把没动的字挑出来。样式由 UI 层上色，规则层只交出区间。
  */
 data class CorrectionCandidate(
     val value: String,
     val label: String,
     val collapsedLabel: String = label,
+    val changedRanges: List<IntRange> = listOf(0 until label.length),
+    val collapsedChangedRanges: List<IntRange> = changedRanges,
 ) {
     constructor(value: String) : this(value, value)
+}
+
+/** 对齐选区与候选文字，给出新文字里插入（即真正改写）的字符区间，相邻的并成一段。 */
+internal fun correctionChangedRanges(source: String, result: String): List<IntRange> {
+    val out = ArrayList<IntRange>(2)
+    var pos = 0
+    for (op in CharDiff.diff(source, result)) {
+        when (op) {
+            is CharDiff.Op.Keep -> pos += op.length
+            is CharDiff.Op.Delete -> Unit
+            is CharDiff.Op.Insert -> {
+                val end = pos + op.text.length
+                if (end > pos) out += pos until end
+                pos = end
+            }
+        }
+    }
+    return out.mergeAdjacent()
+}
+
+/** 把首尾相接的区间并成一段，少给 UI 几个样式断口。 */
+private fun List<IntRange>.mergeAdjacent(): List<IntRange> {
+    if (size < 2) return this
+    val out = ArrayList<IntRange>(size)
+    for (range in this) {
+        val last = out.lastOrNull()
+        if (last != null && last.last + 1 >= range.first) {
+            out[out.lastIndex] = last.first..maxOf(last.last, range.last)
+        } else {
+            out += range
+        }
+    }
+    return out
+}
+
+/** 成对符号候选里只有首尾引号是改后部分；内容（含收起后的省略号）保持原色。 */
+private fun quoteRanges(text: String, open: String, close: String): List<IntRange> {
+    val out = ArrayList<IntRange>(2)
+    if (open.isNotEmpty()) out += 0 until open.length
+    if (close.isNotEmpty()) out += text.length - close.length until text.length
+    return out
 }
 
 /** 一条纠错规则：命中选区就给出一个候选词。 */
@@ -92,7 +155,14 @@ internal data class WordRule(val word: String, val replacement: String) : Correc
 /** 正则规则：`matchEntire`（整段命中）后按 [replacement] 展开捕获组。 */
 internal data class RegexRule(val regex: Regex, val replacement: String) : CorrectionRule {
     override fun apply(selection: String): CorrectionCandidate? =
-        regex.matchEntire(selection)?.let { CorrectionCandidate(expandReplacement(replacement, it)) }
+        regex.matchEntire(selection)?.let { match ->
+            val result = expandReplacement(replacement, match)
+            CorrectionCandidate(
+                value = result,
+                label = result,
+                changedRanges = correctionChangedRanges(selection, result),
+            )
+        }
 }
 
 /**
@@ -106,10 +176,17 @@ internal data class BracketRule(val regex: Regex, val open: String, val close: S
     override fun apply(selection: String): CorrectionCandidate? {
         val match = regex.matchEntire(selection) ?: return null
         val content = match.groupValues.getOrNull(1) ?: return null
+        val full = open + content + close
+        val collapsed = open + "……" + close
+        // 只有引号换了，中间内容是原文照搬；收成省略号后这份「没动」也仍然没动。
+        val fullRanges = quoteRanges(full, open, close)
+        val collapsedRanges = quoteRanges(collapsed, open, close)
         return CorrectionCandidate(
-            value = open + content + close,
-            label = open + content + close,
-            collapsedLabel = open + "……" + close,
+            value = full,
+            label = full,
+            collapsedLabel = collapsed,
+            changedRanges = fullRanges,
+            collapsedChangedRanges = collapsedRanges,
         )
     }
 }

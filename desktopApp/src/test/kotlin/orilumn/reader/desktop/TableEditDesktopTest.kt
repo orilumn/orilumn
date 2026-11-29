@@ -1770,5 +1770,43 @@ class TableEditDesktopTest {
             host.close()
         }
     }
+
+    /**
+     * 用户复报：在一段正文后面另起一行写新内容，普通视图点这段新字能开修改卡，
+     * 审阅视图点同一处没反应。绿字画得出来，但点按认的整段区间少算了末尾的新行。
+     */
+    @Test
+    fun appendedLineStaysTappableInReviewMode() {
+        val root = Files.createTempDirectory("orilumn-appended-line").toFile()
+        val host = openHost(writeBook(root, "<h1>标题</h1><p>甲乙</p>"), root)
+        try {
+            val pos = runBlocking { host.open() }!!
+            val chapter = pos.chapter
+            val at = body(host, chapter).indexOf("甲乙")
+            assertTrue("前置：应找到这一段", at >= 0)
+            val outcome = commit(host, chapter, at until at + 2, "甲乙\n新行", pos)
+            assertTrue("另起一行不该被拒：$outcome", outcome is TextEditOutcome.Success)
+            assertTrue("普通视图应写入新行", body(host, chapter).contains("新行"))
+
+            val landed = runBlocking { host.switchReviewMode(true, chapter, at) }
+            assertNotNull("应能切到审阅空间", landed)
+            val reviewText = body(host, chapter)
+            assertTrue("审阅视图应画出新行：$reviewText", reviewText.contains("新行"))
+            val marks = host.reviewMarks(chapter)
+            assertTrue("审阅视图应画出痕迹", marks.isNotEmpty())
+            val revision = runBlocking { host.textRevisionsForChapter(chapter) }.single()
+            val newLineAt = reviewText.indexOf("新行")
+            assertTrue(
+                "点新行应落在这条修订的整段区间里：$revision / $reviewText",
+                newLineAt in revision.charStart until revision.charEnd,
+            )
+            assertTrue(
+                "新行的痕迹也要能被点按判据认到",
+                marks.any { it.start < revision.charEnd && revision.charStart < it.endExclusive },
+            )
+        } finally {
+            host.close()
+        }
+    }
 }
 

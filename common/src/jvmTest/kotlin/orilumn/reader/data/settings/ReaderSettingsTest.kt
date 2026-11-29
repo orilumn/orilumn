@@ -23,6 +23,59 @@ class ReaderSettingsTest {
     }
 
     @Test
+    fun `default highlight slots mirror underline colors with 20 percent alpha`() {
+        val underline = ReaderSettings.DEFAULT_UNDERLINE_COLOR_SLOTS
+        val highlight = ReaderSettings.DEFAULT_HIGHLIGHT_COLOR_SLOTS
+        assertEquals(underline.size, highlight.size)
+        underline.zip(highlight).forEach { (line, hi) ->
+            assertEquals(line and 0x00FFFFFF, hi and 0x00FFFFFF)
+            assertEquals(0x33, hi ushr 24)
+        }
+    }
+
+    @Test
+    fun `legacy factory highlight slots migrate once but custom colors stay`() {
+        val legacy = listOf(0x73FFD54F, 0x7381C784, 0x7364B5F6, 0x73F48FB1, 0x73FFB74D)
+        val oldJson = """{"schemaVersion":1,"highlightColorSlots":[${legacy.joinToString(",")}]}"""
+        val migrated = ReaderSettings.fromJson(oldJson)
+        assertEquals(ReaderSettings.DEFAULT_HIGHLIGHT_COLOR_SLOTS, migrated.highlightColorSlots)
+        assertEquals(ReaderSettings.CURRENT_SCHEMA_VERSION, migrated.schemaVersion)
+
+        val custom = listOf(0x59112233, 0x59445566, 0x59778899, 0x59AABBCC, 0x59DDEEFF)
+        val oldCustom = """{"schemaVersion":1,"highlightColorSlots":[${custom.joinToString(",")}]}"""
+        assertEquals(custom, ReaderSettings.fromJson(oldCustom).highlightColorSlots)
+
+        // 真机常见：只改了第一格，其余四格还是旧出厂色 ⇒ 逐格换，改过的那格不动。
+        val partial = listOf(custom[0], legacy[1], legacy[2], legacy[3], legacy[4])
+        val oldPartial = """{"schemaVersion":1,"highlightColorSlots":[${partial.joinToString(",")}]}"""
+        val new = ReaderSettings.DEFAULT_HIGHLIGHT_COLOR_SLOTS
+        val underline = ReaderSettings.DEFAULT_UNDERLINE_COLOR_SLOTS
+        assertEquals(
+            listOf(custom[0], new[1], new[2], new[3], new[4]),
+            ReaderSettings.fromJson(oldPartial).highlightColorSlots,
+        )
+
+        // v2 曾只升版本不换色（第一格被改过就整组跳过），v3 必须补跑。
+        val halfMigrated = """{"schemaVersion":2,"highlightColorSlots":[${partial.joinToString(",")}]}"""
+        assertEquals(
+            listOf(custom[0], new[1], new[2], new[3], new[4]),
+            ReaderSettings.fromJson(halfMigrated).highlightColorSlots,
+        )
+
+        // v4：上一版 35% 出厂色（同色同序）也要逐格降到 20%，自定义色仍保留。
+        val previous = underline.map { (it and 0x00FFFFFF) or (0x59 shl 24) }
+        val halfFaded = listOf(custom[0], previous[1], previous[2], previous[3], previous[4])
+        val v3Json = """{"schemaVersion":3,"highlightColorSlots":[${halfFaded.joinToString(",")}]}"""
+        assertEquals(
+            listOf(custom[0], new[1], new[2], new[3], new[4]),
+            ReaderSettings.fromJson(v3Json).highlightColorSlots,
+        )
+
+        val alreadyNew = """{"schemaVersion":4,"highlightColorSlots":[${previous.joinToString(",")}]}"""
+        assertEquals(previous, ReaderSettings.fromJson(alreadyNew).highlightColorSlots)
+    }
+
+    @Test
     fun `full custom round-trips`() {
         val custom = ReaderSettings(
             theme = "dark",

@@ -1,0 +1,31 @@
+-- 修订卡片的纠错词典（schema v16；迁移见 15.sqm）。
+--
+-- 随包词表 corrections.txt 与网络常见错别字表 corrections_web.txt 在首启时合并去重后落到这里；
+-- 一行 = 一条命中规则（group 展开成多条 word；bracket 展开成三条候选由规则层完成）。
+-- kind: word / regex / bracket；wrong 是选区整段；correct 是提交的文字（bracket 为右符号，
+-- 来源对含「」、『』、【】、英文直引号和中文弯引号 “ ” / ‘ ’）。
+-- source: bundled / web；sort_order 保留合并前的词表顺序，决定候选先后。
+
+CREATE TABLE correction_dictionary(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  wrong TEXT NOT NULL,
+  correct TEXT NOT NULL,
+  source TEXT NOT NULL,
+  sort_order INTEGER NOT NULL,
+  UNIQUE(kind, wrong, correct)
+);
+
+CREATE INDEX correction_dictionary_wrong ON correction_dictionary(wrong);
+
+allRules:
+SELECT kind, wrong, correct, source, sort_order
+FROM correction_dictionary
+ORDER BY sort_order, id;
+
+countRules:
+SELECT COUNT(*) FROM correction_dictionary;
+
+insertRule:
+INSERT OR IGNORE INTO correction_dictionary(kind, wrong, correct, source, sort_order)
+VALUES (?, ?, ?, ?, ?);

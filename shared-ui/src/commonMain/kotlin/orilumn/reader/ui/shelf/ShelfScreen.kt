@@ -205,6 +205,10 @@ fun ShelfScreen(
     LaunchedEffect(tagAssignOpen) {
         if (!tagAssignOpen && tagAssignRows.isNotEmpty()) tagListScrollState.scrollToItem(0)
     }
+    // 新增分类和左滑改名都先把行组合出来，再请求焦点，避免输入框还没挂上就抢焦点失败。
+    LaunchedEffect(renamingTagId) {
+        if (renamingTagId != null) renameFocusRequester.requestFocus()
+    }
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
@@ -315,7 +319,6 @@ fun ShelfScreen(
         tagInputFocused = false
         tagInputLayout = null
         tagRowOpenKey = null
-        scope.launch { renameFocusRequester.requestFocus() }
     }
 
     /** 删除只先移出本地列表：真实分类记进待删集合，新分类直接丢掉，确定时才落库。 */
@@ -435,7 +438,6 @@ fun ShelfScreen(
         tagInputLayout = null
         tagRowOpenKey = null
         scrollTagListToEnd = true
-        scope.launch { renameFocusRequester.requestFocus() }
     }
 
     /** 确定：按删除→新建→改名→打标签提交；成功后关窗，失败保留本地改动方便重试。 */
@@ -472,7 +474,6 @@ fun ShelfScreen(
                     setTagFilterIds(tagFilterIds - deleted)
                 }
                 cancelTagChanges()
-                snackbarHostState.showSnackbar("分类修改已保存")
             }.onFailure { error ->
                 savingTagChanges = false
                 snackbarHostState.showSnackbar("保存分类失败：${error.message ?: "未知错误"}")

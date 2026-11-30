@@ -3,8 +3,8 @@ package orilumn.reader.ui.icons
 /**
  * 通用小图标（不属于某一栏的零散用图）：官方 Material 路径，24 单位网格。
  *
- * 放在这里而不是各处自己写路径，是为了让「图标库」彻底不参与构建：`add` 与 `arrow_back`
- * 这两个图标的调用点分散在字体面板和书架标题栏，共用一份定义即可。
+ * 放在这里而不是各处自己写路径，是为了让「图标库」彻底不参与构建：这些图标的调用点
+ * 分散在字体面板、书架标题栏和设置面板，共用一份定义即可。
  */
 internal object AppIcons {
 
@@ -40,6 +40,9 @@ internal object AppIcons {
 
     /** 返回：`arrow_back`。 */
     val ArrowBack = pathIcon("M20 11H7.83l5.59-5.59L12 4l-8 8l8 8l1.41-1.41L7.83 13H20z")
+
+    /** 右箭头：`chevron_right`（项目根目录 SVG 官方路径，逐级下钻行共用）。 */
+    val ChevronRight = pathIcon("M12.6,12L8,7.4L9.4,6l6,6l-6,6L8,16.6L12.6,12Z")
 
     /** 删除：`delete`（空心版，所有左滑删除按钮共用）。 */
     val Delete = pathIcon(

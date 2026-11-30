@@ -205,10 +205,6 @@ fun ShelfScreen(
     LaunchedEffect(tagAssignOpen) {
         if (!tagAssignOpen && tagAssignRows.isNotEmpty()) tagListScrollState.scrollToItem(0)
     }
-    // 新增分类和左滑改名都先把行组合出来，再请求焦点，避免输入框还没挂上就抢焦点失败。
-    LaunchedEffect(renamingTagId) {
-        if (renamingTagId != null) renameFocusRequester.requestFocus()
-    }
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
@@ -913,6 +909,8 @@ fun ShelfScreen(
                                                         contentAlignment = Alignment.CenterStart,
                                                     ) {
                                                         if (isEditing) {
+                                                            // 输入框真正组合出来后再聚焦：新增行还没进视口时，父层抢焦点会失败。
+                                                            LaunchedEffect(Unit) { renameFocusRequester.requestFocus() }
                                                             CompositionLocalProvider(
                                                                 LocalTextSelectionColors provides TextSelectionColors(
                                                                     handleColor = Color.Transparent,

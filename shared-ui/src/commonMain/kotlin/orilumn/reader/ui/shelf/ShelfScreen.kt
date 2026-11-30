@@ -88,6 +88,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.reader.familyNameComparator
 import orilumn.reader.ui.reader.BarIcons
 import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.reader.SwipeAction
@@ -298,6 +299,15 @@ fun ShelfScreen(
         renamingTagId = null
         renameInput = ""
         renameSelection = TextRange.Zero
+    }
+
+    /** 输入框旁的 X：新建态清空未提交的新名字，改名态等同于取消改名。 */
+    fun clearTagInput() {
+        if (renamingTagId == null) {
+            newTagInput = ""
+        } else {
+            cancelRenameTag()
+        }
     }
 
     fun commitRenameTag(row: TagAssignment) {
@@ -760,10 +770,11 @@ fun ShelfScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(bottom = 8.dp),
                                 )
-                                // 输入框和右侧的勾共用同一个装饰容器：高度与批注输入框一致，新建和改名都只留一个保存动作。
+                                // 输入框和右侧的清空/保存按钮共用同一个装饰容器：高度与批注输入框一致。
                                 val inputText = if (editingRow == null) newTagInput else renameInput
                                 val canSubmit = inputText.trim().isNotEmpty() &&
                                     (editingRow == null || inputText.trim() != editingRow.name)
+                                val canClear = inputText.isNotEmpty()
                                 BasicTextField(
                                         value = TextFieldValue(
                                             text = inputText,
@@ -802,27 +813,26 @@ fun ShelfScreen(
                                                     }
                                                     innerTextField()
                                                 }
-                                                if (editingRow != null) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxHeight()
-                                                            .aspectRatio(1f)
-                                                            .clickable { cancelRenameTag() },
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Icon(
-                                                            ShelfIcons.CloseSmall,
-                                                            contentDescription = "取消改名",
-                                                            tint = p.panelMuted,
-                                                            modifier = Modifier.size(28.dp),
-                                                        )
-                                                    }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxHeight()
+                                                        .aspectRatio(1f)
+                                                        .background(Color.White)
+                                                        .clickable(enabled = canClear) { clearTagInput() },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        ShelfIcons.CloseSmall,
+                                                        contentDescription = "清空输入",
+                                                        tint = if (canClear) p.panelMuted else p.panelBorder,
+                                                        modifier = Modifier.size(28.dp),
+                                                    )
                                                 }
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxHeight()
                                                         .aspectRatio(1f)
-                                                        .background(p.panelCardBg)
+                                                        .background(Color.White)
                                                         .clickable(enabled = canSubmit) {
                                                             if (editingRow == null) addNewTagRow() else commitRenameTag(editingRow)
                                                         },
@@ -831,7 +841,7 @@ fun ShelfScreen(
                                                     Icon(
                                                         ShelfIcons.CheckSmall,
                                                         contentDescription = if (editingRow == null) "新建分类" else "保存分类名",
-                                                        tint = if (canSubmit) p.accent else p.panelMuted,
+                                                        tint = if (canSubmit) p.accent else p.panelBorder,
                                                         modifier = Modifier.size(28.dp),
                                                     )
                                                 }
@@ -1165,12 +1175,12 @@ private fun ShelfTagFilterControl(
     }
 }
 
-/** 分类按名字排序：忽略大小写，和数据库里的 COLLATE NOCASE 一致。 */
+/** 分类按名字排序：中文拼音序，和字体族列表同一套比较器，两端顺序一致。 */
 private fun sortedShelfTags(tags: List<ShelfTag>): List<ShelfTag> =
-    tags.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    tags.sortedWith(compareBy(familyNameComparator()) { it.name })
 
 private fun sortedTagRows(rows: List<TagAssignment>): List<TagAssignment> =
-    rows.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    rows.sortedWith(compareBy(familyNameComparator()) { it.name })
 
 /** 三态勾选框：黑勾=全选，空框=清空，灰勾=部分/保持原样；图标走项目根目录的 Material SVG。 */
 @Composable

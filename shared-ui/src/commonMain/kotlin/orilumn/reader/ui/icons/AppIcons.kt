@@ -11,14 +11,32 @@ internal object AppIcons {
     /** 加号：`add`（项目根目录 SVG 官方路径）。 */
     val Add = pathIcon("M11,13H5V11h6V5h2v6h6v2H13v6H11V13Z")
 
-    /** 关闭：`close`（项目根目录 SVG 官方路径）。 */
-    val Close = pathIcon(
-        "M6.4,19L5,17.6L10.6,12L5,6.4L6.4,5L12,10.6L17.6,5L19,6.4" +
-            "L13.4,12L19,17.6L17.6,19L12,13.4L6.4,19Z",
+    // 圆形外框：add_circle / cancel / check_circle 共用项目根目录 SVG 的同一段路径。
+    private const val CircleOutline =
+        "M12,22q-2.07,0-3.9-0.79q-1.82-0.79-3.17-2.14" +
+            "Q3.58,17.73 2.79,15.9T2,12Q2,9.92 2.79,8.1" +
+            "Q3.58,6.27 4.93,4.93Q6.28,3.57 8.1,2.79" +
+            "Q9.93,2 12,2t3.9,0.79t3.17,2.14" +
+            "q1.35,1.35 2.14,3.17Q22,9.92 22,12" +
+            "t-0.79,3.9t-2.14,3.17q-1.35,1.35-3.17,2.14T12,22Z" +
+            "m0-2q3.35,0 5.68-2.32T20,12T17.68,6.32T12,4" +
+            "T6.33,6.32T4,12t2.33,5.68T12,20Zm0-8Z"
+
+    /** 新增：`add_circle`（项目根目录 SVG 官方路径）。 */
+    val AddCircle = pathIcon("M11,17h2V13h4V11H13V7H11v4H7v2h4v4Z", CircleOutline)
+
+    /** 取消：`cancel`（项目根目录 SVG 官方路径）。 */
+    val Cancel = pathIcon(
+        "M8.4,17L12,13.4L15.6,17L17,15.6L13.4,12L17,8.4L15.6,7L12,10.6" +
+            "L8.4,7L7,8.4L10.6,12L7,15.6L8.4,17Z",
+        CircleOutline,
     )
 
-    /** 确定：`check`（项目根目录 SVG 官方路径）。 */
-    val Check = pathIcon("M9.55,18l-5.7-5.7l1.43-1.42l4.28,4.28l9.18-9.18L20.15,7.4L9.55,18Z")
+    /** 确定：`check_circle`（项目根目录 SVG 官方路径）。 */
+    val CheckCircle = pathIcon(
+        "M10.6,16.6l7.05-7.05l-1.4-1.4L10.6,13.8L7.75,10.95l-1.4,1.4L10.6,16.6Z",
+        CircleOutline,
+    )
 
     /** 返回：`arrow_back`。 */
     val ArrowBack = pathIcon("M20 11H7.83l5.59-5.59L12 4l-8 8l8 8l1.41-1.41L7.83 13H20z")

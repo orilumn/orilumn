@@ -1011,7 +1011,7 @@ fun ShelfScreen(
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
                                             Icon(
-                                                AppIcons.Add,
+                                                AppIcons.AddCircle,
                                                 contentDescription = null,
                                                 tint = p.panelFg,
                                                 modifier = Modifier.size(20.dp),
@@ -1026,7 +1026,7 @@ fun ShelfScreen(
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
                                                 Icon(
-                                                    AppIcons.Close,
+                                                    AppIcons.Cancel,
                                                     contentDescription = null,
                                                     tint = p.panelFg,
                                                     modifier = Modifier.size(20.dp),
@@ -1040,7 +1040,7 @@ fun ShelfScreen(
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
                                                 Icon(
-                                                    AppIcons.Check,
+                                                    AppIcons.CheckCircle,
                                                     contentDescription = null,
                                                     tint = p.panelFg,
                                                     modifier = Modifier.size(20.dp),

@@ -98,6 +98,12 @@ Skiko 版本不是独立选择：CMP 1.12.2 的依赖声明里带的就是 `org.
 - 3D 卷曲像素测试单独复核；确有渲染差异时重设基线，并在 CHANGELOG 说明。
 - 发版前按 AGENTS 规则 bump `versionCode` / `orilumn.versionName` / README 下载链接；本轮升级不 bump 版本。
 
+**本轮结果**：`clean` 后全量编译、Android APK 与桌面可分发目录均产出成功；
+除步骤 4 记录的 5 条存量卷曲断言外，其余测试通过（含 3D 卷曲渲染测试）。
+并行跑多模块测试时桌面表格测试出现过一次偶发失败，单独重跑与再次全量均通过，未改测试或业务代码。
+本机 Gradle 默认使用 Android Studio 自带的 JBR，里面没有 `jpackage`，
+桌面打包改用本机带该工具的 JDK 验证；项目的 JVM 目标仍是 17，CI 桌面产物仍用 JBR 21。
+
 ## 4. 回滚
 
 每步独立提交，回滚按提交粒度执行：

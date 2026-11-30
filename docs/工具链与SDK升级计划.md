@@ -71,7 +71,8 @@ Skiko 版本不是独立选择：CMP 1.12.2 的依赖声明里带的就是 `org.
 
 ### 步骤 2：CI 与本地 SDK 说明
 
-- `.github/workflows/build-release.yml` Android job 增加 SDK37 安装步骤。
+- `.github/workflows/build-release.yml` Android job 增加 SDK37 安装步骤，显式安装
+  `platforms;android-37.0`（API 37 起包名带小版本号）。
 - 验证：工作流语法可读；本地 `sdkmanager` 已安装 Platform 37。
 
 ### 步骤 3：分页缓存指纹纳入依赖版本

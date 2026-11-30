@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.abs
+import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.uiScrimColor
@@ -62,7 +63,7 @@ import orilumn.reader.ui.theme.uiScrimColor
 /**
  * S28 阅读上下栏（平移自 Android `ReaderBars.kt`，行为/观感原样保留）：中部点按切换显示，
  * 底色跟随颜色主题（深色=深灰、浅色=纸白），上下栏露出时中间书页压一层遮罩（夜间浅色、日间深色）；
- * 顶部 ‹书架 + 书名 + 章名，底部进度行（上一章/滑动条/百分比/下一章）+ 工具行
+ * 顶部返回书架键 + 书名 + 章名，底部进度行（上一章/滑动条/百分比/下一章）+ 工具行
  * （目录 / 书签 / 笔记 / 修订 / 审阅 / 夜间 / 设置，图标见 `ReaderBarIcons.kt`）。
  *
  * 平台差异收敛点：原 `statusBarInsetPx`（Android 物理 px）改为 **Dp** [statusBarInset]；
@@ -253,14 +254,13 @@ fun ReaderBars(
     }
 }
 
-/** 顶栏 "‹ 书架" 返回键：描边圆角，按下变灰。 */
+/** 顶栏「书架」返回键：左侧用项目目录的左箭头图标，描边圆角，按下变灰。 */
 @Composable
 private fun BackChip(onClick: () -> Unit) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    Text(
-        text = "‹ 书架", color = p.barFg, fontSize = 14.sp,
+    Row(
         modifier = Modifier
             .padding(end = 12.dp)
             .clip(RoundedCornerShape(6.dp))
@@ -269,7 +269,17 @@ private fun BackChip(onClick: () -> Unit) {
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Icon(
+            AppIcons.ChevronLeft,
+            contentDescription = null,
+            tint = p.barFg,
+            modifier = Modifier.size(18.dp),
+        )
+        Text("书架", color = p.barFg, fontSize = 14.sp)
+    }
 }
 
 /** 底栏 "上一章/下一章" 纯文字按钮。 */

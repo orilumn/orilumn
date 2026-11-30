@@ -29,6 +29,7 @@ class ToolbarIconsTest {
         "common-add" to AppIcons.Add,
         "arrow-back" to AppIcons.ArrowBack,
         "chevron-right" to AppIcons.ChevronRight,
+        "chevron-left" to AppIcons.ChevronLeft,
     )
 
     @Test

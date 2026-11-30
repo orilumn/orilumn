@@ -293,10 +293,6 @@ fun ShelfScreen(
                                     editMode = false
                                 },
                             )
-                            ToolItem(
-                                icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
-                                onClick = { settingsOpen = true },
-                            )
                         } else {
                             ToolItem(
                                 icon = if (view == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,

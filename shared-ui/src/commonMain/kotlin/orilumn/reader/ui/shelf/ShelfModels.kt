@@ -59,30 +59,47 @@ fun filterBooksByTag(
 }
 
 /**
- * 「分组」弹窗里的一行。initialChecked 是打开时选中书是否都带这个标签，checked 是读者当前勾选。
- * 部分书带这个标签时 initialChecked=false、partial=true：不动就保持原样，勾选则给全部加上，
- * 再取消则从全部移除。isNew 行的 tagId 是负数临时 id，确认时才真正建标签并替换成真实 id。
+ * 「分组」弹窗里一个标签的三种状态：
+ * - Checked：黑勾，给全部选中书加上；
+ * - Unchecked：不打勾，从全部选中书移除；
+ * - Partial：灰勾，保持每本书原来的标签不动（打开时部分书带这个标签就是这态）。
+ *
+ * 点击按「部分 → 全选 → 清空 → 部分」循环。新分组由「+」按钮显式创建后才会出现在列表里。
  */
+enum class TagSelectState {
+    Unchecked,
+    Partial,
+    Checked;
+
+    fun next(): TagSelectState = when (this) {
+        Partial -> Checked
+        Checked -> Unchecked
+        Unchecked -> Partial
+    }
+}
+
+/** 「分组」弹窗里的一行；initial 是打开时的状态，state 是读者当前点到的状态。 */
 data class TagAssignment(
     val tagId: Long,
     val name: String,
-    val initialChecked: Boolean,
-    val checked: Boolean,
-    val partial: Boolean = false,
-    val isNew: Boolean = false,
+    val initial: TagSelectState,
+    val state: TagSelectState,
 )
 
-/** 把弹窗里的勾选变化落到一本书的标签集合上；只改读者真正动过的行。 */
+/** 把弹窗里的勾选变化落到一本书的标签集合上；灰勾一律表示不改原有标签。 */
 fun tagsAfterAssignment(
     existing: Set<Long>,
     rows: List<TagAssignment>,
-    resolvedNewIds: Map<Long, Long> = emptyMap(),
 ): Set<Long> {
     val result = existing.toMutableSet()
     rows.forEach { row ->
-        if (row.checked == row.initialChecked) return@forEach
-        val id = resolvedNewIds[row.tagId] ?: row.tagId
-        if (row.checked) result += id else result -= id
+        if (row.state == row.initial) return@forEach
+        val id = row.tagId
+        when (row.state) {
+            TagSelectState.Checked -> result += id
+            TagSelectState.Unchecked -> result -= id
+            TagSelectState.Partial -> Unit // 灰勾：每本书保持原样
+        }
     }
     return result
 }

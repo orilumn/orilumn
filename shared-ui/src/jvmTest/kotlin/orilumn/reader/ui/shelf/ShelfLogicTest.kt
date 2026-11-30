@@ -65,18 +65,26 @@ class ShelfLogicTest {
     }
 
     @Test
-    fun tagsAfterAssignment_onlyAppliesRowsTheReaderChanged() {
+    fun tagSelectState_cyclesPartialCheckedUnchecked() {
+        assertEquals(TagSelectState.Checked, TagSelectState.Partial.next())
+        assertEquals(TagSelectState.Unchecked, TagSelectState.Checked.next())
+        assertEquals(TagSelectState.Partial, TagSelectState.Unchecked.next())
+    }
+
+    @Test
+    fun tagsAfterAssignment_grayKeepsExistingTags() {
         val rows = listOf(
-            TagAssignment(10, "未动", initialChecked = true, checked = true),
-            TagAssignment(11, "新勾上", initialChecked = false, checked = true),
-            TagAssignment(12, "取消", initialChecked = true, checked = false),
-            TagAssignment(-1, "新输入", initialChecked = false, checked = true, isNew = true),
-            TagAssignment(-2, "新输入又取消", initialChecked = false, checked = false, isNew = true),
-            TagAssignment(13, "部分书已有", initialChecked = false, checked = false, partial = true),
+            TagAssignment(10, "未动", initial = TagSelectState.Checked, state = TagSelectState.Checked),
+            TagAssignment(11, "新勾上", initial = TagSelectState.Unchecked, state = TagSelectState.Checked),
+            TagAssignment(12, "取消", initial = TagSelectState.Checked, state = TagSelectState.Unchecked),
+            TagAssignment(20, "新勾上", initial = TagSelectState.Unchecked, state = TagSelectState.Checked),
+            TagAssignment(21, "新输入又取消", initial = TagSelectState.Unchecked, state = TagSelectState.Unchecked),
+            TagAssignment(13, "灰勾保持", initial = TagSelectState.Partial, state = TagSelectState.Partial),
+            TagAssignment(14, "黑转灰也保持", initial = TagSelectState.Checked, state = TagSelectState.Partial),
         )
         assertEquals(
-            setOf(10L, 20L, 11L),
-            tagsAfterAssignment(setOf(10L, 12L), rows, mapOf(-1L to 20L)),
+            setOf(10L, 20L, 11L, 13L, 14L),
+            tagsAfterAssignment(setOf(10L, 12L, 13L, 14L), rows),
         )
     }
 

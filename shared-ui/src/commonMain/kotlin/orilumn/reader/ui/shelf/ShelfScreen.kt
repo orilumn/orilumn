@@ -760,7 +760,7 @@ fun ShelfScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(bottom = 8.dp),
                                 )
-                                // 输入框和右侧的勾共用同一个 56.dp 装饰容器：新建和改名都只留一个保存动作。
+                                // 输入框和右侧的勾共用同一个装饰容器：高度与批注输入框一致，新建和改名都只留一个保存动作。
                                 val inputText = if (editingRow == null) newTagInput else renameInput
                                 val canSubmit = inputText.trim().isNotEmpty() &&
                                     (editingRow == null || inputText.trim() != editingRow.name)
@@ -784,7 +784,7 @@ fun ShelfScreen(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(56.dp)
+                                                    .height(34.dp)
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(tagInputBg)
                                                     .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp)),

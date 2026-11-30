@@ -101,6 +101,7 @@ import orilumn.reader.ui.reader.SELECTION_HANDLE_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_RADIUS_DP
 import orilumn.reader.ui.reader.familyNameComparator
 import orilumn.reader.ui.reader.BarIcons
+import orilumn.reader.ui.reader.LightFieldBg
 import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.reader.SwipeAction
 import orilumn.reader.ui.reader.SwipeActionTone
@@ -141,9 +142,9 @@ fun ShelfScreen(
     onShelfCoverSizeChange: (Int) -> Unit = {},
 ) {
     val p = appPalette()
-    // 分类列表框、弹窗和输入框都跟「外观模式」面板共用同一副配色，深浅主题自动一致。
+    // 分类列表框和弹窗跟「外观模式」面板配色；分类管理面板和输入框统一用浅灰底。
     val shelfPanelPalette = readerPanelPalette(p.dark)
-    val tagInputBg = shelfPanelPalette.selBg
+    val tagInputBg = LightFieldBg
     val shelfPanelBg = shelfPanelPalette.bg
     var settingsOpen by remember { mutableStateOf(false) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
@@ -769,7 +770,7 @@ fun ShelfScreen(
                         onDismissRequest = { tagAssignOpen = false },
                     ) {
                         Surface(
-                            color = shelfPanelBg,
+                            color = LightFieldBg,
                             shape = MaterialTheme.shapes.medium,
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {

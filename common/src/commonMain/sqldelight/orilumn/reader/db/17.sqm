@@ -1,0 +1,10 @@
+-- 字体宽度口径（17→18）：保存字体文件自己的 OS/2 usWidthClass。
+-- 宽度与字重正交：渲染层只发 FontWidth.NORMAL，若 normal 档被 Wide/Compact 变体占住，
+-- Skia 会跳过它们并把 300/400/500 全部回落到最近的 normal 面（实测寒蝉端黑宋全落到 Bold），
+-- 读者看到「几档字重几乎一样」。
+ALTER TABLE font_faces ADD COLUMN widthClass INTEGER NOT NULL DEFAULT 0;
+
+-- 去重键同理：同名同字重但宽度不同的面必须共存，否则后者覆盖前者。
+DROP INDEX IF EXISTS index_font_faces_familyName_subfamily_weightClass_source;
+CREATE UNIQUE INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source
+ON font_faces(familyName, subfamily, weightClass, widthClass, source);

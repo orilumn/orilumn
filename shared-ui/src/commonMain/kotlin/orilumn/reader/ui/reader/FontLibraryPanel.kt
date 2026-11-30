@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import orilumn.reader.data.font.FontEntry
 import orilumn.reader.data.font.SubfamilyMetric
+import orilumn.reader.data.font.cssWeight
 import orilumn.reader.ui.icons.AppIcons
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -415,19 +416,38 @@ internal fun rowSubtitle(members: List<FontEntry>): String? {
     // 同一 `FontParser.localizedName` 口径），展示层不翻译；旧英文残留由 `syncSystemFonts` 对账清。
     // 同一（数值，是否斜体）只留最常用一名（见 [canonicalSubfamilyName]）；斜体组保留，
     // upright 组在前、同数值内斜体排后，仍按数值升序。
-    val rawSubs = members.mapNotNull {
-        when (it) {
-            is FontEntry.Imported -> it.face.subfamily.trim().ifBlank { null }
-            is FontEntry.System -> it.subfamily.trim().ifBlank { null }
+    val rawSubs = members.mapNotNull { e ->
+        val raw = when (e) {
+            is FontEntry.Imported -> e.face.subfamily.trim().ifBlank { null }
+            is FontEntry.System -> e.subfamily.trim().ifBlank { null }
         }
+        val declared = when (e) {
+            is FontEntry.Imported -> e.face.weightClass.takeIf { it != 0 }
+            is FontEntry.System -> null
+        }
+        raw?.let { it to declared }
     }.distinct()
-    val subs = rawSubs.groupBy {
-        orilumn.reader.data.font.SubfamilyMetric.weight(it) to
-            orilumn.reader.data.font.SubfamilyMetric.italic(it)
+    val subs = rawSubs.groupBy { (raw, declared) ->
+        orilumn.reader.data.font.SubfamilyMetric.weight(raw, declared) to
+            orilumn.reader.data.font.SubfamilyMetric.italic(raw)
     }.entries.sortedWith(compareBy({ it.key.first }, { if (it.key.second) 1 else 0 }))
-        .map { (_, names) -> canonicalSubfamilyName(names) }
+        .map { (_, names) -> canonicalSubfamilyName(names.map { it.first }) }
         .joinToString(" / ")
     return listOfNotNull(lang, subs.ifBlank { null }).joinToString(" · ").ifEmpty { "无字重名" }
+}
+
+/** 行成员的真实 CSS 字重：导入字体读 OS/2，系统字体仍按平台给的字重名。 */
+private fun entryEffectiveWeight(entry: FontEntry): Int = when (entry) {
+    is FontEntry.Imported -> entry.face.cssWeight
+    is FontEntry.System -> SubfamilyMetric.weight(entry.subfamily)
+}
+
+/** 行成员的实际宽度类：导入字体优先 OS/2，旧行/未知按名字猜；系统字体只能按名字猜。 */
+private fun entryWidthClass(entry: FontEntry): Int = when (entry) {
+    is FontEntry.Imported ->
+        entry.face.widthClass.takeIf { it in 1..9 }
+            ?: SubfamilyMetric.widthClass(entry.face.subfamily) ?: 5
+    is FontEntry.System -> SubfamilyMetric.widthClass(entry.subfamily) ?: 5
 }
 
 /**
@@ -444,39 +464,30 @@ internal fun List<FontEntry>.previewMember(): FontEntry =
             is FontEntry.Imported -> it.face.subfamily
             is FontEntry.System -> it.subfamily
         }.trim()
-        SubfamilyMetric.weight(sub) == 400 && !SubfamilyMetric.italic(sub)
+        entryEffectiveWeight(it) == 400 && entryWidthClass(it) == 5 && !SubfamilyMetric.italic(sub)
+    } ?: firstOrNull {
+        val sub = when (it) {
+            is FontEntry.Imported -> it.face.subfamily
+            is FontEntry.System -> it.subfamily
+        }.trim()
+        entryEffectiveWeight(it) == 400 && !SubfamilyMetric.italic(sub)
     } ?: first()
 
 /**
- * 同数值内最常用的字重名（用户层纯函数）：候选名按 [CanonicalSubfamilyTokens] 首命中
- * 词排名（越前越常用），再按短名优先、字典序兜底。同档多名（如 Regular / Soft /
- * Compact Regular / Condensed Regular）只留一名，宽体/厂商后缀变体自然沉底。
+ * 同数值内最常用的字重名（用户层纯函数）：候选名按 [SubfamilyMetric.canonicalRank] 排名
+ * （越前越常用，与渲染层同档决胜同源），再按短名优先、字典序兜底。同档多名
+ * （如 Regular / Soft / Compact Regular / Condensed Regular）只留一名，宽体/厂商后缀变体自然沉底。
  */
 internal fun canonicalSubfamilyName(names: List<String>): String {
     require(names.isNotEmpty())
     return names.distinct().minWithOrNull(
         compareBy(
-            { n -> CanonicalSubfamilyTokens.indexOfFirst { t -> n.contains(t, ignoreCase = true) }
-                .takeIf { it >= 0 } ?: Int.MAX_VALUE },
+            { n -> SubfamilyMetric.canonicalRank(n) },
             { n -> n.length },
             { n -> n },
         ),
     ) ?: names.first()
 }
-
-/** 常用度排序的匹配词（先长词后短词：semibold/extrabold/ultralight 含短词子串，先命中才分得开）。 */
-private val CanonicalSubfamilyTokens = listOf(
-    "regular", "常规", "normal", "book", "roman",
-    "medium", "中等", "中黑",
-    "semibold", "demibold", "半粗", "中粗",
-    "extrabold", "ultrabold", "特粗", "超粗",
-    "bold", "粗",
-    "black", "黑",
-    "extralight", "ultralight", "特细", "超细", "极细",
-    "light", "细",
-    "thin", "纤细",
-    "heavy", "默认",
-)
 
 /**
  * 一族的字重档（用户层纯函数，数值 → 该档最常用一名，见 [canonicalSubfamilyName]）：
@@ -484,28 +495,30 @@ private val CanonicalSubfamilyTokens = listOf(
  * 斜体面不进列表——锚点本就是数值粒度（见 SkParagraphFactory.anchoredWeight），
  * 分开展示会误导（选了斜体面也不会让正文变斜）；斜体只在字体列表副标题出现。
  *
- * **宽度词同理（这条不是展示问题，是可不可用）：** 本仓选字只发族名 + 数字字重，宽度恒为
+ * **宽度同理（这条不是展示问题，是可不可用）：** 本仓选字只发族名 + 数字字重，宽度恒为
  * normal（`SkParagraphFactory.runFontStyle` 的 `FontWidth.NORMAL`），所以「宽度」只有两种可能——
- * 1. 族名本身就是那一族（`… Condensed`）：档直接可用，字重名里的宽度词是冗余的，剥掉后按字重排；
- * 2. 族名不带宽度词、字重名却带（上游把 4 种宽度塞进一族的样式表，如 `Noto Sans Arabic` 的
- *    `Condensed Bold`）：**这一档选不到**（选了只会落到同字重的正常宽度面），故不进列表，
- *    免得"看得见、点得动、却不是那个字形"。
+ * 1. 族名本身就是那一族（`… Condensed`）：该宽度就是正档，子族名里的宽度词是冗余的，剥掉后按字重排；
+ * 2. 族名不带宽度词、面却是宽度变体（名字带 Wide/Compact，或 OS/2 `usWidthClass`≠5）：
+ *    **这一档选不到**（normal 面若被它占住，Skia 会把所有字重回落到同一档），故不进列表。
  *
  * 点按分流（多档下钻字重页）与字重页共用同一口径。纯函数（行模型同一文件可测）。
  */
 internal fun List<FontEntry>.weightChoices(): List<Pair<Int, String>> {
-    val familyWidth = SubfamilyMetric.width(firstOrNull()?.family)
+    val family = firstOrNull()?.family
+    // 族名自带宽度词（Noto Sans Condensed）时，该宽度就是这一族的正档；否则只收 normal(5)。
+    // 渲染层恒发 FontWidth.NORMAL，宽度变体在这一档选不到——不能留在字重列表里骗读者。
+    val familyWidthClass = SubfamilyMetric.widthClass(family) ?: 5
     return map { e ->
         val raw = when (e) {
             is FontEntry.Imported -> e.face.subfamily
             is FontEntry.System -> e.subfamily
         }.trim()
-        raw to SubfamilyMetric.width(raw)
-    }.filter { (raw, width) ->
-        !SubfamilyMetric.italic(raw) && (width == null || width == familyWidth)
-    }.map { (raw, _) ->
+        Triple(raw, entryWidthClass(e), entryEffectiveWeight(e))
+    }.filter { (raw, widthClass, _) ->
+        !SubfamilyMetric.italic(raw) && widthClass == familyWidthClass
+    }.map { (raw, _, weight) ->
         val stripped = SubfamilyMetric.withoutWidth(raw)
-        SubfamilyMetric.weight(stripped) to stripped.ifBlank { "默认" }
+        weight to stripped.ifBlank { "默认" }
     }.groupBy({ it.first }, { it.second })
         .map { (w, names) -> w to canonicalSubfamilyName(names) }
         .sortedBy { it.first }

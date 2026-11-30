@@ -22,8 +22,20 @@ class FontParser {
     data class Result(
         /** Family name (nameID=16 Typographic Family preferred, else nameID=1) — consistent across files of the same family, used as the grouping key. */
         val familyName: String?,
-        /** Weight/style name (nameID=2 Subfamily, e.g. Regular/Bold/Italic), for distinguishing within a family. May be null. */
+        /** Weight/style name (nameID=17 Typographic Subfamily preferred, else nameID=2), display only. May be null. */
         val subfamily: String?,
+        /**
+         * OS/2 `usWeightClass` — the font file's own authoritative numeric weight.
+         * Names lie (Regular on every face, Soft=900, Black=1000): CSS matching must use this,
+         * clamped into 100..900. 0 = unknown (old rows / tables without OS/2).
+         */
+        val weightClass: Int = 0,
+        /**
+         * OS/2 `usWidthClass` (1–9, 5 = normal). Width is orthogonal to weight: Skia matches it
+         * separately (`FontWidth.NORMAL` in the renderer), so a Wide/Compact face must not hijack
+         * the normal-width slot for its weight. 0 = unknown (old rows / tables without OS/2).
+         */
+        val widthClass: Int = 0,
         /** Number of code points in the CJK Unified Ideographs block (U+4E00–9FFF) mapped by cmap. */
         val cjkCoverage: Int,
         /** Number of code points in the Latin / basic-Latin block (U+0000–02FF) mapped by cmap. */
@@ -65,6 +77,30 @@ class FontParser {
         )
     }.getOrNull()
 
+    /**
+     * 从平台字体接口取到的**裸 name 表**解析族名（skiko `Typeface.getTableData("name")`
+     * 返回的就是裸表）。各平台共享，省得桌面层与引擎层各写一份最小 sfnt 包装。
+     */
+    fun familyNamesFromNameTable(table: ByteArray): FamilyNames? = familyNamesOf(minimalSfnt(table))
+
+    /** 裸 name 表 → 最小 sfnt：头(12) + 一条 name 目录项(16) + 表本体。 */
+    private fun minimalSfnt(table: ByteArray): ByteArray {
+        val bytes = ByteArray(28 + table.size)
+        bytes[0] = 0; bytes[1] = 1; bytes[2] = 0; bytes[3] = 0 // sfntVersion 1.0
+        bytes[4] = 0; bytes[5] = 1 // numTables = 1
+        val rec = 12
+        bytes[rec] = 'n'.code.toByte(); bytes[rec + 1] = 'a'.code.toByte()
+        bytes[rec + 2] = 'm'.code.toByte(); bytes[rec + 3] = 'e'.code.toByte()
+        // checksum 平台字体接口不校验，留 0；offset = 28，length = table.size（大端）。
+        bytes[rec + 8] = 0; bytes[rec + 9] = 0; bytes[rec + 10] = 0; bytes[rec + 11] = 28
+        bytes[rec + 12] = (table.size ushr 24).toByte()
+        bytes[rec + 13] = (table.size ushr 16).toByte()
+        bytes[rec + 14] = (table.size ushr 8).toByte()
+        bytes[rec + 15] = table.size.toByte()
+        table.copyInto(bytes, 28)
+        return bytes
+    }
+
     /** [familyNamesOf] 的解码结果：无对应记录的一侧为 null（多数西文族 chinese 为 null）。 */
     data class FamilyNames(
         /** 不含 CJK 的记录（nameID16 优先、1 回退，取 ASCII 可读性最高者）；无则 null。 */
@@ -90,9 +126,20 @@ class FontParser {
 
         val familyName = nameRec?.let { readPriorityName(bytes, it, listOf(ID_TYPOGRAPHIC_FAMILY, ID_FAMILY)) }
         val subfamily = nameRec?.let { readPriorityName(bytes, it, listOf(ID_TYPOGRAPHIC_SUBFAMILY, ID_SUBFAMILY)) }
+        // OS/2 表 usWeightClass 是字体文件自己声明的字重（标准字段，所有 OpenType 都有）。
+        // 名字里的 Regular / Soft / 115 Black 只是展示文案，不能拿来当 CSS 数值——
+        // 大量中文字体的每一档 nameID=2 都叫 Regular，真字重只在 nameID=17 / OS/2 里。
+        val os2 = findTable(bytes, base, numTables, "OS/2")
+        val weightClass = os2?.let { runCatching { u16(bytes, it.offset + 4) }.getOrNull() }
+            ?.takeIf { it in 1..1000 }?.coerceIn(100, 900) ?: 0
+        // OS/2 头：+4 usWeightClass，+6 usWidthClass（1..9，5=Medium/normal）。
+        val widthClass = os2?.let { runCatching { u16(bytes, it.offset + 6) }.getOrNull() }
+            ?.takeIf { it in 1..9 } ?: 0
         return Result(
             familyName = familyName,
             subfamily = subfamily,
+            weightClass = weightClass,
+            widthClass = widthClass,
             cjkCoverage = coverage.cjk,
             latinCoverage = coverage.latin,
             valid = true,

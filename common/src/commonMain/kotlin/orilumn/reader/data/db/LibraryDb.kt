@@ -381,6 +381,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                 familyName = it.familyName,
                 displayName = it.displayName,
                 subfamily = it.subfamily,
+                weightClass = it.weightClass.toLong(),
+                widthClass = it.widthClass.toLong(),
                 source = it.source,
                 path = it.path,
                 lang = it.lang,
@@ -396,6 +398,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             familyName = face.familyName,
             displayName = face.displayName,
             subfamily = face.subfamily,
+            weightClass = face.weightClass.toLong(),
+            widthClass = face.widthClass.toLong(),
             source = face.source,
             path = face.path,
             lang = face.lang,
@@ -419,6 +423,11 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     /** F 系列：用户隐藏/取消隐藏（系统/导入通用；隐藏后不进选择器候选）。 */
     suspend fun setFontHidden(id: Long, hidden: Boolean) = withContext(Dispatchers.IO) {
         fonts.setHidden(if (hidden) 1L else 0L, id)
+    }
+
+    /** 老行补 OS/2 字重/宽度（原地改，不动 id——`/fonts/{id}` 已被书籍设置引用）。 */
+    suspend fun setFontOs2Metrics(id: Long, weightClass: Int, widthClass: Int) = withContext(Dispatchers.IO) {
+        fonts.setOs2Metrics(weightClass.toLong(), widthClass.toLong(), id)
     }
 
     /**
@@ -591,6 +600,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         familyName = familyName,
         displayName = displayName,
         subfamily = subfamily,
+        weightClass = weightClass.toInt(),
+        widthClass = widthClass.toInt(),
         source = source,
         path = path,
         lang = lang,

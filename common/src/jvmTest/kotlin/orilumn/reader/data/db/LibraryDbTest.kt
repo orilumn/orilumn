@@ -156,14 +156,17 @@ class LibraryDbTest {
             lang = "cjk",
         )
         db.upsertFonts(listOf(face))
-        // 同 (family, subfamily, source) 重导覆盖：仍一行，且 path 更新。
+        // 同 (family, subfamily, weightClass, source) 重导覆盖：仍一行，且 path 更新。
         db.upsertFonts(listOf(face.copy(displayName = "F-Regular", path = "/fonts/b.ttf")))
         val rows = db.allFonts()
         assertEquals(1, rows.size)
         assertEquals("/fonts/b.ttf", rows.single().path)
+        // 名字相同但 OS/2 字重不同必须共存：很多中文字体每档 name 表都叫 Regular。
+        db.upsertFonts(listOf(face.copy(displayName = "F-Light", weightClass = 300, path = "/fonts/light.ttf")))
+        assertEquals(2, db.allFonts().size)
         // 不同 subfamily 共存。
         db.upsertFonts(listOf(face.copy(displayName = "F-Bold", subfamily = "Bold", path = "/fonts/bold.ttf")))
-        assertEquals(2, db.allFonts().size)
+        assertEquals(3, db.allFonts().size)
         // 按家族删除。
         db.deleteFontsByFamily("F")
         assertTrue(db.allFonts().isEmpty())
@@ -403,6 +406,9 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
+        driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 6;", 0)
 
         OrilumnDb.Schema.migrate(driver, 6, OrilumnDb.Schema.version)
@@ -438,6 +444,9 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
+        driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 7;", 0)
 
         OrilumnDb.Schema.migrate(driver, 7, OrilumnDb.Schema.version)
@@ -483,6 +492,9 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
+        driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 8;", 0)
 
         OrilumnDb.Schema.migrate(driver, 8, OrilumnDb.Schema.version)
@@ -747,6 +759,9 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
+        driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 10;", 0)
 
         OrilumnDb.Schema.migrate(driver, 10, OrilumnDb.Schema.version)
@@ -805,6 +820,9 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE text_revisions_old RENAME TO text_revisions;", 0)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
+        driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 12;", 0)
 
         OrilumnDb.Schema.migrate(driver, 12, OrilumnDb.Schema.version)
@@ -868,7 +886,7 @@ class LibraryDbTest {
         )
         driver.execute(
             null,
-            "CREATE TABLE font_faces(id INTEGER PRIMARY KEY AUTOINCREMENT, familyName TEXT NOT NULL, displayName TEXT NOT NULL, subfamily TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, path TEXT, lang TEXT NOT NULL);",
+            "CREATE TABLE font_faces(id INTEGER PRIMARY KEY AUTOINCREMENT, familyName TEXT NOT NULL, displayName TEXT NOT NULL, subfamily TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, path TEXT, lang TEXT NOT NULL, weightClass INTEGER NOT NULL DEFAULT 0, widthClass INTEGER NOT NULL DEFAULT 0);",
             0,
         )
         driver.execute(null, "INSERT INTO font_faces(familyName, displayName, source, lang) VALUES ('F', 'F', 'imported', 'cjk');", 0)
@@ -1014,6 +1032,9 @@ class LibraryDbTest {
         OrilumnDb.Schema.create(driver)
         driver.execute(null, "DROP TABLE bookmarks;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS correction_dictionary;", 0)
+        driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 14;", 0)
 
         OrilumnDb.Schema.migrate(driver, 14, OrilumnDb.Schema.version)
@@ -1034,6 +1055,9 @@ class LibraryDbTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
         driver.execute(null, "DROP TABLE correction_dictionary;", 0)
+        driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 15;", 0)
 
         OrilumnDb.Schema.migrate(driver, 15, OrilumnDb.Schema.version)
@@ -1041,5 +1065,33 @@ class LibraryDbTest {
         val db = LibraryDb(OrilumnDb(driver))
         assertTrue(db.correctionDictionaryCount() > 500)
         assertTrue(db.correctionDictionaryEntries().any { it.wrong == "爱带" && it.correct == "爱戴" })
+    }
+
+    @Test
+    fun migrate17to18AddsWidthClass() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
+        driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
+        driver.execute(null, "PRAGMA user_version = 17;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 17, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        db.importFont(
+            orilumn.reader.data.font.FontFace(
+                id = 77,
+                familyName = "寒蝉端黑宋",
+                displayName = "寒蝉端黑宋",
+                subfamily = "Wide Medium",
+                weightClass = 300,
+                widthClass = 7,
+                path = "/fonts/wide.otf",
+                lang = "cjk",
+            ),
+        )
+        val face = db.fontById(77)!!
+        assertEquals(300, face.weightClass)
+        assertEquals(7, face.widthClass)
     }
 }

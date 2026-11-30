@@ -3,6 +3,8 @@ package orilumn.reader.engine.skia
 import orilumn.reader.data.font.FontFace
 import orilumn.reader.data.font.FontFaceMatcher
 import orilumn.reader.data.font.SubfamilyMetric
+import orilumn.reader.data.font.cssWeight
+import orilumn.reader.data.font.cssWidthClass
 import orilumn.reader.engine.css.BookFont
 import orilumn.reader.engine.css.FontDemand
 import orilumn.reader.engine.text.TypographicProfile
@@ -58,15 +60,19 @@ object FontPoolSync {
             // 不装这两档等于连原书基线都画不出来（用户没选字重时也必须有面）。
             add(400); add(700)
         }
-        val triples = triplesFor(slotFamilies, slotAnchorWeights, setOf(false, true)) +
-            triplesFor(demand.families, demand.weights + setOf(400, 700), if (demand.italic) setOf(false, true) else setOf(false))
+        // 槽族也不再无条件双装斜体面：书里没出现斜体时，Sarasa 这类每档另带一个 30MB 斜体
+        // 文件的族会被整批白装进池，叠上整书重排直接把 512MB 堆压到 OOM。书里真有斜体时
+        // demand.italic=true，斜体面照旧进池（与按需族同一口径）。
+        val italics = if (demand.italic) setOf(false, true) else setOf(false)
+        val triples = triplesFor(slotFamilies, slotAnchorWeights, italics) +
+            triplesFor(demand.families, demand.weights + setOf(400, 700), italics)
         if (triples.isEmpty()) return Selection(emptyList(), emptyMap(), "#" + bookSig(bookEntries))
         val selected = triples.flatMap { (fam, w, i) ->
             val family = faces.filter { it.familyName == fam || it.displayName == fam }
             if (family.isEmpty()) return@flatMap emptyList<FontFace>()
             // 不裁剪池：多档面全部并存，级联选中的任意字重都有对应面可选。
             val pathed = family.filter { it.path != null }
-            listOfNotNull(FontFaceMatcher.choose(pathed.ifEmpty { family }, w, i))
+            listOfNotNull(FontFaceMatcher.choose(pathed.ifEmpty { family }, w, i, width = 5))
         }.distinctBy { it.id }
         val sizes = selected.mapNotNull { f ->
             val p = f.path ?: return@mapNotNull null
@@ -101,7 +107,7 @@ object FontPoolSync {
 
     /** 书内签名（用户/系统条目顺序无关，拼进总签名；调用方另拼用户部分）。 */
     fun bookSig(bookEntries: List<SkiaFontPool.EmbeddedFont>): String =
-        bookEntries.map { "${it.familyName}:${it.bytes.size}" }.sorted().joinToString("|")
+        bookEntries.map { "${it.familyName}:${it.byteSize}" }.sorted().joinToString("|")
 
     /** [syncPool] 结果：池是否变化 + 调用方应记住的新签名（有失败时沿用旧签名，下次重试）。 */
     data class PoolSyncResult(val changed: Boolean, val sig: String?)
@@ -151,13 +157,19 @@ object FontPoolSync {
             anchorsBySlot = profile.fontWeightAnchorsBySlot,
             anchors = profile.fontWeightAnchors + extraFamilies,
         )
+        Logger.i(
+            logTag,
+            "skia fonts selected " +
+                sel.selected.joinToString { "${it.familyName}/${it.subfamily}#${it.id}:${it.cssWeight}/w${it.cssWidthClass}" } +
+                " anchors=" + profile.fontWeightAnchorsBySlot,
+        )
         if (sel.sig == lastSig) return PoolSyncResult(false, lastSig)
         return poolWriteMutex.withLock {
             val asm = assemble(sel.selected, fontBytes, bookEntries, systemSerif)
             val changed = SkiaFontPool.setEmbedded(asm.embedded)
             val sig = if (asm.failed == 0) sel.sig else lastSig
             if (changed || asm.failed > 0) {
-                val mb = asm.embedded.sumOf { it.bytes.size } / 1048576
+                val mb = asm.embedded.sumOf { it.byteSize } / 1048576
                 Logger.w(logTag, "skia fonts refreshed families=${asm.embedded.size} mb=$mb needed=$slotFams failed=${asm.failed}")
             }
             PoolSyncResult(changed, sig)
@@ -174,7 +186,7 @@ object FontPoolSync {
     ): List<SkiaFontPool.EmbeddedFont>? {
         val entries = fonts.map { SkiaFontPool.EmbeddedFont(it.family, it.bytes, weight = it.weight, italic = it.italic) }
         val sigOf: (List<SkiaFontPool.EmbeddedFont>) -> List<Pair<String, Int>> =
-            { list -> list.map { it.familyName to it.bytes.size }.sortedBy { it.first } }
+            { list -> list.map { it.familyName to it.byteSize }.sortedBy { it.first } }
         return if (sigOf(entries) == sigOf(current)) null else entries
     }
 }

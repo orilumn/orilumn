@@ -24,6 +24,8 @@ object SkiaFontPool {
         val faceIndex: Int = 0,
         val weight: Int? = null,
         val italic: Boolean? = null,
+        /** 字节数固定下来：字体集合建好后 JVM 侧字节可释放，签名不能跟着变成 0。 */
+        val byteSize: Int = bytes.size,
     ) {
         companion object {
             /**
@@ -68,8 +70,19 @@ object SkiaFontPool {
     /** 当前共用集合（断行/绘制默认参数都取它）。 */
     fun current(): FontCollection =
         cached ?: synchronized(this) {
-            cached ?: build().also { cached = it }
+            cached ?: build().also {
+                cached = it
+                // provider 已把字节复制进 Skia（Data.makeFromBytes）；JVM 侧 ByteArray 继续留着
+                // 只是在整书重排时白占几十上百 MB，导入大 CJK 字族能直接把 512MB 堆顶到 OOM。
+                releaseBytesLocked()
+            }
         }
+
+    /** 只清 JVM 侧字节，保留 [EmbeddedFont.byteSize] 供签名与日志继续用。 */
+    private fun releaseBytesLocked() {
+        if (fonts.none { it.bytes.isNotEmpty() }) return
+        fonts = fonts.map { if (it.bytes.isEmpty()) it else it.copy(bytes = ByteArray(0)) }
+    }
 
     /**
      * 当前 manager 链，**顺序即优先级**：内嵌资产端（可空）→ 系统端。
@@ -92,9 +105,10 @@ object SkiaFontPool {
      * @return 集合是否发生变化（宿主据此决定是否重排）。
      */
     fun setEmbedded(fonts: List<EmbeddedFont>): Boolean {
-        // 签名含字节量：同名重导新文件也视为变化（只比名会漏）。
-        val sig = fonts.map { Triple(it.familyName, it.aliases.sorted(), it.bytes.size) }
-        val cur = this.fonts.map { Triple(it.familyName, it.aliases.sorted(), it.bytes.size) }
+        // 签名含字节量：同名重导新文件也视为变化（只比名会漏）；用 byteSize 而非 bytes.size，
+        // 因为集合建好后字节会从 JVM 堆释放（见 [releaseBytesLocked]）。
+        val sig = fonts.map { Triple(it.familyName, it.aliases.sorted(), it.byteSize) }
+        val cur = this.fonts.map { Triple(it.familyName, it.aliases.sorted(), it.byteSize) }
         if (sig == cur) return false
         synchronized(this) {
             this.fonts = fonts.toList()

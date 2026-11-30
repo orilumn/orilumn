@@ -2,6 +2,7 @@ package orilumn.reader.engine.skia
 
 import kotlinx.coroutines.runBlocking
 import orilumn.reader.data.font.FontFace
+import orilumn.reader.data.font.SubfamilyMetric
 import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.engine.css.FontDemand
 import orilumn.reader.engine.text.TypographicProfile
@@ -137,6 +138,26 @@ class FontPoolSyncTest {
         } finally {
             SkiaFontPool.setEmbedded(emptyList())
         }
+    }
+
+    @Test
+    fun slotFamiliesLoadItalicOnlyWhenTheBookNeedsIt() {
+        // 槽族以前无条件 false+true 双装；Sarasa 每档还带一个 30MB 斜体文件，
+        // 书里没斜体时白装一整套大字体，叠上整书重排把平板 512MB 堆挤爆。
+        fun f(id: Long, sub: String) = FontFace(
+            id = id, familyName = "ItalicFam", displayName = "ItalicFam-$sub", subfamily = sub,
+            source = FontFace.SOURCE_IMPORTED, path = "/fonts/$id", lang = "cjk",
+        )
+        val faces = listOf(f(1, "Regular"), f(2, "Bold"), f(3, "Italic"), f(4, "Bold Italic"))
+        val sizes: (String) -> Long? = { 1L }
+        val upright = FontPoolSync.select(faces, setOf("ItalicFam"), FontDemand.EMPTY, emptyList(), sizes)
+        assertTrue(upright.selected.isNotEmpty())
+        assertFalse("书里没斜体时不装斜体面", upright.selected.any { SubfamilyMetric.italic(it.subfamily) })
+
+        val withItalic = FontPoolSync.select(
+            faces, setOf("ItalicFam"), FontDemand(families = setOf("ItalicFam"), italic = true), emptyList(), sizes,
+        )
+        assertTrue("书里真有斜体时斜体面仍要进池", withItalic.selected.any { SubfamilyMetric.italic(it.subfamily) })
     }
 
     @Test

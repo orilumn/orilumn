@@ -38,6 +38,24 @@ class FontMatchingTest {
     }
 
     @Test
+    fun `文件自报字重压过名字`() {
+        // 寒蝉端黑宋 Soft 名字不含字重词，OS/2 却是 900；思源黑体 Normal OS/2=350；
+        // 阿里巴巴 Black OS/2=1000 夹到 900。名字只用于展示，不能决定 CSS 数字。
+        assertEquals(900, SubfamilyMetric.weight("Soft", 900))
+        assertEquals(350, SubfamilyMetric.weight("Normal", 350))
+        assertEquals(900, SubfamilyMetric.weight("115 Black", 1000))
+        assertEquals(400, SubfamilyMetric.weight("Regular", 0)) // 旧行无 OS/2 才回退名字
+    }
+
+    @Test
+    fun `选面用 OS 二字重而不是名字`() {
+        val soft = face("Soft", id = 1).copy(weightClass = 900)
+        val regular = face("Regular", id = 2).copy(weightClass = 400)
+        assertEquals(soft.id, FontFaceMatcher.choose(listOf(soft, regular), 900, false)?.id)
+        assertEquals(regular.id, FontFaceMatcher.choose(listOf(soft, regular), 400, false)?.id)
+    }
+
+    @Test
     fun `中文字重名映射到 CSS 字重`() {
         // Sarasa/苹方中文记录口径（与 FontParser.localizedName 同源）。
         assertEquals(400, SubfamilyMetric.weight("常规体"))
@@ -78,19 +96,59 @@ class FontMatchingTest {
         assertEquals(600, SubfamilyMetric.weight("75 SemiBold"))
         assertEquals(700, SubfamilyMetric.weight("85 Bold"))
         assertEquals(800, SubfamilyMetric.weight("95 ExtraBold"))
-        assertEquals(700, SubfamilyMetric.weight("105 Heavy"))
+        assertEquals(900, SubfamilyMetric.weight("105 Heavy"))
         assertEquals(900, SubfamilyMetric.weight("115 Black"))
     }
 
     @Test
-    fun `普惠体正文选中Regular而非Black`() {
+    fun `普惠体各档按样式词对号入座`() {
         val family = listOf(
-            face("105 Heavy", id = 1),
-            face("115 Black", id = 2),
-            face("55 Regular", id = 3),
+            face("55 Regular", id = 1),
+            face("85 Bold", id = 2),
+            face("95 ExtraBold", id = 3),
+            face("105 Heavy", id = 4),
+            face("115 Black", id = 5),
         )
-        assertEquals(3L, FontFaceMatcher.choose(family, 400, false)?.id)
-        assertEquals(1L, FontFaceMatcher.choose(family, 700, false)?.id)
+        assertEquals(1L, FontFaceMatcher.choose(family, 400, false)?.id)
+        assertEquals(2L, FontFaceMatcher.choose(family, 700, false)?.id)
+        assertEquals(3L, FontFaceMatcher.choose(family, 800, false)?.id)
+        assertEquals(5L, FontFaceMatcher.choose(family, 900, false)?.id)
+    }
+
+    @Test
+    fun `同字重多名按规范名决胜而非落库行序`() {
+        // 思源黑体 Normal(OS/2 350) 与 Regular(400) 都归一到 CSS 400，且 Normal 先入库；
+        // 不能因为行序靠前就把「选 Regular」画成 Normal。同档有 Black/Heavy 两名时选 Black
+        // （普惠体已覆盖）；思源只有 Heavy 就仍选 Heavy。
+        val sourceHan = listOf(
+            face("Bold", id = 1), face("ExtraLight", id = 2), face("Heavy", id = 3),
+            face("Light", id = 4), face("Medium", id = 5), face("Normal", id = 6), face("Regular", id = 7),
+        )
+        assertEquals(7L, FontFaceMatcher.choose(sourceHan, 400, false)?.id)
+        assertEquals(5L, FontFaceMatcher.choose(sourceHan, 500, false)?.id)
+        assertEquals(1L, FontFaceMatcher.choose(sourceHan, 700, false)?.id)
+        assertEquals(3L, FontFaceMatcher.choose(sourceHan, 900, false)?.id)
+        assertTrue(SubfamilyMetric.canonicalRank("Regular") < SubfamilyMetric.canonicalRank("Normal"))
+        assertTrue(SubfamilyMetric.canonicalRank("Black") < SubfamilyMetric.canonicalRank("Heavy"))
+    }
+
+    @Test
+    fun `宽度变体不能占住 normal 槽`() {
+        // 寒蝉端黑宋实测：Compact/Wide 面 OS/2 宽度=7，若它们占住 400/500 档，
+        // Skia 以 FontWidth.NORMAL 匹配时会跳过，300/400/500/700 全回落到 Bold。
+        val faces = listOf(
+            face("Compact Regular", id = 1).copy(weightClass = 400, widthClass = 7),
+            face("Regular", id = 2).copy(weightClass = 400, widthClass = 5),
+            face("Compact Medium", id = 3).copy(weightClass = 500, widthClass = 7),
+            face("Medium", id = 4).copy(weightClass = 500, widthClass = 5),
+            face("Bold", id = 5).copy(weightClass = 700, widthClass = 5),
+        )
+        assertEquals(2L, FontFaceMatcher.choose(faces, 400, false)?.id)
+        assertEquals(4L, FontFaceMatcher.choose(faces, 500, false)?.id)
+        assertEquals(5L, FontFaceMatcher.choose(faces, 700, false)?.id)
+        // 一族只有宽度变体时仍要选它，不能因为宽度不匹配就没有面可用。
+        assertEquals(1L, FontFaceMatcher.choose(listOf(faces[0]), 400, false)?.id)
+        assertEquals(7, SubfamilyMetric.widthClass("Wide Medium"))
     }
 
     @Test

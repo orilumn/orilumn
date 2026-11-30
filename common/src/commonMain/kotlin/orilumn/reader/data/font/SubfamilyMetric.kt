@@ -19,7 +19,10 @@ object SubfamilyMetric {
      * word (`55` alone would read as 55 and make body text pick the Black file). Pure numeric
      * names (`509R`) still fall through to the digit rule below.
      */
-    fun weight(subfamily: String?): Int {
+    fun weight(subfamily: String?, declaredWeight: Int? = null): Int {
+        // 字体文件自报的 OS/2 字重优先（标准字段，覆盖所有 OpenType）；名字只是展示文案。
+        // 0 = 旧字体库行 / 无 OS/2，才退回按名字猜。1000（Alibaba Black）夹到 CSS 上限 900。
+        if (declaredWeight != null && declaredWeight in 1..1000) return declaredWeight.coerceIn(100, 900)
         val s = (subfamily ?: "").trim().lowercase()
         if (s.isEmpty()) return 400
         return when {
@@ -31,8 +34,10 @@ object SubfamilyMetric {
             s.contains("semibold") || s.contains("demibold") || s.contains("半粗") || s.contains("中粗") -> 600
             // NB: "extrabold"/"ultrabold" must be matched before generic "bold" (特粗/超粗同理在粗之前).
             s.contains("extrabold") || s.contains("ultrabold") || s.contains("特粗") || s.contains("超粗") -> 800
-            s.contains("bold") || s.contains("heavy") || s.contains("粗") -> 700
-            s.contains("black") || s.contains("ultra") || s.contains("黑") -> 900
+            // Heavy / Black 是 900 档，不是 700：阿里巴巴普惠体的「105 Heavy」OS/2 字重就是 900，
+            // 旧口径把它并进 700，导致选 700 时和 900 抢同一批重面、两档看着几乎一样。
+            s.contains("black") || s.contains("heavy") || s.contains("ultra") || s.contains("黑") -> 900
+            s.contains("bold") || s.contains("粗") -> 700
             else -> {
                 // Hiragino W0–W9 这类单数字档（可选 W 前缀）：档位×100（W3→300…W9→900，
                 // W0 钳到 100）；多位数字沿旧口径（509R→509 这类厂商内码）。
@@ -52,12 +57,36 @@ object SubfamilyMetric {
     }
 
     /**
+     * 同数值字重的规范名优先级（越小越常用）：UI 合档展示与 [FontFaceMatcher] 同档决胜共用一套。
+     * 两家字体把多个文件映射成同一 CSS 字重很常见（思源黑体 Normal350/Regular400 都是 400；
+     * 阿里巴巴 Heavy900/Black1000 都是 900），不能靠数据库行序决定「选 400 到底画哪个文件」。
+     */
+    private val CanonicalSubfamilyTokens = listOf(
+        "regular", "常规", "normal", "book", "roman",
+        "medium", "中等", "中黑",
+        "semibold", "demibold", "半粗", "中粗",
+        "extrabold", "ultrabold", "特粗", "超粗",
+        "bold", "粗",
+        "black", "黑",
+        "extralight", "ultralight", "特细", "超细", "极细",
+        "light", "细",
+        "thin", "纤细",
+        "heavy", "默认",
+    )
+
+    /** 规范名排名；未命中任意词返回 [Int.MAX_VALUE]。 */
+    fun canonicalRank(name: String?): Int {
+        val s = (name ?: "").trim().lowercase()
+        return CanonicalSubfamilyTokens.indexOfFirst { s.contains(it) }.takeIf { it >= 0 } ?: Int.MAX_VALUE
+    }
+
+    /**
      * 宽度词（CSS `font-stretch` 的字面词），长词在前：`SemiCondensed`/`ExtraCondensed` 都含 `Condensed`。
      * 名字里的写法不统一（`ExtraCondensed` / `Extra Condensed`），故按「去空格后包含」判定。
      */
     private val WidthWords = listOf(
         "ultracondensed", "extracondensed", "semicondensed", "ultraexpanded", "extraexpanded",
-        "semiexpanded", "condensed", "expanded",
+        "semiexpanded", "condensed", "expanded", "wide", "compact", "narrow",
     )
 
     /** 宽度词前缀（用于生成允许空格的匹配式：`semicondensed` → `semi\s*condensed`）。 */
@@ -76,6 +105,19 @@ object SubfamilyMetric {
         if (squashed.isEmpty()) return null
         val hit = WidthWords.firstOrNull { squashed.contains(it) } ?: return null
         return displayWidth(hit)
+    }
+
+    /** 名字里的宽度词对应的 OS/2 `usWidthClass`（1..9）；无宽度词返回 null（≠ normal 的 5）。 */
+    fun widthClass(name: String?): Int? = when (width(name)) {
+        "UltraCondensed" -> 1
+        "ExtraCondensed" -> 2
+        "Condensed", "Narrow" -> 3
+        "SemiCondensed", "Compact" -> 4
+        "SemiExpanded" -> 6
+        "Expanded", "Wide" -> 7
+        "ExtraExpanded" -> 8
+        "UltraExpanded" -> 9
+        else -> null
     }
 
     /** 去掉名字里的宽度词（只剩字重/风格），未命中返回原名。 */

@@ -51,45 +51,23 @@ object NameTableChineseNames {
         families.mapNotNull { fam -> chineseNameOf(fam)?.let { fam to it } }.toMap()
 
     /**
-     * 取一族的中文名：`matchFamily` 命中的首个 typeface 的
-     * `name` 表字节，重组为最小 sfnt（sfnt 头 + 1 条目录项 + name 表本体）
-     * 后交 [FontParser.familyNamesOf]（TTC 已由 skiko 按面枚举，无需再拆）。
+     * 取一族的中文名：`matchFamily` 命中的首个 typeface 的裸 `name` 表字节，
+     * 交共享 [FontParser.familyNamesFromNameTable] 解析（TTC 已由 skiko 按面枚举，无需再拆）。
      * 键用枚举族名（[namesFor] 的查询键）， latin 记录仅作可用性守卫。
      */
     private fun chineseOfUncached(family: String): String? = runCatching {
         val mgr: FontMgr = systemFonts()
-        mgr.matchFamily(family)?.use { set ->
+        mgr.matchFamily(family).use { set ->
             if (set.count() <= 0) return@runCatching null
             set.getTypeface(0)?.use { tf ->
                 tf.getTableData("name")?.use { data ->
                     val table = data.bytes
                     if (table.isEmpty()) return@use null
-                    val chinese = parser.familyNamesOf(minimalSfnt(table))?.chinese ?: return@use null
+                    val chinese = parser.familyNamesFromNameTable(table)?.chinese ?: return@use null
                     // 与旧 `scanAll` 同判据：只收录含 CJK 的记录。
                     if (chinese.any { it.code in 0x4E00..0x9FFF }) chinese else null
                 }
             }
         }
     }.getOrNull()
-
-    /** 重组最小字模：sfnt 头(12) + 1 条目录项(16) + name 表本体。 */
-    private fun minimalSfnt(table: ByteArray): ByteArray {
-        val out = ByteArray(28 + table.size)
-        out[0] = 0; out[1] = 1; out[2] = 0; out[3] = 0 // sfnt version 1.0
-        out[4] = 0; out[5] = 1 // numTables = 1
-        val rec = 12
-        val tag = "name".toByteArray(Charsets.US_ASCII)
-        for (i in 0 until 4) out[rec + i] = tag[i]
-        putInt(out, rec + 8, 28)
-        putInt(out, rec + 12, table.size)
-        System.arraycopy(table, 0, out, 28, table.size)
-        return out
-    }
-
-    private fun putInt(b: ByteArray, off: Int, v: Int) {
-        b[off] = (v ushr 24).toByte()
-        b[off + 1] = (v ushr 16).toByte()
-        b[off + 2] = (v ushr 8).toByte()
-        b[off + 3] = v.toByte()
-    }
 }

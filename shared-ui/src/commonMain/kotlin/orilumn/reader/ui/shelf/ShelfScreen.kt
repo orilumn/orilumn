@@ -742,10 +742,10 @@ fun ShelfScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 360.dp)
-                                    .verticalScroll(rememberScrollState()),
+                                    .heightIn(max = 360.dp),
                             ) {
                                 // 单独进管理也显示 tab：只有「分类管理」；有选中时两个都显示，默认「分类设置」。
+                                // tab 和输入框固定，只有下面的分类列表滚动。
                                 Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                                     val tabs = if (selected.isNotEmpty()) {
                                         listOf(TagDialogMode.Assign to "分类设置", TagDialogMode.Manage to "分类管理")
@@ -768,17 +768,24 @@ fun ShelfScreen(
                                     }
                                 }
                                 if (tagDialogMode == TagDialogMode.Assign) {
-                                    tagAssignRows.forEach { row ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { cycleTagRow(row.tagId) }
-                                                .padding(vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            TagStateMark(row.state)
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Text(row.name, color = p.panelFg, modifier = Modifier.weight(1f))
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 300.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                    ) {
+                                        tagAssignRows.forEach { row ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { cycleTagRow(row.tagId) }
+                                                    .padding(vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                TagStateMark(row.state)
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Text(row.name, color = p.panelFg, modifier = Modifier.weight(1f))
+                                            }
                                         }
                                     }
                                 } else {
@@ -835,41 +842,48 @@ fun ShelfScreen(
                                         },
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    if (tagAssignRows.isEmpty()) {
-                                        Text(
-                                            text = "还没有分类",
-                                            color = p.panelMuted,
-                                            fontSize = 14.sp,
-                                            modifier = Modifier.padding(vertical = 12.dp),
-                                        )
-                                    }
-                                    tagAssignRows.forEach { row ->
-                                        SwipeRevealRow(
-                                            rowKey = "tag:${row.tagId}",
-                                            openKey = tagRowOpenKey,
-                                            onOpenChange = { tagRowOpenKey = it },
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(
-                                                    if (editingRow?.tagId == row.tagId) p.pressed else Color.Transparent,
-                                                ),
-                                            action = SwipeAction("删除", SwipeActionTone.Delete) {
-                                                deleteTag(ShelfTag(row.tagId, row.name))
-                                                cancelRenameTag()
-                                            },
-                                        ) {
-                                            Row(
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 240.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                    ) {
+                                        if (tagAssignRows.isEmpty()) {
+                                            Text(
+                                                text = "还没有分类",
+                                                color = p.panelMuted,
+                                                fontSize = 14.sp,
+                                                modifier = Modifier.padding(vertical = 12.dp),
+                                            )
+                                        }
+                                        tagAssignRows.forEach { row ->
+                                            SwipeRevealRow(
+                                                rowKey = "tag:${row.tagId}",
+                                                openKey = tagRowOpenKey,
+                                                onOpenChange = { tagRowOpenKey = it },
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable { startRenameTag(row) }
-                                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(
+                                                        if (editingRow?.tagId == row.tagId) p.pressed else Color.Transparent,
+                                                    ),
+                                                action = SwipeAction("删除", SwipeActionTone.Delete) {
+                                                    deleteTag(ShelfTag(row.tagId, row.name))
+                                                    cancelRenameTag()
+                                                },
                                             ) {
-                                                Text(
-                                                    row.name,
-                                                    color = if (editingRow?.tagId == row.tagId) p.accent else p.panelFg,
-                                                    modifier = Modifier.weight(1f),
-                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { startRenameTag(row) }
+                                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        row.name,
+                                                        color = if (editingRow?.tagId == row.tagId) p.accent else p.panelFg,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
                                             }
                                         }
                                     }

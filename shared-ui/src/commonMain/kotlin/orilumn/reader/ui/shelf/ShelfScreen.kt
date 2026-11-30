@@ -124,8 +124,10 @@ fun ShelfScreen(
     onShelfCoverSizeChange: (Int) -> Unit = {},
 ) {
     val p = appPalette()
-    // 分类输入框底色跟批注/修订输入框走同一份阅读面板配色，深浅主题自动一致。
-    val tagInputBg = readerPanelPalette(p.dark).selBg
+    // 分类列表框、弹窗和输入框都跟「外观模式」面板共用同一副配色，深浅主题自动一致。
+    val shelfPanelPalette = readerPanelPalette(p.dark)
+    val tagInputBg = shelfPanelPalette.selBg
+    val shelfPanelBg = shelfPanelPalette.bg
     var settingsOpen by remember { mutableStateOf(false) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
     val shelfInteractive = !settingsOpen
@@ -709,6 +711,9 @@ fun ShelfScreen(
                 dupPrompt?.let { prompt ->
                     AlertDialog(
                         onDismissRequest = { skipOverwrite() },
+                        containerColor = shelfPanelBg,
+                        titleContentColor = shelfPanelPalette.text,
+                        textContentColor = shelfPanelPalette.text,
                         title = { Text("重复图书") },
                         text = { Text("${prompt.items.joinToString("、") { it.second }}已存在，覆盖吗？") },
                         confirmButton = { TextButton(onClick = { confirmOverwrite() }) { Text("覆盖") } },
@@ -720,6 +725,9 @@ fun ShelfScreen(
                 if (deleteConfirm) {
                     AlertDialog(
                         onDismissRequest = { deleteConfirm = false },
+                        containerColor = shelfPanelBg,
+                        titleContentColor = shelfPanelPalette.text,
+                        textContentColor = shelfPanelPalette.text,
                         title = { Text("删除书籍") },
                         text = { Text("确定删除选中的 ${selected.size} 本吗？书籍及其阅读记录会一并删除，且无法恢复。") },
                         confirmButton = {
@@ -736,6 +744,9 @@ fun ShelfScreen(
                 if (tagAssignOpen) {
                     AlertDialog(
                         onDismissRequest = { tagAssignOpen = false },
+                        containerColor = shelfPanelBg,
+                        titleContentColor = shelfPanelPalette.text,
+                        textContentColor = shelfPanelPalette.text,
                         text = {
                             // 管理模式下同一个输入框双用：空着是新建，点分类名后变改名/删除。
                             val editingRow = tagAssignRows.firstOrNull { it.tagId == renamingTagId }
@@ -1207,10 +1218,12 @@ private fun ShelfTagDropdown(
     onInvert: () -> Unit,
 ) {
     val p = appPalette()
+    val shelfPanelPalette = readerPanelPalette(p.dark)
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         modifier = Modifier.width(220.dp),
+        containerColor = shelfPanelPalette.bg,
     ) {
         Column(
             modifier = Modifier

@@ -301,6 +301,15 @@ class ReaderSettingsTest {
     }
 
     @Test
+    fun `书架封面档位缺键即默认且越界夹紧`() {
+        assertEquals(50, ReaderSettings.DEFAULT.shelfCoverSize)
+        assertEquals(50, ReaderSettings.fromJson("{}").shelfCoverSize)
+        assertEquals(80, ReaderSettings.fromJson("""{"shelfCoverSize":80}""").shelfCoverSize)
+        assertEquals(0, ReaderSettings.fromJson("""{"shelfCoverSize":-7}""").shelfCoverSize)
+        assertEquals(100, ReaderSettings.fromJson("""{"shelfCoverSize":180}""").shelfCoverSize)
+    }
+
+    @Test
     fun `json output contains all keys`() {
         val obj = ReaderSettings.DEFAULT.toJsonObject()
         listOf(
@@ -309,7 +318,7 @@ class ReaderSettingsTest {
             "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans",
             "fontWeightAnchors", "fontWeightAnchorsBySlot",
             "useUserScripts", "pageAnimationMode", "autoContinue", "pageNum", "coverStretch",
-            "fontScale", "colorTheme", "scheme", "bgOverride", "fgOverride", "layoutTheme",
+            "fontScale", "colorTheme", "shelfCoverSize", "scheme", "bgOverride", "fgOverride", "layoutTheme",
             "highlightColorSlots", "underlineColorSlots",
             "highlightDefaultSlot", "underlineDefaultSlot",
             "annotationLastKind", "annotationLastLineStyle",

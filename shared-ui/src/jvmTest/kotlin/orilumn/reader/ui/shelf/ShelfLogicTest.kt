@@ -29,6 +29,18 @@ class ShelfLogicTest {
     }
 
     @Test
+    fun shelfCoverWidth_adaptsToDeviceClassWithoutReadingWindowSize() {
+        assertEquals(96f, shelfCoverWidth(ShelfScreenClass.Phone, 0).value)
+        assertEquals(132f, shelfCoverWidth(ShelfScreenClass.Phone, 50).value)
+        assertEquals(168f, shelfCoverWidth(ShelfScreenClass.Phone, 100).value)
+        assertEquals(96f, shelfCoverWidth(ShelfScreenClass.Phone, -20).value)
+        assertEquals(168f, shelfCoverWidth(ShelfScreenClass.Phone, 120).value)
+        // 同一档位按设备类别放大；换算只吃档位与类别，与窗口宽度无关。
+        assertEquals(168f, shelfCoverWidth(ShelfScreenClass.Tablet, 50).value)
+        assertEquals(204f, shelfCoverWidth(ShelfScreenClass.Desktop, 50).value)
+    }
+
+    @Test
     fun shelfSort_labelAndCycle() {
         assertEquals("导入时间", ShelfSort.Added.label())
         assertEquals("最近阅读", ShelfSort.Read.label())

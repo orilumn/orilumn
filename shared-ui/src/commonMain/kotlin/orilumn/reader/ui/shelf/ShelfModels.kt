@@ -1,5 +1,8 @@
 package orilumn.reader.ui.shelf
 
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
 /**
  * 书架条目：shared-ui 面向 UI 的书目模型（宿主数据层映射而来，纯数据；对应 app `data/book/Book` 的 UI 侧形态）。
  */
@@ -28,6 +31,34 @@ enum class ShelfSort { Added, Read, Name }
 
 /** 书架视图：封面网格 ↔ 图片列表。 */
 enum class ShelfView { Grid, CoverList }
+
+/**
+ * 宿主给出的稳定设备类别（用户层）：只描述设备形态，不描述窗口当前宽度。
+ *
+ * 书架封面尺寸按这个类别换算，桌面拖窗口时类别不变，封面尺寸也不会跟着变。
+ */
+enum class ShelfScreenClass { Phone, Tablet, Desktop }
+
+private data class ShelfCoverRange(val minDp: Int, val maxDp: Int)
+
+private val shelfCoverRanges = mapOf(
+    ShelfScreenClass.Phone to ShelfCoverRange(96, 168),
+    ShelfScreenClass.Tablet to ShelfCoverRange(120, 216),
+    ShelfScreenClass.Desktop to ShelfCoverRange(144, 264),
+)
+
+/**
+ * 把读者的封面档位（0..100）换算成当前设备类别下的封面宽度。
+ *
+ * 50 落在各设备范围的中点；越界档位一律夹紧，保证旧档或脏档不会画出离谱尺寸。
+ * 纯函数，不读窗口尺寸。
+ */
+fun shelfCoverWidth(screenClass: ShelfScreenClass, size: Int): Dp {
+    val range = shelfCoverRanges.getValue(screenClass)
+    val clamped = size.coerceIn(0, 100)
+    val width = range.minDp + (range.maxDp - range.minDp) * clamped / 100
+    return width.dp
+}
 
 /** 排序的展示文案（导入时间/最近阅读/书名）。 */
 fun ShelfSort.label(): String = when (this) {

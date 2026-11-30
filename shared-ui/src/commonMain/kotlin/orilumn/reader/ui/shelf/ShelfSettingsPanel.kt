@@ -22,6 +22,7 @@ import orilumn.reader.ui.panel.PanelHeader
 import orilumn.reader.ui.panel.SetRow
 import orilumn.reader.ui.panel.ThemeOpt
 import orilumn.reader.ui.reader.PanelNav
+import orilumn.reader.ui.reader.UiSliderRow
 import orilumn.reader.ui.reader.clearKbHoldOnMove
 import orilumn.reader.ui.reader.ensureListVisible
 import orilumn.reader.ui.reader.panelKeyEvents
@@ -41,14 +42,18 @@ private val themeOptions = listOf(
  * 调用方把本面板挂在书架根层（导航骨架之外）最后绘制，并从系统状态栏下方开始布局，
  * 遮罩才会盖住顶栏和底栏，同时不压住系统状态栏。
  *
- * 这里只承载全局界面偏好；颜色主题取自 [appPalette]，深/浅/跟随系统切换后面板立即跟着变。
+ * 这里只承载全局界面偏好：外观模式切换后面板立即跟着变；封面尺寸存 0..100 的相对档位，
+ * 实际宽度由书架按宿主给出的稳定设备类别换算，不读窗口当前宽度。
  * 阅读页正文背景不归这里管。
  */
 @Composable
 fun ShelfSettingsPanel(
     visible: Boolean,
     colorTheme: ColorThemeMode,
+    shelfCoverSize: Int,
     onPickTheme: (ColorThemeMode) -> Unit,
+    onCoverSizePreview: (Int) -> Unit,
+    onCoverSizeCommit: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     // 与阅读设置同一副 Palette，保证两套面板连分隔线和行高亮都逐像素一致。
@@ -68,7 +73,7 @@ fun ShelfSettingsPanel(
         if (visible) drawerFr.requestFocus()
     }
 
-    val rowCount = if (subpage) themeOptions.size else 1
+    val rowCount = if (subpage) themeOptions.size else 2
     fun move(dir: Int) {
         nav.move(dir, count = rowCount, isValid = { true }) { idx ->
             scope.ensureListVisible(listState, idx, dir)
@@ -77,7 +82,7 @@ fun ShelfSettingsPanel(
     fun pick(index: Int) = onPickTheme(themeOptions[index.coerceIn(themeOptions.indices)].first)
     fun onEnter() {
         if (!subpage) {
-            subpage = true
+            if (nav.activeIdx == 0) subpage = true
         } else {
             pick(nav.activeIdx ?: 0)
         }
@@ -92,6 +97,13 @@ fun ShelfSettingsPanel(
         nav.land(next)
         scope.ensureListVisible(listState, next, dir)
         pick(next)
+    }
+    fun stepCover(dir: Int) {
+        if (subpage || nav.activeIdx != 1) return
+        val next = shelfCoverSize + dir
+        if (next !in 0..100) return
+        onCoverSizePreview(next)
+        onCoverSizeCommit(next)
     }
 
     PanelDrawer(
@@ -109,8 +121,8 @@ fun ShelfSettingsPanel(
                 onDown = { move(1) },
                 onEnter = ::onEnter,
                 onEscape = ::onEscape,
-                onLeft = { stepTheme(-1) },
-                onRight = { stepTheme(1) },
+                onLeft = { if (subpage) stepTheme(-1) else stepCover(-1) },
+                onRight = { if (subpage) stepTheme(1) else stepCover(1) },
             ),
         header = {
             PanelHeader(
@@ -130,12 +142,28 @@ fun ShelfSettingsPanel(
             if (!subpage) {
                 item {
                     SetRow(
-                        label = "颜色主题",
+                        label = "外观模式",
                         value = currentLabel,
                         onTap = { subpage = true },
                         p = p,
                         nav = nav,
                         index = 0,
+                    )
+                }
+                item {
+                    UiSliderRow(
+                        label = "封面尺寸",
+                        min = 0.0,
+                        max = 100.0,
+                        step = 1.0,
+                        value = shelfCoverSize.toDouble(),
+                        // 档位本身就是 0..100：直接显示档位，不再换算成带单位的绝对尺寸。
+                        fmt = { it.toInt().toString() },
+                        onPreview = { onCoverSizePreview(it.toInt()) },
+                        onCommit = { onCoverSizeCommit(it.toInt()) },
+                        p = p,
+                        nav = nav,
+                        index = 1,
                     )
                 }
             } else {

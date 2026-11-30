@@ -10,7 +10,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -63,6 +62,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.vinceglb.filekit.PlatformFile
@@ -102,6 +102,9 @@ fun ShelfScreen(
     onPersistView: (ShelfView) -> Unit = {},
     colorTheme: ColorThemeMode = ColorThemeMode.System,
     onColorThemeChange: (ColorThemeMode) -> Unit = {},
+    screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
+    shelfCoverSize: Int = 50,
+    onShelfCoverSizeChange: (Int) -> Unit = {},
 ) {
     val p = appPalette()
     var settingsOpen by remember { mutableStateOf(false) }
@@ -109,6 +112,9 @@ fun ShelfScreen(
     val shelfInteractive = !settingsOpen
     var viewName by rememberSaveable { mutableStateOf(initialView.name) }
     var sortName by rememberSaveable { mutableStateOf(initialSort.name) }
+    // 拖动时先改本地预览，松手/步进才落盘；宿主改了档位（例如外部恢复设置）时同步过来。
+    var coverSize by remember(shelfCoverSize) { mutableStateOf(shelfCoverSize) }
+    val coverWidth = shelfCoverWidth(screenClass, coverSize)
     var editMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<Long>()) }
     // 导入中（逐本导入时驱动顶部进度提示；多选导入不再“首本无响应”）
@@ -332,64 +338,65 @@ fun ShelfScreen(
                         Text(text = "书架上还没有书", style = MaterialTheme.typography.bodyLarge)
                     }
                 } else {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val columns = if (maxWidth >= 600.dp) 4 else 2
-                        when (view) {
-                            ShelfView.Grid -> LazyVerticalGrid(
-                                columns = GridCells.Fixed(columns),
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(20.dp),
-                            ) {
-                                items(books, key = { it.id }) { book ->
-                                    val sel = book.id in selected
-                                    BookCoverGridItem(
-                                        book = book,
-                                        selected = sel,
-                                        enabled = shelfInteractive,
-                                        loadCover = host::loadCover,
-                                        onClick = {
-                                            if (editMode) {
-                                                selected = if (sel) selected - book.id else selected + book.id
-                                            } else {
-                                                // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
-                                                host.openBook(book)
-                                            }
-                                        },
-                                        onLongClick = {
-                                            if (!editMode) editMode = true
-                                            selected = selected + book.id
-                                        },
-                                    )
-                                }
+                    when (view) {
+                        ShelfView.Grid -> LazyVerticalGrid(
+                            // 列数跟着可用宽度增减；封面本身固定为档位换算出的宽度，窗口缩放不会改它。
+                            // 最小列宽就是封面宽，封面之间的间距下限由 horizontalArrangement 决定，
+                            // 沿用旧平板 4 列时的 16dp，不再把间距重复算进 minSize 撑出大空隙。
+                            columns = GridCells.Adaptive(minSize = coverWidth),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(books, key = { it.id }) { book ->
+                                val sel = book.id in selected
+                                BookCoverGridItem(
+                                    book = book,
+                                    selected = sel,
+                                    enabled = shelfInteractive,
+                                    coverWidth = coverWidth,
+                                    loadCover = host::loadCover,
+                                    onClick = {
+                                        if (editMode) {
+                                            selected = if (sel) selected - book.id else selected + book.id
+                                        } else {
+                                            // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
+                                            host.openBook(book)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (!editMode) editMode = true
+                                        selected = selected + book.id
+                                    },
+                                )
                             }
-                            ShelfView.CoverList -> LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(books, key = { it.id }) { book ->
-                                    val sel = book.id in selected
-                                    CoverListRow(
-                                        book = book,
-                                        selected = sel,
-                                        enabled = shelfInteractive,
-                                        loadCover = host::loadCover,
-                                        onClick = {
-                                            if (editMode) {
-                                                selected = if (sel) selected - book.id else selected + book.id
-                                            } else {
-                                                // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
-                                                host.openBook(book)
-                                            }
-                                        },
-                                        onLongClick = {
-                                            if (!editMode) editMode = true
-                                            selected = selected + book.id
-                                        },
-                                    )
-                                }
+                        }
+                        ShelfView.CoverList -> LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(books, key = { it.id }) { book ->
+                                val sel = book.id in selected
+                                CoverListRow(
+                                    book = book,
+                                    selected = sel,
+                                    enabled = shelfInteractive,
+                                    loadCover = host::loadCover,
+                                    onClick = {
+                                        if (editMode) {
+                                            selected = if (sel) selected - book.id else selected + book.id
+                                        } else {
+                                            // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
+                                            host.openBook(book)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (!editMode) editMode = true
+                                        selected = selected + book.id
+                                    },
+                                )
                             }
                         }
                     }
@@ -431,7 +438,10 @@ fun ShelfScreen(
                 ShelfSettingsPanel(
                     visible = settingsOpen,
                     colorTheme = colorTheme,
+                    shelfCoverSize = coverSize,
                     onPickTheme = { mode -> onColorThemeChange(mode) },
+                    onCoverSizePreview = { coverSize = it },
+                    onCoverSizeCommit = { onShelfCoverSizeChange(it) },
                     onDismiss = { settingsOpen = false },
                 )
             }
@@ -525,33 +535,38 @@ private fun BookCoverGridItem(
     book: ShelfBook,
     selected: Boolean,
     enabled: Boolean = true,
+    coverWidth: Dp,
     loadCover: suspend (coverRef: String?) -> ImageBitmap?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val p = appPalette()
-    Column(
-        modifier = Modifier
-            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
-    ) {
-        CoverThumb(
-            book = book,
-            contentScale = ContentScale.Crop,
-            loadCover = loadCover,
+    // 列宽由可用空间决定，封面宽固定；在格子里居中，窗口变宽时不会一路往左贴。
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(6.dp))
-                .then(if (selected) Modifier.border(3.dp, p.accent, RoundedCornerShape(6.dp)) else Modifier),
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = book.title,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = p.barFg,
-        )
+                .width(coverWidth)
+                .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
+        ) {
+            CoverThumb(
+                book = book,
+                contentScale = ContentScale.Crop,
+                loadCover = loadCover,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .then(if (selected) Modifier.border(3.dp, p.accent, RoundedCornerShape(6.dp)) else Modifier),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = book.title,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = p.barFg,
+            )
+        }
     }
 }
 

@@ -8,6 +8,7 @@ import orilumn.reader.ui.shelf.ShelfBook
 import orilumn.reader.ui.shelf.ShelfHost
 import orilumn.reader.ui.shelf.ShelfRepository
 import orilumn.reader.ui.shelf.ShelfScreen
+import orilumn.reader.ui.shelf.ShelfScreenClass
 import orilumn.reader.ui.shelf.ShelfSort
 import orilumn.reader.ui.shelf.ShelfView
 import orilumn.reader.ui.theme.ColorThemeMode
@@ -36,6 +37,9 @@ fun App(
     onOpenBook: (ShelfBook) -> Unit = {},
     colorTheme: ColorThemeMode = ColorThemeMode.System,
     onColorThemeChange: (ColorThemeMode) -> Unit = {},
+    screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
+    shelfCoverSize: Int = 50,
+    onShelfCoverSizeChange: (Int) -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     ShelfScreen(
@@ -53,5 +57,8 @@ fun App(
         onPersistView = onPersistView,
         colorTheme = colorTheme,
         onColorThemeChange = onColorThemeChange,
+        screenClass = screenClass,
+        shelfCoverSize = shelfCoverSize,
+        onShelfCoverSizeChange = onShelfCoverSizeChange,
     )
 }

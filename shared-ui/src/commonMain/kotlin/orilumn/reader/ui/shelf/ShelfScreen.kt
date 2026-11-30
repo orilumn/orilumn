@@ -142,7 +142,7 @@ fun ShelfScreen(
     onShelfCoverSizeChange: (Int) -> Unit = {},
 ) {
     val p = appPalette()
-    // 分类列表框和弹窗跟「外观模式」面板配色；分类管理面板和输入框统一用浅灰底。
+    // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
     val shelfPanelPalette = readerPanelPalette(p.dark)
     val tagInputBg = LightFieldBg
     val shelfPanelBg = shelfPanelPalette.bg
@@ -770,7 +770,7 @@ fun ShelfScreen(
                         onDismissRequest = { tagAssignOpen = false },
                     ) {
                         Surface(
-                            color = LightFieldBg,
+                            color = shelfPanelBg,
                             shape = MaterialTheme.shapes.medium,
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {

@@ -103,6 +103,13 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal const val PAGE_IMAGE_WARM_TIMEOUT_MS = 800L
 
+/**
+ * 选区只在**真正抬手**时结束：翻页导航打断手势会送来 pressed=false 的取消事件，
+ * 那不是读者松手，不能拿它去弹浮动菜单 / 正文修改卡。
+ */
+internal fun selectionMenuOpensOnPointer(type: PointerEventType, pressed: Boolean): Boolean =
+    !pressed && type == PointerEventType.Release
+
 // 跨页缓存键 imgKeyOf / bgKeyOf 已搬到 PageContent.kt（P1-2：页内容成模块后它们有两个用户）。
 
 /**
@@ -3125,8 +3132,10 @@ fun ReaderScreen(
                     var autoFlipLastSide = 0
                     // 朝角点的移动趋势跨帧累计：拖到角上停住也保留，离开角才清零。
                     var flipApproach = SelectionFlipApproach()
-                    // 上膛状态：一次进入只翻一页，退回正文区才重新上膛（见 scheduleAutoFlip）。
+                    // 上膛状态：同一页角带一次进入只翻一页；翻到新页后同一角带算新的一次进入
+                    //（但趋势重新攒），回翻的宽松带仍要退回正文区才重新上膛（见 scheduleAutoFlip）。
                     var autoFlipArmed = true
+                    var autoFlipPageKeySeen: Pair<Int, Int>? = null
                     var boundaryHintShown = false
                     var lastFingerX = downX
                     var lastFingerY = downY
@@ -3162,6 +3171,25 @@ fun ReaderScreen(
                     ): Int {
                         val strict = selectionFlipZoneNow()
                         val pageY = pageYFromScreen(yPx)
+                        val pageKey = openPos?.let { it.chapter to it.slice.charStart }
+                        val backSide = -autoFlipLastSide
+                        val relaxedBackBand =
+                            backSide != 0 && autoFlipBackZone.cornerOf(xPx, pageY) == backSide
+                        val pageChanged = pageKey != null && pageKey != autoFlipPageKeySeen
+                        if (pageChanged) {
+                            autoFlipPageKeySeen = pageKey
+                            // 翻到新页＝原来那页的「一次进入」结束：同向角带算新的一次进入，
+                            // 但朝外趋势从零开始，手指停在角上不会连翻。回翻的宽松带不算新进入。
+                            if (selectionFlipRearmsOnNewPage(
+                                    pageChanged = true,
+                                    relaxedBackBand = relaxedBackBand,
+                                    hasFlippedInGesture = autoFlipLastSide != 0,
+                                )
+                            ) {
+                                autoFlipArmed = true
+                                flipApproach = SelectionFlipApproach()
+                            }
+                        }
                         if ((strict ?: autoFlipBackZone).hasLeftBand(xPx, autoFlipRearmPx)) {
                             autoFlipArmed = true
                         }
@@ -3220,7 +3248,8 @@ fun ReaderScreen(
                     }
                     /**
                      * 进带 [SELECTION_AUTO_FLIP_FIRST_MS] 后翻**一页**就停：翻完置 [autoFlipArmed] = false，
-                     * 手指要退回正文区（[autoFlipRearmPx] 回差）再进带才会翻下一页。
+                     * 同一页要退回正文区（[autoFlipRearmPx] 回差）再进带才会翻下一页；翻到新页后
+                     * 同向角带算新的一次进入，但必须重新朝角走（趋势清零）。
                      *
                      * 早先是「按住不放每 400ms 再翻」：读者停在页边等选区跟过来、或只是沿着页边
                      * 往下拖，就会被连翻两三页（真机反馈）。翻页没成（邻页未就绪 / 导航被丢弃）时
@@ -3432,8 +3461,15 @@ fun ReaderScreen(
                                 autoFlipSide = 0
                                 schedulePageScroll(0)
                                 magnifierFinger = null
-                                // 编辑卡片还开着时不要另开浮动菜单：这张卡就是操作栏。
-                                if (editingAnnotation == null && selection.hasSelection) {
+                                // 只认真正的抬手。翻页导航打断手势也会送来 pressed=false（Cancel），
+                                // 那不是读者松手，不能在这里结束选区、弹出菜单 / 正文修改卡。
+                                if (!selectionMenuOpensOnPointer(event.type, change.pressed)) {
+                                    Logger.d(
+                                        "Orilumn.SEL",
+                                        "selection gesture ${event.type} before release: menu suppressed",
+                                    )
+                                } else if (editingAnnotation == null && selection.hasSelection) {
+                                    // 编辑卡片还开着时不要另开浮动菜单：这张卡就是操作栏。
                                     selectionMenuVisible = true
                                     // 上次选字用的是「修订」：新选区直接进正文修改卡（与点操作栏的
                                     // 「修订」同一条路）。正在改的修改卡不再重开，否则会冲掉刚输入的字。

@@ -1,9 +1,11 @@
 package orilumn.reader.ui.reader
 
+import androidx.compose.ui.input.pointer.PointerEventType
 import orilumn.reader.engine.css.TextAlign
 import orilumn.reader.engine.skia.DrawLine
 import orilumn.reader.engine.skia.LineWindowDrawer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -119,6 +121,22 @@ class SelectionAutoFlipTest {
         assertEquals(true, z.hasLeftBand(125f, 6f))
         assertEquals(true, z.hasLeftBand(875f, 6f))
         assertEquals(false, z.hasLeftBand(882f, 6f))
+    }
+
+    @Test
+    fun `a new page only rearms the same-direction corner not the relaxed back band`() {
+        assertTrue(selectionFlipRearmsOnNewPage(true, false, true))
+        assertFalse(selectionFlipRearmsOnNewPage(true, true, true))
+        assertFalse(selectionFlipRearmsOnNewPage(true, false, false))
+        assertFalse(selectionFlipRearmsOnNewPage(false, false, true))
+    }
+
+    @Test
+    fun `selection menu opens only on a real release`() {
+        assertTrue(selectionMenuOpensOnPointer(PointerEventType.Release, false))
+        assertFalse(selectionMenuOpensOnPointer(PointerEventType.Unknown, false))
+        assertFalse(selectionMenuOpensOnPointer(PointerEventType.Move, false))
+        assertFalse(selectionMenuOpensOnPointer(PointerEventType.Release, true))
     }
 
     @Test

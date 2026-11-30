@@ -100,6 +100,18 @@ internal fun pageFlingDecay(vPxPerSec: Float, dtSec: Float): Float =
     vPxPerSec * exp(-PAGE_FLING_FRICTION_PER_S * dtSec)
 
 /**
+ * 翻到新页后，同一角带算不算「新的一次进入」。
+ *
+ * 继续朝同方向翻时算（但要重新攒朝外趋势，停着不动不会连翻）；回翻用的宽松页边带不算，
+ * 仍要退回两个字位之间才重新上膛，免得刚翻回来就沿整条竖带反复横跳。
+ */
+internal fun selectionFlipRearmsOnNewPage(
+    pageChanged: Boolean,
+    relaxedBackBand: Boolean,
+    hasFlippedInGesture: Boolean,
+): Boolean = pageChanged && hasFlippedInGesture && !relaxedBackBand
+
+/**
  * 跨页选区触发区：贴着**本页第一 / 最后一个可见字**，不是页边距、更不是屏幕边。
  *
  * 首行可能缩进、末行可能只有几个字，按页边算就得先拖过一整块空白页边距才翻，很不自然。

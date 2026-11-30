@@ -938,11 +938,13 @@ fun ShelfScreen(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clickable { cycleTagRow(row.tagId) }
+                                                        .clickable(enabled = tagRowOpenKey != "tag:${row.tagId}") {
+                                                            cycleTagRow(row.tagId)
+                                                        }
                                                         .padding(horizontal = 16.dp, vertical = 10.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    // 有选中书时，管理列表也带和分类设置一样的选框；整行点按都算设分类，改名走左滑按钮。
+                                                    // 有选中书时，管理列表也带和分类设置一样的选框；整行点按算设分类，左滑露出按钮时禁用，改名走左滑按钮。
                                                     if (selected.isNotEmpty()) {
                                                         TagStateMark(row.state)
                                                         Spacer(modifier = Modifier.width(12.dp))

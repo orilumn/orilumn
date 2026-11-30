@@ -30,6 +30,12 @@ class LibraryDbTest {
         return LibraryDb(OrilumnDb(driver))
     }
 
+    /** 伪装旧库时必须连新表一起退回，否则 v19 迁移会撞 "table book_tags already exists"。 */
+    private fun dropBookTagTables(driver: JdbcSqliteDriver) {
+        driver.execute(null, "DROP TABLE IF EXISTS book_tag_links;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS book_tags;", 0)
+    }
+
     @Test
     fun crudRoundTrip() = runBlocking {
         val db = freshDb()
@@ -76,6 +82,51 @@ class LibraryDbTest {
         val db = freshDb()
         db.importBook(orilumn.reader.data.book.Book(id = 42, title = "T", filePath = "/x", addedAt = 7L))
         assertEquals("T", db.getBook(42)?.title)
+    }
+
+    @Test
+    fun bookTags_areManyToMany_andDeletingTagKeepsBooks() = runBlocking {
+        val db = freshDb()
+        val classic = db.createBookTag("  经典  ")
+        val scifi = db.createBookTag("科幻")
+        assertEquals("经典", classic.name)
+        // 同名（忽略大小写）不重复建标签。
+        assertEquals(classic.id, db.createBookTag("经典").id)
+
+        val book = db.addBook("书", null, "/b", addedAt = 1L)
+        db.replaceBookTags(book, setOf(classic.id, scifi.id))
+        assertEquals(
+            setOf(classic.id, scifi.id),
+            db.observeBookTagLinks().first().filter { it.bookId == book }.map { it.tagId }.toSet(),
+        )
+
+        db.deleteBookTag(classic.id)
+        assertEquals(listOf(scifi.id), db.observeBookTagLinks().first().map { it.tagId })
+        assertEquals("书", db.getBook(book)?.title)
+
+        db.deleteBookTag(scifi.id)
+        assertTrue(db.observeBookTagLinks().first().isEmpty())
+        assertEquals("书", db.getBook(book)?.title)
+    }
+
+    @Test
+    fun bookTags_renameKeepsLinksAndBooks() = runBlocking {
+        val db = freshDb()
+        val tag = db.createBookTag("经典")
+        val other = db.createBookTag("科幻")
+        val book = db.addBook("书", null, "/b", addedAt = 1L)
+        db.replaceBookTags(book, setOf(tag.id, other.id))
+
+        db.renameBookTag(tag.id, "  古典  ")
+        assertEquals("古典", db.observeBookTags().first().single { it.id == tag.id }.name)
+        assertEquals(
+            setOf(tag.id, other.id),
+            db.observeBookTagLinks().first().filter { it.bookId == book }.map { it.tagId }.toSet(),
+        )
+        assertEquals("书", db.getBook(book)?.title)
+
+        assertTrue(runCatching { db.renameBookTag(tag.id, "科幻") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { db.renameBookTag(tag.id, "  ") }.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test
@@ -411,6 +462,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 6;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 6, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -449,6 +501,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 7;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 7, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -497,6 +550,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 8;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 8, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -764,6 +818,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 10;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 10, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -825,6 +880,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 12;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 12, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -1037,6 +1093,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 14;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 14, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -1060,6 +1117,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 15;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 15, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -1075,6 +1133,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         driver.execute(null, "PRAGMA user_version = 17;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 17, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -1093,5 +1152,23 @@ class LibraryDbTest {
         val face = db.fontById(77)!!
         assertEquals(300, face.weightClass)
         assertEquals(7, face.widthClass)
+    }
+
+    @Test
+    fun migrate18to19AddsBookTags() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        driver.execute(null, "DROP TABLE book_tag_links;", 0)
+        driver.execute(null, "DROP TABLE book_tags;", 0)
+        driver.execute(null, "PRAGMA user_version = 18;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 18, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        val tag = db.createBookTag("迁移标签")
+        val book = db.addBook("书", null, "/b", addedAt = 1L)
+        db.replaceBookTags(book, setOf(tag.id))
+        assertEquals(tag.id, db.observeBookTagLinks().first().single().tagId)
+        assertEquals("书", db.getBook(book)?.title)
     }
 }

@@ -9,6 +9,8 @@ import orilumn.reader.data.annotation.AnnotationLineStyle
 import orilumn.reader.data.annotation.AnnotationStore
 import orilumn.reader.data.book.Book
 import orilumn.reader.data.book.BookReadingState
+import orilumn.reader.data.book.BookTag
+import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.bookmark.BookmarkStore
 import orilumn.reader.data.correction.CorrectionDictionaryEntry
@@ -46,6 +48,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val revisions = db.textRevisionsQueries
     private val bookmarks = db.bookmarksQueries
     private val corrections = db.correctionDictionaryQueries
+    private val bookTags = db.bookTagsQueries
 
     init {
         // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
@@ -113,11 +116,12 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     }
 
     suspend fun removeBook(id: Long) = withContext(Dispatchers.IO) {
+        bookTags.deleteBookTagLinksForBook(id)
         books.deleteBook(id)
     }
 
     /**
-     * 删书并在**同一事务**里清掉阅读进度、标注、正文修订与书签（没有外键级联，必须一起删）。
+     * 删书并在**同一事务**里清掉阅读进度、标注、正文修订、书签与分组关联（没有外键级联，必须一起删）。
      * 两个平台都走这一条，避免「删了书、留了孤儿」。
      */
     suspend fun removeBookAndData(id: Long) = withContext(Dispatchers.IO) {
@@ -126,8 +130,63 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             annotations.deleteAnnotationsForBook(id)
             bookmarks.deleteBookmarksForBook(id)
             progress.clearReadingState(id)
+            bookTags.deleteBookTagLinksForBook(id)
             books.deleteBook(id)
         }
+    }
+
+    // ---- 书架分组（标签，schema v19；一本书可挂多个，删标签不动书） ----
+
+    fun observeBookTags(): Flow<List<BookTag>> =
+        bookTags.observeBookTags().asFlow().mapToList(Dispatchers.IO).map { list ->
+            list.map { BookTag(id = it.id, name = it.name) }
+        }
+
+    fun observeBookTagLinks(): Flow<List<BookTagLink>> =
+        bookTags.observeBookTagLinks().asFlow().mapToList(Dispatchers.IO).map { list ->
+            list.map { BookTagLink(bookId = it.bookId, tagId = it.tagId) }
+        }
+
+    /** 新建标签；同名（忽略大小写）已存在时直接返回原标签，不重复建。 */
+    suspend fun createBookTag(rawName: String): BookTag = withContext(Dispatchers.IO) {
+        val name = rawName.trim()
+        require(name.isNotEmpty()) { "分组名不能为空" }
+        bookTagByName(name)?.let { return@withContext it }
+        bookTags.insertBookTag(name)
+        val id = bookTags.lastInsertBookTagId().executeAsOneOrNull()?.max
+            ?: error("insertBookTag 未返回新行 id")
+        BookTag(id, name)
+    }
+
+    /** 改名只改标签名，不动任何书与标签关联；同名（忽略大小写）不允许，空名拒绝。 */
+    suspend fun renameBookTag(id: Long, rawName: String) = withContext(Dispatchers.IO) {
+        val name = rawName.trim()
+        require(name.isNotEmpty()) { "分组名不能为空" }
+        val existing = bookTagByName(name)
+        require(existing == null || existing.id == id) { "分组名已存在" }
+        bookTags.updateBookTag(name, id)
+    }
+
+    /**
+     * 删除标签：只清这个标签在所有书上的关联，书、阅读记录和其他标签都保留。
+     */
+    suspend fun deleteBookTag(id: Long) = withContext(Dispatchers.IO) {
+        db.transaction {
+            bookTags.deleteBookTagLinksForTag(id)
+            bookTags.deleteBookTag(id)
+        }
+    }
+
+    /** 覆盖一本书的标签集合（下一步的「勾选分组」弹窗逐本调用）。 */
+    suspend fun replaceBookTags(bookId: Long, tagIds: Collection<Long>) = withContext(Dispatchers.IO) {
+        db.transaction {
+            bookTags.deleteBookTagLinksForBook(bookId)
+            tagIds.toSet().forEach { tagId -> bookTags.insertBookTagLink(bookId, tagId) }
+        }
+    }
+
+    private suspend fun bookTagByName(name: String): BookTag? = withContext(Dispatchers.IO) {
+        bookTags.bookTagByName(name).executeAsOneOrNull()?.let { BookTag(id = it.id, name = it.name) }
     }
 
     // ---- 阅读进度（S34a；schema v3） ----

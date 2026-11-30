@@ -27,6 +27,8 @@ import orilumn.reader.ui.applyBarIconTone
 import orilumn.reader.ui.reader.EXTRA_BOOK_ID
 import orilumn.reader.ui.reader.EXTRA_BOOK_PATH
 import orilumn.reader.ui.reader.ReaderActivity
+import orilumn.reader.ui.shelf.decodeTagFilter
+import orilumn.reader.ui.shelf.encodeTagFilter
 import orilumn.reader.ui.shelf.ShelfScreenClass
 import orilumn.reader.ui.shelf.ShelfSort
 import orilumn.reader.ui.shelf.ShelfView
@@ -100,6 +102,7 @@ class MainActivity : ComponentActivity() {
         val initialView = runCatching {
             ShelfView.valueOf(loadPref(prefs, KEY_SHELF_VIEW, ShelfView.Grid.name))
         }.getOrDefault(ShelfView.Grid)
+        val initialTagFilterIds = decodeTagFilter(prefs.getString(KEY_SHELF_TAG_FILTER, null))
         // 设备类别取「最小屏宽」，横竖屏切换不跳档；桌面窗口缩放的问题只在桌面壳，这里不涉及。
         val shelfScreenClass = if (resources.configuration.smallestScreenWidthDp >= 600) {
             ShelfScreenClass.Tablet
@@ -123,6 +126,10 @@ class MainActivity : ComponentActivity() {
                     initialView = initialView,
                     onPersistSort = { prefs.edit().putString(KEY_SORT_NAME, it.name).apply() },
                     onPersistView = { prefs.edit().putString(KEY_SHELF_VIEW, it.name).apply() },
+                    initialTagFilterIds = initialTagFilterIds,
+                    onPersistTagFilterIds = { ids ->
+                        prefs.edit().putString(KEY_SHELF_TAG_FILTER, encodeTagFilter(ids)).apply()
+                    },
                     onOpenBook = { openReader(it.id, it.filePath) },
                     colorTheme = colorTheme,
                     onColorThemeChange = { mode ->
@@ -169,6 +176,7 @@ class MainActivity : ComponentActivity() {
         private const val KEY_LAST_BOOK_ID = "last_book_id"
         private const val KEY_SHELF_VIEW = "shelf_view"
         private const val KEY_SORT_NAME = "shelf_sort_name"
+        private const val KEY_SHELF_TAG_FILTER = "shelf_tag_filter"
 
         /** Persisted shelf view/sort: invalid values fall back to defaults. */
         private fun loadPref(prefs: android.content.SharedPreferences, key: String, default: String) =

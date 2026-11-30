@@ -42,12 +42,43 @@ class ShelfLogicTest {
 
     @Test
     fun shelfSort_labelAndCycle() {
-        assertEquals("导入时间", ShelfSort.Added.label())
-        assertEquals("最近阅读", ShelfSort.Read.label())
+        assertEquals("导入", ShelfSort.Added.label())
+        assertEquals("阅读", ShelfSort.Read.label())
         assertEquals("书名", ShelfSort.Name.label())
         assertEquals(ShelfSort.Read, ShelfSort.Added.next())
         assertEquals(ShelfSort.Name, ShelfSort.Read.next())
         assertEquals(ShelfSort.Added, ShelfSort.Name.next())
+    }
+
+    @Test
+    fun filterBooksByTag_multiSelectUnionAndEmpty() {
+        val books = listOf(
+            ShelfBook(1, "A", null, "/a"),
+            ShelfBook(2, "B", null, "/b"),
+            ShelfBook(3, "C", null, "/c"),
+        )
+        val links = mapOf(1L to setOf(10L), 2L to setOf(10L, 11L))
+        assertEquals(
+            listOf(1L, 2L, 3L),
+            filterBooksByTag(books, links, setOf(ShelfTagFilter.Untagged, 10L, 11L)).map { it.id },
+        )
+        assertEquals(listOf(3L), filterBooksByTag(books, links, setOf(ShelfTagFilter.Untagged)).map { it.id })
+        assertEquals(listOf(1L, 2L), filterBooksByTag(books, links, setOf(10L)).map { it.id })
+        assertEquals(listOf(2L), filterBooksByTag(books, links, setOf(11L)).map { it.id })
+        assertTrue(filterBooksByTag(books, links, emptySet()).isEmpty())
+        assertEquals("none", encodeTagFilter(emptySet()))
+        assertEquals(emptySet<Long>(), decodeTagFilter("none"))
+        assertEquals(setOf(0L, 10L), decodeTagFilter("0,10"))
+        assertEquals(null, decodeTagFilter(""))
+    }
+
+    @Test
+    fun tagSelectState_partialCyclesBack() {
+        assertEquals(TagSelectState.Checked, TagSelectState.Partial.next(TagSelectState.Partial))
+        assertEquals(TagSelectState.Unchecked, TagSelectState.Checked.next(TagSelectState.Partial))
+        assertEquals(TagSelectState.Partial, TagSelectState.Unchecked.next(TagSelectState.Partial))
+        assertEquals(TagSelectState.Unchecked, TagSelectState.Checked.next(TagSelectState.Checked))
+        assertEquals(TagSelectState.Checked, TagSelectState.Unchecked.next(TagSelectState.Unchecked))
     }
 
     @Test
@@ -109,7 +140,36 @@ class ShelfLogicTest {
 // ---- 测试替身 ----
 
 private class FakeRepo(private val existing: List<ShelfBook>) : ShelfRepository {
+    private val tags = mutableListOf<ShelfTag>()
+    private val links = mutableListOf<ShelfBookTagLink>()
+
     override fun books(sort: ShelfSort): Flow<List<ShelfBook>> = flowOf(existing)
+    override fun tags(): Flow<List<ShelfTag>> = flowOf(tags.toList())
+    override fun bookTagLinks(): Flow<List<ShelfBookTagLink>> = flowOf(links.toList())
+
+    override suspend fun createTag(name: String): ShelfTag {
+        val trimmed = name.trim()
+        tags.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }?.let { return it }
+        val tag = ShelfTag((tags.maxOfOrNull { it.id } ?: 0L) + 1L, trimmed)
+        tags += tag
+        return tag
+    }
+
+    override suspend fun renameTag(id: Long, name: String) {
+        val index = tags.indexOfFirst { it.id == id }
+        if (index >= 0) tags[index] = tags[index].copy(name = name.trim())
+    }
+
+    override suspend fun deleteTag(id: Long) {
+        tags.removeAll { it.id == id }
+        links.removeAll { it.tagId == id }
+    }
+
+    override suspend fun replaceBookTags(bookId: Long, tagIds: Set<Long>) {
+        links.removeAll { it.bookId == bookId }
+        tagIds.forEach { links += ShelfBookTagLink(bookId, it) }
+    }
+
     override suspend fun allBooks(): List<ShelfBook> = existing
     override suspend fun delete(id: Long) {}
     override suspend fun touchRead(id: Long) {}

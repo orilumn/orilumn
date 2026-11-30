@@ -14,7 +14,7 @@ data class ShelfBook(
     val addedAt: Long = 0L,
     /** 封面本地引用（宿主可读的路径/uri）；null 表示无封面或需占位。 */
     val coverRef: String? = null,
-    /** 最近一次打开阅读的时间戳（ms）；用于「最近阅读优先」排序。 */
+    /** 最近一次打开阅读的时间戳（ms）；用于「阅读优先」排序。 */
     val readTime: Long? = null,
 ) {
     /**
@@ -26,7 +26,97 @@ data class ShelfBook(
             (author ?: "").equals(otherAuthor ?: "", ignoreCase = true)
 }
 
-/** 书架排序：导入时间 / 最近阅读 / 书名。 */
+/**
+ * 书架分类（标签）：分类不是文件夹，一本书可以同时挂在多个标签下。
+ * 下拉里的「全部 / 未分类」是筛选视图，不是可删除的标签。
+ */
+data class ShelfTag(
+    val id: Long,
+    val name: String,
+)
+
+/** 书与标签的多对多关联；删标签只清关联，不删书。 */
+data class ShelfBookTagLink(
+    val bookId: Long,
+    val tagId: Long,
+)
+
+/** 分类下拉的筛选值：0 = 未分类（一本标签都没有），正数 = 用户分类 id。 */
+object ShelfTagFilter {
+    const val Untagged = 0L
+}
+
+/** 所有可勾选项：未分类 + 用户分类。 */
+fun allTagFilterIds(tags: List<ShelfTag>): Set<Long> =
+    setOf(ShelfTagFilter.Untagged) + tags.map { it.id }
+
+/**
+ * 按勾选的分类筛选书目（纯函数）：命中任一勾选分类即显示；一个都不勾 = 未选中，显示空列表。
+ */
+fun filterBooksByTag(
+    books: List<ShelfBook>,
+    tagIdsByBook: Map<Long, Set<Long>>,
+    selectedIds: Set<Long>,
+): List<ShelfBook> {
+    if (selectedIds.isEmpty()) return emptyList()
+    return books.filter { book ->
+        val bookTags = tagIdsByBook[book.id].orEmpty()
+        (ShelfTagFilter.Untagged in selectedIds && bookTags.isEmpty()) ||
+            bookTags.any { it in selectedIds }
+    }
+}
+
+/** 持久化格式：空选写成 `none`，避免和「从未设置」的 null 混淆。 */
+fun encodeTagFilter(ids: Set<Long>): String =
+    if (ids.isEmpty()) "none" else ids.sorted().joinToString(",")
+
+fun decodeTagFilter(raw: String?): Set<Long>? = when {
+    raw.isNullOrEmpty() -> null
+    raw == "none" -> emptySet()
+    else -> raw.split(',')
+        .mapNotNull { it.trim().toLongOrNull() }
+        .toSet()
+        .takeIf { it.isNotEmpty() }
+}
+
+/**
+ * 「分类」弹窗里一个标签的三种状态：
+ * - Checked：黑勾，给全部选中书加上；
+ * - Unchecked：不打勾，从全部选中书移除；
+ * - Partial：灰勾，打开时部分选中书带这个分类、另一部分不带，点按时能回到原始灰态。
+ *
+ * 只有初始就是灰勾的行参与三态循环（灰→全选→清空→灰）；本来整齐的行继续在黑勾/空框间切换。
+ * 新分类由「+」按钮显式加入本地列表，确定后才真正建类。
+ */
+enum class TagSelectState {
+    Unchecked,
+    Partial,
+    Checked;
+
+    fun next(initial: TagSelectState = this): TagSelectState = when {
+        initial == Partial -> when (this) {
+            Partial -> Checked
+            Checked -> Unchecked
+            Unchecked -> Partial
+        }
+        else -> when (this) {
+            Checked -> Unchecked
+            else -> Checked
+        }
+    }
+}
+
+/** 「分类」弹窗里的一行；所有改动先留在本地，确定时才统一落库。 */
+data class TagAssignment(
+    val tagId: Long,
+    val name: String,
+    val state: TagSelectState,
+    val initialState: TagSelectState,
+    val originalName: String,
+    val isNew: Boolean = false,
+)
+
+/** 书架排序：导入 / 阅读 / 书名（文案统一两字，避免顶栏分类按钮左右跳动）。 */
 enum class ShelfSort { Added, Read, Name }
 
 /** 书架视图：封面网格 ↔ 图片列表。 */
@@ -60,14 +150,14 @@ fun shelfCoverWidth(screenClass: ShelfScreenClass, size: Int): Dp {
     return width.dp
 }
 
-/** 排序的展示文案（导入时间/最近阅读/书名）。 */
+/** 排序的展示文案（导入/阅读/书名，统一两字）。 */
 fun ShelfSort.label(): String = when (this) {
-    ShelfSort.Added -> "导入时间"
-    ShelfSort.Read -> "最近阅读"
+    ShelfSort.Added -> "导入"
+    ShelfSort.Read -> "阅读"
     ShelfSort.Name -> "书名"
 }
 
-/** 排序循环切换：导入时间 → 最近阅读 → 书名 → 导入时间。 */
+/** 排序循环切换：导入 → 阅读 → 书名 → 导入。 */
 fun ShelfSort.next(): ShelfSort = when (this) {
     ShelfSort.Added -> ShelfSort.Read
     ShelfSort.Read -> ShelfSort.Name

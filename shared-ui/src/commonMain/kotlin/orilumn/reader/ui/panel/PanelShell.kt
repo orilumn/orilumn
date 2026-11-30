@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import orilumn.reader.io.Logger
+import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.reader.PanelGold
 import orilumn.reader.ui.reader.PanelMut
 import orilumn.reader.ui.reader.PanelNav
@@ -245,7 +247,12 @@ fun SetRow(
                 Text(value, color = p.muted2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 150.dp).padding(end = 4.dp))
             }
-            Text("›", color = p.chevron, fontSize = 14.sp)
+            Icon(
+                AppIcons.ChevronRight,
+                contentDescription = null,
+                tint = p.chevron,
+                modifier = Modifier.size(18.dp),
+            )
         }
         PanelHLine(p.borderSoft, modifier = Modifier.padding(start = 16.dp, end = 16.dp))
     }

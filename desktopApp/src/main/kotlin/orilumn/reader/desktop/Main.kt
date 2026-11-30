@@ -9,6 +9,8 @@ import orilumn.reader.data.settings.PerBookSettings
 import orilumn.reader.ui.App
 import orilumn.reader.ui.reader.ThemePreset
 import orilumn.reader.ui.shelf.ShelfBook
+import orilumn.reader.ui.shelf.decodeTagFilter
+import orilumn.reader.ui.shelf.encodeTagFilter
 import orilumn.reader.ui.shelf.ShelfScreenClass
 import orilumn.reader.ui.shelf.ShelfSort
 import orilumn.reader.ui.shelf.ShelfView
@@ -58,6 +60,7 @@ import kotlinx.coroutines.withContext
 
 private const val PREF_SORT = "shelf_sort_name"
 private const val PREF_VIEW = "shelf_view"
+private const val PREF_SHELF_TAG_FILTER = "shelf_tag_filter"
 private const val PREF_WIN_W = "window_width_dp"
 private const val PREF_WIN_H = "window_height_dp"
 private const val PREF_WIN_X = "window_x_dp"
@@ -563,6 +566,10 @@ private fun DesktopRoot(
                 }.getOrDefault(ShelfView.Grid),
                 onPersistSort = { store.savePref(PREF_SORT, it.name) },
                 onPersistView = { store.savePref(PREF_VIEW, it.name) },
+                initialTagFilterIds = decodeTagFilter(store.loadPref(PREF_SHELF_TAG_FILTER, "")),
+                onPersistTagFilterIds = { ids ->
+                    store.savePref(PREF_SHELF_TAG_FILTER, encodeTagFilter(ids))
+                },
                 onOpenBook = { openBook = it },
                 colorTheme = colorTheme,
                 onColorThemeChange = { mode ->

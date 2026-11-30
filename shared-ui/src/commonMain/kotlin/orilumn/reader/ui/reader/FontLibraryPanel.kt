@@ -304,12 +304,14 @@ fun FontLibraryPanel(
                     when {
                         hidden -> FontManageRow(row.family, preview, false,
                             "显示", SwipeActionTone.Restore, nav, rowIndex, p, subtitle,
+                            actionIcon = BarIcons.Review,
                             sourceLabel = sourceLabel,
                             onTap = { openKey = null; onUnhide(ids) },
                             onAction = { onUnhide(ids) },
                             openKey = openKey, onOpenChange = { openKey = it })
                         isSystem -> FontManageRow(row.family, preview, row.selected,
                             "隐藏", SwipeActionTone.Hide, nav, rowIndex, p, subtitle,
+                            actionIcon = AppIcons.VisibilityOff,
                             sourceLabel = sourceLabel,
                             onTap = {
                                 openKey = null
@@ -558,6 +560,8 @@ private fun FontManageRow(
     swipeEnabled: Boolean = true,
     /** 行首来源竖标（"系统"/"导入"，逐字竖排，占满名+副标题高度）；null 即无标。 */
     sourceLabel: String? = null,
+    /** 左滑按钮图标；删除由左滑组件统一补，隐藏 / 显示在这里显式给。 */
+    actionIcon: ImageVector? = null,
 ) {
     val rowKey = "font:$family:${actionLabel ?: "pick"}"
     val clickSrc = remember { MutableInteractionSource() }
@@ -569,7 +573,9 @@ private fun FontManageRow(
             .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
             .panelHover(nav, index),
         action = if (swipeEnabled) actionLabel?.let { label ->
-            tone?.let { SwipeAction(label, it) { onAction?.invoke() } }
+            tone?.let {
+                SwipeAction(label = label, tone = it, icon = actionIcon, onClick = { onAction?.invoke() })
+            }
         } else null,
     ) {
         Row(

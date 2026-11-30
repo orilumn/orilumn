@@ -428,7 +428,7 @@ internal fun AnnotationSheet(
                         // 与批注输入框同高：默认**一行**；正文修改有多行内容时才跟着长高
                         // （最多 TEXT_EDIT_MAX_LINES 行，超出字段内部滚动）。
                         .heightIn(min = NOTE_FIELD_MIN_HEIGHT)
-                        .background(p.selBg, RoundedCornerShape(8.dp))
+                        .background(LightFieldBg, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     if (value.text.isEmpty()) {

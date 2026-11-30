@@ -23,11 +23,13 @@ class ToolbarIconsTest {
         "add" to ShelfIcons.Import,
         "layers" to ShelfIcons.EditMode,
         "select-all" to ShelfIcons.SelectAll,
-        "toggle-on" to ShelfIcons.Invert,
+        "invert" to ShelfIcons.Invert,
         "ad-group" to ShelfIcons.Group,
         "delete" to ShelfIcons.Delete,
         "common-add" to AppIcons.Add,
         "arrow-back" to AppIcons.ArrowBack,
+        "chevron-right" to AppIcons.ChevronRight,
+        "chevron-left" to AppIcons.ChevronLeft,
     )
 
     @Test

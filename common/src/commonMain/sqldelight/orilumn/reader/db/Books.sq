@@ -15,6 +15,9 @@
 --   v12 修订补原文列；v13 补整段新文字列；v14 补行内样式列
 --   v15 bookmarks 页级书签表
 --   v16 correction_dictionary 纠错词典（随包词表 + 网络常见错别字表合并去重）
+--   v17 字体表加 usWidthClass（宽度档，同名同字重不同宽度的面要共存）
+--   v18 字体表加 widthClass 去重键上的宽度维度
+--   v19 书架分组标签化：book_tags + book_tag_links（书与标签多对多）
 --
 -- 本文件恒为最新终态；老库经 .sqm 逐级迁移，新库由 Schema.create() 一次建全。
 

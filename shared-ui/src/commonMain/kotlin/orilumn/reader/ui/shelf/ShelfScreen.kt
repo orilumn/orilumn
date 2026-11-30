@@ -1,11 +1,17 @@
 package orilumn.reader.ui.shelf
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -22,27 +28,38 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,12 +71,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -72,7 +99,16 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
+import orilumn.reader.ui.reader.SELECTION_HANDLE_ARGB
+import orilumn.reader.ui.reader.SELECTION_HANDLE_RADIUS_DP
+import orilumn.reader.ui.reader.familyNameComparator
 import orilumn.reader.ui.reader.BarIcons
+import orilumn.reader.ui.reader.LightFieldBg
+import orilumn.reader.ui.reader.readerPanelPalette
+import orilumn.reader.ui.reader.SwipeAction
+import orilumn.reader.ui.reader.SwipeActionTone
+import orilumn.reader.ui.reader.SwipeRevealRow
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.appPalette
 
@@ -100,6 +136,8 @@ fun ShelfScreen(
     initialView: ShelfView = ShelfView.Grid,
     onPersistSort: (ShelfSort) -> Unit = {},
     onPersistView: (ShelfView) -> Unit = {},
+    initialTagFilterIds: Set<Long>? = null,
+    onPersistTagFilterIds: (Set<Long>) -> Unit = {},
     colorTheme: ColorThemeMode = ColorThemeMode.System,
     onColorThemeChange: (ColorThemeMode) -> Unit = {},
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
@@ -107,6 +145,10 @@ fun ShelfScreen(
     onShelfCoverSizeChange: (Int) -> Unit = {},
 ) {
     val p = appPalette()
+    // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
+    val shelfPanelPalette = readerPanelPalette(p.dark)
+    val tagInputBg = LightFieldBg
+    val shelfPanelBg = shelfPanelPalette.bg
     var settingsOpen by remember { mutableStateOf(false) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
     val shelfInteractive = !settingsOpen
@@ -117,19 +159,322 @@ fun ShelfScreen(
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
     var editMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<Long>()) }
+    // 分类筛选：多选，空集 = 未选中（显示空列表）；首次按有没有分类决定默认全选还是只选未分类。
+    var tagFilterIds by remember { mutableStateOf(initialTagFilterIds ?: setOf(ShelfTagFilter.Untagged)) }
+    var filterInitialized by remember { mutableStateOf(initialTagFilterIds != null) }
+    // 分类列表第一次真正落盘到 Flow 之前是空列表，不能拿这个空值去定默认筛选。
+    var tagsLoaded by remember { mutableStateOf(false) }
+    var tagMenuExpanded by remember { mutableStateOf(false) }
     // 导入中（逐本导入时驱动顶部进度提示；多选导入不再“首本无响应”）
     var importing by remember { mutableStateOf(false) }
     var importProgress by remember { mutableStateOf("") }
     // 导入重复聚合弹窗
     var dupPrompt by remember { mutableStateOf<DupPromptState?>(null) }
+    // 删除确认弹窗：编辑模式点删除先确认，确认后才真正落库。
+    var deleteConfirm by remember { mutableStateOf(false) }
+    // 分类弹窗只保留分类管理：所有增删改先留在本地，确定才落库，取消/点外部全丢。
+    var tagAssignOpen by remember { mutableStateOf(false) }
+    var tagAssignRows by remember { mutableStateOf<List<TagAssignment>>(emptyList()) }
+    var renamingTagId by remember { mutableStateOf<Long?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    // 新增分类和左滑改名都在列表行里就地输入，共用一份选区与焦点请求。
+    var tagInputSelection by remember { mutableStateOf(TextRange.Zero) }
+    val renameFocusRequester = remember { FocusRequester() }
+    // 选区底色用批注输入框的半透明蓝；系统水滴手柄隐形，圆点按同一份文本布局自绘。
+    var tagInputLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var tagInputFocused by remember { mutableStateOf(false) }
+    val tagListScrollState = rememberLazyListState()
+    var scrollTagListToEnd by remember { mutableStateOf(false) }
+    // 分类管理行左滑展开的那一行；与字体/清单面板共用同一套手势。
+    var tagRowOpenKey by remember { mutableStateOf<String?>(null) }
+    // 打开时的原始关联用于恢复灰勾；工作快照只代表弹窗里当前的勾选结果。
+    var tagIdsOriginalSnapshot by remember { mutableStateOf<Map<Long, Set<Long>>>(emptyMap()) }
+    var tagIdsSnapshot by remember { mutableStateOf<Map<Long, Set<Long>>>(emptyMap()) }
+    var pendingDeletedTagIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // 新分类用负数临时 id，确定落库后再换成数据库返回的真实 id。
+    var nextNewTagId by remember { mutableStateOf(1) }
+    var savingTagChanges by remember { mutableStateOf(false) }
+    // 新增分类在列表末尾插入行后滚到底，让刚出现的输入框直接可见。
+    LaunchedEffect(scrollTagListToEnd, tagAssignRows.size) {
+        if (scrollTagListToEnd && tagAssignRows.isNotEmpty()) {
+            tagListScrollState.animateScrollToItem(tagAssignRows.lastIndex)
+            scrollTagListToEnd = false
+        }
+    }
+    LaunchedEffect(tagAssignOpen) {
+        if (!tagAssignOpen && tagAssignRows.isNotEmpty()) tagListScrollState.scrollToItem(0)
+    }
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
 
     val view = ShelfView.valueOf(viewName)
     val sort = ShelfSort.valueOf(sortName)
-    val books by remember(sort) { repository.books(sort) }
+    val allBooks by remember(sort) { repository.books(sort) }
         .collectAsState(initial = emptyList())
+    val tags by remember(repository) { repository.tags() }
+        .collectAsState(initial = emptyList())
+    val tagLinks by remember(repository) { repository.bookTagLinks() }
+        .collectAsState(initial = emptyList())
+    val tagIdsByBook = remember(tagLinks) {
+        tagLinks.groupBy({ it.bookId }, { it.tagId }).mapValues { it.value.toSet() }
+    }
+    // 筛选只动看到的书目，不改书本身；命中任一勾选分类即显示。
+    val books = remember(allBooks, tagIdsByBook, tagFilterIds) {
+        filterBooksByTag(allBooks, tagIdsByBook, tagFilterIds)
+    }
+
+    LaunchedEffect(repository) {
+        repository.tags().collect { tagsLoaded = true }
+    }
+    // 首次没有持久化值时：等分类真正读到后再定默认，没有分类只勾「未分类」，有分类则全选，并立即落盘。
+    LaunchedEffect(tags, tagsLoaded, filterInitialized) {
+        if (!filterInitialized && tagsLoaded) {
+            val defaults = if (tags.isEmpty()) {
+                setOf(ShelfTagFilter.Untagged)
+            } else {
+                allTagFilterIds(tags)
+            }
+            tagFilterIds = defaults
+            onPersistTagFilterIds(defaults)
+            filterInitialized = true
+        }
+    }
+    // 被删掉的分类从勾选里移除；没有分类后回到只勾「未分类」，不让空勾状态悄悄留着。
+    LaunchedEffect(tags, tagsLoaded, tagFilterIds) {
+        if (!filterInitialized || !tagsLoaded) return@LaunchedEffect
+        val available = allTagFilterIds(tags)
+        val valid = tagFilterIds.intersect(available)
+        if (valid != tagFilterIds) {
+            tagFilterIds = valid
+            onPersistTagFilterIds(valid)
+        }
+    }
+    // 切筛选时清空选择，避免「选中的书」和当前看到的书不是同一批。
+    LaunchedEffect(tagFilterIds) { selected = emptySet() }
+
+    fun setTagFilterIds(ids: Set<Long>) {
+        tagFilterIds = ids
+        onPersistTagFilterIds(ids)
+    }
+
+    fun toggleTagFilter(id: Long) {
+        val next = if (id in tagFilterIds) tagFilterIds - id else tagFilterIds + id
+        setTagFilterIds(next)
+    }
+
+    fun selectAllTagFilters() = setTagFilterIds(allTagFilterIds(tags))
+
+    fun invertTagFilters() {
+        val next = allTagFilterIds(tags) - tagFilterIds
+        setTagFilterIds(next)
+    }
+
+    fun cancelInlineEdit() {
+        renamingTagId = null
+        renameInput = ""
+        tagInputSelection = TextRange.Zero
+        tagInputFocused = false
+        tagInputLayout = null
+    }
+
+    /** 当前行正在输入时先落成本地名字；空的新行直接撤回，空的已有行留在编辑态。 */
+    fun commitCurrentInlineEdit() {
+        val id = renamingTagId ?: return
+        val row = tagAssignRows.firstOrNull { it.tagId == id } ?: return
+        val name = renameInput.trim()
+        if (name.isEmpty()) {
+            if (row.isNew) {
+                tagAssignRows = tagAssignRows.filterNot { it.tagId == row.tagId }
+                tagIdsSnapshot = tagIdsSnapshot.mapValues { it.value - row.tagId }
+                cancelInlineEdit()
+            } else {
+                scope.launch { snackbarHostState.showSnackbar("分类名不能为空") }
+            }
+            return
+        }
+        if (tagAssignRows.any { it.tagId != row.tagId && it.name.equals(name, ignoreCase = true) }) {
+            scope.launch { snackbarHostState.showSnackbar("分类「$name」已存在") }
+            return
+        }
+        tagAssignRows = sortedTagRows(
+            tagAssignRows.map { if (it.tagId == row.tagId) it.copy(name = name) else it },
+        )
+        cancelInlineEdit()
+    }
+
+    /** 左滑编辑按钮：把这一行的文字换成输入框，直接改名；切走前先收掉上一行。 */
+    fun startInlineEdit(row: TagAssignment) {
+        commitCurrentInlineEdit()
+        if (renamingTagId != null) return
+        renamingTagId = row.tagId
+        renameInput = row.name
+        // 已有分类整段选中，直接打字替换；新分类本来就空着。
+        tagInputSelection = if (row.isNew) TextRange.Zero else TextRange(0, row.name.length)
+        tagInputFocused = false
+        tagInputLayout = null
+        tagRowOpenKey = null
+    }
+
+    /** 删除只先移出本地列表：真实分类记进待删集合，新分类直接丢掉，确定时才落库。 */
+    fun deleteTagRow(row: TagAssignment) {
+        tagAssignRows = tagAssignRows.filterNot { it.tagId == row.tagId }
+        if (!row.isNew) pendingDeletedTagIds = pendingDeletedTagIds + row.tagId
+        if (renamingTagId == row.tagId) cancelInlineEdit()
+        tagRowOpenKey = null
+        tagIdsSnapshot = tagIdsSnapshot.mapValues { it.value - row.tagId }
+    }
+
+    fun deleteSelected() {
+        val toDelete = books.filter { it.id in selected }
+        scope.launch { toDelete.forEach { repository.delete(it.id) } }
+        selected = emptySet()
+        editMode = false
+    }
+
+    // 分类设置和管理用同一副勾选状态：全带黑勾、全不带空框、部分带灰勾；没选书就纯管理，不显示勾选。
+    fun tagSelectStateFor(tag: ShelfTag): TagSelectState {
+        if (selected.isEmpty()) return TagSelectState.Unchecked
+        val count = selected.count { id -> tag.id in tagIdsByBook[id].orEmpty() }
+        return when {
+            count == selected.size -> TagSelectState.Checked
+            count == 0 -> TagSelectState.Unchecked
+            else -> TagSelectState.Partial
+        }
+    }
+
+    fun openTagManageDialog() {
+        tagAssignRows = sortedShelfTags(tags).map { tag ->
+            val state = tagSelectStateFor(tag)
+            TagAssignment(
+                tagId = tag.id,
+                name = tag.name,
+                state = state,
+                initialState = state,
+                originalName = tag.name,
+            )
+        }
+        tagIdsOriginalSnapshot = selected.associateWith { tagIdsByBook[it].orEmpty() }
+        tagIdsSnapshot = tagIdsOriginalSnapshot
+        pendingDeletedTagIds = emptySet()
+        nextNewTagId = 1
+        savingTagChanges = false
+        renamingTagId = null
+        renameInput = ""
+        tagInputSelection = TextRange.Zero
+        tagInputLayout = null
+        tagInputFocused = false
+        tagRowOpenKey = null
+        scrollTagListToEnd = false
+        tagAssignOpen = true
+    }
+
+    /** 取消和点对话框外都走这里：本地改动全部丢弃，数据库一个字都不写。 */
+    fun cancelTagChanges() {
+        tagAssignOpen = false
+        tagAssignRows = emptyList()
+        tagIdsOriginalSnapshot = emptyMap()
+        tagIdsSnapshot = emptyMap()
+        pendingDeletedTagIds = emptySet()
+        nextNewTagId = 1
+        savingTagChanges = false
+        renamingTagId = null
+        renameInput = ""
+        tagInputSelection = TextRange.Zero
+        tagInputLayout = null
+        tagInputFocused = false
+        tagRowOpenKey = null
+        scrollTagListToEnd = false
+    }
+
+    /** 只改弹窗里的行状态和工作快照；灰勾按打开时的原始关联恢复，不落库。 */
+    fun applyTagState(row: TagAssignment, next: TagSelectState) {
+        val afterSnapshot = tagIdsSnapshot.mapValues { (bookId, before) ->
+            when (next) {
+                TagSelectState.Checked -> before + row.tagId
+                TagSelectState.Unchecked -> before - row.tagId
+                TagSelectState.Partial -> {
+                    val original = tagIdsOriginalSnapshot[bookId].orEmpty()
+                    (before - row.tagId) + if (row.tagId in original) setOf(row.tagId) else emptySet<Long>()
+                }
+            }
+        }
+        tagAssignRows = tagAssignRows.map { if (it.tagId == row.tagId) it.copy(state = next) else it }
+        tagIdsSnapshot = afterSnapshot
+    }
+
+    fun cycleTagRow(tagId: Long) {
+        val wasEditing = renamingTagId == tagId
+        commitCurrentInlineEdit()
+        if (renamingTagId != null || wasEditing) return
+        val row = tagAssignRows.firstOrNull { it.tagId == tagId } ?: return
+        applyTagState(row, row.state.next(row.initialState))
+    }
+
+    /** 左下角「添加」：在列表末尾加一行空名输入，滚到底部让它直接可见。 */
+    fun addNewTagRow() {
+        commitCurrentInlineEdit()
+        if (renamingTagId != null) return
+        val state = TagSelectState.Unchecked
+        val row = TagAssignment(
+            tagId = -nextNewTagId.toLong(),
+            name = "",
+            state = state,
+            initialState = state,
+            originalName = "",
+            isNew = true,
+        )
+        nextNewTagId++
+        tagAssignRows = tagAssignRows + row
+        renamingTagId = row.tagId
+        renameInput = ""
+        tagInputSelection = TextRange.Zero
+        tagInputFocused = false
+        tagInputLayout = null
+        tagRowOpenKey = null
+        scrollTagListToEnd = true
+    }
+
+    /** 确定：按删除→新建→改名→打标签提交；成功后关窗，失败保留本地改动方便重试。 */
+    fun confirmTagChanges() {
+        if (savingTagChanges) return
+        commitCurrentInlineEdit()
+        if (renamingTagId != null) return
+        val rows = tagAssignRows
+        if (rows.map { it.name.lowercase() }.distinct().size != rows.size) {
+            scope.launch { snackbarHostState.showSnackbar("有重名分类，请先改名") }
+            return
+        }
+        savingTagChanges = true
+        scope.launch {
+            runCatching {
+                val deleted = pendingDeletedTagIds
+                deleted.forEach { repository.deleteTag(it) }
+                val newIds = mutableMapOf<Long, Long>()
+                rows.filter { it.isNew }.forEach { row ->
+                    newIds[row.tagId] = repository.createTag(row.name).id
+                }
+                rows.filter { !it.isNew && it.name != it.originalName }.forEach { row ->
+                    repository.renameTag(row.tagId, row.name)
+                }
+                val original = tagIdsOriginalSnapshot
+                tagIdsSnapshot.forEach { (bookId, after) ->
+                    val finalIds = (after - deleted).map { newIds[it] ?: it }.toSet()
+                    val baseline = original[bookId].orEmpty() - deleted
+                    if (finalIds != baseline) repository.replaceBookTags(bookId, finalIds)
+                }
+            }.onSuccess {
+                val deleted = pendingDeletedTagIds
+                if ((tagFilterIds intersect deleted).isNotEmpty()) {
+                    setTagFilterIds(tagFilterIds - deleted)
+                }
+                cancelTagChanges()
+            }.onFailure { error ->
+                savingTagChanges = false
+                snackbarHostState.showSnackbar("保存分类失败：${error.message ?: "未知错误"}")
+            }
+        }
+    }
 
     // FileKit 0.15：title 是 JVM-only（dialogSettings 各平台 actual 不同），commonMain 只用
     // createDefault()；Android SAF 本来就没有标题，桌面标题缺失可接受。
@@ -233,6 +578,20 @@ fun ShelfScreen(
                                 color = p.barFg,
                                 modifier = Modifier.weight(1f),
                             )
+                            ShelfTagFilterControl(
+                                tags = tags,
+                                selectedIds = tagFilterIds,
+                                expanded = tagMenuExpanded,
+                                enabled = shelfInteractive,
+                                onOpen = {
+                                    tagMenuExpanded = true
+                                },
+                                onDismiss = { tagMenuExpanded = false },
+                                onToggle = { id -> toggleTagFilter(id) },
+                                onSelectAll = { selectAllTagFilters() },
+                                onInvert = { invertTagFilters() },
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = sort.label() + " ▼",
                                 fontSize = 14.sp,
@@ -249,6 +608,21 @@ fun ShelfScreen(
                         }
                         if (editMode) {
                             Spacer(modifier = Modifier.weight(1f))
+                            // 编辑态也要能切分类，否则只能退出编辑再筛，选中状态会白选。
+                            ShelfTagFilterControl(
+                                tags = tags,
+                                selectedIds = tagFilterIds,
+                                expanded = tagMenuExpanded,
+                                enabled = shelfInteractive,
+                                onOpen = {
+                                    tagMenuExpanded = true
+                                },
+                                onDismiss = { tagMenuExpanded = false },
+                                onToggle = { id -> toggleTagFilter(id) },
+                                onSelectAll = { selectAllTagFilters() },
+                                onInvert = { invertTagFilters() },
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "已选 ${selected.size}",
                                 fontSize = 13.sp,
@@ -281,17 +655,12 @@ fun ShelfScreen(
                                 onClick = { books.forEach { b -> selected = if (b.id in selected) selected - b.id else selected + b.id } },
                             )
                             ToolItem(
-                                icon = ShelfIcons.Group, label = "分组", enabled = shelfInteractive, onClick = {
-                                    scope.launch { snackbarHostState.showSnackbar("分组（占位）") }
-                                },
+                                icon = ShelfIcons.Group, label = "分类", enabled = shelfInteractive,
+                                onClick = { openTagManageDialog() },
                             )
                             ToolItem(
-                                icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive, onClick = {
-                                    val toDelete = books.filter { it.id in selected }
-                                    scope.launch { toDelete.forEach { repository.delete(it.id) } }
-                                    selected = emptySet()
-                                    editMode = false
-                                },
+                                icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive,
+                                onClick = { deleteConfirm = true },
                             )
                         } else {
                             ToolItem(
@@ -331,7 +700,14 @@ fun ShelfScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = "书架上还没有书", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = when {
+                                allBooks.isEmpty() -> "书架上还没有书"
+                                tagFilterIds == setOf(ShelfTagFilter.Untagged) -> "还没有未分类的书"
+                                else -> "没有符合这些分类的书"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
                     }
                 } else {
                     when (view) {
@@ -350,6 +726,7 @@ fun ShelfScreen(
                                 BookCoverGridItem(
                                     book = book,
                                     selected = sel,
+                                    editMode = editMode,
                                     enabled = shelfInteractive,
                                     coverWidth = coverWidth,
                                     loadCover = host::loadCover,
@@ -357,7 +734,7 @@ fun ShelfScreen(
                                         if (editMode) {
                                             selected = if (sel) selected - book.id else selected + book.id
                                         } else {
-                                            // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
+                                            // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
                                             host.openBook(book)
                                         }
                                     },
@@ -384,7 +761,7 @@ fun ShelfScreen(
                                         if (editMode) {
                                             selected = if (sel) selected - book.id else selected + book.id
                                         } else {
-                                            // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
+                                            // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
                                             host.openBook(book)
                                         }
                                     },
@@ -418,11 +795,264 @@ fun ShelfScreen(
                 dupPrompt?.let { prompt ->
                     AlertDialog(
                         onDismissRequest = { skipOverwrite() },
+                        containerColor = shelfPanelBg,
+                        titleContentColor = shelfPanelPalette.text,
+                        textContentColor = shelfPanelPalette.text,
                         title = { Text("重复图书") },
                         text = { Text("${prompt.items.joinToString("、") { it.second }}已存在，覆盖吗？") },
                         confirmButton = { TextButton(onClick = { confirmOverwrite() }) { Text("覆盖") } },
                         dismissButton = { TextButton(onClick = { skipOverwrite() }) { Text("跳过") } },
                     )
+                }
+
+                // 删除确认弹窗：删除书籍会连带清掉阅读进度与标注，先让读者确认一次。
+                if (deleteConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { deleteConfirm = false },
+                        containerColor = shelfPanelBg,
+                        titleContentColor = shelfPanelPalette.text,
+                        textContentColor = shelfPanelPalette.text,
+                        title = { Text("删除书籍") },
+                        text = { Text("确定删除选中的 ${selected.size} 本吗？书籍及其阅读记录会一并删除，且无法恢复。") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                deleteConfirm = false
+                                deleteSelected()
+                            }) { Text("删除") }
+                        },
+                        dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } },
+                    )
+                }
+
+                // 分类弹窗：同一入口切「勾选」和「管理」两个模式，互不干扰。
+                if (tagAssignOpen) {
+                    AlertDialog(
+                        onDismissRequest = { if (!savingTagChanges) cancelTagChanges() },
+                    ) {
+                        Surface(
+                            color = shelfPanelBg,
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                                // 就地编辑的那一行：新增和左滑改名都会把输入框放进这一行。
+                                val editingRow = tagAssignRows.firstOrNull { it.tagId == renamingTagId }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .heightIn(max = 360.dp),
+                                ) {
+                                    // 标题固定，列表单独滚动；输入框直接落在列表行里。
+                                    Text(
+                                        "分类设置和管理",
+                                        color = p.panelFg,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                                    )
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 240.dp),
+                                        state = tagListScrollState,
+                                    ) {
+                                        if (tagAssignRows.isEmpty()) {
+                                            item {
+                                                Text(
+                                                    text = "还没有分类",
+                                                    color = p.panelMuted,
+                                                    fontSize = 14.sp,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                                )
+                                            }
+                                        }
+                                        items(tagAssignRows, key = { it.tagId }) { row ->
+                                            val isEditing = editingRow?.tagId == row.tagId
+                                            SwipeRevealRow(
+                                                rowKey = "tag:${row.tagId}",
+                                                openKey = tagRowOpenKey,
+                                                onOpenChange = { tagRowOpenKey = it },
+                                                modifier = Modifier.background(
+                                                    if (isEditing) p.pressed else Color.Transparent,
+                                                ),
+                                                action = SwipeAction(
+                                                    label = "删除",
+                                                    tone = SwipeActionTone.Delete,
+                                                    onClick = { deleteTagRow(row) },
+                                                ),
+                                                secondaryAction = SwipeAction(
+                                                    label = "改名",
+                                                    tone = SwipeActionTone.Edit,
+                                                    icon = ShelfIcons.Edit,
+                                                    onClick = { startInlineEdit(row) },
+                                                ),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable(
+                                                            enabled = tagRowOpenKey != "tag:${row.tagId}" && !isEditing,
+                                                        ) {
+                                                            cycleTagRow(row.tagId)
+                                                        }
+                                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    // 有选中书时整行点按算设分类；左滑露出按钮时禁用，改名改由左滑按钮就地编辑。
+                                                    if (selected.isNotEmpty()) {
+                                                        TagStateMark(row.state)
+                                                        Spacer(modifier = Modifier.width(12.dp))
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier.weight(1f),
+                                                        contentAlignment = Alignment.CenterStart,
+                                                    ) {
+                                                        if (isEditing) {
+                                                            // 输入框真正组合出来后再聚焦：新增行还没进视口时，父层抢焦点会失败。
+                                                            LaunchedEffect(Unit) { renameFocusRequester.requestFocus() }
+                                                            CompositionLocalProvider(
+                                                                LocalTextSelectionColors provides TextSelectionColors(
+                                                                    handleColor = Color.Transparent,
+                                                                    backgroundColor = Color(SELECTION_FILL_ARGB),
+                                                                ),
+                                                            ) {
+                                                                BasicTextField(
+                                                                    value = TextFieldValue(
+                                                                        text = renameInput,
+                                                                        selection = tagInputSelection,
+                                                                    ),
+                                                                    onValueChange = { field ->
+                                                                        tagInputSelection = field.selection
+                                                                        renameInput = field.text
+                                                                    },
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .focusRequester(renameFocusRequester)
+                                                                        .onFocusChanged { tagInputFocused = it.isFocused },
+                                                                    singleLine = true,
+                                                                    textStyle = TextStyle(color = p.panelFg, fontSize = 16.sp),
+                                                                    cursorBrush = SolidColor(p.panelFg),
+                                                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                                                    keyboardActions = KeyboardActions(
+                                                                        onDone = { commitCurrentInlineEdit() },
+                                                                    ),
+                                                                    onTextLayout = { tagInputLayout = it },
+                                                                    decorationBox = { innerTextField ->
+                                                                        Box(
+                                                                            modifier = Modifier.fillMaxWidth(),
+                                                                            contentAlignment = Alignment.CenterStart,
+                                                                        ) {
+                                                                            if (renameInput.isEmpty()) {
+                                                                                Text(
+                                                                                    if (row.isNew) "新分类名" else "分类名",
+                                                                                    color = p.placeholderFg,
+                                                                                    fontSize = 16.sp,
+                                                                                )
+                                                                            }
+                                                                            innerTextField()
+                                                                            if (tagInputFocused && !tagInputSelection.collapsed) {
+                                                                                Canvas(Modifier.matchParentSize()) {
+                                                                                    val layout = tagInputLayout ?: return@Canvas
+                                                                                    val len = layout.layoutInput.text.length
+                                                                                    val radius = SELECTION_HANDLE_RADIUS_DP.dp.toPx()
+                                                                                    val white = Color.White
+                                                                                    val ink = Color(SELECTION_HANDLE_ARGB)
+                                                                                    for (rect in listOf(
+                                                                                        layout.getCursorRect(
+                                                                                            tagInputSelection.start.coerceIn(0, len),
+                                                                                        ),
+                                                                                        layout.getCursorRect(
+                                                                                            tagInputSelection.end.coerceIn(0, len),
+                                                                                        ),
+                                                                                    )) {
+                                                                                        val center = Offset(
+                                                                                            x = rect.left.coerceIn(
+                                                                                                radius,
+                                                                                                (size.width - radius).coerceAtLeast(radius),
+                                                                                            ),
+                                                                                            y = rect.bottom.coerceIn(
+                                                                                                radius,
+                                                                                                (size.height - radius).coerceAtLeast(radius),
+                                                                                            ),
+                                                                                        )
+                                                                                        drawCircle(color = white, radius = radius + 2f, center = center)
+                                                                                        drawCircle(color = ink, radius = radius, center = center)
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Text(
+                                                                row.name,
+                                                                color = p.panelFg,
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(onClick = { addNewTagRow() }, enabled = !savingTagChanges) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Icon(
+                                                AppIcons.AddCircle,
+                                                contentDescription = null,
+                                                tint = p.panelFg,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                            Text("添加", color = p.panelFg)
+                                        }
+                                    }
+                                    Row {
+                                        TextButton(onClick = { cancelTagChanges() }, enabled = !savingTagChanges) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Icon(
+                                                    AppIcons.Cancel,
+                                                    contentDescription = null,
+                                                    tint = p.panelFg,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text("取消", color = p.panelFg)
+                                            }
+                                        }
+                                        TextButton(onClick = { confirmTagChanges() }, enabled = !savingTagChanges) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Icon(
+                                                    AppIcons.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = p.panelFg,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text("确定", color = p.panelFg)
+                                            }
+                                        }
+                                    }
+                                }
+                        }
+                    }
+                }
                 }
 
             }
@@ -524,12 +1154,13 @@ private fun CoverThumb(
     }
 }
 
-/** 网格条目：2:3 封面 + 下方书名；编辑模式下选中项封面有高亮边框。 */
+/** 网格条目：2:3 封面 + 下方书名；编辑态用封面左上角的圆圈表示选中，不再给封面加金框。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun BookCoverGridItem(
     book: ShelfBook,
     selected: Boolean,
+    editMode: Boolean,
     enabled: Boolean = true,
     coverWidth: Dp,
     loadCover: suspend (coverRef: String?) -> ImageBitmap?,
@@ -544,16 +1175,44 @@ private fun BookCoverGridItem(
                 .width(coverWidth)
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
-            CoverThumb(
-                book = book,
-                contentScale = ContentScale.Crop,
-                loadCover = loadCover,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .then(if (selected) Modifier.border(3.dp, p.accent, RoundedCornerShape(6.dp)) else Modifier),
-            )
+                    .aspectRatio(2f / 3f),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                CoverThumb(
+                    book = book,
+                    contentScale = ContentScale.Crop,
+                    loadCover = loadCover,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(6.dp)),
+                )
+                // 编辑态选择标记放在封面上，金色封面也能一眼看清；白底=未选，橙红底白勾=选中。
+                if (editMode) {
+                    Box(
+                        modifier = Modifier
+                            .padding(6.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Color(0xFFFF7043) else Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (selected) {
+                            Text(
+                                text = "✓",
+                                // 勾的字形视觉重心偏低，缩小并上移一点才真正落在圆圈中心。
+                                modifier = Modifier.offset(y = (-1).dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = book.title,
@@ -620,4 +1279,170 @@ private fun CoverListRow(
             )
         }
     }
+}
+
+/** 分类筛选按钮 + 下拉；普通态和编辑态共用，保证两态位置与手感一致。 */
+@Composable
+private fun ShelfTagFilterControl(
+    tags: List<ShelfTag>,
+    selectedIds: Set<Long>,
+    expanded: Boolean,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    onToggle: (Long) -> Unit,
+    onSelectAll: () -> Unit,
+    onInvert: () -> Unit,
+) {
+    val p = appPalette()
+    Box {
+        Text(
+            text = "分类显示 ▼",
+            fontSize = 14.sp,
+            color = p.barFg,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = enabled) { onOpen() }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+        ShelfTagDropdown(
+            expanded = expanded && enabled,
+            onDismiss = onDismiss,
+            tags = sortedShelfTags(tags),
+            selectedIds = selectedIds,
+            onToggle = onToggle,
+            onSelectAll = onSelectAll,
+            onInvert = onInvert,
+        )
+    }
+}
+
+/** 分类按名字排序：中文拼音序，和字体族列表同一套比较器，两端顺序一致。 */
+private fun sortedShelfTags(tags: List<ShelfTag>): List<ShelfTag> =
+    tags.sortedWith(compareBy(familyNameComparator()) { it.name })
+
+private fun sortedTagRows(rows: List<TagAssignment>): List<TagAssignment> =
+    rows.sortedWith(compareBy(familyNameComparator()) { it.name })
+
+/** 三态勾选框：黑勾=全选，空框=清空，灰勾=部分/保持原样；图标走项目根目录的 Material SVG。 */
+@Composable
+private fun TagStateMark(state: TagSelectState, size: Dp = 28.dp) {
+    val p = appPalette()
+    // 灰勾要一眼区别于黑勾：浅色主题用更浅的灰，深色主题也不能亮到跟白勾混。
+    val gray = if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
+    val (icon, tint) = when (state) {
+        TagSelectState.Checked -> ShelfIcons.CheckBox to p.barFg
+        TagSelectState.Partial -> ShelfIcons.CheckBox to gray
+        TagSelectState.Unchecked -> ShelfIcons.CheckBoxOutlineBlank to p.panelBorder
+    }
+    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(size))
+}
+
+
+/**
+ * 分类筛选下拉（用户层·共享）：「全选 / 反选」两个按钮，下面是可以多选打勾的分类列表。
+ * 只负责筛选；新增、改名、删除都在分类对话框里做，删分类只清关联、书不动。
+ */
+@Composable
+private fun ShelfTagDropdown(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    tags: List<ShelfTag>,
+    selectedIds: Set<Long>,
+    onToggle: (Long) -> Unit,
+    onSelectAll: () -> Unit,
+    onInvert: () -> Unit,
+) {
+    val p = appPalette()
+    val shelfPanelPalette = readerPanelPalette(p.dark)
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.width(220.dp),
+        containerColor = shelfPanelPalette.bg,
+    ) {
+        Column(modifier = Modifier.heightIn(max = 360.dp)) {
+            // 全选 / 反选固定在顶部，不跟分类列表一起滚。
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                TextButton(
+                    onClick = onSelectAll,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            ShelfIcons.SelectAll,
+                            contentDescription = null,
+                            tint = p.panelFg,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("全选", color = p.panelFg)
+                    }
+                }
+                TextButton(
+                    onClick = onInvert,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            ShelfIcons.Invert,
+                            contentDescription = null,
+                            tint = p.panelFg,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("反选", color = p.panelFg)
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+            DropdownMenuItem(
+                text = { Text("未分类", color = p.panelFg, fontSize = 15.sp) },
+                trailingIcon = {
+                    TagStateMark(
+                        if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
+                        else TagSelectState.Unchecked,
+                        size = 22.dp,
+                    )
+                },
+                onClick = { onToggle(ShelfTagFilter.Untagged) },
+            )
+            if (tags.isEmpty()) {
+                Text(
+                    text = "还没有分类",
+                    color = p.panelMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            } else {
+                tags.forEach { tag ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                tag.name,
+                                color = p.panelFg,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        trailingIcon = {
+                            TagStateMark(
+                                if (tag.id in selectedIds) TagSelectState.Checked
+                                else TagSelectState.Unchecked,
+                                size = 22.dp,
+                            )
+                        },
+                        onClick = { onToggle(tag.id) },
+                    )
+                }
+            }
+        }
+    }
+}
 }

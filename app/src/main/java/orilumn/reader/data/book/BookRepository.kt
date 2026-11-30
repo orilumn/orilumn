@@ -1,6 +1,8 @@
 package orilumn.reader.data.book
 
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.book.BookTag
+import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
@@ -54,6 +56,22 @@ class BookRepository(
     suspend fun removeBook(book: Book) {
         db.removeBookAndData(book.id)
     }
+
+    // ---- 书架分类（标签；一本书可挂多个） ----
+
+    fun bookTags(): Flow<List<BookTag>> = db.observeBookTags()
+
+    fun bookTagLinks(): Flow<List<BookTagLink>> = db.observeBookTagLinks()
+
+    suspend fun createBookTag(name: String): BookTag = db.createBookTag(name)
+
+    suspend fun renameBookTag(id: Long, name: String) {
+        db.renameBookTag(id, name)
+    }
+
+    suspend fun deleteBookTag(id: Long) = db.deleteBookTag(id)
+
+    suspend fun replaceBookTags(bookId: Long, tagIds: Collection<Long>) = db.replaceBookTags(bookId, tagIds)
 
     // ---- Reading progress (SQLDelight；S34a) ----
 

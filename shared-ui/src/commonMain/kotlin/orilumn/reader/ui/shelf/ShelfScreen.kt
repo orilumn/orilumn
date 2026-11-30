@@ -122,6 +122,8 @@ fun ShelfScreen(
     var importProgress by remember { mutableStateOf("") }
     // 导入重复聚合弹窗
     var dupPrompt by remember { mutableStateOf<DupPromptState?>(null) }
+    // 删除确认弹窗：编辑模式点删除先确认，确认后才真正落库。
+    var deleteConfirm by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
@@ -130,6 +132,13 @@ fun ShelfScreen(
     val sort = ShelfSort.valueOf(sortName)
     val books by remember(sort) { repository.books(sort) }
         .collectAsState(initial = emptyList())
+
+    fun deleteSelected() {
+        val toDelete = books.filter { it.id in selected }
+        scope.launch { toDelete.forEach { repository.delete(it.id) } }
+        selected = emptySet()
+        editMode = false
+    }
 
     // FileKit 0.15：title 是 JVM-only（dialogSettings 各平台 actual 不同），commonMain 只用
     // createDefault()；Android SAF 本来就没有标题，桌面标题缺失可接受。
@@ -286,12 +295,8 @@ fun ShelfScreen(
                                 },
                             )
                             ToolItem(
-                                icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive, onClick = {
-                                    val toDelete = books.filter { it.id in selected }
-                                    scope.launch { toDelete.forEach { repository.delete(it.id) } }
-                                    selected = emptySet()
-                                    editMode = false
-                                },
+                                icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive,
+                                onClick = { deleteConfirm = true },
                             )
                         } else {
                             ToolItem(
@@ -422,6 +427,22 @@ fun ShelfScreen(
                         text = { Text("${prompt.items.joinToString("、") { it.second }}已存在，覆盖吗？") },
                         confirmButton = { TextButton(onClick = { confirmOverwrite() }) { Text("覆盖") } },
                         dismissButton = { TextButton(onClick = { skipOverwrite() }) { Text("跳过") } },
+                    )
+                }
+
+                // 删除确认弹窗：删除书籍会连带清掉阅读进度与标注，先让读者确认一次。
+                if (deleteConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { deleteConfirm = false },
+                        title = { Text("删除书籍") },
+                        text = { Text("确定删除选中的 ${selected.size} 本吗？书籍及其阅读记录会一并删除，且无法恢复。") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                deleteConfirm = false
+                                deleteSelected()
+                            }) { Text("删除") }
+                        },
+                        dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } },
                     )
                 }
 

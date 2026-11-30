@@ -44,10 +44,10 @@ import kotlin.math.roundToInt
  * 不要在调用点自造颜色——同一手势在不同面板里颜色不一样，读者会以为是两种操作。
  */
 internal enum class SwipeActionTone(val color: Color) {
-    Delete(Color(0xFFD9534F)),
+    Delete(Color(255, 55, 55)),
     Hide(Color(0xFFE67E22)),
     Restore(Color(0xFF9C27B0)),
-    Edit(Color(0xFF9C27B0)),
+    Edit(Color(100, 79, 214)),
 }
 
 /**

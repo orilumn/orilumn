@@ -262,8 +262,8 @@ private fun SwipeActionButton(
                 contentDescription = action.label,
                 tint = Color.White,
                 modifier = Modifier
-                    .size(24.dp)
-                    .padding(start = SwipeActionIconStart),
+                    .padding(start = SwipeActionIconStart)
+                    .size(24.dp),
             )
         } else {
             Text(

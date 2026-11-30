@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.exp
 import kotlin.math.roundToInt
+import orilumn.reader.ui.icons.AppIcons
 
 /**
  * 左滑露出的操作按钮配色（删除 / 隐藏 / 恢复 / 编辑 四种语义）。
@@ -237,7 +238,8 @@ private fun SwipeActionButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val icon = action.icon
+    // 删除语义统一出图标：调用点不必各自记得传，字体/笔记/修订/书签全都同一张脸。
+    val icon = action.icon ?: if (action.tone == SwipeActionTone.Delete) AppIcons.Delete else null
     Box(
         modifier = modifier
             .fillMaxHeight()

@@ -54,11 +54,8 @@ internal object ShelfIcons {
             "0-1.412-.587T2 20V6h2v14h14v2zM8 4v12z"
     )
 
-    /** 删除：`delete`（空心版）。 */
-    val Delete = pathIcon(
-        "M7 21q-.825 0-1.412-.587T5 19V6H4V4h5V3h6v1h5v2h-1v13q0 .825-.587 " +
-            "1.413T17 21zM17 6H7v13h10zM9 17h2V8H9zm4 0h2V8h-2zM7 6v13z"
-    )
+    /** 删除：`delete`（空心版，路径在通用图标库里单源）。 */
+    val Delete = AppIcons.Delete
 
     // ---- 分类弹窗 ----
 

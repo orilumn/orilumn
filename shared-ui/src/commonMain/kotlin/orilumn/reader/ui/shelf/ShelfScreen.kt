@@ -923,7 +923,6 @@ fun ShelfScreen(
                                                 action = SwipeAction(
                                                     label = "删除",
                                                     tone = SwipeActionTone.Delete,
-                                                    icon = ShelfIcons.Delete,
                                                     onClick = {
                                                         deleteTag(ShelfTag(row.tagId, row.name))
                                                         cancelRenameTag()

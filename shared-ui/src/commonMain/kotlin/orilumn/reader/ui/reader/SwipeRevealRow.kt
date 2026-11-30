@@ -70,6 +70,9 @@ private fun SwipeAction.resolvedIcon(): ImageVector? =
 /** 左滑行程 = 按钮宽（沿用旧字体管理面板的 88dp 口径）。 */
 internal val SwipeRevealActionWidth = 88.dp
 
+/** 图标固定左边距：24dp 图标在 88dp 满宽按钮里仍落在视觉中心。 */
+private val SwipeActionIconStart = 32.dp
+
 /** 左滑 / 右滑超出量收敛用的「橡皮筋」特征长度（dp）：超得越多、再拉越拉不动。 */
 private val SwipeRightRubberDp = 72.dp
 private val SwipeLeftRubberDp = 56.dp
@@ -251,14 +254,16 @@ private fun SwipeActionButton(
             .fillMaxHeight()
             .background(action.tone.color)
             .clickable(onClick = onClick),
-        contentAlignment = if (icon == null) Alignment.CenterStart else Alignment.Center,
+        contentAlignment = Alignment.CenterStart,
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = action.label,
                 tint = Color.White,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier
+                    .size(24.dp)
+                    .padding(start = SwipeActionIconStart),
             )
         } else {
             Text(

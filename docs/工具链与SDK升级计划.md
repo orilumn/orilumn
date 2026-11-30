@@ -65,7 +65,7 @@ Skiko 版本不是独立选择：CMP 1.12.2 的依赖声明里带的就是 `org.
 
 - 改 `gradle/libs.versions.toml`：Kotlin / CMP / AGP / FileKit / Skiko 版本。
 - 改 `gradle/wrapper/gradle-wrapper.properties`：Gradle 9.8.2。
-- 改 `app`、`shared-ui`、`engine-skia` 的 `compileSdk = 37`；
+- 改 `app`、`common`、`shared-ui`、`engine-skia` 的 `compileSdk = 37`；
   `gradle.properties` 的 `android.suppressUnsupportedCompileSdk` 同步为 37。
 - 验证：`./gradlew help`。
 

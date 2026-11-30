@@ -30,7 +30,7 @@ plugins {
 
 android {
     namespace = "orilumn.reader"
-    compileSdk = 36
+    compileSdk = 37
     buildToolsVersion = "36.0.0"
 
     defaultConfig {

@@ -154,12 +154,13 @@ internal fun SwipeRevealRow(
                                             spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.5f),
                                         )
                                         overBest.animateTo(0f, spring())
-                                        // 落位展开即认领，其他行收起。
-                                        if (target < 0f) onOpenChange(rowKey)
+                                        // 落位展开即认领，其他行收起；收回则撤销认领，别让展开键卡住行体点击。
+                                        if (target < 0f) onOpenChange(rowKey) else onOpenChange(null)
                                     }
                                 },
                                 onDragCancel = {
                                     scope.launch { offsetX.snapTo(0f); overBest.snapTo(0f) }
+                                    onOpenChange(null)
                                 },
                             ) { change, dragAmount ->
                                 change.consume()

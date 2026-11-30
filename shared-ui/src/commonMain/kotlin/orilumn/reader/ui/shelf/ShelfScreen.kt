@@ -412,7 +412,7 @@ fun ShelfScreen(
         applyTagState(row, row.state.next(row.initialState))
     }
 
-    /** 左下角「新增分类」：在列表末尾加一行空名输入，滚到底部让它直接可见。 */
+    /** 左下角「添加」：在列表末尾加一行空名输入，滚到底部让它直接可见。 */
     fun addNewTagRow() {
         commitCurrentInlineEdit()
         if (renamingTagId != null) return
@@ -849,7 +849,10 @@ fun ShelfScreen(
                                         color = p.panelFg,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                                     )
                                     LazyColumn(
                                         modifier = Modifier
@@ -1009,7 +1012,7 @@ fun ShelfScreen(
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
                                             Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                                            Text("新增分类")
+                                            Text("添加")
                                         }
                                     }
                                     Row {

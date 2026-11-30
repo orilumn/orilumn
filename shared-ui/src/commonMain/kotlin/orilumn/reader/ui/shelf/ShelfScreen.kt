@@ -1004,14 +1004,32 @@ fun ShelfScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     TextButton(onClick = { addNewTagRow() }, enabled = !savingTagChanges) {
-                                        Text("新增分类")
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                                            Text("新增分类")
+                                        }
                                     }
                                     Row {
                                         TextButton(onClick = { cancelTagChanges() }, enabled = !savingTagChanges) {
-                                            Text("取消")
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(20.dp))
+                                                Text("取消")
+                                            }
                                         }
                                         TextButton(onClick = { confirmTagChanges() }, enabled = !savingTagChanges) {
-                                            Text("确定")
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Icon(AppIcons.Check, contentDescription = null, modifier = Modifier.size(20.dp))
+                                                Text("确定")
+                                            }
                                         }
                                     }
                                 }

@@ -8,8 +8,17 @@ package orilumn.reader.ui.icons
  */
 internal object AppIcons {
 
-    /** 加号：`add`。 */
-    val Add = pathIcon("M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z")
+    /** 加号：`add`（项目根目录 SVG 官方路径）。 */
+    val Add = pathIcon("M11,13H5V11h6V5h2v6h6v2H13v6H11V13Z")
+
+    /** 关闭：`close`（项目根目录 SVG 官方路径）。 */
+    val Close = pathIcon(
+        "M6.4,19L5,17.6L10.6,12L5,6.4L6.4,5L12,10.6L17.6,5L19,6.4" +
+            "L13.4,12L19,17.6L17.6,19L12,13.4L6.4,19Z",
+    )
+
+    /** 确定：`check`（项目根目录 SVG 官方路径）。 */
+    val Check = pathIcon("M9.55,18l-5.7-5.7l1.43-1.42l4.28,4.28l9.18-9.18L20.15,7.4L9.55,18Z")
 
     /** 返回：`arrow_back`。 */
     val ArrowBack = pathIcon("M20 11H7.83l5.59-5.59L12 4l-8 8l8 8l1.41-1.41L7.83 13H20z")

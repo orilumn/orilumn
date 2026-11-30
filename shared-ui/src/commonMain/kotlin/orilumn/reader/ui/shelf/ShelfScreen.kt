@@ -65,13 +65,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -158,6 +162,9 @@ fun ShelfScreen(
     var newTagInput by remember { mutableStateOf("") }
     var renamingTagId by remember { mutableStateOf<Long?>(null) }
     var renameInput by remember { mutableStateOf("") }
+    // 点分类名进入改名时整段选中，直接打字就能替换；输入框也随焦点准备好。
+    var renameSelection by remember { mutableStateOf(TextRange.Zero) }
+    val renameFocusRequester = remember { FocusRequester() }
     // 分类管理行左滑展开的那一行；与字体/清单面板共用同一套手势。
     var tagRowOpenKey by remember { mutableStateOf<String?>(null) }
     // 勾选即时落库时用的本地快照，连点两行也不会互相覆盖。
@@ -273,6 +280,7 @@ fun ShelfScreen(
         newTagInput = ""
         renamingTagId = null
         renameInput = ""
+        renameSelection = TextRange.Zero
         tagRowOpenKey = null
         tagAssignOpen = true
     }
@@ -280,12 +288,16 @@ fun ShelfScreen(
     fun startRenameTag(row: TagAssignment) {
         renamingTagId = row.tagId
         renameInput = row.name
+        // 切换列表项时整段选中，直接打字就是新名字，不用先手动删旧名字。
+        renameSelection = TextRange(0, row.name.length)
         tagRowOpenKey = null
+        scope.launch { renameFocusRequester.requestFocus() }
     }
 
     fun cancelRenameTag() {
         renamingTagId = null
         renameInput = ""
+        renameSelection = TextRange.Zero
     }
 
     fun commitRenameTag(row: TagAssignment) {
@@ -296,6 +308,7 @@ fun ShelfScreen(
         }
         if (name == row.name) {
             renamingTagId = null
+            renameSelection = TextRange.Zero
             return
         }
         scope.launch {
@@ -305,6 +318,7 @@ fun ShelfScreen(
                         tagAssignRows.map { if (it.tagId == row.tagId) it.copy(name = name) else it },
                     )
                     renamingTagId = null
+                    renameSelection = TextRange.Zero
                 }
                 .onFailure { error ->
                     snackbarHostState.showSnackbar("改名失败：${error.message ?: "未知错误"}")
@@ -746,12 +760,24 @@ fun ShelfScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(bottom = 8.dp),
                                 )
-                                // 输入框和右侧动作共用同一个 56.dp 装饰容器：空着是「+」新建，点行后变「✓」保存。
-                                    BasicTextField(
-                                        value = if (editingRow == null) newTagInput else renameInput,
-                                        onValueChange = { value ->
-                                            if (editingRow == null) newTagInput = value else renameInput = value
+                                // 输入框和右侧的勾共用同一个 56.dp 装饰容器：新建和改名都只留一个保存动作。
+                                val inputText = if (editingRow == null) newTagInput else renameInput
+                                val canSubmit = inputText.trim().isNotEmpty() &&
+                                    (editingRow == null || inputText.trim() != editingRow.name)
+                                BasicTextField(
+                                        value = TextFieldValue(
+                                            text = inputText,
+                                            selection = if (editingRow == null) TextRange.Zero else renameSelection,
+                                        ),
+                                        onValueChange = { field ->
+                                            if (editingRow == null) {
+                                                newTagInput = field.text
+                                            } else {
+                                                renameInput = field.text
+                                                renameSelection = field.selection
+                                            }
                                         },
+                                        modifier = Modifier.focusRequester(renameFocusRequester),
                                         singleLine = true,
                                         textStyle = TextStyle(color = p.panelFg, fontSize = 16.sp),
                                         decorationBox = { innerTextField ->
@@ -771,7 +797,7 @@ fun ShelfScreen(
                                                         .padding(horizontal = 12.dp),
                                                     contentAlignment = Alignment.CenterStart,
                                                 ) {
-                                                    if ((if (editingRow == null) newTagInput else renameInput).isEmpty()) {
+                                                    if (inputText.isEmpty()) {
                                                         Text("新分类名", color = p.placeholderFg, fontSize = 16.sp)
                                                     }
                                                     innerTextField()
@@ -797,21 +823,17 @@ fun ShelfScreen(
                                                         .fillMaxHeight()
                                                         .aspectRatio(1f)
                                                         .background(p.panelCardBg)
-                                                        .clickable {
+                                                        .clickable(enabled = canSubmit) {
                                                             if (editingRow == null) addNewTagRow() else commitRenameTag(editingRow)
                                                         },
                                                     contentAlignment = Alignment.Center,
                                                 ) {
-                                                    if (editingRow == null) {
-                                                        Text("+", color = p.barFg, fontSize = 24.sp)
-                                                    } else {
-                                                        Icon(
-                                                            ShelfIcons.CheckSmall,
-                                                            contentDescription = "保存分类名",
-                                                            tint = p.accent,
-                                                            modifier = Modifier.size(28.dp),
-                                                        )
-                                                    }
+                                                    Icon(
+                                                        ShelfIcons.CheckSmall,
+                                                        contentDescription = if (editingRow == null) "新建分类" else "保存分类名",
+                                                        tint = if (canSubmit) p.accent else p.panelMuted,
+                                                        modifier = Modifier.size(28.dp),
+                                                    )
                                                 }
                                             }
                                         },

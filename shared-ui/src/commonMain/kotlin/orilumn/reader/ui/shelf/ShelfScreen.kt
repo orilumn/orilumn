@@ -152,9 +152,8 @@ fun ShelfScreen(
     var dupPrompt by remember { mutableStateOf<DupPromptState?>(null) }
     // 删除确认弹窗：编辑模式点删除先确认，确认后才真正落库。
     var deleteConfirm by remember { mutableStateOf(false) }
-    // 分类弹窗：同一入口切「勾选」与「管理」两个模式，不再把两类逻辑糊在一起。
+    // 分类弹窗只保留分类管理：有选中书时列表带勾选框，没选中时只做增删改名。
     var tagAssignOpen by remember { mutableStateOf(false) }
-    var tagDialogMode by remember { mutableStateOf(TagDialogMode.Assign) }
     var tagAssignRows by remember { mutableStateOf<List<TagAssignment>>(emptyList()) }
     var newTagInput by remember { mutableStateOf("") }
     var renamingTagId by remember { mutableStateOf<Long?>(null) }
@@ -275,32 +274,7 @@ fun ShelfScreen(
         renamingTagId = null
         renameInput = ""
         tagRowOpenKey = null
-        tagDialogMode = TagDialogMode.Manage
         tagAssignOpen = true
-    }
-
-    fun openTagAssignDialog() {
-        // 没选书时底部按钮仍然能进对话框，只是直接落到管理模式，不显示「选中分类」页。
-        if (selected.isEmpty()) {
-            openTagManageDialog()
-            return
-        }
-        // 全带 → 黑勾；全不带 → 不打勾；部分带 → 灰勾（保持每本书原样）。
-        tagAssignRows = sortedShelfTags(tags).map { tag ->
-            TagAssignment(tagId = tag.id, name = tag.name, state = tagSelectStateFor(tag))
-        }
-        tagIdsSnapshot = selected.associateWith { tagIdsByBook[it].orEmpty() }
-        newTagInput = ""
-        renamingTagId = null
-        renameInput = ""
-        tagRowOpenKey = null
-        tagDialogMode = TagDialogMode.Assign
-        tagAssignOpen = true
-    }
-
-    fun switchTagDialogMode(mode: TagDialogMode) {
-        if (mode == tagDialogMode) return
-        if (mode == TagDialogMode.Assign) openTagAssignDialog() else openTagManageDialog()
     }
 
     fun startRenameTag(row: TagAssignment) {
@@ -579,7 +553,7 @@ fun ShelfScreen(
                             )
                             ToolItem(
                                 icon = ShelfIcons.Group, label = "分类", enabled = shelfInteractive,
-                                onClick = { openTagAssignDialog() },
+                                onClick = { openTagManageDialog() },
                             )
                             ToolItem(
                                 icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive,
@@ -764,52 +738,19 @@ fun ShelfScreen(
                                     .fillMaxWidth()
                                     .heightIn(max = 360.dp),
                             ) {
-                                // 单独进管理也显示 tab：只有「分类管理」；有选中时两个都显示，默认「分类设置」。
-                                // tab 和输入框固定，只有下面的分类列表滚动。
+                                // 只保留分类管理页签；页签和输入框固定，列表单独滚动。
                                 Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                                    val tabs = if (selected.isNotEmpty()) {
-                                        listOf(TagDialogMode.Assign to "分类设置", TagDialogMode.Manage to "分类管理")
-                                    } else {
-                                        listOf(TagDialogMode.Manage to "分类管理")
-                                    }
-                                    tabs.forEach { (mode, label) ->
-                                        Text(
-                                            label,
-                                            color = if (mode == tagDialogMode) p.accent else p.panelMuted,
-                                            fontSize = 14.sp,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(
-                                                    if (mode == tagDialogMode) p.pressed else Color.Transparent,
-                                                )
-                                                .clickable { switchTagDialogMode(mode) }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        )
-                                    }
-                                }
-                                if (tagDialogMode == TagDialogMode.Assign) {
-                                    Column(
+                                    Text(
+                                        "分类管理",
+                                        color = p.accent,
+                                        fontSize = 14.sp,
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 300.dp)
-                                            .verticalScroll(rememberScrollState()),
-                                    ) {
-                                        tagAssignRows.forEach { row ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable { cycleTagRow(row.tagId) }
-                                                    .padding(vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                TagStateMark(row.state)
-                                                Spacer(modifier = Modifier.width(12.dp))
-                                                Text(row.name, color = p.panelFg, modifier = Modifier.weight(1f))
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    // 输入框和右侧动作共用同一个 56.dp 装饰容器：空着是「+」新建，点行后变「✓」保存。
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(p.pressed)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                                // 输入框和右侧动作共用同一个 56.dp 装饰容器：空着是「+」新建，点行后变「✓」保存。
                                     BasicTextField(
                                         value = if (editingRow == null) newTagInput else renameInput,
                                         onValueChange = { value ->
@@ -840,7 +781,20 @@ fun ShelfScreen(
                                                     innerTextField()
                                                 }
                                                 if (editingRow != null) {
-                                                    TextButton(onClick = { cancelRenameTag() }) { Text("取消") }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxHeight()
+                                                            .aspectRatio(1f)
+                                                            .clickable { cancelRenameTag() },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            ShelfIcons.CloseSmall,
+                                                            contentDescription = "取消改名",
+                                                            tint = p.panelMuted,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    }
                                                 }
                                                 Box(
                                                     modifier = Modifier
@@ -852,11 +806,16 @@ fun ShelfScreen(
                                                         },
                                                     contentAlignment = Alignment.Center,
                                                 ) {
-                                                    Text(
-                                                        if (editingRow == null) "+" else "✓",
-                                                        color = if (editingRow == null) p.barFg else p.accent,
-                                                        fontSize = 24.sp,
-                                                    )
+                                                    if (editingRow == null) {
+                                                        Text("+", color = p.barFg, fontSize = 24.sp)
+                                                    } else {
+                                                        Icon(
+                                                            ShelfIcons.CheckSmall,
+                                                            contentDescription = "保存分类名",
+                                                            tint = p.accent,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         },
@@ -914,7 +873,6 @@ fun ShelfScreen(
                                             }
                                         }
                                     }
-                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -1196,30 +1154,18 @@ private fun sortedShelfTags(tags: List<ShelfTag>): List<ShelfTag> =
 private fun sortedTagRows(rows: List<TagAssignment>): List<TagAssignment> =
     rows.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
-/** 三态勾选框：黑勾=全选，空框=清空，灰勾=部分/保持原样。 */
+/** 三态勾选框：黑勾=全选，空框=清空，灰勾=部分/保持原样；图标走项目根目录的 Material SVG。 */
 @Composable
 private fun TagStateMark(state: TagSelectState) {
     val p = appPalette()
     // 灰勾要一眼区别于黑勾：浅色主题用更浅的灰，深色主题也不能亮到跟白勾混。
     val gray = if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
-    val borderColor = when (state) {
-        TagSelectState.Checked -> p.barFg
-        TagSelectState.Partial -> gray
-        TagSelectState.Unchecked -> p.panelBorder
+    val (icon, tint) = when (state) {
+        TagSelectState.Checked -> ShelfIcons.CheckBox to p.barFg
+        TagSelectState.Partial -> ShelfIcons.CheckBox to gray
+        TagSelectState.Unchecked -> ShelfIcons.CheckBoxOutlineBlank to p.panelBorder
     }
-    Box(
-        modifier = Modifier
-            .size(20.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .border(2.dp, borderColor),
-        contentAlignment = Alignment.Center,
-    ) {
-        when (state) {
-            TagSelectState.Checked -> Text("✓", color = p.barFg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            TagSelectState.Partial -> Text("✓", color = gray, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            TagSelectState.Unchecked -> Unit
-        }
-    }
+    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
 }
 
 

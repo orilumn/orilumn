@@ -100,9 +100,6 @@ enum class TagSelectState {
     }
 }
 
-/** 分类弹窗的两个模式：勾选只管给选中书打标签，管理只管分类本身。 */
-enum class TagDialogMode { Assign, Manage }
-
 /** 「分类」弹窗里的一行；勾选变化即时落库，这里只留当前状态。 */
 data class TagAssignment(
     val tagId: Long,

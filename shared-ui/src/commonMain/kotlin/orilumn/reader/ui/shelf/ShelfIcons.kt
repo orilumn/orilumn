@@ -59,4 +59,25 @@ internal object ShelfIcons {
         "M7 21q-.825 0-1.412-.587T5 19V6H4V4h5V3h6v1h5v2h-1v13q0 .825-.587 " +
             "1.413T17 21zM17 6H7v13h10zM9 17h2V8H9zm4 0h2V8h-2zM7 6v13z"
     )
+
+    // ---- 分类弹窗 ----
+
+    /** 勾选框：`check_box`（框内带勾，Material 官方路径）。 */
+    val CheckBox = pathIcon(
+        "M10.6,16.2l7.05-7.05l-1.4-1.4L10.6,13.4L7.75,10.55l-1.4,1.4L10.6,16.2Z",
+        "M5,21q-0.83,0-1.41-0.59T3,19V5Q3,4.17 3.59,3.59T5,3H19q0.83,0 1.41,0.59T21,5V19q0,0.82-0.59,1.41T19,21H5Zm0-2H19V5H5V19ZM5,5V19V5Z",
+    )
+
+    /** 空勾选框：`check_box_outline_blank`（从同一图标拆出的外框，和上面的勾同一家人）。 */
+    val CheckBoxOutlineBlank = pathIcon(
+        "M5,21q-0.83,0-1.41-0.59T3,19V5Q3,4.17 3.59,3.59T5,3H19q0.83,0 1.41,0.59T21,5V19q0,0.82-0.59,1.41T19,21H5Zm0-2H19V5H5V19ZM5,5V19V5Z",
+    )
+
+    /** 输入框里的取消：`close_small`。 */
+    val CloseSmall = pathIcon(
+        "M8.4,17L7,15.6L10.6,12L7,8.42l1.4-1.4l3.6,3.6l3.58-3.6l1.4,1.4L13.38,12l3.6,3.6L15.58,17L12,13.4L8.4,17Z",
+    )
+
+    /** 输入框里的保存：`check_small`。 */
+    val CheckSmall = pathIcon("M10,16.4l-4-4L7.4,11L10,13.6L16.6,7L18,8.4l-8,8Z")
 }

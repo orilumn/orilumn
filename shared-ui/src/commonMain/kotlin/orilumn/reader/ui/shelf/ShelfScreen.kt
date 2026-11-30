@@ -46,7 +46,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1011,8 +1010,13 @@ fun ShelfScreen(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
-                                            Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                                            Text("添加")
+                                            Icon(
+                                                AppIcons.Add,
+                                                contentDescription = null,
+                                                tint = p.panelFg,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                            Text("添加", color = p.panelFg)
                                         }
                                     }
                                     Row {
@@ -1021,8 +1025,13 @@ fun ShelfScreen(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
-                                                Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(20.dp))
-                                                Text("取消")
+                                                Icon(
+                                                    AppIcons.Close,
+                                                    contentDescription = null,
+                                                    tint = p.panelFg,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text("取消", color = p.panelFg)
                                             }
                                         }
                                         TextButton(onClick = { confirmTagChanges() }, enabled = !savingTagChanges) {
@@ -1030,8 +1039,13 @@ fun ShelfScreen(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                                             ) {
-                                                Icon(AppIcons.Check, contentDescription = null, modifier = Modifier.size(20.dp))
-                                                Text("确定")
+                                                Icon(
+                                                    AppIcons.Check,
+                                                    contentDescription = null,
+                                                    tint = p.panelFg,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text("确定", color = p.panelFg)
                                             }
                                         }
                                     }
@@ -1358,11 +1372,11 @@ private fun ShelfTagDropdown(
                         Icon(
                             ShelfIcons.SelectAll,
                             contentDescription = null,
-                            tint = p.accent,
+                            tint = p.panelFg,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("全选", color = p.accent)
+                        Text("全选", color = p.panelFg)
                     }
                 }
                 TextButton(
@@ -1373,11 +1387,11 @@ private fun ShelfTagDropdown(
                         Icon(
                             ShelfIcons.Invert,
                             contentDescription = null,
-                            tint = p.accent,
+                            tint = p.panelFg,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("反选", color = p.accent)
+                        Text("反选", color = p.panelFg)
                     }
                 }
             }
@@ -1390,9 +1404,9 @@ private fun ShelfTagDropdown(
             DropdownMenuItem(
                 text = { Text("未分类", color = p.panelFg, fontSize = 15.sp) },
                 trailingIcon = {
-                    Checkbox(
-                        checked = ShelfTagFilter.Untagged in selectedIds,
-                        onCheckedChange = { onToggle(ShelfTagFilter.Untagged) },
+                    TagStateMark(
+                        if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
+                        else TagSelectState.Unchecked,
                     )
                 },
                 onClick = { onToggle(ShelfTagFilter.Untagged) },
@@ -1417,9 +1431,9 @@ private fun ShelfTagDropdown(
                             )
                         },
                         trailingIcon = {
-                            Checkbox(
-                                checked = tag.id in selectedIds,
-                                onCheckedChange = { onToggle(tag.id) },
+                            TagStateMark(
+                                if (tag.id in selectedIds) TagSelectState.Checked
+                                else TagSelectState.Unchecked,
                             )
                         },
                         onClick = { onToggle(tag.id) },

@@ -77,6 +77,30 @@ class FontParser {
         )
     }.getOrNull()
 
+    /**
+     * 从平台字体接口取到的**裸 name 表**解析族名（skiko `Typeface.getTableData("name")`
+     * 返回的就是裸表）。各平台共享，省得桌面层与引擎层各写一份最小 sfnt 包装。
+     */
+    fun familyNamesFromNameTable(table: ByteArray): FamilyNames? = familyNamesOf(minimalSfnt(table))
+
+    /** 裸 name 表 → 最小 sfnt：头(12) + 一条 name 目录项(16) + 表本体。 */
+    private fun minimalSfnt(table: ByteArray): ByteArray {
+        val bytes = ByteArray(28 + table.size)
+        bytes[0] = 0; bytes[1] = 1; bytes[2] = 0; bytes[3] = 0 // sfntVersion 1.0
+        bytes[4] = 0; bytes[5] = 1 // numTables = 1
+        val rec = 12
+        bytes[rec] = 'n'.code.toByte(); bytes[rec + 1] = 'a'.code.toByte()
+        bytes[rec + 2] = 'm'.code.toByte(); bytes[rec + 3] = 'e'.code.toByte()
+        // checksum 平台字体接口不校验，留 0；offset = 28，length = table.size（大端）。
+        bytes[rec + 8] = 0; bytes[rec + 9] = 0; bytes[rec + 10] = 0; bytes[rec + 11] = 28
+        bytes[rec + 12] = (table.size ushr 24).toByte()
+        bytes[rec + 13] = (table.size ushr 16).toByte()
+        bytes[rec + 14] = (table.size ushr 8).toByte()
+        bytes[rec + 15] = table.size.toByte()
+        table.copyInto(bytes, 28)
+        return bytes
+    }
+
     /** [familyNamesOf] 的解码结果：无对应记录的一侧为 null（多数西文族 chinese 为 null）。 */
     data class FamilyNames(
         /** 不含 CJK 的记录（nameID16 优先、1 回退，取 ASCII 可读性最高者）；无则 null。 */

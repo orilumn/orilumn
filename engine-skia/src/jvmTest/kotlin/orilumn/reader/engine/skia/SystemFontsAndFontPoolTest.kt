@@ -143,6 +143,47 @@ class SystemFontsAndFontPoolTest {
         assertTrue("对照族与探针族必须不同宽", probe !in (other - 0.5f)..(other + 0.5f))
     }
 
+    @Test
+    fun aliasesFoldByRealFamilyAndWidth() {
+        assertEquals("vivo Sans SC VF|5", canonicalGroupKey("vivo Sans SC VF", "sans-serif-bold"))
+        assertEquals("vivo Sans SC VF|5", canonicalGroupKey("vivo Sans SC VF", "sans-serif-extrabold"))
+        assertEquals("Roboto|3", canonicalGroupKey("Roboto", "sans-serif-condensed-light"))
+        assertEquals("Roboto|5", canonicalGroupKey("Roboto", "sans-serif-medium"))
+    }
+
+    @Test
+    fun representativePrefersGenericFamilyThenAliasBase() {
+        assertEquals(
+            "sans-serif",
+            chooseRepresentative(
+                listOf(
+                    "arial" to 8, "sans-serif" to 8,
+                    "sans-serif-bold" to 1, "sans-serif-extrabold" to 1,
+                ),
+            ),
+        )
+        assertEquals(
+            "sans-serif-condensed",
+            chooseRepresentative(
+                listOf("sans-serif-condensed" to 8, "sans-serif-condensed-light" to 2),
+            ),
+        )
+        assertEquals(
+            "monospace",
+            chooseRepresentative(listOf("monaco" to 1, "monospace" to 1, "sans-serif-monospace" to 1)),
+        )
+        assertEquals("", chooseRepresentative(emptyList()))
+    }
+
+    @Test
+    fun styleNameFollowsNumericWeightWhenNameTableLies() {
+        assertEquals("Bold", reconcileStyleName("Regular", 700, false))
+        assertEquals("ExtraBold", reconcileStyleName("Regular", 800, false))
+        assertEquals("常规", reconcileStyleName("常规", 400, false))
+        assertEquals("Bold Italic", reconcileStyleName("Bold", 700, true))
+        assertEquals("Black", reconcileStyleName("Regular", 900, false))
+    }
+
     private companion object {
         // 测试机上的确定性 TTF（非符号字体），不存在时跳过 —— 与既有 jvmTest 的 macOS CoreText 前提一致。
         // (真实族名, 文件) —— 族名须与字体文件的 name 表一致，供探针对照。

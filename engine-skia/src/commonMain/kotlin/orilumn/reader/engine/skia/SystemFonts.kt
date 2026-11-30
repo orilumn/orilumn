@@ -1,9 +1,12 @@
 package orilumn.reader.engine.skia
 
+import orilumn.reader.data.font.FontParser
+import orilumn.reader.data.font.SubfamilyMetric
 import orilumn.reader.data.font.SystemFontFace
 import org.jetbrains.skia.FontMgr
 import org.jetbrains.skia.FontSlant
 import org.jetbrains.skia.FontStyle
+import kotlin.math.abs
 
 /**
  * 系统字体集合的唯一来源 —— 母文档「架构分层与共享边界」§3 表「系统字体集合」边界的显式接缝
@@ -27,7 +30,7 @@ fun systemFonts(): FontMgr = checkNotNull(FontMgr.default) { "FontMgr.default un
  * (`familiesCount`/`getFamilyName`)，两端跑同一段 common 代码，无需 expect/actual。
  * 去重 + 排序 + 去空；失败回空列表（调用方把系统区画空，不炸）。
  */
-fun systemFontFamilies(): List<String> = runCatching {
+private fun rawSystemFontFamilies(): List<String> = runCatching {
     val mgr = systemFonts()
     val n = mgr.familiesCount.coerceAtLeast(0)
     (0 until n).mapNotNull { i ->
@@ -36,51 +39,139 @@ fun systemFontFamilies(): List<String> = runCatching {
 }.getOrDefault(emptyList())
 
 /**
- * F 系列：系统字形（族 + 字重名）枚举 —— [systemFontFamilies] 的加细版。
+ * F1 对外族名：平台原始别名按[真实族名 + 宽度]折叠后只留代表名。
  *
- * 族源复用已验证的 [systemFontFamilies]（失败回空）；逐族展开 skiko `FontStyleSet`：
- * `getStyleName` 取 nameID=2 真名（如 Regular/Bold/Light），缺名回退 [styleNameOf]
- * （按 weight/slant 推算展示名）；单族解析失败只回落"无字重名"单行，**不丢族**。
+ * 扫描器拿这份名单逐族入库、并用它做整族孤儿清理：若继续把 `sans-serif-bold` 这类别名当独立族，
+ * 别名折叠后它们已无对应行，却会被「族仍在」判据保住，变成永远不会消失的陈旧行。
+ */
+fun systemFontFamilies(): List<String> = runCatching {
+    val mgr = systemFonts()
+    groupedFolds(mgr, rawSystemFontFamilies()).values.mapNotNull { members ->
+        chooseRepresentative(members.map { it.lookupFamily to it.styleCount }).takeIf { it.isNotEmpty() }
+    }.distinct().sorted()
+}.getOrDefault(rawSystemFontFamilies())
+
+/**
+ * F 系列：系统字形（族 + 字重名）枚举 —— [systemFontFamilies] 的加细版，**跨平台**。
+ *
+ * 平台枚举键不总是真实字体族：Android 的 `FontMgr.getFamilyName()` 吐的是
+ * `fonts.xml` 里的 family/alias（`sans-serif-bold` 这类），同一份字体会被多个名字列出；
+ * fontconfig 也有类似别名。这里统一读首个 typeface 的 name 表族名（平台无关 API），
+ * 按「真实族名 + 宽度」把别名折回一族；族名本身仍保留一个平台能解析的枚举名作槽位键
+ * （Android 不能用文件族名反查字体），真实族名只用于分组/展示。
+ *
+ * 字重名同样不盲信 nameID=2：可变字体的子族名恒为 Regular，实际字重取 `FontStyle.weight`。
  */
 fun systemFontFaces(): List<SystemFontFace> {
-    val families = runCatching { systemFontFamilies() }.getOrDefault(emptyList())
+    val families = rawSystemFontFamilies()
     if (families.isEmpty()) return emptyList()
     val mgr = runCatching { systemFonts() }.getOrNull() ?: return families.map { SystemFontFace(it) }
-    return buildList {
-        for (family in families) {
-            val styles = styleNamesOfFamily(mgr, family)
-            if (styles.isEmpty()) add(SystemFontFace(family))
-            else styles.forEach { add(SystemFontFace(family, it)) }
-        }
-    }
+    return foldedRows(mgr, families)
 }
 
 /**
  * 单族字形枚举（[systemFontFaces] 的**逐族**形式）：族名 + 字重名列表，解析不出回落"无字重名"单行。
  *
- * 逐族是「抗抢占续跑 + 面板增量刷新」的前提（方案 §3.3）：一次只算一族、落一族，
- * 被 `cancelLowerThan` 抢占时已完成族已进库，不必从头再来。
+ * 别名折叠后，一个枚举名只代表真实族的一部分字重；这里必须返回**折叠后整族**的所有字重，
+ * 否则逐族落库的对账会把同族其他别名刚写入的字重行删掉（见 `LibraryDb.deleteRenamedSystemRows`）。
  */
 fun systemFontFacesFor(family: String): List<SystemFontFace> {
     val f = family.trim()
     if (f.isEmpty()) return emptyList()
     val mgr = runCatching { systemFonts() }.getOrNull() ?: return listOf(SystemFontFace(f))
-    val styles = styleNamesOfFamily(mgr, f)
-    return if (styles.isEmpty()) listOf(SystemFontFace(f)) else styles.map { SystemFontFace(f, it) }
+    val fold = foldOf(mgr, f) ?: return listOf(SystemFontFace(f))
+    val members = groupedFolds(mgr, rawSystemFontFamilies())[fold.key] ?: return listOf(SystemFontFace(f))
+    val styles = members.flatMap { styleNamesOfFamily(mgr, it.lookupFamily) }.distinct()
+    val representative = chooseRepresentative(members.map { it.lookupFamily to it.styleCount })
+    return if (representative.isEmpty()) listOf(SystemFontFace(f)) else styles.map { SystemFontFace(representative, it) }
 }
+
+/** 折叠依据：真实族名来自字体 name 表，宽度来自枚举族名里的宽度词（Android condensed 等）。 */
+private data class FamilyFold(
+    val realFamily: String,
+    val widthClass: Int,
+    /** 平台能解析的枚举族名，作落库族名/槽位键。 */
+    val lookupFamily: String,
+    val styleCount: Int,
+) {
+    val key: String get() = "$realFamily|$widthClass"
+}
+
+/** 折叠缓存：系统字体运行时不变，逐族只读一次 name 表。 */
+private val foldCache = HashMap<String, FamilyFold?>()
+private val familyParser = FontParser()
+
+private fun foldOf(mgr: FontMgr, family: String): FamilyFold? =
+    synchronized(foldCache) { foldCache[family] } ?: runCatching<FamilyFold?> {
+        mgr.matchFamily(family).use { set ->
+            val count = set.count().coerceAtLeast(0)
+            if (count <= 0) return@runCatching null
+            val fromNameTable: String? = set.getTypeface(0)?.use { tf ->
+                tf.getTableData("name")?.use { data ->
+                    familyParser.familyNamesFromNameTable(data.bytes)?.latin
+                }
+            }
+            val real = fromNameTable?.takeIf { it.isNotBlank() } ?: family
+            FamilyFold(real, widthClassOf(family), family, count)
+        }
+    }.getOrNull().also { synchronized(foldCache) { foldCache[family] = it } }
+
+internal fun widthClassOf(family: String): Int = SubfamilyMetric.widthClass(family) ?: 5
+
+internal fun canonicalGroupKey(realFamily: String, family: String): String = "$realFamily|${widthClassOf(family)}"
+
+/** CSS 通用族名是跨平台标准概念（不是具体字体名），别名折叠时优先用它作对外族名。 */
+private val GenericFamilyNames = setOf("sans-serif", "serif", "monospace", "cursive", "fantasy", "system-ui")
+
+/** 一个枚举名是组内多少个别名名的基名（`sans-serif` 是 `sans-serif-bold` 的基名）。 */
+private fun aliasPrefixCount(name: String, members: List<Pair<String, Int>>): Int =
+    members.count { (other, _) -> other != name && other.startsWith("$name-") }
+
+/**
+ * 组内代表族：必须从平台实际枚举到的名字里选（Android 不能用文件族名反查）。
+ * 通用族名 > 别名基名（覆盖字重多）> 字面数 > 短名，避免 `arial` 抢掉 `sans-serif`。
+ */
+internal fun chooseRepresentative(members: List<Pair<String, Int>>): String =
+    members.maxWithOrNull(
+        compareBy(
+            { it.first in GenericFamilyNames },
+            { aliasPrefixCount(it.first, members) },
+            { it.second },
+            { -it.first.length },
+        ),
+    )?.first.orEmpty()
+
+private fun groupedFolds(mgr: FontMgr, families: List<String>): Map<String, List<FamilyFold>> {
+    val out = LinkedHashMap<String, MutableList<FamilyFold>>()
+    for (family in families) {
+        val fold = foldOf(mgr, family) ?: continue
+        out.getOrPut(fold.key) { mutableListOf() }.add(fold)
+    }
+    return out
+}
+
+private fun foldedRows(mgr: FontMgr, families: List<String>): List<SystemFontFace> =
+    groupedFolds(mgr, families).values.flatMap { members ->
+        val representative = chooseRepresentative(members.map { it.lookupFamily to it.styleCount })
+        if (representative.isEmpty()) emptyList()
+        else members.flatMap { styleNamesOfFamily(mgr, it.lookupFamily) }.distinct()
+            .map { SystemFontFace(representative, it) }
+    }
 
 /** 单族的字重名列表；解析不出回空（调用方落到"无字重名"单行）。 */
 private fun styleNamesOfFamily(mgr: FontMgr, family: String): List<String> =
     styleNameCache(family) ?: runCatching {
-        val set = mgr.matchFamily(family) ?: return@runCatching emptyList()
+        val set = mgr.matchFamily(family)
         set.use { s ->
             (0 until s.count().coerceAtLeast(0)).mapNotNull { j ->
                 runCatching {
+                    val style = s.getStyle(j)
                     // 字重名同样简体>繁体>日文>英文：逐 style 取 name 表用字体自带记录
                     // （与导入侧同一 [FontParser.localizedName] 口径），无表/无记录回退平台风格名。
-                    styleNameZh(s, j)
-                        ?: s.getStyleName(j)?.trim().orEmpty().ifBlank { styleNameOf(s.getStyle(j)) }
-                            .takeIf { it.isNotEmpty() }
+                    val raw = styleNameZh(s, j)
+                        ?: s.getStyleName(j).trim().ifBlank { styleNameOf(style) }
+                    reconcileStyleName(raw, style.weight, style.slant != FontSlant.UPRIGHT)
+                        .takeIf { it.isNotEmpty() }
                 }.getOrNull()
             }.distinct()
         }
@@ -106,18 +197,34 @@ private fun styleNameZh(set: org.jetbrains.skia.FontStyleSet, index: Int): Strin
     }
 }.getOrNull()
 
-/** 数字字重 + 倾斜 -> 展示名（`getStyleName` 缺名的回退路径）。 */
-private fun styleNameOf(s: FontStyle): String = buildString {
+/**
+ * name 表子族名 vs 平台 `FontStyle.weight` 打架时以数值为准：可变字体与 Android 别名族
+ * 的 nameID=2 恒为 Regular，实际字重只存在于字体配置/坐标里。名字与数值一致时保留字体
+ * 自带的本地化名（中文「粗体」比「Bold」更好）。
+ */
+internal fun reconcileStyleName(raw: String?, weight: Int, italic: Boolean): String {
+    val name = raw?.trim().orEmpty()
+    if (name.isEmpty() || abs(SubfamilyMetric.weight(name) - weight) > 50) return styleNameOf(weight, italic)
+    return if (italic && !SubfamilyMetric.italic(name)) "$name Italic" else name
+}
+
+/** 数字字重 + 倾斜 -> 展示名（name 表缺名/撒谎的回退路径）。 */
+private fun styleNameOf(s: FontStyle): String = styleNameOf(s.weight, s.slant != FontSlant.UPRIGHT)
+
+private fun styleNameOf(weight: Int, italic: Boolean): String = buildString {
+    // 与 SubfamilyMetric.weight 的关键词档位一一对应，避免 700/800 都叫 Bold 而合不出两个档。
     when {
-        s.weight < 300 -> append("Thin")
-        s.weight < 375 -> append("Light")
-        s.weight < 475 -> append("Regular")
-        s.weight < 575 -> append("Medium")
-        s.weight < 675 -> append("SemiBold")
-        s.weight < 825 -> append("Bold")
+        weight <= 150 -> append("Thin")
+        weight <= 250 -> append("ExtraLight")
+        weight <= 350 -> append("Light")
+        weight <= 450 -> append("Regular")
+        weight <= 550 -> append("Medium")
+        weight <= 650 -> append("SemiBold")
+        weight <= 750 -> append("Bold")
+        weight <= 850 -> append("ExtraBold")
         else -> append("Black")
     }
-    if (s.slant != FontSlant.UPRIGHT) append(" Italic")
+    if (italic) append(" Italic")
 }
 /**
  * 字体扫描指纹的 schema 版本：**指纹组成变化时递增**以主动作废既有存档（不必等系统字体变）。
@@ -135,8 +242,15 @@ private fun styleNameOf(s: FontStyle): String = buildString {
  *
  * v4 → v5：Linux 桌面把「宽度变体」（Condensed/SemiCondensed/ExtraCondensed）按族归位——只要
  * fontconfig 里真有那一族就单列一行，同一族的字重名里不再重复宽度词。落库的族名与字重名都变了 ⇒ 重扫。
+ *
+ * v5 → v6：别名折叠推广到所有平台：按字体 name 表族名 + 宽度把 `sans-serif-bold` 这类
+ * 配置别名折回同一族，字重改取平台 `FontStyle.weight`（可变字体 name 表恒报 Regular）。
+ * 落的族名/字重名都变了 ⇒ 重扫。
+ *
+ * v6 → v7：对外族名集合也改成折叠后的代表族，扫描器据此清孤儿；否则已折叠掉的别名族
+ * 会被「平台仍在枚举」误判为存活，旧行永远清不掉 ⇒ 重扫。
  */
-const val FONT_SCAN_CACHE_VERSION = 5L
+const val FONT_SCAN_CACHE_VERSION = 7L
 
 /** 计算系统字体族名集合的哈希（用于判定系统字体是否变化） */
 fun systemFontFamilyHash(): Long = systemFontFamilyHashOf(systemFontFamilies())

@@ -34,6 +34,12 @@ class FontParserTest {
     }
 
     @Test
+    fun `raw name table resolves family without full sfnt`() {
+        val names = parser.familyNamesFromNameTable(nameTable("vivo Sans SC VF"))
+        assertEquals("vivo Sans SC VF", names?.latin)
+    }
+
+    @Test
     fun `cjk only classified as cjk`() {
         val font = sfntFont(
             cmapTable(fmt4(arrayOf(intArrayOf(0x4E00, 0x9FFF))), 3, 10),

@@ -14,7 +14,7 @@ data class ShelfBook(
     val addedAt: Long = 0L,
     /** 封面本地引用（宿主可读的路径/uri）；null 表示无封面或需占位。 */
     val coverRef: String? = null,
-    /** 最近一次打开阅读的时间戳（ms）；用于「最近阅读优先」排序。 */
+    /** 最近一次打开阅读的时间戳（ms）；用于「阅读优先」排序。 */
     val readTime: Long? = null,
 ) {
     /**
@@ -58,7 +58,36 @@ fun filterBooksByTag(
     else -> books.filter { filterId in tagIdsByBook[it.id].orEmpty() }
 }
 
-/** 书架排序：导入时间 / 最近阅读 / 书名。 */
+/**
+ * 「分组」弹窗里的一行。initialChecked 是打开时选中书是否都带这个标签，checked 是读者当前勾选。
+ * 部分书带这个标签时 initialChecked=false、partial=true：不动就保持原样，勾选则给全部加上，
+ * 再取消则从全部移除。isNew 行的 tagId 是负数临时 id，确认时才真正建标签并替换成真实 id。
+ */
+data class TagAssignment(
+    val tagId: Long,
+    val name: String,
+    val initialChecked: Boolean,
+    val checked: Boolean,
+    val partial: Boolean = false,
+    val isNew: Boolean = false,
+)
+
+/** 把弹窗里的勾选变化落到一本书的标签集合上；只改读者真正动过的行。 */
+fun tagsAfterAssignment(
+    existing: Set<Long>,
+    rows: List<TagAssignment>,
+    resolvedNewIds: Map<Long, Long> = emptyMap(),
+): Set<Long> {
+    val result = existing.toMutableSet()
+    rows.forEach { row ->
+        if (row.checked == row.initialChecked) return@forEach
+        val id = resolvedNewIds[row.tagId] ?: row.tagId
+        if (row.checked) result += id else result -= id
+    }
+    return result
+}
+
+/** 书架排序：导入 / 阅读 / 书名（文案统一两字，避免顶栏分组按钮左右跳动）。 */
 enum class ShelfSort { Added, Read, Name }
 
 /** 书架视图：封面网格 ↔ 图片列表。 */
@@ -92,14 +121,14 @@ fun shelfCoverWidth(screenClass: ShelfScreenClass, size: Int): Dp {
     return width.dp
 }
 
-/** 排序的展示文案（导入时间/最近阅读/书名）。 */
+/** 排序的展示文案（导入/阅读/书名，统一两字）。 */
 fun ShelfSort.label(): String = when (this) {
-    ShelfSort.Added -> "导入时间"
-    ShelfSort.Read -> "最近阅读"
+    ShelfSort.Added -> "导入"
+    ShelfSort.Read -> "阅读"
     ShelfSort.Name -> "书名"
 }
 
-/** 排序循环切换：导入时间 → 最近阅读 → 书名 → 导入时间。 */
+/** 排序循环切换：导入 → 阅读 → 书名 → 导入。 */
 fun ShelfSort.next(): ShelfSort = when (this) {
     ShelfSort.Added -> ShelfSort.Read
     ShelfSort.Read -> ShelfSort.Name

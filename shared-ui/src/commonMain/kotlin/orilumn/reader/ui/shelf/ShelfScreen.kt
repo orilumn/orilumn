@@ -38,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,6 +49,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -138,6 +140,10 @@ fun ShelfScreen(
     var dupPrompt by remember { mutableStateOf<DupPromptState?>(null) }
     // 删除确认弹窗：编辑模式点删除先确认，确认后才真正落库。
     var deleteConfirm by remember { mutableStateOf(false) }
+    // 分组弹窗：一本书可挂多个标签，勾选已有标签或输入新名字后批量更新选中书。
+    var tagAssignOpen by remember { mutableStateOf(false) }
+    var tagAssignRows by remember { mutableStateOf<List<TagAssignment>>(emptyList()) }
+    var newTagInput by remember { mutableStateOf("") }
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
@@ -187,6 +193,72 @@ fun ShelfScreen(
         scope.launch { toDelete.forEach { repository.delete(it.id) } }
         selected = emptySet()
         editMode = false
+    }
+
+    fun openTagAssignDialog() {
+        if (selected.isEmpty()) {
+            scope.launch { snackbarHostState.showSnackbar("请先选中要分组的书") }
+            return
+        }
+        // 全部书都带这个标签才预勾；部分书带有则显示「部分」，读者不动就保持原样。
+        tagAssignRows = tags.map { tag ->
+            val count = selected.count { id -> tag.id in tagIdsByBook[id].orEmpty() }
+            val all = count == selected.size
+            TagAssignment(
+                tagId = tag.id,
+                name = tag.name,
+                initialChecked = all,
+                checked = all,
+                partial = count in 1 until selected.size,
+            )
+        }
+        newTagInput = ""
+        tagAssignOpen = true
+    }
+
+    fun toggleTagRow(tagId: Long) {
+        tagAssignRows = tagAssignRows.map { row ->
+            if (row.tagId == tagId) row.copy(checked = !row.checked) else row
+        }
+    }
+
+    fun addNewTagRow() {
+        tagAssignRows = tagAssignRows.withNewTagInput(newTagInput)
+        newTagInput = ""
+    }
+
+    fun confirmTagAssign() {
+        // 直接按「确定」也算输入了新分组名；按过「添加新分组」时输入已清空，不会重复建。
+        val rows = tagAssignRows.withNewTagInput(newTagInput)
+        val bookIds = selected.toList()
+        tagAssignOpen = false
+        newTagInput = ""
+        if (bookIds.isEmpty()) return
+        scope.launch {
+            runCatching {
+                // 新标签确认时才真正落库，取消弹窗不会留下空标签。
+                val resolvedNewIds = mutableMapOf<Long, Long>()
+                rows.filter { it.isNew && it.checked }.forEach { row ->
+                    resolvedNewIds[row.tagId] = repository.createTag(row.name).id
+                }
+                var changed = 0
+                bookIds.forEach { bookId ->
+                    val before = tagIdsByBook[bookId].orEmpty()
+                    val after = tagsAfterAssignment(before, rows, resolvedNewIds)
+                    if (after != before) {
+                        repository.replaceBookTags(bookId, after)
+                        changed++
+                    }
+                }
+                changed
+            }.onSuccess { changed ->
+                snackbarHostState.showSnackbar(
+                    if (changed == 0) "分组没有变化" else "已更新 $changed 本书的分组",
+                )
+            }.onFailure { error ->
+                snackbarHostState.showSnackbar("分组失败：${error.message ?: "未知错误"}")
+            }
+        }
     }
 
     // FileKit 0.15：title 是 JVM-only（dialogSettings 各平台 actual 不同），commonMain 只用
@@ -364,9 +436,8 @@ fun ShelfScreen(
                                 onClick = { books.forEach { b -> selected = if (b.id in selected) selected - b.id else selected + b.id } },
                             )
                             ToolItem(
-                                icon = ShelfIcons.Group, label = "分组", enabled = shelfInteractive, onClick = {
-                                    scope.launch { snackbarHostState.showSnackbar("分组（占位）") }
-                                },
+                                icon = ShelfIcons.Group, label = "分组", enabled = shelfInteractive,
+                                onClick = { openTagAssignDialog() },
                             )
                             ToolItem(
                                 icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive,
@@ -444,7 +515,7 @@ fun ShelfScreen(
                                         if (editMode) {
                                             selected = if (sel) selected - book.id else selected + book.id
                                         } else {
-                                            // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
+                                            // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
                                             host.openBook(book)
                                         }
                                     },
@@ -471,7 +542,7 @@ fun ShelfScreen(
                                         if (editMode) {
                                             selected = if (sel) selected - book.id else selected + book.id
                                         } else {
-                                            // 先开书、后记时间：最近阅读排序不能在书页打开前挪动书架行。
+                                            // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
                                             host.openBook(book)
                                         }
                                     },
@@ -525,6 +596,59 @@ fun ShelfScreen(
                             }) { Text("删除") }
                         },
                         dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } },
+                    )
+                }
+
+                // 分组弹窗：勾选已有标签，或输入新名字；一本书可以同时挂在多个标签下。
+                if (tagAssignOpen) {
+                    AlertDialog(
+                        onDismissRequest = { tagAssignOpen = false },
+                        title = { Text("给选中的 ${selected.size} 本书分组") },
+                        text = {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 360.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text("勾选要加上的分组；取消勾选则从选中的书中移除。", color = p.panelMuted, fontSize = 13.sp)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = newTagInput,
+                                    onValueChange = { newTagInput = it },
+                                    label = { Text("新分组名") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                TextButton(onClick = { addNewTagRow() }) { Text("添加新分组") }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                if (tagAssignRows.isEmpty()) {
+                                    Text("还没有分组，先在上面输入一个。", color = p.panelMuted, fontSize = 13.sp)
+                                }
+                                tagAssignRows.forEach { row ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { toggleTagRow(row.tagId) }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Checkbox(
+                                            checked = row.checked,
+                                            onCheckedChange = { toggleTagRow(row.tagId) },
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(row.name, color = p.panelFg)
+                                            if (row.partial && row.checked == row.initialChecked) {
+                                                Text("部分书已有", color = p.panelMuted, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = { TextButton(onClick = { confirmTagAssign() }) { Text("确定") } },
+                        dismissButton = { TextButton(onClick = { tagAssignOpen = false }) { Text("取消") } },
                     )
                 }
 
@@ -759,6 +883,24 @@ private fun shelfTagFilterLabel(tags: List<ShelfTag>, filterId: Long): String = 
     ShelfTagFilter.All -> "全部"
     ShelfTagFilter.Untagged -> "未分组"
     else -> tags.firstOrNull { it.id == filterId }?.name ?: "全部"
+}
+
+/** 把新输入的分组名变成一行勾选状态；同名（忽略大小写）已有则直接勾上，不重复建。 */
+private fun List<TagAssignment>.withNewTagInput(raw: String): List<TagAssignment> {
+    val name = raw.trim()
+    if (name.isEmpty()) return this
+    val existing = firstOrNull { it.name.equals(name, ignoreCase = true) }
+    if (existing != null) {
+        return map { row -> if (row.tagId == existing.tagId) row.copy(checked = true) else row }
+    }
+    val tempId = -(count { it.isNew } + 1L)
+    return this + TagAssignment(
+        tagId = tempId,
+        name = name,
+        initialChecked = false,
+        checked = true,
+        isNew = true,
+    )
 }
 
 /**

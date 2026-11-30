@@ -30,6 +30,6 @@ interface ShelfRepository {
     /** 从书架删除一本书（含其阅读进度）。 */
     suspend fun delete(id: Long)
 
-    /** 记录一次「打开阅读」时间戳（刷新「最近阅读优先」排序）。 */
+    /** 记录一次「打开阅读」时间戳（刷新「阅读优先」排序）。 */
     suspend fun touchRead(id: Long)
 }

@@ -42,8 +42,8 @@ class ShelfLogicTest {
 
     @Test
     fun shelfSort_labelAndCycle() {
-        assertEquals("导入时间", ShelfSort.Added.label())
-        assertEquals("最近阅读", ShelfSort.Read.label())
+        assertEquals("导入", ShelfSort.Added.label())
+        assertEquals("阅读", ShelfSort.Read.label())
         assertEquals("书名", ShelfSort.Name.label())
         assertEquals(ShelfSort.Read, ShelfSort.Added.next())
         assertEquals(ShelfSort.Name, ShelfSort.Read.next())
@@ -62,6 +62,22 @@ class ShelfLogicTest {
         assertEquals(listOf(3L), filterBooksByTag(books, links, ShelfTagFilter.Untagged).map { it.id })
         assertEquals(listOf(1L, 2L), filterBooksByTag(books, links, 10L).map { it.id })
         assertEquals(listOf(2L), filterBooksByTag(books, links, 11L).map { it.id })
+    }
+
+    @Test
+    fun tagsAfterAssignment_onlyAppliesRowsTheReaderChanged() {
+        val rows = listOf(
+            TagAssignment(10, "未动", initialChecked = true, checked = true),
+            TagAssignment(11, "新勾上", initialChecked = false, checked = true),
+            TagAssignment(12, "取消", initialChecked = true, checked = false),
+            TagAssignment(-1, "新输入", initialChecked = false, checked = true, isNew = true),
+            TagAssignment(-2, "新输入又取消", initialChecked = false, checked = false, isNew = true),
+            TagAssignment(13, "部分书已有", initialChecked = false, checked = false, partial = true),
+        )
+        assertEquals(
+            setOf(10L, 20L, 11L),
+            tagsAfterAssignment(setOf(10L, 12L), rows, mapOf(-1L to 20L)),
+        )
     }
 
     @Test

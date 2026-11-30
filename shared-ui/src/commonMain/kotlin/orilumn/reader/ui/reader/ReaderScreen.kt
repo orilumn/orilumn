@@ -103,6 +103,13 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal const val PAGE_IMAGE_WARM_TIMEOUT_MS = 800L
 
+/**
+ * 选区只在**真正抬手**时结束：翻页导航打断手势会送来 pressed=false 的取消事件，
+ * 那不是读者松手，不能拿它去弹浮动菜单 / 正文修改卡。
+ */
+internal fun selectionMenuOpensOnPointer(type: PointerEventType, pressed: Boolean): Boolean =
+    !pressed && type == PointerEventType.Release
+
 // 跨页缓存键 imgKeyOf / bgKeyOf 已搬到 PageContent.kt（P1-2：页内容成模块后它们有两个用户）。
 
 /**
@@ -1194,12 +1201,11 @@ fun ReaderScreen(
     }
 
     /**
-     * 当前页的跨页触发区：贴**选区所在行的首字 / 末字的实走字位**，不是选区自身的首末字，
-     * 也不是页边距、屏幕角。
+     * 当前页的跨页触发区：贴**本页首行 / 末行的首字 / 末字的实走字位**，
+     * 不是选区末端、页边距或屏幕角。
      *
-     * 选区停在中间行时，右边远处的短末行不能把触发带拽到手指底下；选区末字又不能当右边界，
-     * 它跟着手指走会让触发带永远贴在手指后一个字，刚拖出两三个字就翻页。
-     * 整段选区跨满本页时自然退化成整页首末行；每次拖动都按当前选区所在行现算。
+     * 选区停在中间行时右边界仍在本页末行，沿中间行拖到右侧边只会扩选、不会翻页；
+     * 末行很短时也用它的实走字位，不必拖过页边距空白区。每次拖动都按当前页现算。
      */
     fun selectionFlipZoneNow(): SelectionFlipZone? {
         val p = openPos ?: return null
@@ -1218,12 +1224,8 @@ fun ReaderScreen(
             frameLead = frameLead,
             contentTop = profile.marginTop.toFloat(),
         ) ?: return null
-        // 锚在「选区所在行」的首字 / 末字，不是选区自身的首末字：选区末字跟着手指走，
-        // 拿它当边界会让触发带永远贴在手指后一个字，刚拖出两个字就翻页。
-        val withChars = lines.filter { !it.range.isEmpty() }
-        val firstLine = withChars.firstOrNull { it.charBase + it.range.last >= from } ?: return null
-        val lastLine = withChars.lastOrNull { it.charBase + it.range.first <= toExclusive - 1 }
-            ?: return null
+        // 锚在整页的首 / 末行，不跟着选区末端跑；中间行拖到右侧边不会被当成跨页。
+        val (firstLine, lastLine) = selectionFlipPageLines(lines) ?: return null
         val firstTextChar = firstLine.charBase + firstLine.range.first
         val lastTextChar = lastLine.charBase + lastLine.range.last
         val firstDecor = selectionDrawer.decorLineRects(
@@ -3130,8 +3132,10 @@ fun ReaderScreen(
                     var autoFlipLastSide = 0
                     // 朝角点的移动趋势跨帧累计：拖到角上停住也保留，离开角才清零。
                     var flipApproach = SelectionFlipApproach()
-                    // 上膛状态：一次进入只翻一页，退回正文区才重新上膛（见 scheduleAutoFlip）。
+                    // 上膛状态：同一页角带一次进入只翻一页；翻到新页后同一角带算新的一次进入
+                    //（但趋势重新攒），回翻的宽松带仍要退回正文区才重新上膛（见 scheduleAutoFlip）。
                     var autoFlipArmed = true
+                    var autoFlipPageKeySeen: Pair<Int, Int>? = null
                     var boundaryHintShown = false
                     var lastFingerX = downX
                     var lastFingerY = downY
@@ -3167,6 +3171,25 @@ fun ReaderScreen(
                     ): Int {
                         val strict = selectionFlipZoneNow()
                         val pageY = pageYFromScreen(yPx)
+                        val pageKey = openPos?.let { it.chapter to it.slice.charStart }
+                        val backSide = -autoFlipLastSide
+                        val relaxedBackBand =
+                            backSide != 0 && autoFlipBackZone.cornerOf(xPx, pageY) == backSide
+                        val pageChanged = pageKey != null && pageKey != autoFlipPageKeySeen
+                        if (pageChanged) {
+                            autoFlipPageKeySeen = pageKey
+                            // 翻到新页＝原来那页的「一次进入」结束：同向角带算新的一次进入，
+                            // 但朝外趋势从零开始，手指停在角上不会连翻。回翻的宽松带不算新进入。
+                            if (selectionFlipRearmsOnNewPage(
+                                    pageChanged = true,
+                                    relaxedBackBand = relaxedBackBand,
+                                    hasFlippedInGesture = autoFlipLastSide != 0,
+                                )
+                            ) {
+                                autoFlipArmed = true
+                                flipApproach = SelectionFlipApproach()
+                            }
+                        }
                         if ((strict ?: autoFlipBackZone).hasLeftBand(xPx, autoFlipRearmPx)) {
                             autoFlipArmed = true
                         }
@@ -3225,7 +3248,8 @@ fun ReaderScreen(
                     }
                     /**
                      * 进带 [SELECTION_AUTO_FLIP_FIRST_MS] 后翻**一页**就停：翻完置 [autoFlipArmed] = false，
-                     * 手指要退回正文区（[autoFlipRearmPx] 回差）再进带才会翻下一页。
+                     * 同一页要退回正文区（[autoFlipRearmPx] 回差）再进带才会翻下一页；翻到新页后
+                     * 同向角带算新的一次进入，但必须重新朝角走（趋势清零）。
                      *
                      * 早先是「按住不放每 400ms 再翻」：读者停在页边等选区跟过来、或只是沿着页边
                      * 往下拖，就会被连翻两三页（真机反馈）。翻页没成（邻页未就绪 / 导航被丢弃）时
@@ -3437,8 +3461,15 @@ fun ReaderScreen(
                                 autoFlipSide = 0
                                 schedulePageScroll(0)
                                 magnifierFinger = null
-                                // 编辑卡片还开着时不要另开浮动菜单：这张卡就是操作栏。
-                                if (editingAnnotation == null && selection.hasSelection) {
+                                // 只认真正的抬手。翻页导航打断手势也会送来 pressed=false（Cancel），
+                                // 那不是读者松手，不能在这里结束选区、弹出菜单 / 正文修改卡。
+                                if (!selectionMenuOpensOnPointer(event.type, change.pressed)) {
+                                    Logger.d(
+                                        "Orilumn.SEL",
+                                        "selection gesture ${event.type} before release: menu suppressed",
+                                    )
+                                } else if (editingAnnotation == null && selection.hasSelection) {
+                                    // 编辑卡片还开着时不要另开浮动菜单：这张卡就是操作栏。
                                     selectionMenuVisible = true
                                     // 上次选字用的是「修订」：新选区直接进正文修改卡（与点操作栏的
                                     // 「修订」同一条路）。正在改的修改卡不再重开，否则会冲掉刚输入的字。

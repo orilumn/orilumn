@@ -63,6 +63,10 @@ internal data class SwipeAction(
     val icon: ImageVector? = null,
 )
 
+/** 删除语义统一出图标；其他语义按调用点显式给的图标走。 */
+private fun SwipeAction.resolvedIcon(): ImageVector? =
+    icon ?: if (tone == SwipeActionTone.Delete) AppIcons.Delete else null
+
 /** 左滑行程 = 按钮宽（沿用旧字体管理面板的 88dp 口径）。 */
 internal val SwipeRevealActionWidth = 88.dp
 
@@ -177,8 +181,8 @@ internal fun SwipeRevealRow(
             content()
         }
         if (action != null) {
-            if (secondaryAction == null) {
-                // 单操作维持原来的整块滑入口径：按钮宽固定，文字从左往右露出来。
+            if (secondaryAction == null && action.resolvedIcon() == null) {
+                // 纯文字维持原来的整块滑入口径：按钮宽固定，文字从左往右露出来。
                 val overDp = with(density) { overBest.value.toDp() }
                 Box(
                     modifier = Modifier
@@ -197,7 +201,8 @@ internal fun SwipeRevealRow(
                     )
                 }
             } else {
-                // 双操作不等按钮排队：露出的总宽就是手势位移，两个按钮各占一半同步变宽。
+                // 图标按钮不等整块滑完：露出多宽按钮就是多宽，图标始终待在露出区的中间。
+                // 双操作时两个按钮各占一半同步变宽，单操作时一个按钮独占整段。
                 val revealDp = with(density) {
                     (-offsetX.value).coerceIn(0f, yPx + overBest.value).toDp()
                 }
@@ -208,14 +213,16 @@ internal fun SwipeRevealRow(
                             .width(revealDp)
                             .fillMaxHeight(),
                     ) {
-                        SwipeActionButton(
-                            action = secondaryAction,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                secondaryAction.onClick()
-                                onOpenChange(null)
-                            },
-                        )
+                        if (secondaryAction != null) {
+                            SwipeActionButton(
+                                action = secondaryAction,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    secondaryAction.onClick()
+                                    onOpenChange(null)
+                                },
+                            )
+                        }
                         SwipeActionButton(
                             action = action,
                             modifier = Modifier.weight(1f),
@@ -238,8 +245,7 @@ private fun SwipeActionButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    // 删除语义统一出图标：调用点不必各自记得传，字体/笔记/修订/书签全都同一张脸。
-    val icon = action.icon ?: if (action.tone == SwipeActionTone.Delete) AppIcons.Delete else null
+    val icon = action.resolvedIcon()
     Box(
         modifier = modifier
             .fillMaxHeight()

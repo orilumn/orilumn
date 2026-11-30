@@ -738,18 +738,14 @@ fun ShelfScreen(
                                     .fillMaxWidth()
                                     .heightIn(max = 360.dp),
                             ) {
-                                // 只保留分类管理页签；页签和输入框固定，列表单独滚动。
-                                Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                                    Text(
-                                        "分类管理",
-                                        color = p.accent,
-                                        fontSize = 14.sp,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(p.pressed)
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    )
-                                }
+                                // 页签换成标题：分类设置和管理；标题和输入框固定，列表单独滚动。
+                                Text(
+                                    "分类设置和管理",
+                                    color = p.panelFg,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
                                 // 输入框和右侧动作共用同一个 56.dp 装饰容器：空着是「+」新建，点行后变「✓」保存。
                                     BasicTextField(
                                         value = if (editingRow == null) newTagInput else renameInput,

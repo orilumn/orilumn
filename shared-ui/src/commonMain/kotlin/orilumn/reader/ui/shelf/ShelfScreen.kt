@@ -1353,11 +1353,33 @@ private fun ShelfTagDropdown(
                 TextButton(
                     onClick = onSelectAll,
                     modifier = Modifier.weight(1f),
-                ) { Text("全选", color = p.accent) }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            ShelfIcons.SelectAll,
+                            contentDescription = null,
+                            tint = p.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("全选", color = p.accent)
+                    }
+                }
                 TextButton(
                     onClick = onInvert,
                     modifier = Modifier.weight(1f),
-                ) { Text("反选", color = p.accent) }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            ShelfIcons.Invert,
+                            contentDescription = null,
+                            tint = p.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("反选", color = p.accent)
+                    }
+                }
             }
             Column(
                 modifier = Modifier

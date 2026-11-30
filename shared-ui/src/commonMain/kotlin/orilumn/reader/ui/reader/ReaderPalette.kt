@@ -20,7 +20,7 @@ internal val PanelGold = Color(0xFFC8A15A)
 internal val PanelMut = Color(0xFF999999)
 
 /** 批注输入框与分类管理面板共用的浅灰底。 */
-internal val LightFieldBg = Color(0xFFF2F2F2)
+internal val LightFieldBg = Color(0xFFE8E8E8)
 
 internal fun paletteFor(scheme: String): Palette = when (scheme) {
     "night" -> Palette(Color(0xFF1C1C1E), Color(0xFFE8E8E8), Color(0xFF2C2C2E), Color(0xFF2A2A2C),

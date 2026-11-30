@@ -4,16 +4,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,12 +41,13 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import orilumn.reader.data.bookmark.Bookmark
+import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.theme.appPalette
 
 /**
  * 书签清单的列表体（用户层）：由 [ReaderSidePanel] 的抽屉壳承载，与目录 / 笔记 / 修订同一抽屉。
  *
- * 顶部一行「添加当前页书签」：书签记的是**正在读的这一页**，读者不必先翻目录再找位置。
+ * 居中「添加书签」按钮：书签记的是**正在读的这一页**，读者不必先翻目录再找位置。
  * 同一页重复添加不会长出第二条（宿主返回已有那条，这里只提示一句）。
  *
  * 下面按书内章序、章内页首升序平铺：每行先标章名，再排两行本页摘录；点行跳到该页，
@@ -205,18 +210,23 @@ fun ReaderBookmarkPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = if (adding) "添加中…" else "＋ 添加当前页书签",
-                color = if (adding) p.muted2 else PanelGold,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (adding) Color.Transparent else p.rowActive, RoundedCornerShape(7.dp))
-                    .clickable(enabled = !adding) { addCurrent() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            )
+            TextButton(onClick = { addCurrent() }, enabled = !adding) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        AppIcons.AddCircle,
+                        contentDescription = null,
+                        tint = if (adding) p.muted2 else p.text,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text("添加书签", color = if (adding) p.muted2 else p.text)
+                }
+            }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {

@@ -3,7 +3,6 @@ package orilumn.reader.ui.shelf
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -355,6 +356,7 @@ fun ShelfScreen(
                                 BookCoverGridItem(
                                     book = book,
                                     selected = sel,
+                                    editMode = editMode,
                                     enabled = shelfInteractive,
                                     coverWidth = coverWidth,
                                     loadCover = host::loadCover,
@@ -545,12 +547,13 @@ private fun CoverThumb(
     }
 }
 
-/** 网格条目：2:3 封面 + 下方书名；编辑模式下选中项封面有高亮边框。 */
+/** 网格条目：2:3 封面 + 下方书名；编辑态用封面左上角的圆圈表示选中，不再给封面加金框。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun BookCoverGridItem(
     book: ShelfBook,
     selected: Boolean,
+    editMode: Boolean,
     enabled: Boolean = true,
     coverWidth: Dp,
     loadCover: suspend (coverRef: String?) -> ImageBitmap?,
@@ -565,16 +568,44 @@ private fun BookCoverGridItem(
                 .width(coverWidth)
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
-            CoverThumb(
-                book = book,
-                contentScale = ContentScale.Crop,
-                loadCover = loadCover,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .then(if (selected) Modifier.border(3.dp, p.accent, RoundedCornerShape(6.dp)) else Modifier),
-            )
+                    .aspectRatio(2f / 3f),
+                contentAlignment = Alignment.TopStart,
+            ) {
+                CoverThumb(
+                    book = book,
+                    contentScale = ContentScale.Crop,
+                    loadCover = loadCover,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(6.dp)),
+                )
+                // 编辑态选择标记放在封面上，金色封面也能一眼看清；白底=未选，橙红底白勾=选中。
+                if (editMode) {
+                    Box(
+                        modifier = Modifier
+                            .padding(6.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Color(0xFFFF7043) else Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (selected) {
+                            Text(
+                                text = "✓",
+                                // 勾的字形视觉重心偏低，缩小并上移一点才真正落在圆圈中心。
+                                modifier = Modifier.offset(y = (-1).dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = book.title,

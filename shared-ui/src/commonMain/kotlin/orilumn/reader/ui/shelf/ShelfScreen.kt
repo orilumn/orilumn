@@ -1,5 +1,6 @@
 package orilumn.reader.ui.shelf
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -7,6 +8,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -67,12 +71,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -88,6 +96,9 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
+import orilumn.reader.ui.reader.SELECTION_HANDLE_ARGB
+import orilumn.reader.ui.reader.SELECTION_HANDLE_RADIUS_DP
 import orilumn.reader.ui.reader.familyNameComparator
 import orilumn.reader.ui.reader.BarIcons
 import orilumn.reader.ui.reader.readerPanelPalette
@@ -163,9 +174,12 @@ fun ShelfScreen(
     var newTagInput by remember { mutableStateOf("") }
     var renamingTagId by remember { mutableStateOf<Long?>(null) }
     var renameInput by remember { mutableStateOf("") }
-    // 点分类名进入改名时整段选中，直接打字就能替换；输入框也随焦点准备好。
-    var renameSelection by remember { mutableStateOf(TextRange.Zero) }
+    // 分类输入框共用一份选区：点分类名进入改名时整段选中，直接打字就能替换。
+    var tagInputSelection by remember { mutableStateOf(TextRange.Zero) }
     val renameFocusRequester = remember { FocusRequester() }
+    // 选区底色用批注输入框的半透明蓝；系统水滴手柄隐形，圆点按同一份文本布局自绘。
+    var tagInputLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var tagInputFocused by remember { mutableStateOf(false) }
     // 分类管理行左滑展开的那一行；与字体/清单面板共用同一套手势。
     var tagRowOpenKey by remember { mutableStateOf<String?>(null) }
     // 勾选即时落库时用的本地快照，连点两行也不会互相覆盖。
@@ -281,7 +295,9 @@ fun ShelfScreen(
         newTagInput = ""
         renamingTagId = null
         renameInput = ""
-        renameSelection = TextRange.Zero
+        tagInputSelection = TextRange.Zero
+        tagInputLayout = null
+        tagInputFocused = false
         tagRowOpenKey = null
         tagAssignOpen = true
     }
@@ -290,7 +306,7 @@ fun ShelfScreen(
         renamingTagId = row.tagId
         renameInput = row.name
         // 切换列表项时整段选中，直接打字就是新名字，不用先手动删旧名字。
-        renameSelection = TextRange(0, row.name.length)
+        tagInputSelection = TextRange(0, row.name.length)
         tagRowOpenKey = null
         scope.launch { renameFocusRequester.requestFocus() }
     }
@@ -298,13 +314,14 @@ fun ShelfScreen(
     fun cancelRenameTag() {
         renamingTagId = null
         renameInput = ""
-        renameSelection = TextRange.Zero
+        tagInputSelection = TextRange.Zero
     }
 
     /** 输入框旁的 X：新建态清空未提交的新名字，改名态等同于取消改名。 */
     fun clearTagInput() {
         if (renamingTagId == null) {
             newTagInput = ""
+            tagInputSelection = TextRange.Zero
         } else {
             cancelRenameTag()
         }
@@ -318,7 +335,7 @@ fun ShelfScreen(
         }
         if (name == row.name) {
             renamingTagId = null
-            renameSelection = TextRange.Zero
+            tagInputSelection = TextRange.Zero
             return
         }
         scope.launch {
@@ -328,7 +345,7 @@ fun ShelfScreen(
                         tagAssignRows.map { if (it.tagId == row.tagId) it.copy(name = name) else it },
                     )
                     renamingTagId = null
-                    renameSelection = TextRange.Zero
+                    tagInputSelection = TextRange.Zero
                 }
                 .onFailure { error ->
                     snackbarHostState.showSnackbar("改名失败：${error.message ?: "未知错误"}")
@@ -390,6 +407,7 @@ fun ShelfScreen(
                         )
                     }
                     newTagInput = ""
+                    tagInputSelection = TextRange.Zero
                 }
                 .onFailure { error ->
                     snackbarHostState.showSnackbar("新建分类失败：${error.message ?: "未知错误"}")
@@ -775,22 +793,30 @@ fun ShelfScreen(
                                 val canSubmit = inputText.trim().isNotEmpty() &&
                                     (editingRow == null || inputText.trim() != editingRow.name)
                                 val canClear = inputText.isNotEmpty()
-                                BasicTextField(
-                                        value = TextFieldValue(
-                                            text = inputText,
-                                            selection = if (editingRow == null) TextRange.Zero else renameSelection,
-                                        ),
+                                // 选区底色、圆点手柄与批注输入框同一套：系统水滴手柄隐形，按文本布局自绘圆点。
+                                CompositionLocalProvider(
+                                    LocalTextSelectionColors provides TextSelectionColors(
+                                        handleColor = Color.Transparent,
+                                        backgroundColor = Color(SELECTION_FILL_ARGB),
+                                    ),
+                                ) {
+                                    BasicTextField(
+                                        value = TextFieldValue(text = inputText, selection = tagInputSelection),
                                         onValueChange = { field ->
+                                            tagInputSelection = field.selection
                                             if (editingRow == null) {
                                                 newTagInput = field.text
                                             } else {
                                                 renameInput = field.text
-                                                renameSelection = field.selection
                                             }
                                         },
-                                        modifier = Modifier.focusRequester(renameFocusRequester),
+                                        modifier = Modifier
+                                            .focusRequester(renameFocusRequester)
+                                            .onFocusChanged { tagInputFocused = it.isFocused },
                                         singleLine = true,
                                         textStyle = TextStyle(color = p.panelFg, fontSize = 16.sp),
+                                        cursorBrush = SolidColor(p.panelFg),
+                                        onTextLayout = { tagInputLayout = it },
                                         decorationBox = { innerTextField ->
                                             Row(
                                                 modifier = Modifier
@@ -812,6 +838,26 @@ fun ShelfScreen(
                                                         Text("新分类名", color = p.placeholderFg, fontSize = 16.sp)
                                                     }
                                                     innerTextField()
+                                                    if (tagInputFocused && !tagInputSelection.collapsed) {
+                                                        Canvas(Modifier.matchParentSize()) {
+                                                            val layout = tagInputLayout ?: return@Canvas
+                                                            val len = layout.layoutInput.text.length
+                                                            val radius = SELECTION_HANDLE_RADIUS_DP.dp.toPx()
+                                                            val white = Color.White
+                                                            val ink = Color(SELECTION_HANDLE_ARGB)
+                                                            for (rect in listOf(
+                                                                layout.getCursorRect(tagInputSelection.start.coerceIn(0, len)),
+                                                                layout.getCursorRect(tagInputSelection.end.coerceIn(0, len)),
+                                                            )) {
+                                                                val center = Offset(
+                                                                    x = rect.left.coerceIn(radius, (size.width - radius).coerceAtLeast(radius)),
+                                                                    y = rect.bottom.coerceIn(radius, (size.height - radius).coerceAtLeast(radius)),
+                                                                )
+                                                                drawCircle(color = white, radius = radius + 2f, center = center)
+                                                                drawCircle(color = ink, radius = radius, center = center)
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                                 Box(
                                                     modifier = Modifier
@@ -848,6 +894,7 @@ fun ShelfScreen(
                                             }
                                         },
                                     )
+                                }
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Column(
                                         modifier = Modifier
@@ -1223,11 +1270,11 @@ private fun ShelfTagDropdown(
             // 全选 / 反选固定在顶部，不跟分类列表一起滚。
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 TextButton(
-                    onClick = { onSelectAll(); onDismiss() },
+                    onClick = onSelectAll,
                     modifier = Modifier.weight(1f),
                 ) { Text("全选", color = p.accent) }
                 TextButton(
-                    onClick = { onInvert(); onDismiss() },
+                    onClick = onInvert,
                     modifier = Modifier.weight(1f),
                 ) { Text("反选", color = p.accent) }
             }

@@ -26,6 +26,38 @@ data class ShelfBook(
             (author ?: "").equals(otherAuthor ?: "", ignoreCase = true)
 }
 
+/**
+ * 书架分组（标签）：分组不是文件夹，一本书可以同时挂在多个标签下。
+ * 下拉里的「全部 / 未分组」是筛选视图，不是可删除的标签。
+ */
+data class ShelfTag(
+    val id: Long,
+    val name: String,
+)
+
+/** 书与标签的多对多关联；删标签只清关联，不删书。 */
+data class ShelfBookTagLink(
+    val bookId: Long,
+    val tagId: Long,
+)
+
+/** 分组下拉的筛选值：-1 = 全部，0 = 未分组（一本标签都没有），正数 = 标签 id。 */
+object ShelfTagFilter {
+    const val All = -1L
+    const val Untagged = 0L
+}
+
+/** 按当前分组筛选书目；纯函数，供界面与单测共用。 */
+fun filterBooksByTag(
+    books: List<ShelfBook>,
+    tagIdsByBook: Map<Long, Set<Long>>,
+    filterId: Long,
+): List<ShelfBook> = when (filterId) {
+    ShelfTagFilter.All -> books
+    ShelfTagFilter.Untagged -> books.filter { tagIdsByBook[it.id].isNullOrEmpty() }
+    else -> books.filter { filterId in tagIdsByBook[it.id].orEmpty() }
+}
+
 /** 书架排序：导入时间 / 最近阅读 / 书名。 */
 enum class ShelfSort { Added, Read, Name }
 

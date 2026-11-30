@@ -248,13 +248,32 @@ class DesktopReaderHostTest {
         val dbFile = File(root, "orilumn.db")
         val setup = app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}")
         orilumn.reader.db.OrilumnDb.Schema.create(setup)
-        // 伪装成「P1 之前的 v5 库」：v5 之后建的表（font_scan_state / annotations / text_revisions /
-        // bookmarks）尚未存在，版本停在 5。漏删一张，迁移就会撞 "table ... already exists"——
-        // v11 加 text_revisions 时这里就是这么红的（测试在报自己过期，不是产品坏了）。
-        setup.execute(null, "DROP TABLE font_scan_state;", 0)
-        setup.execute(null, "DROP TABLE annotations;", 0)
-        setup.execute(null, "DROP TABLE text_revisions;", 0)
-        setup.execute(null, "DROP TABLE bookmarks;", 0)
+        // 伪装成真正的 v5 库：v5 之后建的表都退回不存在，字体表也退回 v5 形态（只有 hidden）。
+        // 只删其中一张都会让对应迁移撞 "already exists" / "duplicate column name"——
+        // v11 加 text_revisions、v16 加纠错词典时这里都这么红过（测试在报自己过期）。
+        listOf(
+            "font_scan_state",
+            "annotations",
+            "text_revisions",
+            "bookmarks",
+            "correction_dictionary",
+            "book_tag_links",
+            "book_tags",
+            "font_faces",
+        ).forEach { table -> setup.execute(null, "DROP TABLE IF EXISTS $table;", 0) }
+        setup.execute(
+            null,
+            "CREATE TABLE font_faces(id INTEGER PRIMARY KEY AUTOINCREMENT, familyName TEXT NOT NULL, " +
+                "displayName TEXT NOT NULL, subfamily TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, " +
+                "path TEXT, lang TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0);",
+            0,
+        )
+        setup.execute(
+            null,
+            "CREATE UNIQUE INDEX index_font_faces_familyName_subfamily_source " +
+                "ON font_faces(familyName, subfamily, source);",
+            0,
+        )
         setup.execute(null, "PRAGMA user_version = 5;", 0)
         setup.close()
 

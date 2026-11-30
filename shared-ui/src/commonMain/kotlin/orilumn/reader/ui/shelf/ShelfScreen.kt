@@ -26,15 +26,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +49,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +80,9 @@ import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.reader.BarIcons
+import orilumn.reader.ui.reader.SwipeAction
+import orilumn.reader.ui.reader.SwipeActionTone
+import orilumn.reader.ui.reader.SwipeRevealRow
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.appPalette
 
@@ -118,6 +127,10 @@ fun ShelfScreen(
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
     var editMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<Long>()) }
+    // 分组筛选：-1 全部，0 未分组，正数 = 用户标签 id。
+    var tagFilterId by rememberSaveable { mutableStateOf(ShelfTagFilter.All) }
+    var tagMenuExpanded by remember { mutableStateOf(false) }
+    var openTagKey by remember { mutableStateOf<String?>(null) }
     // 导入中（逐本导入时驱动顶部进度提示；多选导入不再“首本无响应”）
     var importing by remember { mutableStateOf(false) }
     var importProgress by remember { mutableStateOf("") }
@@ -131,8 +144,43 @@ fun ShelfScreen(
 
     val view = ShelfView.valueOf(viewName)
     val sort = ShelfSort.valueOf(sortName)
-    val books by remember(sort) { repository.books(sort) }
+    val allBooks by remember(sort) { repository.books(sort) }
         .collectAsState(initial = emptyList())
+    val tags by remember(repository) { repository.tags() }
+        .collectAsState(initial = emptyList())
+    val tagLinks by remember(repository) { repository.bookTagLinks() }
+        .collectAsState(initial = emptyList())
+    val tagIdsByBook = remember(tagLinks) {
+        tagLinks.groupBy({ it.bookId }, { it.tagId }).mapValues { it.value.toSet() }
+    }
+    // 筛选只动看到的书目，不改书本身；未分组 = 一本标签都没有。
+    val books = remember(allBooks, tagIdsByBook, tagFilterId) {
+        filterBooksByTag(allBooks, tagIdsByBook, tagFilterId)
+    }
+
+    // 切筛选时清空选择，避免「选中的书」和当前看到的书不是同一批。
+    LaunchedEffect(tagFilterId) { selected = emptySet() }
+    // 当前筛选的标签被删掉时回到「全部」，不让下拉停在一个已不存在的名字上。
+    LaunchedEffect(tags, tagFilterId) {
+        if (tagFilterId > ShelfTagFilter.Untagged && tags.none { it.id == tagFilterId }) {
+            tagFilterId = ShelfTagFilter.All
+        }
+    }
+
+    fun pickTagFilter(id: Long) {
+        tagFilterId = id
+        tagMenuExpanded = false
+        openTagKey = null
+    }
+
+    fun deleteTag(tag: ShelfTag) {
+        scope.launch {
+            runCatching { repository.deleteTag(tag.id) }
+                .onSuccess { snackbarHostState.showSnackbar("已删除分组「${tag.name}」，书籍已保留") }
+                .onFailure { snackbarHostState.showSnackbar("删除分组失败") }
+            if (tagFilterId == tag.id) tagFilterId = ShelfTagFilter.All
+        }
+    }
 
     fun deleteSelected() {
         val toDelete = books.filter { it.id in selected }
@@ -243,6 +291,31 @@ fun ShelfScreen(
                                 color = p.barFg,
                                 modifier = Modifier.weight(1f),
                             )
+                            Box {
+                                Text(
+                                    text = shelfTagFilterLabel(tags, tagFilterId) + " ▼",
+                                    fontSize = 14.sp,
+                                    color = p.barFg,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = shelfInteractive) {
+                                            openTagKey = null
+                                            tagMenuExpanded = true
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                                ShelfTagDropdown(
+                                    expanded = tagMenuExpanded && shelfInteractive,
+                                    onDismiss = { tagMenuExpanded = false },
+                                    tags = tags,
+                                    filterId = tagFilterId,
+                                    openKey = openTagKey,
+                                    onOpenChange = { openTagKey = it },
+                                    onPick = { id -> pickTagFilter(id) },
+                                    onDelete = { tag -> deleteTag(tag) },
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = sort.label() + " ▼",
                                 fontSize = 14.sp,
@@ -337,7 +410,14 @@ fun ShelfScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = "书架上还没有书", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = when (tagFilterId) {
+                                ShelfTagFilter.Untagged -> "还没有未分组的书"
+                                ShelfTagFilter.All -> "书架上还没有书"
+                                else -> "这个分组里还没有书"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
                     }
                 } else {
                     when (view) {
@@ -670,6 +750,95 @@ private fun CoverListRow(
                 fontSize = 22.sp,
                 color = p.accent,
             )
+        }
+    }
+}
+
+/** 顶栏筛选按钮文案：全部 / 未分组 / 当前标签名（标签被删时回退「全部」）。 */
+private fun shelfTagFilterLabel(tags: List<ShelfTag>, filterId: Long): String = when (filterId) {
+    ShelfTagFilter.All -> "全部"
+    ShelfTagFilter.Untagged -> "未分组"
+    else -> tags.firstOrNull { it.id == filterId }?.name ?: "全部"
+}
+
+/**
+ * 分组筛选下拉（用户层·共享）：前两项是固定视图，后面是用户标签。
+ * 标签行沿用字体/清单那套左滑手势露「删除」；删标签只清关联，书不动。
+ */
+@Composable
+private fun ShelfTagDropdown(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    tags: List<ShelfTag>,
+    filterId: Long,
+    openKey: String?,
+    onOpenChange: (String?) -> Unit,
+    onPick: (Long) -> Unit,
+    onDelete: (ShelfTag) -> Unit,
+) {
+    val p = appPalette()
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.width(200.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            DropdownMenuItem(
+                text = { Text("全部", color = p.panelFg) },
+                trailingIcon = if (filterId == ShelfTagFilter.All) {
+                    { Text("✓", color = p.accent) }
+                } else null,
+                onClick = { onPick(ShelfTagFilter.All) },
+            )
+            DropdownMenuItem(
+                text = { Text("未分组", color = p.panelFg) },
+                trailingIcon = if (filterId == ShelfTagFilter.Untagged) {
+                    { Text("✓", color = p.accent) }
+                } else null,
+                onClick = { onPick(ShelfTagFilter.Untagged) },
+            )
+            if (tags.isEmpty()) {
+                Text(
+                    text = "还没有分组",
+                    color = p.panelMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            } else {
+                tags.forEach { tag ->
+                    SwipeRevealRow(
+                        rowKey = "shelf-tag:${tag.id}",
+                        openKey = openKey,
+                        onOpenChange = onOpenChange,
+                        action = SwipeAction("删除", SwipeActionTone.Delete) { onDelete(tag) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (filterId == tag.id) p.pressed else Color.Transparent)
+                                .clickable { onPick(tag.id) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = tag.name,
+                                color = p.panelFg,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (filterId == tag.id) {
+                                Text("✓", color = p.accent, fontSize = 15.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

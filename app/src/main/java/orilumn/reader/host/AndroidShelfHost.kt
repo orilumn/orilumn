@@ -6,7 +6,9 @@ import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.ui.shelf.ScannedShelfBook
 import orilumn.reader.ui.shelf.ShelfBook
+import orilumn.reader.ui.shelf.ShelfBookTagLink
 import orilumn.reader.ui.shelf.ShelfHost
+import orilumn.reader.ui.shelf.ShelfTag
 import orilumn.reader.ui.shelf.ShelfRepository
 import orilumn.reader.ui.shelf.ShelfSort
 import io.github.vinceglb.filekit.PlatformFile
@@ -44,6 +46,24 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
     override suspend fun touchRead(id: Long) {
         delegate.touchRead(id)
     }
+
+    override fun tags(): Flow<List<ShelfTag>> =
+        delegate.bookTags().map { list -> list.map { it.toShelf() } }
+
+    override fun bookTagLinks(): Flow<List<ShelfBookTagLink>> =
+        delegate.bookTagLinks().map { list -> list.map { it.toShelf() } }
+
+    override suspend fun createTag(name: String): ShelfTag = delegate.createBookTag(name).toShelf()
+
+    override suspend fun deleteTag(id: Long) = delegate.deleteBookTag(id)
+
+    override suspend fun replaceBookTags(bookId: Long, tagIds: Set<Long>) =
+        delegate.replaceBookTags(bookId, tagIds)
+
+    private fun orilumn.reader.data.book.BookTag.toShelf(): ShelfTag = ShelfTag(id = id, name = name)
+
+    private fun orilumn.reader.data.book.BookTagLink.toShelf(): ShelfBookTagLink =
+        ShelfBookTagLink(bookId = bookId, tagId = tagId)
 
     private fun ShelfSort.toApp(): BookRepository.Sort = when (this) {
         ShelfSort.Added -> BookRepository.Sort.Added

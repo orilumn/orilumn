@@ -5,6 +5,8 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.book.Book
 import orilumn.reader.data.book.BookReadingState
+import orilumn.reader.data.book.BookTag
+import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
 import orilumn.reader.data.font.FontLibrary
@@ -12,7 +14,9 @@ import orilumn.reader.db.OrilumnDb
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.reader.ThemePreset
 import orilumn.reader.ui.shelf.ShelfBook
+import orilumn.reader.ui.shelf.ShelfBookTagLink
 import orilumn.reader.ui.shelf.ShelfRepository
+import orilumn.reader.ui.shelf.ShelfTag
 import orilumn.reader.ui.shelf.ShelfSort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -69,6 +73,17 @@ private val AddedColumns = listOf(
     ),
     AddedColumn("annotations", "lineStyle", "ALTER TABLE annotations ADD COLUMN lineStyle TEXT;"),
     AddedColumn("annotations", "quote", "ALTER TABLE annotations ADD COLUMN quote TEXT;"),
+    // v17 / v18 的字体宽度与字重列：历史上漏登记，旧库盖章过头时会撞「no column named weightClass」。
+    AddedColumn(
+        "font_faces",
+        "weightClass",
+        "ALTER TABLE font_faces ADD COLUMN weightClass INTEGER NOT NULL DEFAULT 0;",
+    ),
+    AddedColumn(
+        "font_faces",
+        "widthClass",
+        "ALTER TABLE font_faces ADD COLUMN widthClass INTEGER NOT NULL DEFAULT 0;",
+    ),
 )
 
 private data class AddedColumn(val table: String, val column: String, val ddl: String)
@@ -285,6 +300,19 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
                 ShelfSort.Name -> BookSort.Name
             },
         ).map { list -> list.map { it.toShelf() } }
+
+    override fun tags(): Flow<List<ShelfTag>> =
+        requireDb().observeBookTags().map { list -> list.map { it.toShelf() } }
+
+    override fun bookTagLinks(): Flow<List<ShelfBookTagLink>> =
+        requireDb().observeBookTagLinks().map { list -> list.map { it.toShelf() } }
+
+    override suspend fun createTag(name: String): ShelfTag = requireDb().createBookTag(name).toShelf()
+
+    override suspend fun deleteTag(id: Long) = requireDb().deleteBookTag(id)
+
+    override suspend fun replaceBookTags(bookId: Long, tagIds: Set<Long>) =
+        requireDb().replaceBookTags(bookId, tagIds)
 
     override suspend fun allBooks(): List<ShelfBook> = requireDb().allBooks().map { it.toShelf() }
 
@@ -525,4 +553,8 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         coverRef = coverPath,
         readTime = readTime,
     )
+
+    private fun BookTag.toShelf(): ShelfTag = ShelfTag(id = id, name = name)
+
+    private fun BookTagLink.toShelf(): ShelfBookTagLink = ShelfBookTagLink(bookId = bookId, tagId = tagId)
 }

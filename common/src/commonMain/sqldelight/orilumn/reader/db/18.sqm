@@ -1,0 +1,14 @@
+-- 书架分组标签化（18→19）：分组不再是文件夹，书与标签是多对多关系。
+-- 标签有自己的名字表；关联单独一张表，删标签时只清关联，书与阅读记录都不动。
+CREATE TABLE book_tags(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE
+);
+
+CREATE TABLE book_tag_links(
+  bookId INTEGER NOT NULL,
+  tagId INTEGER NOT NULL,
+  PRIMARY KEY (bookId, tagId)
+);
+
+CREATE INDEX book_tag_links_tagId ON book_tag_links(tagId);

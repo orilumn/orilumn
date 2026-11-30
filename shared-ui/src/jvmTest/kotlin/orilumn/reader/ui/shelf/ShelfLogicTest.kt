@@ -51,6 +51,20 @@ class ShelfLogicTest {
     }
 
     @Test
+    fun filterBooksByTag_allUntaggedAndNamedTag() {
+        val books = listOf(
+            ShelfBook(1, "A", null, "/a"),
+            ShelfBook(2, "B", null, "/b"),
+            ShelfBook(3, "C", null, "/c"),
+        )
+        val links = mapOf(1L to setOf(10L), 2L to setOf(10L, 11L))
+        assertEquals(books, filterBooksByTag(books, links, ShelfTagFilter.All))
+        assertEquals(listOf(3L), filterBooksByTag(books, links, ShelfTagFilter.Untagged).map { it.id })
+        assertEquals(listOf(1L, 2L), filterBooksByTag(books, links, 10L).map { it.id })
+        assertEquals(listOf(2L), filterBooksByTag(books, links, 11L).map { it.id })
+    }
+
+    @Test
     fun importSummary_variants() {
         assertEquals("未选择可导入的书籍", importSummary(0, 0))
         assertEquals("导入失败：3 本未导入", importSummary(0, 3))
@@ -109,7 +123,31 @@ class ShelfLogicTest {
 // ---- 测试替身 ----
 
 private class FakeRepo(private val existing: List<ShelfBook>) : ShelfRepository {
+    private val tags = mutableListOf<ShelfTag>()
+    private val links = mutableListOf<ShelfBookTagLink>()
+
     override fun books(sort: ShelfSort): Flow<List<ShelfBook>> = flowOf(existing)
+    override fun tags(): Flow<List<ShelfTag>> = flowOf(tags.toList())
+    override fun bookTagLinks(): Flow<List<ShelfBookTagLink>> = flowOf(links.toList())
+
+    override suspend fun createTag(name: String): ShelfTag {
+        val trimmed = name.trim()
+        tags.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }?.let { return it }
+        val tag = ShelfTag((tags.maxOfOrNull { it.id } ?: 0L) + 1L, trimmed)
+        tags += tag
+        return tag
+    }
+
+    override suspend fun deleteTag(id: Long) {
+        tags.removeAll { it.id == id }
+        links.removeAll { it.tagId == id }
+    }
+
+    override suspend fun replaceBookTags(bookId: Long, tagIds: Set<Long>) {
+        links.removeAll { it.bookId == bookId }
+        tagIds.forEach { links += ShelfBookTagLink(bookId, it) }
+    }
+
     override suspend fun allBooks(): List<ShelfBook> = existing
     override suspend fun delete(id: Long) {}
     override suspend fun touchRead(id: Long) {}

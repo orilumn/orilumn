@@ -1,0 +1,49 @@
+-- 书架分组是标签：一本书可挂多个标签，同一标签也可挂多本书。
+-- 删标签只清 book_tag_links，不动 books；删书时由 LibraryDb 清对应关联。
+
+CREATE TABLE book_tags(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE
+);
+
+CREATE TABLE book_tag_links(
+  bookId INTEGER NOT NULL,
+  tagId INTEGER NOT NULL,
+  PRIMARY KEY (bookId, tagId)
+);
+
+CREATE INDEX book_tag_links_tagId ON book_tag_links(tagId);
+
+observeBookTags:
+SELECT id, name FROM book_tags
+ORDER BY name COLLATE NOCASE ASC;
+
+allBookTags:
+SELECT id, name FROM book_tags
+ORDER BY name COLLATE NOCASE ASC;
+
+bookTagByName:
+SELECT id, name FROM book_tags
+WHERE name = ? COLLATE NOCASE;
+
+insertBookTag:
+INSERT INTO book_tags(name) VALUES (?);
+
+lastInsertBookTagId:
+SELECT max(id) FROM book_tags;
+
+deleteBookTag:
+DELETE FROM book_tags WHERE id = ?;
+
+observeBookTagLinks:
+SELECT bookId, tagId FROM book_tag_links
+ORDER BY bookId, tagId;
+
+deleteBookTagLinksForTag:
+DELETE FROM book_tag_links WHERE tagId = ?;
+
+deleteBookTagLinksForBook:
+DELETE FROM book_tag_links WHERE bookId = ?;
+
+insertBookTagLink:
+INSERT OR IGNORE INTO book_tag_links(bookId, tagId) VALUES (?, ?);

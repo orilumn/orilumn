@@ -84,7 +84,7 @@ private val SwipeLeftRubberDp = 56.dp
  * @param openKey 当前展开行的键；null = 全部收起
  * @param onOpenChange 换行展开 / 收回时调用（传 null 即收起全部）
  * @param action 这行左滑露出的主操作（最右）；null = 这行没有左滑（点选与纵向滚动照旧）
- * @param secondaryAction 主操作左边再露一个次操作；给了就把行程加宽一倍
+ * @param secondaryAction 主操作左边再露一个次操作；给了就把行程加宽一倍，两个按钮随手势等分露出宽度
  * @param modifier 作用在最外层（行背景、悬停、键盘焦点环都挂这里）
  * @param content 行体：自己负责内边距与点按，宽度撑满、高度按内容
  */
@@ -176,36 +176,54 @@ internal fun SwipeRevealRow(
             content()
         }
         if (action != null) {
-            val overDp = with(density) { overBest.value.toDp() }
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .offset { IntOffset((offsetX.value + yPx + overBest.value).roundToInt(), 0) },
-            ) {
-                Row(
+            if (secondaryAction == null) {
+                // 单操作维持原来的整块滑入口径：按钮宽固定，文字从左往右露出来。
+                val overDp = with(density) { overBest.value.toDp() }
+                Box(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(yDp + overDp)
-                        .fillMaxHeight(),
+                        .matchParentSize()
+                        .offset { IntOffset((offsetX.value + yPx + overBest.value).roundToInt(), 0) },
                 ) {
-                    if (secondaryAction != null) {
-                        SwipeActionButton(
-                            action = secondaryAction,
-                            modifier = Modifier.width(SwipeRevealActionWidth),
-                            onClick = {
-                                secondaryAction.onClick()
-                                onOpenChange(null)
-                            },
-                        )
-                    }
                     SwipeActionButton(
                         action = action,
-                        modifier = Modifier.width(SwipeRevealActionWidth + overDp),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(yDp + overDp),
                         onClick = {
                             action.onClick()
                             onOpenChange(null)
                         },
                     )
+                }
+            } else {
+                // 双操作不等按钮排队：露出的总宽就是手势位移，两个按钮各占一半同步变宽。
+                val revealDp = with(density) {
+                    (-offsetX.value).coerceIn(0f, yPx + overBest.value).toDp()
+                }
+                Box(modifier = Modifier.matchParentSize()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(revealDp)
+                            .fillMaxHeight(),
+                    ) {
+                        SwipeActionButton(
+                            action = secondaryAction,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                secondaryAction.onClick()
+                                onOpenChange(null)
+                            },
+                        )
+                        SwipeActionButton(
+                            action = action,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                action.onClick()
+                                onOpenChange(null)
+                            },
+                        )
+                    }
                 }
             }
         }

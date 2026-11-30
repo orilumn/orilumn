@@ -1326,7 +1326,7 @@ private fun sortedTagRows(rows: List<TagAssignment>): List<TagAssignment> =
 
 /** 三态勾选框：黑勾=全选，空框=清空，灰勾=部分/保持原样；图标走项目根目录的 Material SVG。 */
 @Composable
-private fun TagStateMark(state: TagSelectState) {
+private fun TagStateMark(state: TagSelectState, size: Dp = 28.dp) {
     val p = appPalette()
     // 灰勾要一眼区别于黑勾：浅色主题用更浅的灰，深色主题也不能亮到跟白勾混。
     val gray = if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
@@ -1335,7 +1335,7 @@ private fun TagStateMark(state: TagSelectState) {
         TagSelectState.Partial -> ShelfIcons.CheckBox to gray
         TagSelectState.Unchecked -> ShelfIcons.CheckBoxOutlineBlank to p.panelBorder
     }
-    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(28.dp))
+    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(size))
 }
 
 
@@ -1407,6 +1407,7 @@ private fun ShelfTagDropdown(
                     TagStateMark(
                         if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
                         else TagSelectState.Unchecked,
+                        size = 22.dp,
                     )
                 },
                 onClick = { onToggle(ShelfTagFilter.Untagged) },
@@ -1434,6 +1435,7 @@ private fun ShelfTagDropdown(
                             TagStateMark(
                                 if (tag.id in selectedIds) TagSelectState.Checked
                                 else TagSelectState.Unchecked,
+                                size = 22.dp,
                             )
                         },
                         onClick = { onToggle(tag.id) },

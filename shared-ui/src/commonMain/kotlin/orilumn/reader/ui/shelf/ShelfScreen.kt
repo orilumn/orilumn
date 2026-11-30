@@ -792,7 +792,7 @@ fun ShelfScreen(
                                                             ShelfIcons.CloseSmall,
                                                             contentDescription = "取消改名",
                                                             tint = p.panelMuted,
-                                                            modifier = Modifier.size(20.dp),
+                                                            modifier = Modifier.size(28.dp),
                                                         )
                                                     }
                                                 }
@@ -813,7 +813,7 @@ fun ShelfScreen(
                                                             ShelfIcons.CheckSmall,
                                                             contentDescription = "保存分类名",
                                                             tint = p.accent,
-                                                            modifier = Modifier.size(20.dp),
+                                                            modifier = Modifier.size(28.dp),
                                                         )
                                                     }
                                                 }
@@ -1165,7 +1165,7 @@ private fun TagStateMark(state: TagSelectState) {
         TagSelectState.Partial -> ShelfIcons.CheckBox to gray
         TagSelectState.Unchecked -> ShelfIcons.CheckBoxOutlineBlank to p.panelBorder
     }
-    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(28.dp))
 }
 
 

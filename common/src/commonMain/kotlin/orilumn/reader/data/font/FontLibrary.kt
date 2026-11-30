@@ -59,14 +59,33 @@ class FontLibrary(
     private val fontsDir: Path,
     private val logTag: String = "Orilumn.Font",
 ) {
+    private var os2MetricsBackfilled = false
 
     /** 字体扫描指纹（P1） */
     suspend fun fontScanState(): Pair<Long, Long>? = db.fontScanState()
 
     suspend fun saveFontScanState(cacheSchemaVersion: Long, familyHash: Long, updatedAt: Long = System.currentTimeMillis()) =
         db.saveFontScanState(cacheSchemaVersion, familyHash, updatedAt)
-    /** 全量字体行（持久化；含隐藏）。 */
-    suspend fun list(): List<FontFace> = db.allFonts()
+    /** 全量字体行（持久化；含隐藏）。首次读取时给老行补一次文件自报字重/宽度。 */
+    suspend fun list(): List<FontFace> {
+        if (!os2MetricsBackfilled) {
+            os2MetricsBackfilled = true
+            withContext(Dispatchers.IO) {
+                db.allFonts().forEach { face ->
+                    if ((face.weightClass != 0 && face.widthClass != 0) || face.path == null) return@forEach
+                    val bytes = runCatching { fs.read(face.path.toPath()) { readByteArray() } }.getOrNull()
+                    val parsed = bytes?.let { FontParser().parse(it) }
+                    // -1 = 解析失败也留个哨兵，避免每次开字体面板都重读整本字库。
+                    db.setFontOs2Metrics(
+                        face.id,
+                        if (parsed?.weightClass?.takeIf { it != 0 } != null) parsed.weightClass else -1,
+                        if (parsed?.widthClass?.takeIf { it != 0 } != null) parsed.widthClass else -1,
+                    )
+                }
+            }
+        }
+        return db.allFonts()
+    }
 
     /** 按 id 取字节（key = [FontFace.id]）；缺文件只报空不断行，残留行由管理页显式删除，阅读侧永不写库。
      *  DB 层异常直接抛（SQLDelight 缺行回 null 已在内层处理；外层再包会把 DB 故障伪装成
@@ -105,7 +124,11 @@ class FontLibrary(
         val family = pickCnFamilyName(res.familyName)
         val sub = res.subfamily?.trim()?.takeIf { it.isNotBlank() } ?: ""
         val safe = if (sub.isEmpty()) family else "$family-$sub"
-        val dispName = "$safe.$ext"
+        // 私有文件名带 OS/2 字重；宽度变体另加后缀：同名（name 表每档都叫 Regular）的多档字体
+        // 若共用一个文件名，后导入的字节会直接覆盖前一个文件，再从磁盘读回来就只剩最后一档。
+        val widthSuffix = if (res.widthClass in 1..9 && res.widthClass != 5) "-x${res.widthClass}" else ""
+        val fileBase = if (res.weightClass > 0) "$safe-w${res.weightClass}$widthSuffix" else "$safe$widthSuffix"
+        val dispName = "$fileBase.$ext"
         val path = resolveFontTarget(dispName, bytes)
             ?: run { Logger.w(logTag, "import rejected: cannot write fonts $name"); return@withContext db.allFonts() }
         db.upsertFonts(
@@ -114,13 +137,15 @@ class FontLibrary(
                     familyName = family,
                     displayName = safe,
                     subfamily = sub,
+                    weightClass = res.weightClass,
+                    widthClass = res.widthClass,
                     source = FontFace.SOURCE_IMPORTED,
                     path = path,
                     lang = lang,
                 ),
             ),
         )
-        Logger.i(logTag, "imported family=$family subfamily=${if (sub.isEmpty()) "(none)" else sub} lang=$lang -> $dispName")
+        Logger.i(logTag, "imported family=$family subfamily=${if (sub.isEmpty()) "(none)" else sub} weight=${res.weightClass} width=${res.widthClass} lang=$lang -> $dispName")
         return@withContext db.allFonts()
     }
 
@@ -198,7 +223,8 @@ class FontLibrary(
      */
     suspend fun reconcileOrphanFiles(): List<FontFace> = withContext(Dispatchers.IO) {
         val files = runCatching { fs.list(fontsDir) }.getOrNull() ?: return@withContext db.allFonts()
-        val known = db.allFonts().mapNotNull { it.path }.toSet()
+        val faces = db.allFonts()
+        val known = faces.mapNotNull { it.path }.toSet()
         var healed = 0
         for (file in files) {
             if (file.name.endsWith(".tmp")) continue
@@ -206,6 +232,21 @@ class FontLibrary(
             if (file.toString() in known) continue
             val bytes = runCatching { fs.read(file) { readByteArray() } }.getOrNull()
             if (bytes == null || bytes.isEmpty()) continue
+            // 老版本按名字做文件名，同名字重文件互相覆盖；重导后旧文件成为孤儿。
+            // 若它的 (族, 名, OS/2 字重, 宽度) 已有正式文件，直接删旧文件，别再导回来覆盖新行。
+            val res = runCatching { FontParser().parse(bytes) }.getOrNull()
+            if (res != null && res.valid) {
+                val family = pickCnFamilyName(res.familyName)
+                val sub = res.subfamily?.trim()?.takeIf { it.isNotBlank() } ?: ""
+                val already = faces.firstOrNull {
+                    it.source == FontFace.SOURCE_IMPORTED && it.familyName == family &&
+                        it.subfamily == sub && it.weightClass == res.weightClass && it.widthClass == res.widthClass
+                }
+                if (already != null && already.path != file.toString()) {
+                    runCatching { fs.delete(file) }
+                    continue
+                }
+            }
             runCatching { importBytes(bytes, file.name) }
             healed++
         }

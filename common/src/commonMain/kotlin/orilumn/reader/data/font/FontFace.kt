@@ -21,6 +21,10 @@ data class FontFace(
     val displayName: String,
     /** 字重/风格（nameID=2，如 Regular/Bold/509R）；空串 = 无字重名。同家族多字重文件逐个保留，渲染按字重分组。 */
     val subfamily: String = "",
+    /** OS/2 `usWeightClass` 归一化到 100..900；0 = 旧行/未知，回退按名字猜。CSS 选面以此为准。 */
+    val weightClass: Int = 0,
+    /** OS/2 `usWidthClass`（1..9，5 = normal）；0 = 旧行/未知，按 normal 处理。 */
+    val widthClass: Int = 0,
     val source: String = SOURCE_IMPORTED,
     val path: String?,
     val lang: String,
@@ -31,3 +35,11 @@ data class FontFace(
         const val SOURCE_SYSTEM = "system"
     }
 }
+
+/** 该面实际参与 CSS 匹配的字重：优先文件自报的 OS/2 值，旧行才回退名字。 */
+val FontFace.cssWeight: Int
+    get() = SubfamilyMetric.weight(subfamily, weightClass.takeIf { it != 0 })
+
+/** 该面的实际宽度类：旧行/未知按 normal(5) 处理，与渲染层 `FontWidth.NORMAL` 同口径。 */
+val FontFace.cssWidthClass: Int
+    get() = widthClass.takeIf { it in 1..9 } ?: 5

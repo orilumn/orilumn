@@ -75,6 +75,10 @@ class SystemFontsAndFontPoolTest {
                 !SkiaFontPool.setEmbedded(listOf(SkiaFontPool.EmbeddedFont(realName, bytes, listOf(alias)))),
             )
             val collection = SkiaFontPool.current()
+            assertTrue(
+                "集合建好后 JVM 侧字节已释放，但按原始字节数记的签名必须仍然命中",
+                !SkiaFontPool.setEmbedded(listOf(SkiaFontPool.EmbeddedFont(realName, bytes, listOf(alias)))),
+            )
             val widths: (String) -> Float = { fam ->
                 val style = SkParagraphFactory.paragraphStyle(
                     alignment = orilumn.reader.engine.css.TextAlign.LEFT, fontSizePx = 20f, lineHeightRatio = 1f,

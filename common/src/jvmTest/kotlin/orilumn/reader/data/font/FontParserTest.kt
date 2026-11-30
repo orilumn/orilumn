@@ -55,6 +55,20 @@ class FontParserTest {
     }
 
     @Test
+    fun `OS 二字重与宽度按文件自报解析`() {
+        val font = sfntFont(
+            cmapTable(fmt4(arrayOf(intArrayOf(0x4E00, 0x9FFF))), 3, 10),
+            nameTable("Wide Medium"),
+            os2Table(300, 7),
+        )
+        val res = parser.parse(font)
+        assertTrue(res.valid)
+        assertEquals(300, res.weightClass)
+        // 宽度与字重正交：Skia 只匹配 normal(5)，这一档必须按宽度变体处理。
+        assertEquals(7, res.widthClass)
+    }
+
+    @Test
     fun `tiny coverage not usable, symbol or below threshold`() {
         // Covers only a few characters, below the body-text threshold
         val font = sfntFont(cmapTable(fmt4(arrayOf(intArrayOf(0x2000, 0x2003))), 3, 1), nameTable("Symbols"))
@@ -305,13 +319,14 @@ class FontParserTest {
 
     // ── Synthetic font construction ------------------------------------------------------------------
 
-    /** sfnt header + table directory: holds one cmap and one name table. */
-    private fun sfntFont(cmap: ByteArray, name: ByteArray): ByteArray {
-        val numTables = 2
+    /** sfnt header + table directory: holds cmap + name, optionally a minimal OS/2. */
+    private fun sfntFont(cmap: ByteArray, name: ByteArray, os2: ByteArray? = null): ByteArray {
+        val numTables = if (os2 == null) 2 else 3
         val dataStart = (12 + numTables * 16 + 3) and -4
         val cmapOff = dataStart
         val nameOff = cmapOff + cmap.size
-        val total = nameOff + name.size
+        val os2Off = nameOff + name.size
+        val total = if (os2 == null) nameOff + name.size else os2Off + os2.size
         val buf = ByteBuffer.allocate(total).order(ByteOrder.BIG_ENDIAN)
         buf.putInt(0x00010000.toInt()) // sfnt version
         buf.putShort(numTables.toShort())
@@ -320,6 +335,7 @@ class FontParserTest {
         buf.putShort(0) // rangeShift
         putRec(buf, 12, "cmap", cmapOff, cmap.size)
         putRec(buf, 28, "name", nameOff, name.size)
+        if (os2 != null) putRec(buf, 44, "OS/2", os2Off, os2.size)
         // putRec writes the directory at absolute indices while the cursor is still at 12; the cursor must be
         // positioned at the corresponding offset before the table content is written, otherwise the relative
         // put(cmap)/put(name) overwrites the directory records.
@@ -327,8 +343,21 @@ class FontParserTest {
         buf.put(cmap)
         buf.position(nameOff)
         buf.put(name)
+        if (os2 != null) {
+            buf.position(os2Off)
+            buf.put(os2)
+        }
         return buf.array()
     }
+
+    /** 最小 OS/2：+0 version，+2 xAvgCharWidth，+4 usWeightClass，+6 usWidthClass。 */
+    private fun os2Table(weight: Int, width: Int): ByteArray =
+        ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).apply {
+            putShort(4)
+            putShort(500)
+            putShort(weight.toShort())
+            putShort(width.toShort())
+        }.array()
 
     private fun putRec(buf: ByteBuffer, at: Int, tag: String, off: Int, len: Int) {
         val intTag = byteArrayOf(tag[0].code.toByte(), tag[1].code.toByte(), tag[2].code.toByte(), tag[3].code.toByte())

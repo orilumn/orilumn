@@ -127,12 +127,6 @@ android {
         }
     }
 
-    // Z1/Z2: 阅读器样式单源在 common 的 KMP commonMain/resources（common/androidTarget 的
-    // java resources 不会自动进 Android 消费方 classpath），这里把 app 资源目录直接指向
-    // common 单源，使运行时与 Robolectric 单测都能从 classloader 读到 css/*。仍是单源——
-    // 文件只存在于 common，app 不再有副本。
-    sourceSets["main"].resources.srcDir("../common/src/commonMain/resources")
-
     // Release 变体产物统一命名为 orilumn-<version>-<buildType>.apk（AGP 9 已删旧 applicationVariants API，
     // 改由 Gradle base.archivesName 控制；CI 用 orilumn-*.apk 通配，供本地构建、artifact、Release 附件三处一致使用）。
     //

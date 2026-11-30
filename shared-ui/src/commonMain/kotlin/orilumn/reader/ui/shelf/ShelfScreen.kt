@@ -773,7 +773,7 @@ fun ShelfScreen(
                             shape = MaterialTheme.shapes.medium,
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                // 管理模式下同一个输入框双用：空着是新建，点分类名后变改名/删除。
+                                // 管理模式下同一个输入框双用：空着是新建，点左滑的编辑按钮后变改名/删除。
                                 val editingRow = tagAssignRows.firstOrNull { it.tagId == renamingTagId }
                                 Column(
                                 modifier = Modifier
@@ -920,19 +920,29 @@ fun ShelfScreen(
                                                     .background(
                                                         if (editingRow?.tagId == row.tagId) p.pressed else Color.Transparent,
                                                     ),
-                                                action = SwipeAction("删除", SwipeActionTone.Delete) {
-                                                    deleteTag(ShelfTag(row.tagId, row.name))
-                                                    cancelRenameTag()
-                                                },
+                                                action = SwipeAction(
+                                                    label = "删除",
+                                                    tone = SwipeActionTone.Delete,
+                                                    icon = ShelfIcons.Delete,
+                                                    onClick = {
+                                                        deleteTag(ShelfTag(row.tagId, row.name))
+                                                        cancelRenameTag()
+                                                    },
+                                                ),
+                                                secondaryAction = SwipeAction(
+                                                    label = "改名",
+                                                    tone = SwipeActionTone.Edit,
+                                                    icon = ShelfIcons.Edit,
+                                                    onClick = { startRenameTag(row) },
+                                                ),
                                             ) {
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clickable { startRenameTag(row) }
                                                         .padding(horizontal = 16.dp, vertical = 10.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    // 有选中书时，管理列表也带和分类设置一样的选框：点框设分类，点名字改名。
+                                                    // 有选中书时，管理列表也带和分类设置一样的选框：点框设分类，改名走左滑的编辑按钮。
                                                     if (selected.isNotEmpty()) {
                                                         Box(modifier = Modifier.clickable { cycleTagRow(row.tagId) }) {
                                                             TagStateMark(row.state)

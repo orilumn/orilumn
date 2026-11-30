@@ -569,7 +569,7 @@ private fun FontManageRow(
             .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
             .panelHover(nav, index),
         action = if (swipeEnabled) actionLabel?.let { label ->
-            tone?.let { SwipeAction(label, it) { onAction?.invoke() } }
+            tone?.let { SwipeAction(label = label, tone = it, onClick = { onAction?.invoke() }) }
         } else null,
     ) {
         Row(

@@ -49,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -744,13 +745,15 @@ fun ShelfScreen(
                 if (tagAssignOpen) {
                     AlertDialog(
                         onDismissRequest = { tagAssignOpen = false },
-                        containerColor = shelfPanelBg,
-                        titleContentColor = shelfPanelPalette.text,
-                        textContentColor = shelfPanelPalette.text,
-                        text = {
-                            // 管理模式下同一个输入框双用：空着是新建，点分类名后变改名/删除。
-                            val editingRow = tagAssignRows.firstOrNull { it.tagId == renamingTagId }
-                            Column(
+                    ) {
+                        Surface(
+                            color = shelfPanelBg,
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                // 管理模式下同一个输入框双用：空着是新建，点分类名后变改名/删除。
+                                val editingRow = tagAssignRows.firstOrNull { it.tagId == renamingTagId }
+                                Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 360.dp),
@@ -900,11 +903,15 @@ fun ShelfScreen(
                                     }
                                 }
                             }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { tagAssignOpen = false }) { Text("关闭") }
-                        },
-                    )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(onClick = { tagAssignOpen = false }) { Text("关闭") }
+                            }
+                        }
+                    }
+                }
                 }
 
             }

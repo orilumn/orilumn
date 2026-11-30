@@ -27,6 +27,7 @@ import orilumn.reader.ui.applyBarIconTone
 import orilumn.reader.ui.reader.EXTRA_BOOK_ID
 import orilumn.reader.ui.reader.EXTRA_BOOK_PATH
 import orilumn.reader.ui.reader.ReaderActivity
+import orilumn.reader.ui.shelf.ShelfScreenClass
 import orilumn.reader.ui.shelf.ShelfSort
 import orilumn.reader.ui.shelf.ShelfView
 import orilumn.reader.ui.theme.ColorThemeMode
@@ -99,6 +100,13 @@ class MainActivity : ComponentActivity() {
         val initialView = runCatching {
             ShelfView.valueOf(loadPref(prefs, KEY_SHELF_VIEW, ShelfView.Grid.name))
         }.getOrDefault(ShelfView.Grid)
+        // 设备类别取「最小屏宽」，横竖屏切换不跳档；桌面窗口缩放的问题只在桌面壳，这里不涉及。
+        val shelfScreenClass = if (resources.configuration.smallestScreenWidthDp >= 600) {
+            ShelfScreenClass.Tablet
+        } else {
+            ShelfScreenClass.Phone
+        }
+        val initialShelfCoverSize = settingsStore.load().shelfCoverSize
 
         setContent {
             var colorTheme by remember { mutableStateOf(ColorThemeMode.fromName(settingsStore.load().colorTheme)) }
@@ -120,6 +128,11 @@ class MainActivity : ComponentActivity() {
                     onColorThemeChange = { mode ->
                         colorTheme = mode
                         settingsStore.save(settingsStore.load().copy(colorTheme = mode.settingName))
+                    },
+                    screenClass = shelfScreenClass,
+                    shelfCoverSize = initialShelfCoverSize,
+                    onShelfCoverSizeChange = { size ->
+                        settingsStore.save(settingsStore.load().copy(shelfCoverSize = size))
                     },
                 )
             }

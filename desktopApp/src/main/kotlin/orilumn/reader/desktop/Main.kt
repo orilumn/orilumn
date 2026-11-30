@@ -9,6 +9,7 @@ import orilumn.reader.data.settings.PerBookSettings
 import orilumn.reader.ui.App
 import orilumn.reader.ui.reader.ThemePreset
 import orilumn.reader.ui.shelf.ShelfBook
+import orilumn.reader.ui.shelf.ShelfScreenClass
 import orilumn.reader.ui.shelf.ShelfSort
 import orilumn.reader.ui.shelf.ShelfView
 import orilumn.reader.ui.theme.ColorThemeMode
@@ -567,6 +568,12 @@ private fun DesktopRoot(
                 onColorThemeChange = { mode ->
                     persistSettings(settings.copy(colorTheme = mode.settingName))
                     onColorThemeChange(mode)
+                },
+                // 桌面固定按桌面档换算：窗口拖大拖小只改变列数，不改变封面本身。
+                screenClass = ShelfScreenClass.Desktop,
+                shelfCoverSize = settings.shelfCoverSize,
+                onShelfCoverSizeChange = { size ->
+                    persistSettings(settings.copy(shelfCoverSize = size))
                 },
                 modifier = Modifier.fillMaxSize(),
             )

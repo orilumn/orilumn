@@ -291,6 +291,15 @@ data class ReaderSettings(
     val noteTextSameColor: Boolean = false,
 
     /**
+     * 书架网格封面尺寸（0..100，默认 50）：存的是读者选的**相对档位**，不是屏幕上的绝对像素。
+     *
+     * 实际封面宽度由宿主给出的稳定设备类别换算（手机 / 平板 / 桌面各有一套范围），
+     * 所以同一档位在三类设备上自动放大缩小；桌面拖动窗口只改变列数，不改变封面本身。
+     * 纯界面偏好，不进版式管线；旧档缺键即默认，不需要迁移。
+     */
+    val shelfCoverSize: Int = 50,
+
+    /**
      * 持久化结构版本（**只增不改**）：`[fromJson]` 用它识别「这份存档是哪个版本写的」，
      * 从而对**只影响本版本**的字段做一次性迁移。纯全局（[BookSettings] 无此字段，
      * 故不参与 [applyOverlay] 的分层逻辑）。
@@ -441,6 +450,8 @@ data class ReaderSettings(
         noteBorder = true,
         noteBackground = true,
         noteTextSameColor = false,
+        // 书架封面档位：只影响书架网格，与阅读排版无关；-1 是非法档位，仅作中性值。
+        shelfCoverSize = -1,
         // 开书探针的只读读数：只给面板显示，永不参与渲染。
         probeIndent = null,
         probeLineSpacing = null,
@@ -662,6 +673,7 @@ data class ReaderSettings(
                     },
                     fontScale = fontScale,
                     colorTheme = colorTheme,
+                    shelfCoverSize = SettingsJson.optInt(o, "shelfCoverSize", d.shelfCoverSize).coerceIn(0, 100),
                     scheme = scheme,
                     bgOverride = bgOverride,
                     fgOverride = SettingsJson.optString(o, "fgOverride", d.fgOverride),

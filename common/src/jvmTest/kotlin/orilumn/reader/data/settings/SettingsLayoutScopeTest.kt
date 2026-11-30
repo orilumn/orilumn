@@ -39,6 +39,8 @@ class SettingsLayoutScopeTest {
         // 底栏按钮显隐：只改工具栏画什么，不进版式。
         "showToolbarBookmark", "showToolbarNote", "showToolbarRevision",
         "showToolbarReview", "showToolbarNight",
+        // 书架封面档位：只改书架网格，不进阅读排版。
+        "shelfCoverSize",
         // 标注色槽只改像素，不影响分页。
         "highlightColorSlots", "underlineColorSlots",
         "highlightDefaultSlot", "underlineDefaultSlot",
@@ -108,6 +110,7 @@ class SettingsLayoutScopeTest {
         "noteBorder" -> s.copy(noteBorder = !s.noteBorder)
         "noteBackground" -> s.copy(noteBackground = !s.noteBackground)
         "noteTextSameColor" -> s.copy(noteTextSameColor = !s.noteTextSameColor)
+        "shelfCoverSize" -> s.copy(shelfCoverSize = if (s.shelfCoverSize == 50) 80 else 50)
         "probeIndent" -> s.copy(probeIndent = if (s.probeIndent == null) 2.0 else null)
         "probeLineSpacing" -> s.copy(probeLineSpacing = if (s.probeLineSpacing == null) 1.7 else null)
         "probeParagraphSpacing" -> s.copy(probeParagraphSpacing = if (s.probeParagraphSpacing == null) 0.9 else null)

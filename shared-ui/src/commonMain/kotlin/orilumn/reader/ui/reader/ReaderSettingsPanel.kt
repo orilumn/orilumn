@@ -2106,8 +2106,9 @@ private fun UiSwitch(checked: Boolean, p: Palette) {
     }
 }
 
+/** 面板通用滑块行：阅读设置与书架设置共用同一套视觉和步进口径。 */
 @Composable
-private fun UiSliderRow(
+internal fun UiSliderRow(
     label: String, min: Double, max: Double, step: Double, value: Double, fmt: (Double) -> String,
     onPreview: (Double) -> Unit, onCommit: (Double) -> Unit, p: Palette, enabled: Boolean = true,
     labelWidth: Dp = 0.dp,

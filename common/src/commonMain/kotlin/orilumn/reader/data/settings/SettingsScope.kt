@@ -28,6 +28,8 @@ object SettingsScope {
         "theme",
         // 界面配色主题（书架 / 工具栏 / 面板，不影响阅读页正文背景）。
         "colorTheme",
+        // 书架网格封面尺寸（读者相对档位，实际宽度按设备类别换算）。
+        "shelfCoverSize",
         // 阅读主题：白天/夜间，背景与墨色覆盖。
         "scheme", "bgOverride", "fgOverride",
         // 亮度族：物理背光 / 遮罩 / 手势，与书无关。
@@ -178,6 +180,7 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     noteBorder = next.noteBorder,
     noteBackground = next.noteBackground,
     noteTextSameColor = next.noteTextSameColor,
+    shelfCoverSize = next.shelfCoverSize,
     schemaVersion = next.schemaVersion,
 )
 

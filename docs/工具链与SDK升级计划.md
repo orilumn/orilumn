@@ -78,7 +78,7 @@ Skiko 版本不是独立选择：CMP 1.12.2 的依赖声明里带的就是 `org.
 ### 步骤 3：分页缓存指纹纳入依赖版本
 
 - 根 `build.gradle.kts` 的 `generateLayoutGeometryStamp` 加入稳定的依赖版本串
-  （Kotlin / CMP / AGP / Skiko / FileKit / Compose BOM），并更新生成物说明。
+  （Kotlin / CMP / AGP / Gradle / Skiko / FileKit / Compose BOM），并更新生成物说明。
 - 验证：`./gradlew :generateLayoutGeometryStamp`，确认指纹变化。
 
 ### 步骤 4：源码与 ABI 兼容

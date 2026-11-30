@@ -84,6 +84,7 @@ import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.reader.BarIcons
+import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.reader.SwipeAction
 import orilumn.reader.ui.reader.SwipeActionTone
 import orilumn.reader.ui.reader.SwipeRevealRow
@@ -123,6 +124,8 @@ fun ShelfScreen(
     onShelfCoverSizeChange: (Int) -> Unit = {},
 ) {
     val p = appPalette()
+    // 分类输入框底色跟批注/修订输入框走同一份阅读面板配色，深浅主题自动一致。
+    val tagInputBg = readerPanelPalette(p.dark).selBg
     var settingsOpen by remember { mutableStateOf(false) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
     val shelfInteractive = !settingsOpen
@@ -136,6 +139,8 @@ fun ShelfScreen(
     // 分类筛选：多选，空集 = 未选中（显示空列表）；首次按有没有分类决定默认全选还是只选未分类。
     var tagFilterIds by remember { mutableStateOf(initialTagFilterIds ?: setOf(ShelfTagFilter.Untagged)) }
     var filterInitialized by remember { mutableStateOf(initialTagFilterIds != null) }
+    // 分类列表第一次真正落盘到 Flow 之前是空列表，不能拿这个空值去定默认筛选。
+    var tagsLoaded by remember { mutableStateOf(false) }
     var tagMenuExpanded by remember { mutableStateOf(false) }
     // 导入中（逐本导入时驱动顶部进度提示；多选导入不再“首本无响应”）
     var importing by remember { mutableStateOf(false) }
@@ -175,9 +180,12 @@ fun ShelfScreen(
         filterBooksByTag(allBooks, tagIdsByBook, tagFilterIds)
     }
 
-    // 首次没有持久化值时：没有分类只勾「未分类」，有分类则全选，并立即落盘。
-    LaunchedEffect(tags, filterInitialized) {
-        if (!filterInitialized) {
+    LaunchedEffect(repository) {
+        repository.tags().collect { tagsLoaded = true }
+    }
+    // 首次没有持久化值时：等分类真正读到后再定默认，没有分类只勾「未分类」，有分类则全选，并立即落盘。
+    LaunchedEffect(tags, tagsLoaded, filterInitialized) {
+        if (!filterInitialized && tagsLoaded) {
             val defaults = if (tags.isEmpty()) {
                 setOf(ShelfTagFilter.Untagged)
             } else {
@@ -189,8 +197,8 @@ fun ShelfScreen(
         }
     }
     // 被删掉的分类从勾选里移除；没有分类后回到只勾「未分类」，不让空勾状态悄悄留着。
-    LaunchedEffect(tags, tagFilterIds) {
-        if (!filterInitialized) return@LaunchedEffect
+    LaunchedEffect(tags, tagsLoaded, tagFilterIds) {
+        if (!filterInitialized || !tagsLoaded) return@LaunchedEffect
         val available = allTagFilterIds(tags)
         val valid = tagFilterIds.intersect(available)
         if (valid != tagFilterIds) {
@@ -241,7 +249,7 @@ fun ShelfScreen(
     }
 
     fun openTagManageDialog() {
-        tagAssignRows = tags.map { tag ->
+        tagAssignRows = sortedShelfTags(tags).map { tag ->
             TagAssignment(
                 tagId = tag.id,
                 name = tag.name,
@@ -263,7 +271,7 @@ fun ShelfScreen(
             return
         }
         // 全带 → 黑勾；全不带 → 不打勾；部分带 → 灰勾（保持每本书原样）。
-        tagAssignRows = tags.map { tag ->
+        tagAssignRows = sortedShelfTags(tags).map { tag ->
             val count = selected.count { id -> tag.id in tagIdsByBook[id].orEmpty() }
             val state = when {
                 count == selected.size -> TagSelectState.Checked
@@ -310,7 +318,9 @@ fun ShelfScreen(
         scope.launch {
             runCatching { repository.renameTag(row.tagId, name) }
                 .onSuccess {
-                    tagAssignRows = tagAssignRows.map { if (it.tagId == row.tagId) it.copy(name = name) else it }
+                    tagAssignRows = sortedTagRows(
+                        tagAssignRows.map { if (it.tagId == row.tagId) it.copy(name = name) else it },
+                    )
                     renamingTagId = null
                 }
                 .onFailure { error ->
@@ -364,10 +374,12 @@ fun ShelfScreen(
                     if (tagAssignRows.any { it.tagId == tag.id }) {
                         snackbarHostState.showSnackbar("分类「${tag.name}」已存在")
                     } else {
-                        tagAssignRows = tagAssignRows + TagAssignment(
-                            tagId = tag.id,
-                            name = tag.name,
-                            state = TagSelectState.Unchecked,
+                        tagAssignRows = sortedTagRows(
+                            tagAssignRows + TagAssignment(
+                                tagId = tag.id,
+                                name = tag.name,
+                                state = TagSelectState.Unchecked,
+                            ),
                         )
                     }
                     newTagInput = ""
@@ -733,24 +745,26 @@ fun ShelfScreen(
                                     .heightIn(max = 360.dp)
                                     .verticalScroll(rememberScrollState()),
                             ) {
-                                // 没选书时只有管理模式，干脆不显示 tab；有选中时两个都显示，默认「分类设置」。
-                                if (selected.isNotEmpty()) {
-                                    Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                // 单独进管理也显示 tab：只有「分类管理」；有选中时两个都显示，默认「分类设置」。
+                                Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                    val tabs = if (selected.isNotEmpty()) {
                                         listOf(TagDialogMode.Assign to "分类设置", TagDialogMode.Manage to "分类管理")
-                                            .forEach { (mode, label) ->
-                                                Text(
-                                                    label,
-                                                    color = if (mode == tagDialogMode) p.accent else p.panelMuted,
-                                                    fontSize = 14.sp,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(
-                                                            if (mode == tagDialogMode) p.pressed else Color.Transparent,
-                                                        )
-                                                        .clickable { switchTagDialogMode(mode) }
-                                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    } else {
+                                        listOf(TagDialogMode.Manage to "分类管理")
+                                    }
+                                    tabs.forEach { (mode, label) ->
+                                        Text(
+                                            label,
+                                            color = if (mode == tagDialogMode) p.accent else p.panelMuted,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(
+                                                    if (mode == tagDialogMode) p.pressed else Color.Transparent,
                                                 )
-                                            }
+                                                .clickable { switchTagDialogMode(mode) }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
                                     }
                                 }
                                 if (tagDialogMode == TagDialogMode.Assign) {
@@ -782,7 +796,7 @@ fun ShelfScreen(
                                                     .fillMaxWidth()
                                                     .height(56.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(p.placeholderBg)
+                                                    .background(tagInputBg)
                                                     .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp)),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
@@ -1110,7 +1124,7 @@ private fun ShelfTagFilterControl(
     val p = appPalette()
     Box {
         Text(
-            text = "显示类别 ▼",
+            text = "分类显示 ▼",
             fontSize = 14.sp,
             color = p.barFg,
             modifier = Modifier
@@ -1121,7 +1135,7 @@ private fun ShelfTagFilterControl(
         ShelfTagDropdown(
             expanded = expanded && enabled,
             onDismiss = onDismiss,
-            tags = tags,
+            tags = sortedShelfTags(tags),
             selectedIds = selectedIds,
             onToggle = onToggle,
             onSelectAll = onSelectAll,
@@ -1129,6 +1143,13 @@ private fun ShelfTagFilterControl(
         )
     }
 }
+
+/** 分类按名字排序：忽略大小写，和数据库里的 COLLATE NOCASE 一致。 */
+private fun sortedShelfTags(tags: List<ShelfTag>): List<ShelfTag> =
+    tags.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+
+private fun sortedTagRows(rows: List<TagAssignment>): List<TagAssignment> =
+    rows.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
 /** 三态勾选框：黑勾=全选，空框=清空，灰勾=部分/保持原样。 */
 @Composable

@@ -158,6 +158,15 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         BookTag(id, name)
     }
 
+    /** 改名只改标签名，不动任何书与标签关联；同名（忽略大小写）不允许，空名拒绝。 */
+    suspend fun renameBookTag(id: Long, rawName: String) = withContext(Dispatchers.IO) {
+        val name = rawName.trim()
+        require(name.isNotEmpty()) { "分组名不能为空" }
+        val existing = bookTagByName(name)
+        require(existing == null || existing.id == id) { "分组名已存在" }
+        bookTags.updateBookTag(name, id)
+    }
+
     /**
      * 删除标签：只清这个标签在所有书上的关联，书、阅读记录和其他标签都保留。
      */

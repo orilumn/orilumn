@@ -309,6 +309,10 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
 
     override suspend fun createTag(name: String): ShelfTag = requireDb().createBookTag(name).toShelf()
 
+    override suspend fun renameTag(id: Long, name: String) {
+        requireDb().renameBookTag(id, name)
+    }
+
     override suspend fun deleteTag(id: Long) = requireDb().deleteBookTag(id)
 
     override suspend fun replaceBookTags(bookId: Long, tagIds: Set<Long>) =

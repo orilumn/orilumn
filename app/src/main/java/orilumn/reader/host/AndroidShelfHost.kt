@@ -55,6 +55,10 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
 
     override suspend fun createTag(name: String): ShelfTag = delegate.createBookTag(name).toShelf()
 
+    override suspend fun renameTag(id: Long, name: String) {
+        delegate.renameBookTag(id, name)
+    }
+
     override suspend fun deleteTag(id: Long) = delegate.deleteBookTag(id)
 
     override suspend fun replaceBookTags(bookId: Long, tagIds: Set<Long>) =

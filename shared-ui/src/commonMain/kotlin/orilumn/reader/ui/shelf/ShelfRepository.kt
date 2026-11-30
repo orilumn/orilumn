@@ -9,7 +9,7 @@ interface ShelfRepository {
     /** 书架书目流（按给定排序）。 */
     fun books(sort: ShelfSort): Flow<List<ShelfBook>>
 
-    /** 用户建的标签（分组）流；「全部 / 未分组」是筛选视图，不在其中。 */
+    /** 用户建的标签（分类）流；「全部 / 未分类」是筛选视图，不在其中。 */
     fun tags(): Flow<List<ShelfTag>>
 
     /** 书与标签的关联流（多对多）。 */
@@ -17,6 +17,9 @@ interface ShelfRepository {
 
     /** 新建标签；同名（忽略大小写）已存在时返回原标签。 */
     suspend fun createTag(name: String): ShelfTag
+
+    /** 改名只改标签名；书、阅读记录和已挂的书都不动。 */
+    suspend fun renameTag(id: Long, name: String)
 
     /** 删除标签：只清它挂在书上的关联，书和阅读记录都保留。 */
     suspend fun deleteTag(id: Long)

@@ -57,13 +57,17 @@ class BookRepository(
         db.removeBookAndData(book.id)
     }
 
-    // ---- 书架分组（标签；一本书可挂多个） ----
+    // ---- 书架分类（标签；一本书可挂多个） ----
 
     fun bookTags(): Flow<List<BookTag>> = db.observeBookTags()
 
     fun bookTagLinks(): Flow<List<BookTagLink>> = db.observeBookTagLinks()
 
     suspend fun createBookTag(name: String): BookTag = db.createBookTag(name)
+
+    suspend fun renameBookTag(id: Long, name: String) {
+        db.renameBookTag(id, name)
+    }
 
     suspend fun deleteBookTag(id: Long) = db.deleteBookTag(id)
 

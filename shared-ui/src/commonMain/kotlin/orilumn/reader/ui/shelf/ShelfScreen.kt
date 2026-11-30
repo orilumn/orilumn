@@ -40,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -113,6 +114,8 @@ fun ShelfScreen(
     initialView: ShelfView = ShelfView.Grid,
     onPersistSort: (ShelfSort) -> Unit = {},
     onPersistView: (ShelfView) -> Unit = {},
+    initialTagFilterIds: Set<Long>? = null,
+    onPersistTagFilterIds: (Set<Long>) -> Unit = {},
     colorTheme: ColorThemeMode = ColorThemeMode.System,
     onColorThemeChange: (ColorThemeMode) -> Unit = {},
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
@@ -130,10 +133,10 @@ fun ShelfScreen(
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
     var editMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<Long>()) }
-    // 分组筛选：-1 全部，0 未分组，正数 = 用户标签 id。
-    var tagFilterId by rememberSaveable { mutableStateOf(ShelfTagFilter.All) }
+    // 分类筛选：多选，空集 = 未选中（显示空列表）；首次按有没有分类决定默认全选还是只选未分类。
+    var tagFilterIds by remember { mutableStateOf(initialTagFilterIds ?: setOf(ShelfTagFilter.Untagged)) }
+    var filterInitialized by remember { mutableStateOf(initialTagFilterIds != null) }
     var tagMenuExpanded by remember { mutableStateOf(false) }
-    var openTagKey by remember { mutableStateOf<String?>(null) }
     // 导入中（逐本导入时驱动顶部进度提示；多选导入不再“首本无响应”）
     var importing by remember { mutableStateOf(false) }
     var importProgress by remember { mutableStateOf("") }
@@ -141,10 +144,17 @@ fun ShelfScreen(
     var dupPrompt by remember { mutableStateOf<DupPromptState?>(null) }
     // 删除确认弹窗：编辑模式点删除先确认，确认后才真正落库。
     var deleteConfirm by remember { mutableStateOf(false) }
-    // 分组弹窗：一本书可挂多个标签，勾选已有标签或输入新名字后批量更新选中书。
+    // 分类弹窗：同一入口切「勾选」与「管理」两个模式，不再把两类逻辑糊在一起。
     var tagAssignOpen by remember { mutableStateOf(false) }
+    var tagDialogMode by remember { mutableStateOf(TagDialogMode.Assign) }
     var tagAssignRows by remember { mutableStateOf<List<TagAssignment>>(emptyList()) }
     var newTagInput by remember { mutableStateOf("") }
+    var renamingTagId by remember { mutableStateOf<Long?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    // 分类管理行左滑展开的那一行；与字体/清单面板共用同一套手势。
+    var tagRowOpenKey by remember { mutableStateOf<String?>(null) }
+    // 勾选即时落库时用的本地快照，连点两行也不会互相覆盖。
+    var tagIdsSnapshot by remember { mutableStateOf<Map<Long, Set<Long>>>(emptyMap()) }
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
@@ -160,32 +170,66 @@ fun ShelfScreen(
     val tagIdsByBook = remember(tagLinks) {
         tagLinks.groupBy({ it.bookId }, { it.tagId }).mapValues { it.value.toSet() }
     }
-    // 筛选只动看到的书目，不改书本身；未分组 = 一本标签都没有。
-    val books = remember(allBooks, tagIdsByBook, tagFilterId) {
-        filterBooksByTag(allBooks, tagIdsByBook, tagFilterId)
+    // 筛选只动看到的书目，不改书本身；命中任一勾选分类即显示。
+    val books = remember(allBooks, tagIdsByBook, tagFilterIds) {
+        filterBooksByTag(allBooks, tagIdsByBook, tagFilterIds)
     }
 
-    // 切筛选时清空选择，避免「选中的书」和当前看到的书不是同一批。
-    LaunchedEffect(tagFilterId) { selected = emptySet() }
-    // 当前筛选的标签被删掉时回到「全部」，不让下拉停在一个已不存在的名字上。
-    LaunchedEffect(tags, tagFilterId) {
-        if (tagFilterId > ShelfTagFilter.Untagged && tags.none { it.id == tagFilterId }) {
-            tagFilterId = ShelfTagFilter.All
+    // 首次没有持久化值时：没有分类只勾「未分类」，有分类则全选，并立即落盘。
+    LaunchedEffect(tags, filterInitialized) {
+        if (!filterInitialized) {
+            val defaults = if (tags.isEmpty()) {
+                setOf(ShelfTagFilter.Untagged)
+            } else {
+                allTagFilterIds(tags)
+            }
+            tagFilterIds = defaults
+            onPersistTagFilterIds(defaults)
+            filterInitialized = true
         }
     }
+    // 被删掉的分类从勾选里移除；没有分类后回到只勾「未分类」，不让空勾状态悄悄留着。
+    LaunchedEffect(tags, tagFilterIds) {
+        if (!filterInitialized) return@LaunchedEffect
+        val available = allTagFilterIds(tags)
+        val valid = tagFilterIds.intersect(available)
+        if (valid != tagFilterIds) {
+            tagFilterIds = valid
+            onPersistTagFilterIds(valid)
+        }
+    }
+    // 切筛选时清空选择，避免「选中的书」和当前看到的书不是同一批。
+    LaunchedEffect(tagFilterIds) { selected = emptySet() }
 
-    fun pickTagFilter(id: Long) {
-        tagFilterId = id
-        tagMenuExpanded = false
-        openTagKey = null
+    fun setTagFilterIds(ids: Set<Long>) {
+        tagFilterIds = ids
+        onPersistTagFilterIds(ids)
+    }
+
+    fun toggleTagFilter(id: Long) {
+        val next = if (id in tagFilterIds) tagFilterIds - id else tagFilterIds + id
+        setTagFilterIds(next)
+    }
+
+    fun selectAllTagFilters() = setTagFilterIds(allTagFilterIds(tags))
+
+    fun invertTagFilters() {
+        val next = allTagFilterIds(tags) - tagFilterIds
+        setTagFilterIds(next)
     }
 
     fun deleteTag(tag: ShelfTag) {
+        tagAssignRows = tagAssignRows.filterNot { it.tagId == tag.id }
+        if (renamingTagId == tag.id) {
+            renamingTagId = null
+            renameInput = ""
+        }
+        tagRowOpenKey = null
         scope.launch {
             runCatching { repository.deleteTag(tag.id) }
-                .onSuccess { snackbarHostState.showSnackbar("已删除分组「${tag.name}」，书籍已保留") }
-                .onFailure { snackbarHostState.showSnackbar("删除分组失败") }
-            if (tagFilterId == tag.id) tagFilterId = ShelfTagFilter.All
+                .onSuccess { snackbarHostState.showSnackbar("已删除分类「${tag.name}」，书籍已保留") }
+                .onFailure { snackbarHostState.showSnackbar("删除分类失败") }
+            if (tag.id in tagFilterIds) setTagFilterIds(tagFilterIds - tag.id)
         }
     }
 
@@ -196,9 +240,26 @@ fun ShelfScreen(
         editMode = false
     }
 
+    fun openTagManageDialog() {
+        tagAssignRows = tags.map { tag ->
+            TagAssignment(
+                tagId = tag.id,
+                name = tag.name,
+                state = TagSelectState.Unchecked,
+            )
+        }
+        newTagInput = ""
+        renamingTagId = null
+        renameInput = ""
+        tagRowOpenKey = null
+        tagDialogMode = TagDialogMode.Manage
+        tagAssignOpen = true
+    }
+
     fun openTagAssignDialog() {
+        // 没选书时底部按钮仍然能进对话框，只是直接落到管理模式，不显示「选中分类」页。
         if (selected.isEmpty()) {
-            scope.launch { snackbarHostState.showSnackbar("请先选中要分组的书") }
+            openTagManageDialog()
             return
         }
         // 全带 → 黑勾；全不带 → 不打勾；部分带 → 灰勾（保持每本书原样）。
@@ -209,71 +270,111 @@ fun ShelfScreen(
                 count == 0 -> TagSelectState.Unchecked
                 else -> TagSelectState.Partial
             }
-            TagAssignment(tagId = tag.id, name = tag.name, initial = state, state = state)
+            TagAssignment(tagId = tag.id, name = tag.name, state = state)
         }
+        tagIdsSnapshot = selected.associateWith { tagIdsByBook[it].orEmpty() }
         newTagInput = ""
+        renamingTagId = null
+        renameInput = ""
+        tagRowOpenKey = null
+        tagDialogMode = TagDialogMode.Assign
         tagAssignOpen = true
     }
 
-    fun cycleTagRow(tagId: Long) {
-        tagAssignRows = tagAssignRows.map { row ->
-            if (row.tagId == tagId) row.copy(state = row.state.next()) else row
+    fun switchTagDialogMode(mode: TagDialogMode) {
+        if (mode == tagDialogMode) return
+        if (mode == TagDialogMode.Assign) openTagAssignDialog() else openTagManageDialog()
+    }
+
+    fun startRenameTag(row: TagAssignment) {
+        renamingTagId = row.tagId
+        renameInput = row.name
+        tagRowOpenKey = null
+    }
+
+    fun cancelRenameTag() {
+        renamingTagId = null
+        renameInput = ""
+    }
+
+    fun commitRenameTag(row: TagAssignment) {
+        val name = renameInput.trim()
+        if (name.isEmpty()) {
+            scope.launch { snackbarHostState.showSnackbar("分类名不能为空") }
+            return
         }
+        if (name == row.name) {
+            renamingTagId = null
+            return
+        }
+        scope.launch {
+            runCatching { repository.renameTag(row.tagId, name) }
+                .onSuccess {
+                    tagAssignRows = tagAssignRows.map { if (it.tagId == row.tagId) it.copy(name = name) else it }
+                    renamingTagId = null
+                }
+                .onFailure { error ->
+                    snackbarHostState.showSnackbar("改名失败：${error.message ?: "未知错误"}")
+                }
+        }
+    }
+
+    fun applyTagState(row: TagAssignment, next: TagSelectState) {
+        val previous = row.state
+        tagAssignRows = tagAssignRows.map { if (it.tagId == row.tagId) it.copy(state = next) else it }
+        val beforeSnapshot = tagIdsSnapshot
+        val afterSnapshot = beforeSnapshot.mapValues { (_, before) ->
+            when (next) {
+                TagSelectState.Checked -> before + row.tagId
+                TagSelectState.Unchecked -> before - row.tagId
+                TagSelectState.Partial -> before
+            }
+        }
+        tagIdsSnapshot = afterSnapshot
+        scope.launch {
+            runCatching {
+                afterSnapshot.forEach { (bookId, after) ->
+                    if (after != beforeSnapshot[bookId].orEmpty()) {
+                        repository.replaceBookTags(bookId, after)
+                    }
+                }
+            }.onFailure { error ->
+                tagAssignRows = tagAssignRows.map { if (it.tagId == row.tagId) it.copy(state = previous) else it }
+                tagIdsSnapshot = beforeSnapshot
+                snackbarHostState.showSnackbar("分类失败：${error.message ?: "未知错误"}")
+            }
+        }
+    }
+
+    fun cycleTagRow(tagId: Long) {
+        val row = tagAssignRows.firstOrNull { it.tagId == tagId } ?: return
+        applyTagState(row, row.state.next())
     }
 
     fun addNewTagRow() {
         val name = newTagInput.trim()
         if (name.isEmpty()) {
-            scope.launch { snackbarHostState.showSnackbar("请输入分组名") }
+            scope.launch { snackbarHostState.showSnackbar("请输入分类名") }
             return
         }
-        // 「+」是显式的建组动作：点了就落库，确定只负责勾选，不再顺手建组。
+        // 「+」是显式的新建分类动作：点了就落库，关闭只负责关窗，不再顺手建类。
         scope.launch {
             runCatching { repository.createTag(name) }
                 .onSuccess { tag ->
                     if (tagAssignRows.any { it.tagId == tag.id }) {
-                        snackbarHostState.showSnackbar("分组「${tag.name}」已存在")
+                        snackbarHostState.showSnackbar("分类「${tag.name}」已存在")
                     } else {
                         tagAssignRows = tagAssignRows + TagAssignment(
                             tagId = tag.id,
                             name = tag.name,
-                            initial = TagSelectState.Unchecked,
                             state = TagSelectState.Unchecked,
                         )
                     }
                     newTagInput = ""
                 }
                 .onFailure { error ->
-                    snackbarHostState.showSnackbar("新建分组失败：${error.message ?: "未知错误"}")
+                    snackbarHostState.showSnackbar("新建分类失败：${error.message ?: "未知错误"}")
                 }
-        }
-    }
-
-    fun confirmTagAssign() {
-        val rows = tagAssignRows
-        val bookIds = selected.toList()
-        tagAssignOpen = false
-        newTagInput = ""
-        if (bookIds.isEmpty()) return
-        scope.launch {
-            runCatching {
-                var changed = 0
-                bookIds.forEach { bookId ->
-                    val before = tagIdsByBook[bookId].orEmpty()
-                    val after = tagsAfterAssignment(before, rows)
-                    if (after != before) {
-                        repository.replaceBookTags(bookId, after)
-                        changed++
-                    }
-                }
-                changed
-            }.onSuccess { changed ->
-                snackbarHostState.showSnackbar(
-                    if (changed == 0) "分组没有变化" else "已更新 $changed 本书的分组",
-                )
-            }.onFailure { error ->
-                snackbarHostState.showSnackbar("分组失败：${error.message ?: "未知错误"}")
-            }
         }
     }
 
@@ -381,18 +482,16 @@ fun ShelfScreen(
                             )
                             ShelfTagFilterControl(
                                 tags = tags,
-                                filterId = tagFilterId,
+                                selectedIds = tagFilterIds,
                                 expanded = tagMenuExpanded,
                                 enabled = shelfInteractive,
                                 onOpen = {
-                                    openTagKey = null
                                     tagMenuExpanded = true
                                 },
                                 onDismiss = { tagMenuExpanded = false },
-                                openKey = openTagKey,
-                                onOpenChange = { openTagKey = it },
-                                onPick = { id -> pickTagFilter(id) },
-                                onDelete = { tag -> deleteTag(tag) },
+                                onToggle = { id -> toggleTagFilter(id) },
+                                onSelectAll = { selectAllTagFilters() },
+                                onInvert = { invertTagFilters() },
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
@@ -411,21 +510,19 @@ fun ShelfScreen(
                         }
                         if (editMode) {
                             Spacer(modifier = Modifier.weight(1f))
-                            // 编辑态也要能切分组，否则只能退出编辑再筛，选中状态会白选。
+                            // 编辑态也要能切分类，否则只能退出编辑再筛，选中状态会白选。
                             ShelfTagFilterControl(
                                 tags = tags,
-                                filterId = tagFilterId,
+                                selectedIds = tagFilterIds,
                                 expanded = tagMenuExpanded,
                                 enabled = shelfInteractive,
                                 onOpen = {
-                                    openTagKey = null
                                     tagMenuExpanded = true
                                 },
                                 onDismiss = { tagMenuExpanded = false },
-                                openKey = openTagKey,
-                                onOpenChange = { openTagKey = it },
-                                onPick = { id -> pickTagFilter(id) },
-                                onDelete = { tag -> deleteTag(tag) },
+                                onToggle = { id -> toggleTagFilter(id) },
+                                onSelectAll = { selectAllTagFilters() },
+                                onInvert = { invertTagFilters() },
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
@@ -460,7 +557,7 @@ fun ShelfScreen(
                                 onClick = { books.forEach { b -> selected = if (b.id in selected) selected - b.id else selected + b.id } },
                             )
                             ToolItem(
-                                icon = ShelfIcons.Group, label = "分组", enabled = shelfInteractive,
+                                icon = ShelfIcons.Group, label = "分类", enabled = shelfInteractive,
                                 onClick = { openTagAssignDialog() },
                             )
                             ToolItem(
@@ -506,10 +603,10 @@ fun ShelfScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = when (tagFilterId) {
-                                ShelfTagFilter.Untagged -> "还没有未分组的书"
-                                ShelfTagFilter.All -> "书架上还没有书"
-                                else -> "这个分组里还没有书"
+                            text = when {
+                                allBooks.isEmpty() -> "书架上还没有书"
+                                tagFilterIds == setOf(ShelfTagFilter.Untagged) -> "还没有未分类的书"
+                                else -> "没有符合这些分类的书"
                             },
                             style = MaterialTheme.typography.bodyLarge,
                         )
@@ -623,82 +720,151 @@ fun ShelfScreen(
                     )
                 }
 
-                // 分组弹窗：勾选已有标签，或输入新名字；一本书可以同时挂在多个标签下。
+                // 分类弹窗：同一入口切「勾选」和「管理」两个模式，互不干扰。
                 if (tagAssignOpen) {
                     AlertDialog(
                         onDismissRequest = { tagAssignOpen = false },
-                        title = { Text("给选中的 ${selected.size} 本书分组") },
                         text = {
+                            // 管理模式下同一个输入框双用：空着是新建，点分类名后变改名/删除。
+                            val editingRow = tagAssignRows.firstOrNull { it.tagId == renamingTagId }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 360.dp)
                                     .verticalScroll(rememberScrollState()),
                             ) {
-                                // 用官方 decorationBox 把输入框和「+」放进同一个装饰容器：
-                                // 两者都 fillMaxHeight()，高度由同一个 56.dp 决定，天然等高。
-                                BasicTextField(
-                                    value = newTagInput,
-                                    onValueChange = { newTagInput = it },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = p.panelFg, fontSize = 16.sp),
-                                    decorationBox = { innerTextField ->
+                                // 没选书时只有管理模式，干脆不显示 tab；有选中时两个都显示，默认「分类设置」。
+                                if (selected.isNotEmpty()) {
+                                    Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                        listOf(TagDialogMode.Assign to "分类设置", TagDialogMode.Manage to "分类管理")
+                                            .forEach { (mode, label) ->
+                                                Text(
+                                                    label,
+                                                    color = if (mode == tagDialogMode) p.accent else p.panelMuted,
+                                                    fontSize = 14.sp,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(
+                                                            if (mode == tagDialogMode) p.pressed else Color.Transparent,
+                                                        )
+                                                        .clickable { switchTagDialogMode(mode) }
+                                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                    }
+                                }
+                                if (tagDialogMode == TagDialogMode.Assign) {
+                                    tagAssignRows.forEach { row ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(56.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(p.placeholderBg)
-                                                .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp)),
+                                                .clickable { cycleTagRow(row.tagId) }
+                                                .padding(vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Box(
+                                            TagStateMark(row.state)
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(row.name, color = p.panelFg, modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                } else {
+                                    // 输入框和右侧动作共用同一个 56.dp 装饰容器：空着是「+」新建，点行后变「✓」保存。
+                                    BasicTextField(
+                                        value = if (editingRow == null) newTagInput else renameInput,
+                                        onValueChange = { value ->
+                                            if (editingRow == null) newTagInput = value else renameInput = value
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = p.panelFg, fontSize = 16.sp),
+                                        decorationBox = { innerTextField ->
+                                            Row(
                                                 modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxHeight()
-                                                    .padding(horizontal = 12.dp),
-                                                contentAlignment = Alignment.CenterStart,
+                                                    .fillMaxWidth()
+                                                    .height(56.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(p.placeholderBg)
+                                                    .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp)),
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                if (newTagInput.isEmpty()) {
-                                                    Text("新分组名", color = p.placeholderFg, fontSize = 16.sp)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .fillMaxHeight()
+                                                        .padding(horizontal = 12.dp),
+                                                    contentAlignment = Alignment.CenterStart,
+                                                ) {
+                                                    if ((if (editingRow == null) newTagInput else renameInput).isEmpty()) {
+                                                        Text("新分类名", color = p.placeholderFg, fontSize = 16.sp)
+                                                    }
+                                                    innerTextField()
                                                 }
-                                                innerTextField()
+                                                if (editingRow != null) {
+                                                    TextButton(onClick = { cancelRenameTag() }) { Text("取消") }
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxHeight()
+                                                        .aspectRatio(1f)
+                                                        .background(p.panelCardBg)
+                                                        .clickable {
+                                                            if (editingRow == null) addNewTagRow() else commitRenameTag(editingRow)
+                                                        },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        if (editingRow == null) "+" else "✓",
+                                                        color = if (editingRow == null) p.barFg else p.accent,
+                                                        fontSize = 24.sp,
+                                                    )
+                                                }
                                             }
-                                            Box(
+                                        },
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    if (tagAssignRows.isEmpty()) {
+                                        Text(
+                                            text = "还没有分类",
+                                            color = p.panelMuted,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier.padding(vertical = 12.dp),
+                                        )
+                                    }
+                                    tagAssignRows.forEach { row ->
+                                        SwipeRevealRow(
+                                            rowKey = "tag:${row.tagId}",
+                                            openKey = tagRowOpenKey,
+                                            onOpenChange = { tagRowOpenKey = it },
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(
+                                                    if (editingRow?.tagId == row.tagId) p.pressed else Color.Transparent,
+                                                ),
+                                            action = SwipeAction("删除", SwipeActionTone.Delete) {
+                                                deleteTag(ShelfTag(row.tagId, row.name))
+                                                cancelRenameTag()
+                                            },
+                                        ) {
+                                            Row(
                                                 modifier = Modifier
-                                                    .fillMaxHeight()
-                                                    .aspectRatio(1f)
-                                                    .background(p.panelCardBg)
-                                                    .clickable { addNewTagRow() },
-                                                contentAlignment = Alignment.Center,
+                                                    .fillMaxWidth()
+                                                    .clickable { startRenameTag(row) }
+                                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Text("+", color = p.barFg, fontSize = 24.sp)
+                                                Text(
+                                                    row.name,
+                                                    color = if (editingRow?.tagId == row.tagId) p.accent else p.panelFg,
+                                                    modifier = Modifier.weight(1f),
+                                                )
                                             }
                                         }
-                                    },
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                tagAssignRows.forEach { row ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { cycleTagRow(row.tagId) }
-                                            .padding(vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        TagStateMark(row.state)
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text(
-                                            row.name,
-                                            color = p.panelFg,
-                                            modifier = Modifier.weight(1f),
-                                        )
                                     }
                                 }
                             }
                         },
-                        confirmButton = { TextButton(onClick = { confirmTagAssign() }) { Text("确定") } },
-                        dismissButton = { TextButton(onClick = { tagAssignOpen = false }) { Text("取消") } },
+                        confirmButton = {
+                            TextButton(onClick = { tagAssignOpen = false }) { Text("关闭") }
+                        },
                     )
                 }
 
@@ -928,31 +1094,23 @@ private fun CoverListRow(
     }
 }
 
-/** 顶栏筛选按钮文案：全部 / 未分组 / 当前标签名（标签被删时回退「全部」）。 */
-private fun shelfTagFilterLabel(tags: List<ShelfTag>, filterId: Long): String = when (filterId) {
-    ShelfTagFilter.All -> "全部"
-    ShelfTagFilter.Untagged -> "未分组"
-    else -> tags.firstOrNull { it.id == filterId }?.name ?: "全部"
-}
-
-/** 分组筛选按钮 + 下拉；普通态和编辑态共用，保证两态位置与手感一致。 */
+/** 分类筛选按钮 + 下拉；普通态和编辑态共用，保证两态位置与手感一致。 */
 @Composable
 private fun ShelfTagFilterControl(
     tags: List<ShelfTag>,
-    filterId: Long,
+    selectedIds: Set<Long>,
     expanded: Boolean,
     enabled: Boolean,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
-    openKey: String?,
-    onOpenChange: (String?) -> Unit,
-    onPick: (Long) -> Unit,
-    onDelete: (ShelfTag) -> Unit,
+    onToggle: (Long) -> Unit,
+    onSelectAll: () -> Unit,
+    onInvert: () -> Unit,
 ) {
     val p = appPalette()
     Box {
         Text(
-            text = shelfTagFilterLabel(tags, filterId) + " ▼",
+            text = "显示类别 ▼",
             fontSize = 14.sp,
             color = p.barFg,
             modifier = Modifier
@@ -964,11 +1122,10 @@ private fun ShelfTagFilterControl(
             expanded = expanded && enabled,
             onDismiss = onDismiss,
             tags = tags,
-            filterId = filterId,
-            openKey = openKey,
-            onOpenChange = onOpenChange,
-            onPick = onPick,
-            onDelete = onDelete,
+            selectedIds = selectedIds,
+            onToggle = onToggle,
+            onSelectAll = onSelectAll,
+            onInvert = onInvert,
         )
     }
 }
@@ -1001,81 +1158,77 @@ private fun TagStateMark(state: TagSelectState) {
 
 
 /**
- * 分组筛选下拉（用户层·共享）：前两项是固定视图，后面是用户标签。
- * 标签行沿用字体/清单那套左滑手势露「删除」；删标签只清关联，书不动。
+ * 分类筛选下拉（用户层·共享）：「全选 / 反选」两个按钮，下面是可以多选打勾的分类列表。
+ * 只负责筛选；新增、改名、删除都在分类对话框里做，删分类只清关联、书不动。
  */
 @Composable
 private fun ShelfTagDropdown(
     expanded: Boolean,
     onDismiss: () -> Unit,
     tags: List<ShelfTag>,
-    filterId: Long,
-    openKey: String?,
-    onOpenChange: (String?) -> Unit,
-    onPick: (Long) -> Unit,
-    onDelete: (ShelfTag) -> Unit,
+    selectedIds: Set<Long>,
+    onToggle: (Long) -> Unit,
+    onSelectAll: () -> Unit,
+    onInvert: () -> Unit,
 ) {
     val p = appPalette()
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        modifier = Modifier.width(200.dp),
+        modifier = Modifier.width(220.dp),
     ) {
         Column(
             modifier = Modifier
                 .heightIn(max = 360.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                TextButton(
+                    onClick = { onSelectAll(); onDismiss() },
+                    modifier = Modifier.weight(1f),
+                ) { Text("全选", color = p.accent) }
+                TextButton(
+                    onClick = { onInvert(); onDismiss() },
+                    modifier = Modifier.weight(1f),
+                ) { Text("反选", color = p.accent) }
+            }
             DropdownMenuItem(
-                text = { Text("全部", color = p.panelFg) },
-                trailingIcon = if (filterId == ShelfTagFilter.All) {
-                    { Text("✓", color = p.accent) }
-                } else null,
-                onClick = { onPick(ShelfTagFilter.All) },
-            )
-            DropdownMenuItem(
-                text = { Text("未分组", color = p.panelFg) },
-                trailingIcon = if (filterId == ShelfTagFilter.Untagged) {
-                    { Text("✓", color = p.accent) }
-                } else null,
-                onClick = { onPick(ShelfTagFilter.Untagged) },
+                text = { Text("未分类", color = p.panelFg, fontSize = 15.sp) },
+                trailingIcon = {
+                    Checkbox(
+                        checked = ShelfTagFilter.Untagged in selectedIds,
+                        onCheckedChange = { onToggle(ShelfTagFilter.Untagged) },
+                    )
+                },
+                onClick = { onToggle(ShelfTagFilter.Untagged) },
             )
             if (tags.isEmpty()) {
                 Text(
-                    text = "还没有分组",
+                    text = "还没有分类",
                     color = p.panelMuted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             } else {
                 tags.forEach { tag ->
-                    SwipeRevealRow(
-                        rowKey = "shelf-tag:${tag.id}",
-                        openKey = openKey,
-                        onOpenChange = onOpenChange,
-                        action = SwipeAction("删除", SwipeActionTone.Delete) { onDelete(tag) },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(if (filterId == tag.id) p.pressed else Color.Transparent)
-                                .clickable { onPick(tag.id) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                    DropdownMenuItem(
+                        text = {
                             Text(
-                                text = tag.name,
+                                tag.name,
                                 color = p.panelFg,
                                 fontSize = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
                             )
-                            if (filterId == tag.id) {
-                                Text("✓", color = p.accent, fontSize = 15.sp)
-                            }
-                        }
-                    }
+                        },
+                        trailingIcon = {
+                            Checkbox(
+                                checked = tag.id in selectedIds,
+                                onCheckedChange = { onToggle(tag.id) },
+                            )
+                        },
+                        onClick = { onToggle(tag.id) },
+                    )
                 }
             }
         }

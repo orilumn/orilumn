@@ -51,41 +51,32 @@ class ShelfLogicTest {
     }
 
     @Test
-    fun filterBooksByTag_allUntaggedAndNamedTag() {
+    fun filterBooksByTag_multiSelectUnionAndEmpty() {
         val books = listOf(
             ShelfBook(1, "A", null, "/a"),
             ShelfBook(2, "B", null, "/b"),
             ShelfBook(3, "C", null, "/c"),
         )
         val links = mapOf(1L to setOf(10L), 2L to setOf(10L, 11L))
-        assertEquals(books, filterBooksByTag(books, links, ShelfTagFilter.All))
-        assertEquals(listOf(3L), filterBooksByTag(books, links, ShelfTagFilter.Untagged).map { it.id })
-        assertEquals(listOf(1L, 2L), filterBooksByTag(books, links, 10L).map { it.id })
-        assertEquals(listOf(2L), filterBooksByTag(books, links, 11L).map { it.id })
+        assertEquals(
+            listOf(1L, 2L, 3L),
+            filterBooksByTag(books, links, setOf(ShelfTagFilter.Untagged, 10L, 11L)).map { it.id },
+        )
+        assertEquals(listOf(3L), filterBooksByTag(books, links, setOf(ShelfTagFilter.Untagged)).map { it.id })
+        assertEquals(listOf(1L, 2L), filterBooksByTag(books, links, setOf(10L)).map { it.id })
+        assertEquals(listOf(2L), filterBooksByTag(books, links, setOf(11L)).map { it.id })
+        assertTrue(filterBooksByTag(books, links, emptySet()).isEmpty())
+        assertEquals("none", encodeTagFilter(emptySet()))
+        assertEquals(emptySet<Long>(), decodeTagFilter("none"))
+        assertEquals(setOf(0L, 10L), decodeTagFilter("0,10"))
+        assertEquals(null, decodeTagFilter(""))
     }
 
     @Test
-    fun tagSelectState_cyclesPartialCheckedUnchecked() {
+    fun tagSelectState_partialOnlyAsInitialState() {
         assertEquals(TagSelectState.Checked, TagSelectState.Partial.next())
         assertEquals(TagSelectState.Unchecked, TagSelectState.Checked.next())
-        assertEquals(TagSelectState.Partial, TagSelectState.Unchecked.next())
-    }
-
-    @Test
-    fun tagsAfterAssignment_grayKeepsExistingTags() {
-        val rows = listOf(
-            TagAssignment(10, "未动", initial = TagSelectState.Checked, state = TagSelectState.Checked),
-            TagAssignment(11, "新勾上", initial = TagSelectState.Unchecked, state = TagSelectState.Checked),
-            TagAssignment(12, "取消", initial = TagSelectState.Checked, state = TagSelectState.Unchecked),
-            TagAssignment(20, "新勾上", initial = TagSelectState.Unchecked, state = TagSelectState.Checked),
-            TagAssignment(21, "新输入又取消", initial = TagSelectState.Unchecked, state = TagSelectState.Unchecked),
-            TagAssignment(13, "灰勾保持", initial = TagSelectState.Partial, state = TagSelectState.Partial),
-            TagAssignment(14, "黑转灰也保持", initial = TagSelectState.Checked, state = TagSelectState.Partial),
-        )
-        assertEquals(
-            setOf(10L, 20L, 11L, 13L, 14L),
-            tagsAfterAssignment(setOf(10L, 12L, 13L, 14L), rows),
-        )
+        assertEquals(TagSelectState.Checked, TagSelectState.Unchecked.next())
     }
 
     @Test
@@ -160,6 +151,11 @@ private class FakeRepo(private val existing: List<ShelfBook>) : ShelfRepository 
         val tag = ShelfTag((tags.maxOfOrNull { it.id } ?: 0L) + 1L, trimmed)
         tags += tag
         return tag
+    }
+
+    override suspend fun renameTag(id: Long, name: String) {
+        val index = tags.indexOfFirst { it.id == id }
+        if (index >= 0) tags[index] = tags[index].copy(name = name.trim())
     }
 
     override suspend fun deleteTag(id: Long) {

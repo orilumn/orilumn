@@ -29,6 +29,9 @@ WHERE name = ? COLLATE NOCASE;
 insertBookTag:
 INSERT INTO book_tags(name) VALUES (?);
 
+updateBookTag:
+UPDATE book_tags SET name = ? WHERE id = ?;
+
 lastInsertBookTagId:
 SELECT max(id) FROM book_tags;
 

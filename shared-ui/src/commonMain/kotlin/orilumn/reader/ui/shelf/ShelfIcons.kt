@@ -7,8 +7,8 @@ import orilumn.reader.ui.icons.pathIcon
  * 书架底栏的图标：Material 图标官方路径（实心风格，与这一栏整体一致）。
  *
  * 浏览态四个：网格 `grid_view`、列表 `list`、导入 `add`、编辑 `layers`（多选整理书架）。
- * 编辑态四个：全选 `select_all`、反选 `toggle_on`、分组 `ad_group`、删除 `delete`；
- * 其中反选 / 分组 / 删除用**空心**版（内部不涂色），跟全选的选择框看起来是同一家人。
+ * 编辑态四个：全选 `select_all`、反选 `toggle_on`、分类 `ad_group`、删除 `delete`；
+ * 其中反选 / 分类 / 删除用**空心**版（内部不涂色），跟全选的选择框看起来是同一家人。
  */
 internal object ShelfIcons {
 
@@ -47,7 +47,7 @@ internal object ShelfIcons {
             "12t-.875-2.125T17 9t-2.125.875T14 12t.875 2.125T17 15t2.125-.875M12 12"
     )
 
-    /** 分组：`ad_group`（空心版）。 */
+    /** 分类：`ad_group`（空心版）。 */
     val Group = pathIcon(
         "M8 16h12V6H8zm0 2q-.825 0-1.412-.587T6 16V4q0-.825.588-1.412T8 " +
             "2h12q.825 0 1.413.588T22 4v12q0 .825-.587 1.413T20 18zm-4 4q-.825 " +

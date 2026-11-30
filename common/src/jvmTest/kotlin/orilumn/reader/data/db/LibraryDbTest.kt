@@ -110,6 +110,26 @@ class LibraryDbTest {
     }
 
     @Test
+    fun bookTags_renameKeepsLinksAndBooks() = runBlocking {
+        val db = freshDb()
+        val tag = db.createBookTag("经典")
+        val other = db.createBookTag("科幻")
+        val book = db.addBook("书", null, "/b", addedAt = 1L)
+        db.replaceBookTags(book, setOf(tag.id, other.id))
+
+        db.renameBookTag(tag.id, "  古典  ")
+        assertEquals("古典", db.observeBookTags().first().single { it.id == tag.id }.name)
+        assertEquals(
+            setOf(tag.id, other.id),
+            db.observeBookTagLinks().first().filter { it.bookId == book }.map { it.tagId }.toSet(),
+        )
+        assertEquals("书", db.getBook(book)?.title)
+
+        assertTrue(runCatching { db.renameBookTag(tag.id, "科幻") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { db.renameBookTag(tag.id, "  ") }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
     fun migrate1to2AddsShelfColumns() {
         // 手工搭 v1 库（无 coverPath/readTime，用户版本 1），跑真实 Schema.migrate(1, 2)。
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)

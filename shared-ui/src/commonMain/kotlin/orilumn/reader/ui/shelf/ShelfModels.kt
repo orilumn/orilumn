@@ -27,8 +27,8 @@ data class ShelfBook(
 }
 
 /**
- * 书架分组（标签）：分组不是文件夹，一本书可以同时挂在多个标签下。
- * 下拉里的「全部 / 未分组」是筛选视图，不是可删除的标签。
+ * 书架分类（标签）：分类不是文件夹，一本书可以同时挂在多个标签下。
+ * 下拉里的「全部 / 未分类」是筛选视图，不是可删除的标签。
  */
 data class ShelfTag(
     val id: Long,
@@ -41,30 +41,52 @@ data class ShelfBookTagLink(
     val tagId: Long,
 )
 
-/** 分组下拉的筛选值：-1 = 全部，0 = 未分组（一本标签都没有），正数 = 标签 id。 */
+/** 分类下拉的筛选值：0 = 未分类（一本标签都没有），正数 = 用户分类 id。 */
 object ShelfTagFilter {
-    const val All = -1L
     const val Untagged = 0L
 }
 
-/** 按当前分组筛选书目；纯函数，供界面与单测共用。 */
+/** 所有可勾选项：未分类 + 用户分类。 */
+fun allTagFilterIds(tags: List<ShelfTag>): Set<Long> =
+    setOf(ShelfTagFilter.Untagged) + tags.map { it.id }
+
+/**
+ * 按勾选的分类筛选书目（纯函数）：命中任一勾选分类即显示；一个都不勾 = 未选中，显示空列表。
+ */
 fun filterBooksByTag(
     books: List<ShelfBook>,
     tagIdsByBook: Map<Long, Set<Long>>,
-    filterId: Long,
-): List<ShelfBook> = when (filterId) {
-    ShelfTagFilter.All -> books
-    ShelfTagFilter.Untagged -> books.filter { tagIdsByBook[it.id].isNullOrEmpty() }
-    else -> books.filter { filterId in tagIdsByBook[it.id].orEmpty() }
+    selectedIds: Set<Long>,
+): List<ShelfBook> {
+    if (selectedIds.isEmpty()) return emptyList()
+    return books.filter { book ->
+        val bookTags = tagIdsByBook[book.id].orEmpty()
+        (ShelfTagFilter.Untagged in selectedIds && bookTags.isEmpty()) ||
+            bookTags.any { it in selectedIds }
+    }
+}
+
+/** 持久化格式：空选写成 `none`，避免和「从未设置」的 null 混淆。 */
+fun encodeTagFilter(ids: Set<Long>): String =
+    if (ids.isEmpty()) "none" else ids.sorted().joinToString(",")
+
+fun decodeTagFilter(raw: String?): Set<Long>? = when {
+    raw.isNullOrEmpty() -> null
+    raw == "none" -> emptySet()
+    else -> raw.split(',')
+        .mapNotNull { it.trim().toLongOrNull() }
+        .toSet()
+        .takeIf { it.isNotEmpty() }
 }
 
 /**
- * 「分组」弹窗里一个标签的三种状态：
+ * 「分类」弹窗里一个标签的三种状态：
  * - Checked：黑勾，给全部选中书加上；
  * - Unchecked：不打勾，从全部选中书移除；
- * - Partial：灰勾，保持每本书原来的标签不动（打开时部分书带这个标签就是这态）。
+ * - Partial：灰勾，只在打开时部分选中书带这个分类、另一部分不带时出现，保持每本书原样。
  *
- * 点击按「部分 → 全选 → 清空 → 部分」循环。新分组由「+」按钮显式创建后才会出现在列表里。
+ * 灰勾是初始态专有，不与点击互转：点一下进全选，再点在「全选 / 清空」之间切换。
+ * 新分类由「+」按钮显式创建后才会出现在列表里。
  */
 enum class TagSelectState {
     Unchecked,
@@ -74,37 +96,21 @@ enum class TagSelectState {
     fun next(): TagSelectState = when (this) {
         Partial -> Checked
         Checked -> Unchecked
-        Unchecked -> Partial
+        Unchecked -> Checked
     }
 }
 
-/** 「分组」弹窗里的一行；initial 是打开时的状态，state 是读者当前点到的状态。 */
+/** 分类弹窗的两个模式：勾选只管给选中书打标签，管理只管分类本身。 */
+enum class TagDialogMode { Assign, Manage }
+
+/** 「分类」弹窗里的一行；勾选变化即时落库，这里只留当前状态。 */
 data class TagAssignment(
     val tagId: Long,
     val name: String,
-    val initial: TagSelectState,
     val state: TagSelectState,
 )
 
-/** 把弹窗里的勾选变化落到一本书的标签集合上；灰勾一律表示不改原有标签。 */
-fun tagsAfterAssignment(
-    existing: Set<Long>,
-    rows: List<TagAssignment>,
-): Set<Long> {
-    val result = existing.toMutableSet()
-    rows.forEach { row ->
-        if (row.state == row.initial) return@forEach
-        val id = row.tagId
-        when (row.state) {
-            TagSelectState.Checked -> result += id
-            TagSelectState.Unchecked -> result -= id
-            TagSelectState.Partial -> Unit // 灰勾：每本书保持原样
-        }
-    }
-    return result
-}
-
-/** 书架排序：导入 / 阅读 / 书名（文案统一两字，避免顶栏分组按钮左右跳动）。 */
+/** 书架排序：导入 / 阅读 / 书名（文案统一两字，避免顶栏分类按钮左右跳动）。 */
 enum class ShelfSort { Added, Read, Name }
 
 /** 书架视图：封面网格 ↔ 图片列表。 */

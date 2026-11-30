@@ -169,7 +169,7 @@ fun ShelfScreen(
     var dupPrompt by remember { mutableStateOf<DupPromptState?>(null) }
     // 删除确认弹窗：编辑模式点删除先确认，确认后才真正落库。
     var deleteConfirm by remember { mutableStateOf(false) }
-    // 分类弹窗只保留分类管理：有选中书时列表带勾选框，没选中时只做增删改名。
+    // 分类弹窗只保留分类管理：所有增删改先留在本地，确定才落库，取消/点外部全丢。
     var tagAssignOpen by remember { mutableStateOf(false) }
     var tagAssignRows by remember { mutableStateOf<List<TagAssignment>>(emptyList()) }
     var newTagInput by remember { mutableStateOf("") }
@@ -183,8 +183,13 @@ fun ShelfScreen(
     var tagInputFocused by remember { mutableStateOf(false) }
     // 分类管理行左滑展开的那一行；与字体/清单面板共用同一套手势。
     var tagRowOpenKey by remember { mutableStateOf<String?>(null) }
-    // 勾选即时落库时用的本地快照，连点两行也不会互相覆盖。
+    // 打开时的原始关联用于恢复灰勾；工作快照只代表弹窗里当前的勾选结果。
+    var tagIdsOriginalSnapshot by remember { mutableStateOf<Map<Long, Set<Long>>>(emptyMap()) }
     var tagIdsSnapshot by remember { mutableStateOf<Map<Long, Set<Long>>>(emptyMap()) }
+    var pendingDeletedTagIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // 新分类用负数临时 id，确定落库后再换成数据库返回的真实 id。
+    var nextNewTagId by remember { mutableStateOf(1) }
+    var savingTagChanges by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
@@ -251,19 +256,17 @@ fun ShelfScreen(
         setTagFilterIds(next)
     }
 
-    fun deleteTag(tag: ShelfTag) {
-        tagAssignRows = tagAssignRows.filterNot { it.tagId == tag.id }
-        if (renamingTagId == tag.id) {
+    /** 删除只先移出本地列表：真实分类记进待删集合，新分类直接丢掉，确定时才落库。 */
+    fun deleteTagRow(row: TagAssignment) {
+        tagAssignRows = tagAssignRows.filterNot { it.tagId == row.tagId }
+        if (!row.isNew) pendingDeletedTagIds = pendingDeletedTagIds + row.tagId
+        if (renamingTagId == row.tagId) {
             renamingTagId = null
             renameInput = ""
+            tagInputSelection = TextRange.Zero
         }
         tagRowOpenKey = null
-        scope.launch {
-            runCatching { repository.deleteTag(tag.id) }
-                .onSuccess { snackbarHostState.showSnackbar("已删除分类「${tag.name}」，书籍已保留") }
-                .onFailure { snackbarHostState.showSnackbar("删除分类失败") }
-            if (tag.id in tagFilterIds) setTagFilterIds(tagFilterIds - tag.id)
-        }
+        tagIdsSnapshot = tagIdsSnapshot.mapValues { it.value - row.tagId }
     }
 
     fun deleteSelected() {
@@ -286,13 +289,20 @@ fun ShelfScreen(
 
     fun openTagManageDialog() {
         tagAssignRows = sortedShelfTags(tags).map { tag ->
+            val state = tagSelectStateFor(tag)
             TagAssignment(
                 tagId = tag.id,
                 name = tag.name,
-                state = tagSelectStateFor(tag),
+                state = state,
+                initialState = state,
+                originalName = tag.name,
             )
         }
-        tagIdsSnapshot = selected.associateWith { tagIdsByBook[it].orEmpty() }
+        tagIdsOriginalSnapshot = selected.associateWith { tagIdsByBook[it].orEmpty() }
+        tagIdsSnapshot = tagIdsOriginalSnapshot
+        pendingDeletedTagIds = emptySet()
+        nextNewTagId = 1
+        savingTagChanges = false
         newTagInput = ""
         renamingTagId = null
         renameInput = ""
@@ -301,6 +311,24 @@ fun ShelfScreen(
         tagInputFocused = false
         tagRowOpenKey = null
         tagAssignOpen = true
+    }
+
+    /** 取消和点对话框外都走这里：本地改动全部丢弃，数据库一个字都不写。 */
+    fun cancelTagChanges() {
+        tagAssignOpen = false
+        tagAssignRows = emptyList()
+        tagIdsOriginalSnapshot = emptyMap()
+        tagIdsSnapshot = emptyMap()
+        pendingDeletedTagIds = emptySet()
+        nextNewTagId = 1
+        savingTagChanges = false
+        newTagInput = ""
+        renamingTagId = null
+        renameInput = ""
+        tagInputSelection = TextRange.Zero
+        tagInputLayout = null
+        tagInputFocused = false
+        tagRowOpenKey = null
     }
 
     fun startRenameTag(row: TagAssignment) {
@@ -328,6 +356,7 @@ fun ShelfScreen(
         }
     }
 
+    /** 改名只改本地行的名字；真改名等「确定」统一提交。 */
     fun commitRenameTag(row: TagAssignment) {
         val name = renameInput.trim()
         if (name.isEmpty()) {
@@ -339,80 +368,102 @@ fun ShelfScreen(
             tagInputSelection = TextRange.Zero
             return
         }
-        scope.launch {
-            runCatching { repository.renameTag(row.tagId, name) }
-                .onSuccess {
-                    tagAssignRows = sortedTagRows(
-                        tagAssignRows.map { if (it.tagId == row.tagId) it.copy(name = name) else it },
-                    )
-                    renamingTagId = null
-                    tagInputSelection = TextRange.Zero
-                }
-                .onFailure { error ->
-                    snackbarHostState.showSnackbar("改名失败：${error.message ?: "未知错误"}")
-                }
+        if (tagAssignRows.any { it.tagId != row.tagId && it.name.equals(name, ignoreCase = true) }) {
+            scope.launch { snackbarHostState.showSnackbar("分类「$name」已存在") }
+            return
         }
+        tagAssignRows = sortedTagRows(
+            tagAssignRows.map { if (it.tagId == row.tagId) it.copy(name = name) else it },
+        )
+        renamingTagId = null
+        tagInputSelection = TextRange.Zero
     }
 
+    /** 只改弹窗里的行状态和工作快照；灰勾按打开时的原始关联恢复，不落库。 */
     fun applyTagState(row: TagAssignment, next: TagSelectState) {
-        val previous = row.state
-        tagAssignRows = tagAssignRows.map { if (it.tagId == row.tagId) it.copy(state = next) else it }
-        val beforeSnapshot = tagIdsSnapshot
-        val afterSnapshot = beforeSnapshot.mapValues { (_, before) ->
+        val afterSnapshot = tagIdsSnapshot.mapValues { (bookId, before) ->
             when (next) {
                 TagSelectState.Checked -> before + row.tagId
                 TagSelectState.Unchecked -> before - row.tagId
-                TagSelectState.Partial -> before
-            }
-        }
-        tagIdsSnapshot = afterSnapshot
-        scope.launch {
-            runCatching {
-                afterSnapshot.forEach { (bookId, after) ->
-                    if (after != beforeSnapshot[bookId].orEmpty()) {
-                        repository.replaceBookTags(bookId, after)
-                    }
+                TagSelectState.Partial -> {
+                    val original = tagIdsOriginalSnapshot[bookId].orEmpty()
+                    (before - row.tagId) + if (row.tagId in original) setOf(row.tagId) else emptySet<Long>()
                 }
-            }.onFailure { error ->
-                tagAssignRows = tagAssignRows.map { if (it.tagId == row.tagId) it.copy(state = previous) else it }
-                tagIdsSnapshot = beforeSnapshot
-                snackbarHostState.showSnackbar("分类失败：${error.message ?: "未知错误"}")
             }
         }
+        tagAssignRows = tagAssignRows.map { if (it.tagId == row.tagId) it.copy(state = next) else it }
+        tagIdsSnapshot = afterSnapshot
     }
 
     fun cycleTagRow(tagId: Long) {
         val row = tagAssignRows.firstOrNull { it.tagId == tagId } ?: return
-        applyTagState(row, row.state.next())
+        applyTagState(row, row.state.next(row.initialState))
     }
 
+    /** 「+」先把新分类加进本地列表，确定时才真的建类。 */
     fun addNewTagRow() {
         val name = newTagInput.trim()
         if (name.isEmpty()) {
             scope.launch { snackbarHostState.showSnackbar("请输入分类名") }
             return
         }
-        // 「+」是显式的新建分类动作：点了就落库，关闭只负责关窗，不再顺手建类。
+        if (tagAssignRows.any { it.name.equals(name, ignoreCase = true) }) {
+            scope.launch { snackbarHostState.showSnackbar("分类「$name」已存在") }
+            return
+        }
+        val state = TagSelectState.Unchecked
+        tagAssignRows = sortedTagRows(
+            tagAssignRows + TagAssignment(
+                tagId = -nextNewTagId.toLong(),
+                name = name,
+                state = state,
+                initialState = state,
+                originalName = name,
+                isNew = true,
+            ),
+        )
+        nextNewTagId++
+        newTagInput = ""
+        tagInputSelection = TextRange.Zero
+    }
+
+    /** 确定：按删除→新建→改名→打标签提交；成功后关窗，失败保留本地改动方便重试。 */
+    fun confirmTagChanges() {
+        if (savingTagChanges) return
+        val rows = tagAssignRows
+        if (rows.map { it.name.lowercase() }.distinct().size != rows.size) {
+            scope.launch { snackbarHostState.showSnackbar("有重名分类，请先改名") }
+            return
+        }
+        savingTagChanges = true
         scope.launch {
-            runCatching { repository.createTag(name) }
-                .onSuccess { tag ->
-                    if (tagAssignRows.any { it.tagId == tag.id }) {
-                        snackbarHostState.showSnackbar("分类「${tag.name}」已存在")
-                    } else {
-                        tagAssignRows = sortedTagRows(
-                            tagAssignRows + TagAssignment(
-                                tagId = tag.id,
-                                name = tag.name,
-                                state = TagSelectState.Unchecked,
-                            ),
-                        )
-                    }
-                    newTagInput = ""
-                    tagInputSelection = TextRange.Zero
+            runCatching {
+                val deleted = pendingDeletedTagIds
+                deleted.forEach { repository.deleteTag(it) }
+                val newIds = mutableMapOf<Long, Long>()
+                rows.filter { it.isNew }.forEach { row ->
+                    newIds[row.tagId] = repository.createTag(row.name).id
                 }
-                .onFailure { error ->
-                    snackbarHostState.showSnackbar("新建分类失败：${error.message ?: "未知错误"}")
+                rows.filter { !it.isNew && it.name != it.originalName }.forEach { row ->
+                    repository.renameTag(row.tagId, row.name)
                 }
+                val original = tagIdsOriginalSnapshot
+                tagIdsSnapshot.forEach { (bookId, after) ->
+                    val finalIds = (after - deleted).map { newIds[it] ?: it }.toSet()
+                    val baseline = original[bookId].orEmpty() - deleted
+                    if (finalIds != baseline) repository.replaceBookTags(bookId, finalIds)
+                }
+            }.onSuccess {
+                val deleted = pendingDeletedTagIds
+                if ((tagFilterIds intersect deleted).isNotEmpty()) {
+                    setTagFilterIds(tagFilterIds - deleted)
+                }
+                cancelTagChanges()
+                snackbarHostState.showSnackbar("分类修改已保存")
+            }.onFailure { error ->
+                savingTagChanges = false
+                snackbarHostState.showSnackbar("保存分类失败：${error.message ?: "未知错误"}")
+            }
         }
     }
 
@@ -767,7 +818,7 @@ fun ShelfScreen(
                 // 分类弹窗：同一入口切「勾选」和「管理」两个模式，互不干扰。
                 if (tagAssignOpen) {
                     AlertDialog(
-                        onDismissRequest = { tagAssignOpen = false },
+                        onDismissRequest = { if (!savingTagChanges) cancelTagChanges() },
                     ) {
                         Surface(
                             color = shelfPanelBg,
@@ -923,10 +974,7 @@ fun ShelfScreen(
                                                 action = SwipeAction(
                                                     label = "删除",
                                                     tone = SwipeActionTone.Delete,
-                                                    onClick = {
-                                                        deleteTag(ShelfTag(row.tagId, row.name))
-                                                        cancelRenameTag()
-                                                    },
+                                                    onClick = { deleteTagRow(row) },
                                                 ),
                                                 secondaryAction = SwipeAction(
                                                     label = "改名",
@@ -963,7 +1011,12 @@ fun ShelfScreen(
                                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
                                 horizontalArrangement = Arrangement.End,
                             ) {
-                                TextButton(onClick = { tagAssignOpen = false }) { Text("关闭") }
+                                TextButton(onClick = { cancelTagChanges() }, enabled = !savingTagChanges) {
+                                    Text("取消")
+                                }
+                                TextButton(onClick = { confirmTagChanges() }, enabled = !savingTagChanges) {
+                                    Text("确定")
+                                }
                             }
                         }
                     }

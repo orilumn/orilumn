@@ -83,28 +83,37 @@ fun decodeTagFilter(raw: String?): Set<Long>? = when {
  * 「分类」弹窗里一个标签的三种状态：
  * - Checked：黑勾，给全部选中书加上；
  * - Unchecked：不打勾，从全部选中书移除；
- * - Partial：灰勾，只在打开时部分选中书带这个分类、另一部分不带时出现，保持每本书原样。
+ * - Partial：灰勾，打开时部分选中书带这个分类、另一部分不带，点按时能回到原始灰态。
  *
- * 灰勾是初始态专有，不与点击互转：点一下进全选，再点在「全选 / 清空」之间切换。
- * 新分类由「+」按钮显式创建后才会出现在列表里。
+ * 只有初始就是灰勾的行参与三态循环（灰→全选→清空→灰）；本来整齐的行继续在黑勾/空框间切换。
+ * 新分类由「+」按钮显式加入本地列表，确定后才真正建类。
  */
 enum class TagSelectState {
     Unchecked,
     Partial,
     Checked;
 
-    fun next(): TagSelectState = when (this) {
-        Partial -> Checked
-        Checked -> Unchecked
-        Unchecked -> Checked
+    fun next(initial: TagSelectState = this): TagSelectState = when {
+        initial == Partial -> when (this) {
+            Partial -> Checked
+            Checked -> Unchecked
+            Unchecked -> Partial
+        }
+        else -> when (this) {
+            Checked -> Unchecked
+            else -> Checked
+        }
     }
 }
 
-/** 「分类」弹窗里的一行；勾选变化即时落库，这里只留当前状态。 */
+/** 「分类」弹窗里的一行；所有改动先留在本地，确定时才统一落库。 */
 data class TagAssignment(
     val tagId: Long,
     val name: String,
     val state: TagSelectState,
+    val initialState: TagSelectState,
+    val originalName: String,
+    val isNew: Boolean = false,
 )
 
 /** 书架排序：导入 / 阅读 / 书名（文案统一两字，避免顶栏分类按钮左右跳动）。 */

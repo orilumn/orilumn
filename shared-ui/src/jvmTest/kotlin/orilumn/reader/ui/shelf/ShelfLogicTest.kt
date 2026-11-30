@@ -73,10 +73,12 @@ class ShelfLogicTest {
     }
 
     @Test
-    fun tagSelectState_partialOnlyAsInitialState() {
-        assertEquals(TagSelectState.Checked, TagSelectState.Partial.next())
-        assertEquals(TagSelectState.Unchecked, TagSelectState.Checked.next())
-        assertEquals(TagSelectState.Checked, TagSelectState.Unchecked.next())
+    fun tagSelectState_partialCyclesBack() {
+        assertEquals(TagSelectState.Checked, TagSelectState.Partial.next(TagSelectState.Partial))
+        assertEquals(TagSelectState.Unchecked, TagSelectState.Checked.next(TagSelectState.Partial))
+        assertEquals(TagSelectState.Partial, TagSelectState.Unchecked.next(TagSelectState.Partial))
+        assertEquals(TagSelectState.Unchecked, TagSelectState.Checked.next(TagSelectState.Checked))
+        assertEquals(TagSelectState.Checked, TagSelectState.Unchecked.next(TagSelectState.Unchecked))
     }
 
     @Test

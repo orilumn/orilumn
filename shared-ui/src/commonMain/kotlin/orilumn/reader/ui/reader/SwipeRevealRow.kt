@@ -149,13 +149,13 @@ internal fun SwipeRevealRow(
                                         val target = if (offsetX.value < 0f) {
                                             if (dragDir.value < 0f) -yPx else 0f
                                         } else 0f
+                                        // 松手就更新展开态，不等弹簧动画结束：滑入后第一次点按就该生效。
+                                        if (target < 0f) onOpenChange(rowKey) else onOpenChange(null)
                                         offsetX.animateTo(
                                             target,
                                             spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.5f),
                                         )
                                         overBest.animateTo(0f, spring())
-                                        // 落位展开即认领，其他行收起；收回则撤销认领，别让展开键卡住行体点击。
-                                        if (target < 0f) onOpenChange(rowKey) else onOpenChange(null)
                                     }
                                 },
                                 onDragCancel = {

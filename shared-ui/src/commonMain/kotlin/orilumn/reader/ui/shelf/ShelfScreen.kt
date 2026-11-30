@@ -1219,11 +1219,8 @@ private fun ShelfTagDropdown(
         modifier = Modifier.width(220.dp),
         containerColor = shelfPanelPalette.bg,
     ) {
-        Column(
-            modifier = Modifier
-                .heightIn(max = 360.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
+        Column(modifier = Modifier.heightIn(max = 360.dp)) {
+            // 全选 / 反选固定在顶部，不跟分类列表一起滚。
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 TextButton(
                     onClick = { onSelectAll(); onDismiss() },
@@ -1234,6 +1231,12 @@ private fun ShelfTagDropdown(
                     modifier = Modifier.weight(1f),
                 ) { Text("反选", color = p.accent) }
             }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
             DropdownMenuItem(
                 text = { Text("未分类", color = p.panelFg, fontSize = 15.sp) },
                 trailingIcon = {
@@ -1275,4 +1278,5 @@ private fun ShelfTagDropdown(
             }
         }
     }
+}
 }

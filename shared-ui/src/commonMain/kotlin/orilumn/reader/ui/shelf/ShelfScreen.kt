@@ -251,14 +251,26 @@ fun ShelfScreen(
         editMode = false
     }
 
+    // 分类设置和管理用同一副勾选状态：全带黑勾、全不带空框、部分带灰勾；没选书就纯管理，不显示勾选。
+    fun tagSelectStateFor(tag: ShelfTag): TagSelectState {
+        if (selected.isEmpty()) return TagSelectState.Unchecked
+        val count = selected.count { id -> tag.id in tagIdsByBook[id].orEmpty() }
+        return when {
+            count == selected.size -> TagSelectState.Checked
+            count == 0 -> TagSelectState.Unchecked
+            else -> TagSelectState.Partial
+        }
+    }
+
     fun openTagManageDialog() {
         tagAssignRows = sortedShelfTags(tags).map { tag ->
             TagAssignment(
                 tagId = tag.id,
                 name = tag.name,
-                state = TagSelectState.Unchecked,
+                state = tagSelectStateFor(tag),
             )
         }
+        tagIdsSnapshot = selected.associateWith { tagIdsByBook[it].orEmpty() }
         newTagInput = ""
         renamingTagId = null
         renameInput = ""
@@ -275,13 +287,7 @@ fun ShelfScreen(
         }
         // 全带 → 黑勾；全不带 → 不打勾；部分带 → 灰勾（保持每本书原样）。
         tagAssignRows = sortedShelfTags(tags).map { tag ->
-            val count = selected.count { id -> tag.id in tagIdsByBook[id].orEmpty() }
-            val state = when {
-                count == selected.size -> TagSelectState.Checked
-                count == 0 -> TagSelectState.Unchecked
-                else -> TagSelectState.Partial
-            }
-            TagAssignment(tagId = tag.id, name = tag.name, state = state)
+            TagAssignment(tagId = tag.id, name = tag.name, state = tagSelectStateFor(tag))
         }
         tagIdsSnapshot = selected.associateWith { tagIdsByBook[it].orEmpty() }
         newTagInput = ""
@@ -892,6 +898,13 @@ fun ShelfScreen(
                                                         .padding(horizontal = 16.dp, vertical = 10.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
+                                                    // 有选中书时，管理列表也带和分类设置一样的选框：点框设分类，点名字改名。
+                                                    if (selected.isNotEmpty()) {
+                                                        Box(modifier = Modifier.clickable { cycleTagRow(row.tagId) }) {
+                                                            TagStateMark(row.state)
+                                                        }
+                                                        Spacer(modifier = Modifier.width(12.dp))
+                                                    }
                                                     Text(
                                                         row.name,
                                                         color = if (editingRow?.tagId == row.tagId) p.accent else p.panelFg,

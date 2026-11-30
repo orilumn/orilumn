@@ -773,12 +773,13 @@ fun ShelfScreen(
                             color = shelfPanelBg,
                             shape = MaterialTheme.shapes.medium,
                         ) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Column(modifier = Modifier.padding(vertical = 12.dp)) {
                                 // 管理模式下同一个输入框双用：空着是新建，点左滑的编辑按钮后变改名/删除。
                                 val editingRow = tagAssignRows.firstOrNull { it.tagId == renamingTagId }
                                 Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
                                     .heightIn(max = 360.dp),
                             ) {
                                 // 页签换成标题：分类设置和管理；标题和输入框固定，列表单独滚动。
@@ -787,7 +788,7 @@ fun ShelfScreen(
                                     color = p.panelFg,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(bottom = 8.dp),
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                                 )
                                 // 输入框和右侧的清空/保存按钮共用同一个装饰容器：高度与批注输入框一致。
                                 val inputText = if (editingRow == null) newTagInput else renameInput
@@ -908,7 +909,7 @@ fun ShelfScreen(
                                                 text = "还没有分类",
                                                 color = p.panelMuted,
                                                 fontSize = 14.sp,
-                                                modifier = Modifier.padding(vertical = 12.dp),
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                             )
                                         }
                                         tagAssignRows.forEach { row ->
@@ -916,11 +917,9 @@ fun ShelfScreen(
                                                 rowKey = "tag:${row.tagId}",
                                                 openKey = tagRowOpenKey,
                                                 onOpenChange = { tagRowOpenKey = it },
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(
-                                                        if (editingRow?.tagId == row.tagId) p.pressed else Color.Transparent,
-                                                    ),
+                                                modifier = Modifier.background(
+                                                    if (editingRow?.tagId == row.tagId) p.pressed else Color.Transparent,
+                                                ),
                                                 action = SwipeAction(
                                                     label = "删除",
                                                     tone = SwipeActionTone.Delete,
@@ -960,7 +959,7 @@ fun ShelfScreen(
                                     }
                             }
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
                                 horizontalArrangement = Arrangement.End,
                             ) {
                                 TextButton(onClick = { tagAssignOpen = false }) { Text("关闭") }

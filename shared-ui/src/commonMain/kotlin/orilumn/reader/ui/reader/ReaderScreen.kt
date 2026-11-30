@@ -1194,12 +1194,11 @@ fun ReaderScreen(
     }
 
     /**
-     * 当前页的跨页触发区：贴**选区所在行的首字 / 末字的实走字位**，不是选区自身的首末字，
-     * 也不是页边距、屏幕角。
+     * 当前页的跨页触发区：贴**本页首行 / 末行的首字 / 末字的实走字位**，
+     * 不是选区末端、页边距或屏幕角。
      *
-     * 选区停在中间行时，右边远处的短末行不能把触发带拽到手指底下；选区末字又不能当右边界，
-     * 它跟着手指走会让触发带永远贴在手指后一个字，刚拖出两三个字就翻页。
-     * 整段选区跨满本页时自然退化成整页首末行；每次拖动都按当前选区所在行现算。
+     * 选区停在中间行时右边界仍在本页末行，沿中间行拖到右侧边只会扩选、不会翻页；
+     * 末行很短时也用它的实走字位，不必拖过页边距空白区。每次拖动都按当前页现算。
      */
     fun selectionFlipZoneNow(): SelectionFlipZone? {
         val p = openPos ?: return null
@@ -1218,12 +1217,8 @@ fun ReaderScreen(
             frameLead = frameLead,
             contentTop = profile.marginTop.toFloat(),
         ) ?: return null
-        // 锚在「选区所在行」的首字 / 末字，不是选区自身的首末字：选区末字跟着手指走，
-        // 拿它当边界会让触发带永远贴在手指后一个字，刚拖出两个字就翻页。
-        val withChars = lines.filter { !it.range.isEmpty() }
-        val firstLine = withChars.firstOrNull { it.charBase + it.range.last >= from } ?: return null
-        val lastLine = withChars.lastOrNull { it.charBase + it.range.first <= toExclusive - 1 }
-            ?: return null
+        // 锚在整页的首 / 末行，不跟着选区末端跑；中间行拖到右侧边不会被当成跨页。
+        val (firstLine, lastLine) = selectionFlipPageLines(lines) ?: return null
         val firstTextChar = firstLine.charBase + firstLine.range.first
         val lastTextChar = lastLine.charBase + lastLine.range.last
         val firstDecor = selectionDrawer.decorLineRects(

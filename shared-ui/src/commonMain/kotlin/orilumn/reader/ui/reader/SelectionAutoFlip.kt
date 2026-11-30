@@ -6,8 +6,8 @@ import orilumn.reader.engine.text.preprocess.CjkLatinSpacing
 import kotlin.math.exp
 
 /**
- * 贴本页首字 / 末字的竖向容差（dp）：手指在首字上沿之上、末字下沿之下都算贴角，
- * 往行内再多给这么多，既容许「左上方 / 右下方」，又不会碰到第二行去。
+ * 贴本页首字 / 末字的竖向容差（dp）：手指在首字上沿之上、末字下沿之下都算贴角；
+ * 往行内只给到该字的上半 / 下半中线，避免顺着首行下半或末行上半拖到页边也翻页。
  */
 internal const val SELECTION_AUTO_FLIP_CORNER_DP: Float = 24f
 
@@ -100,18 +100,19 @@ internal fun pageFlingDecay(vPxPerSec: Float, dtSec: Float): Float =
     vPxPerSec * exp(-PAGE_FLING_FRICTION_PER_S * dtSec)
 
 /**
- * 跨页选区触发区：贴着**本页第一个字 / 最后一个字**，不是页边距、更不是屏幕边。
+ * 跨页选区触发区：贴着**本页第一 / 最后一个可见字**，不是页边距、更不是屏幕边。
  *
  * 首行可能缩进、末行可能只有几个字，按页边算就得先拖过一整块空白页边距才翻，很不自然。
- * 现在只有两处成立：首字的左侧（含一个字宽的容差、及左上方）→ 上一页；
- * 末字的右侧（同样一个字宽容差、及右下方）→ 下一页。
+ * 现在只有两处成立：首字的左侧（含一个字宽容差、且手指在首字上半）→ 上一页；
+ * 末字的右侧（同样一个字宽容差、且手指在末字下半）→ 下一页。
+ * 选区停在中间行时，这两处仍在页首 / 页末，不会跟着选区末端跑到手指底下。
  */
 internal data class SelectionFlipZone(
     val left: Float,
     val right: Float,
-    /** 首字角带的下沿（页 y）：手指 y 小于等于它才算贴着首字。 */
+    /** 左上角带的最大 y（页坐标）：手指 y 小于等于它才算贴着首字上半。 */
     val top: Float,
-    /** 末字角带的上沿（页 y）：手指 y 大于等于它才算贴着末字。 */
+    /** 右下角带的最小 y（页坐标）：手指 y 大于等于它才算贴着末字下半。 */
     val bottom: Float,
     /** 朝外位移的门限（px），滤掉静止与抖动。 */
     val moveEpsPx: Float,
@@ -163,23 +164,24 @@ internal data class SelectionFlipApproach(
  * 用本页首字 / 末字的实走字位矩形算出触发区（坐标均为**页坐标**：x 含内容区左缘，y 已减页位移）。
  *
  * 左右各给一个字宽的容差：首字「左侧再加一个字宽」、末字「右侧再退一个字宽」，
- * 手指不用精确压在字形边缘上。上下各给 [cornerPx]，盖住左上方 / 右下方，
- * 但横向容差再大也只到相邻行的中线，不会碰到下一行去——行高比容差还小时尤其要收，
- * 否则在倒数第二行往右拖就会被当成「贴末字右下」直接翻页。
- * 整页只有一行时上下带夹到中线，同一处不会左右都能翻。
+ * 手指不用精确压在字形边缘上。竖向只认两个角：首字的**上半**（左上方）、末字的**下半**
+ * （右下方），各自再往外让 [cornerPx]；往行内最多到该字的半高，不会顺着首行下半或
+ * 倒数第二行拖到页边也翻页。整页只有一行时上下带夹到同一条中线，左右两处不会同时成立。
  */
 internal fun selectionFlipZone(
     firstGlyphLeft: Float,
     firstGlyphRight: Float,
+    firstGlyphTop: Float,
+    firstGlyphBottom: Float,
     lastGlyphLeft: Float,
     lastGlyphRight: Float,
-    firstGlyphBottom: Float,
     lastGlyphTop: Float,
+    lastGlyphBottom: Float,
     cornerPx: Float,
     moveEpsPx: Float,
-    /** 第二行的行顶（页坐标）；给 null 时按老口径只受 [cornerPx] 限制。 */
+    /** 第二行的行顶（页坐标）；首行容差不会越过它。 */
     firstNextTopPx: Float? = null,
-    /** 倒数第二行的行底（页坐标）；给 null 时按老口径只受 [cornerPx] 限制。 */
+    /** 倒数第二行的行底（页坐标）；末行容差不会越过它。 */
     lastPrevBottomPx: Float? = null,
 ): SelectionFlipZone {
     val firstWidth = (firstGlyphRight - firstGlyphLeft).coerceAtLeast(1f)
@@ -187,30 +189,46 @@ internal fun selectionFlipZone(
     val left = firstGlyphLeft + firstWidth
     val right = maxOf(lastGlyphRight - lastWidth, left + 1f)
     val mid = (firstGlyphBottom + lastGlyphTop) / 2f
-    // 往行内的容差最多吃到与相邻行的中线，绝不越过那一行去。
-    val firstInnerLimit = if (firstNextTopPx != null && firstNextTopPx > firstGlyphBottom) {
+    // 左上角只吃首字上半：可以比首字更靠上，但不能顺着首行下半 / 第二行往右拖。
+    val firstMid = (firstGlyphTop + firstGlyphBottom) / 2f
+    val firstNextLimit = if (firstNextTopPx != null && firstNextTopPx > firstGlyphBottom) {
         (firstGlyphBottom + firstNextTopPx) / 2f
     } else {
-        firstGlyphBottom + cornerPx
+        firstGlyphBottom
     }
-    val lastInnerLimit = if (lastPrevBottomPx != null && lastGlyphTop > lastPrevBottomPx) {
+    val top = minOf(firstMid, firstGlyphTop + cornerPx)
+        .coerceAtMost(firstNextLimit)
+        .coerceAtMost(mid)
+    // 右下角只吃末字下半：可以比末字更靠下，但不能在末行上半 / 倒数第二行往右拖。
+    val lastMid = (lastGlyphTop + lastGlyphBottom) / 2f
+    val lastPrevLimit = if (lastPrevBottomPx != null && lastGlyphTop > lastPrevBottomPx) {
         (lastPrevBottomPx + lastGlyphTop) / 2f
     } else {
-        lastGlyphTop - cornerPx
+        lastGlyphTop
     }
-    val top = minOf(firstGlyphBottom + cornerPx, firstInnerLimit).coerceAtMost(mid)
-    val bottom = maxOf(lastGlyphTop - cornerPx, lastInnerLimit).coerceAtLeast(mid)
+    val bottom = maxOf(lastMid, lastGlyphBottom - cornerPx)
+        .coerceAtLeast(lastPrevLimit)
+        .coerceAtLeast(mid)
     return SelectionFlipZone(left, right, top, bottom, moveEpsPx)
 }
 
 /**
- * 从「选区在本页的那一段」的逐字矩形算触发区。
+ * 本页用来定位跨页触发区的首 / 末行：取整页**有字的第一 / 最后一行**，与选区末端无关。
  *
- * **首 / 末字指选区所在行的首 / 末字**：选区停在中间某行时，右边远处的短末行不能把
- * 触发带拽到手指底下；同时不能拿选区自身的末字当右边界——它跟着手指走，会让触发带
- * 永远贴在手指后一个字，刚拖出两三个字就翻页（真机：倒数第二行选「他也找到了」直接跳页）。
+ * 选区停在中间行时，右边界仍在本页末行；手指沿中间行拖到右侧边不会被当成跨页。
+ * 末行很短时也用它的实走字位，而不是版心右缘，不必拖过空白页边距。
+ */
+internal fun selectionFlipPageLines(lines: List<DrawLine>): Pair<DrawLine, DrawLine>? {
+    val withChars = lines.filter { !it.range.isEmpty() }
+    val first = withChars.minByOrNull { it.yTop } ?: return null
+    val last = withChars.maxByOrNull { it.yBottom } ?: return null
+    return first to last
+}
+
+/**
+ * 从本页首 / 末字的逐字矩形算触发区。
  *
- * [first] / [last] 是选区首尾**各一个字**的矩形（由
+ * [first] / [last] 是本页第一 / 最后一个可见字的矩形（由
  * [orilumn.reader.engine.skia.LineWindowDrawer.decorLineRects] 量出），一个字宽才是容差单位；
  * [lines] 是本页所有行，只为找相邻行、收窄上下容差。
  */
@@ -229,10 +247,12 @@ internal fun selectionFlipZoneFromDecor(
     return selectionFlipZone(
         firstGlyphLeft = contentLeft + first.rect.left,
         firstGlyphRight = contentLeft + first.rect.right,
+        firstGlyphTop = first.rect.top - shift,
+        firstGlyphBottom = first.rect.bottom - shift,
         lastGlyphLeft = contentLeft + last.rect.left,
         lastGlyphRight = contentLeft + last.rect.right,
-        firstGlyphBottom = first.rect.bottom - shift,
         lastGlyphTop = last.rect.top - shift,
+        lastGlyphBottom = last.rect.bottom - shift,
         cornerPx = cornerPx,
         moveEpsPx = moveEpsPx,
         firstNextTopPx = second?.let { (it.yTop - shift).toFloat() },

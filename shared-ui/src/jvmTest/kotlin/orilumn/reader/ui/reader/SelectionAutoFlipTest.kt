@@ -8,7 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** D-8 / 3.3：选区拖到页边自动翻页的纯几何（触发带 + 新页靠边字接力）。 */
+/** D-8 / 3.3：选区拖到本页首末角自动翻页的纯几何（触发带 + 新页靠边字接力）。 */
 class SelectionAutoFlipTest {
 
     private fun line(
@@ -42,18 +42,22 @@ class SelectionAutoFlipTest {
         firstRight: Float = 118f,
         lastLeft: Float = 882f,
         lastRight: Float = 900f,
+        firstTop: Float = 100f,
         firstBottom: Float = 140f,
         lastTop: Float = 660f,
+        lastBottom: Float = 700f,
         cornerPx: Float = 40f,
         firstNextTop: Float? = null,
         lastPrevBottom: Float? = null,
     ): SelectionFlipZone = selectionFlipZone(
         firstGlyphLeft = firstLeft,
         firstGlyphRight = firstRight,
+        firstGlyphTop = firstTop,
+        firstGlyphBottom = firstBottom,
         lastGlyphLeft = lastLeft,
         lastGlyphRight = lastRight,
-        firstGlyphBottom = firstBottom,
         lastGlyphTop = lastTop,
+        lastGlyphBottom = lastBottom,
         cornerPx = cornerPx,
         moveEpsPx = 1f,
         firstNextTopPx = firstNextTop,
@@ -71,40 +75,40 @@ class SelectionAutoFlipTest {
 
     @Test
     fun `trigger sticks to the first and last glyph not the page margin`() {
-        // 首字 100..118、末字 882..900：左触发边界 118（首字左边 + 一个字宽），右边界 882。
+        // 首字 100..118 / 100..140、末字 882..900 / 660..700：
+        // 左边界 118、角带 y<=120；右边界 882、角带 y>=680。
         val z = zone()
-        assertEquals(-1, side(z,118f, 140f, -4f, 0f))
-        assertEquals(0, side(z,119f, 140f, -4f, 0f))
-        assertEquals(-1, side(z,118f, 180f, -4f, 0f))
-        assertEquals(0, side(z,118f, 181f, -4f, 0f))
-        assertEquals(0, side(z,881f, 660f, 4f, 0f))
-        assertEquals(1, side(z,882f, 660f, 4f, 0f))
-        assertEquals(1, side(z,882f, 620f, 4f, 0f))
-        assertEquals(0, side(z,882f, 619f, 4f, 0f))
+        assertEquals(-1, side(z,118f, 120f, -4f, 0f))
+        assertEquals(0, side(z,119f, 120f, -4f, 0f))
+        assertEquals(0, side(z,118f, 121f, -4f, 0f))
+        assertEquals(0, side(z,881f, 680f, 4f, 0f))
+        assertEquals(1, side(z,882f, 680f, 4f, 0f))
+        assertEquals(1, side(z,990f, 700f, 4f, 0f))
+        assertEquals(0, side(z,882f, 679f, 4f, 0f))
     }
 
     @Test
     fun `short last line triggers at its own last glyph`() {
         // 末行只有几个字：末字右缘 218，触发边界 200 —— 不用拖到版心右缘 900。
         val z = zone(lastLeft = 200f, lastRight = 218f)
-        assertEquals(0, side(z,199f, 660f, 4f, 0f))
-        assertEquals(1, side(z,200f, 660f, 4f, 0f))
-        assertEquals(1, side(z,900f, 660f, 4f, 0f))
+        assertEquals(0, side(z,199f, 680f, 4f, 0f))
+        assertEquals(1, side(z,200f, 680f, 4f, 0f))
+        assertEquals(1, side(z,900f, 680f, 4f, 0f))
     }
 
     @Test
     fun `indented first line triggers at its own first glyph`() {
         val z = zone(firstLeft = 200f, firstRight = 218f)
-        assertEquals(0, side(z,219f, 140f, -4f, 0f))
-        assertEquals(-1, side(z,218f, 140f, -4f, 0f))
+        assertEquals(0, side(z,219f, 120f, -4f, 0f))
+        assertEquals(-1, side(z,218f, 120f, -4f, 0f))
     }
 
     @Test
     fun `one char tolerance uses the real glyph width`() {
         val z = zone(firstLeft = 100f, firstRight = 140f)
         assertEquals(140f, z.left)
-        assertEquals(-1, side(z,140f, 140f, -4f, 0f))
-        assertEquals(0, side(z,141f, 140f, -4f, 0f))
+        assertEquals(-1, side(z,140f, 120f, -4f, 0f))
+        assertEquals(0, side(z,141f, 120f, -4f, 0f))
     }
 
     @Test
@@ -120,75 +124,80 @@ class SelectionAutoFlipTest {
     @Test
     fun `only the glyph corners with an outward move flip`() {
         val z = zone()
-        // 左右靠边但不是首末字所在行：整条竖带不再能翻。
+        // 左右靠边但不是首末字所在角：整条竖带不再能翻。
         assertEquals(0, side(z,10f, 400f, -4f, 0f))
         assertEquals(0, side(z,990f, 400f, 4f, 0f))
         // 到了角上但方向相反 / 停住：都不算「想跨页」。
-        assertEquals(0, side(z,10f, 140f, 4f, 0f))
-        assertEquals(0, side(z,10f, 140f, 0f, 4f))
-        assertEquals(0, side(z,990f, 660f, -4f, 0f))
-        assertEquals(0, side(z,990f, 660f, 0f, -4f))
-        assertEquals(0, side(z,10f, 140f, -0.5f, 0f))
+        assertEquals(0, side(z,10f, 120f, 4f, 0f))
+        assertEquals(0, side(z,10f, 120f, 0f, 4f))
+        assertEquals(0, side(z,990f, 680f, -4f, 0f))
+        assertEquals(0, side(z,990f, 680f, 0f, -4f))
+        assertEquals(0, side(z,10f, 120f, -0.5f, 0f))
         // 左上朝左 / 朝上，右下朝右 / 朝下：才成立。
-        assertEquals(-1, side(z,10f, 140f, -2f, 0f))
-        assertEquals(-1, side(z,10f, 140f, 0f, -2f))
-        assertEquals(1, side(z,990f, 660f, 2f, 0f))
-        assertEquals(1, side(z,990f, 660f, 0f, 2f))
+        assertEquals(-1, side(z,10f, 120f, -2f, 0f))
+        assertEquals(-1, side(z,10f, 120f, 0f, -2f))
+        assertEquals(1, side(z,990f, 680f, 2f, 0f))
+        assertEquals(1, side(z,990f, 680f, 0f, 2f))
     }
 
     @Test
     fun `approach stays latched while the finger rests in the corner`() {
         val z = zone()
         // 朝左上攒够趋势后，手指停在角上（最后一帧位移 0）不能把翻页取消掉。
-        var a = SelectionFlipApproach().update(z, 10f, 140f, -4f, 0f)
+        var a = SelectionFlipApproach().update(z, 10f, 120f, -4f, 0f)
         assertEquals(-1, a.direction(z.moveEpsPx))
-        a = a.update(z, 10f, 140f, 0f, 0f)
+        a = a.update(z, 10f, 120f, 0f, 0f)
         assertEquals(-1, a.direction(z.moveEpsPx))
         // 微幅回正只是扣减，不该一下撤销。
-        a = a.update(z, 10f, 140f, 0.5f, 0f)
+        a = a.update(z, 10f, 120f, 0.5f, 0f)
         assertEquals(-1, a.direction(z.moveEpsPx))
         // 离开角点才清零，下次重新攒。
         a = a.update(z, 500f, 400f, 0f, 0f)
         assertEquals(0, a.direction(z.moveEpsPx))
-        assertEquals(0, SelectionFlipApproach().update(z, 10f, 140f, 4f, 0f).direction(z.moveEpsPx))
+        assertEquals(0, SelectionFlipApproach().update(z, 10f, 120f, 4f, 0f).direction(z.moveEpsPx))
     }
 
     @Test
     fun `short page splits at the middle so a y cannot trigger both sides`() {
-        val z = zone(firstBottom = 140f, lastTop = 160f, cornerPx = 40f)
-        assertEquals(-1, side(z,10f, 140f, -4f, 0f))
-        assertEquals(0, side(z,10f, 151f, -4f, 0f))
-        assertEquals(1, side(z,990f, 160f, 4f, 0f))
-        assertEquals(0, side(z,990f, 149f, 4f, 0f))
+        val z = zone(firstTop = 100f, firstBottom = 140f, lastTop = 160f, lastBottom = 200f)
+        assertEquals(120f, z.top)
+        assertEquals(180f, z.bottom)
+        assertEquals(-1, side(z,10f, 120f, -4f, 0f))
+        assertEquals(0, side(z,10f, 121f, -4f, 0f))
+        assertEquals(1, side(z,990f, 180f, 4f, 0f))
+        assertEquals(0, side(z,990f, 179f, 4f, 0f))
     }
 
     @Test
-    fun `corner tolerance stops at the neighbouring line midpoint`() {
-        // 行高只有 20 而角容差给到 60：倒数第二行不能被误当成末字右下角。
+    fun `corner stops at the glyph half so neighbouring lines never trigger`() {
+        // 首行下半 / 末行上半（以及相邻行）都不算角：沿这些位置拖到右边只扩选，不翻页。
         val z = zone(
-            firstBottom = 100f, lastTop = 600f, cornerPx = 60f,
-            firstNextTop = 120f, lastPrevBottom = 580f,
+            firstTop = 60f, firstBottom = 100f, lastTop = 600f, lastBottom = 640f,
+            cornerPx = 60f, firstNextTop = 120f, lastPrevBottom = 580f,
         )
-        assertEquals(110f, z.top)
-        assertEquals(590f, z.bottom)
-        assertEquals(-1, side(z,10f, 110f, -4f, 0f))
-        assertEquals(0, side(z,10f, 111f, -4f, 0f))
-        assertEquals(0, side(z,990f, 589f, 4f, 0f))
-        assertEquals(1, side(z,990f, 590f, 4f, 0f))
+        assertEquals(80f, z.top)
+        assertEquals(620f, z.bottom)
+        assertEquals(-1, side(z,10f, 80f, -4f, 0f))
+        assertEquals(0, side(z,10f, 81f, -4f, 0f))
+        assertEquals(0, side(z,990f, 619f, 4f, 0f))
+        assertEquals(1, side(z,990f, 620f, 4f, 0f))
     }
 
     @Test
-    fun `flip zone anchors to the selected line not the page last line`() {
+    fun `flip zone anchors to the page last line not the selected middle line`() {
         val lines = listOf(
             line("0123456789", 0..9, yTop = 0, yBottom = 40, charBase = 0),
             line("0123456789", 0..9, yTop = 40, yBottom = 80, charBase = 10),
             line("01234", 0..4, yTop = 80, yBottom = 120, charBase = 20),
         )
         val drawer = LineWindowDrawer()
-        // 选区在第二行 14..17；触发边界要看这一行的首末字，不是选区自身首末字。
-        val first = drawer.decorLineRects(lines, 0, 10..10).first()
-        val last = drawer.decorLineRects(lines, 0, 19..19).last()
-        val selectedEnd = drawer.decorLineRects(lines, 0, 16..16).last()
+        // 选区停在中间行，但触发区仍按整页首 / 末行的首末字定位。
+        val (firstLine, lastLine) = selectionFlipPageLines(lines)!!
+        val firstChar = firstLine.charBase + firstLine.range.first
+        val lastChar = lastLine.charBase + lastLine.range.last
+        val first = drawer.decorLineRects(lines, 0, firstChar..firstChar).first()
+        val last = drawer.decorLineRects(lines, 0, lastChar..lastChar).last()
+        val middleEnd = drawer.decorLineRects(lines, 0, 16..16).last()
         val z = selectionFlipZoneFromDecor(
             first = first,
             last = last,
@@ -198,12 +207,13 @@ class SelectionAutoFlipTest {
             cornerPx = 40f,
             moveEpsPx = 1f,
         )
-        // 右边界在本行真正的末字处，远在选区末字右侧；在选区里往右拖不该触发。
-        assertTrue(z.right > selectedEnd.rect.right)
-        assertEquals(0, side(z, selectedEnd.rect.right, 80f, 4f, 0f))
-        assertEquals(0, side(z, z.right - 1f, 80f, 4f, 0f))
-        assertEquals(1, side(z, z.right, 80f, 4f, 0f))
-        assertEquals(0, side(z, z.right, 39f, 4f, 0f))
+        // 末行很短，右边界在它的末字处；中间行拖到自己的行末 / 右侧边都不会翻。
+        assertTrue(z.right < middleEnd.rect.right)
+        assertEquals(0, side(z, middleEnd.rect.right, 60f, 4f, 0f))
+        assertEquals(0, side(z, 990f, 60f, 4f, 0f))
+        assertEquals(0, side(z, z.right - 1f, 100f, 4f, 0f))
+        assertEquals(1, side(z, z.right, 100f, 4f, 0f))
+        assertEquals(0, side(z, z.right, 79f, 4f, 0f))
     }
 
     private fun backZone(

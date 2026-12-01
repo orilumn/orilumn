@@ -68,6 +68,7 @@ class WindowGeometryTest {
 
     @Test
     fun `fullscreen never overwrites the archive`() {
+
         val store = tempStore()
         persistWindowGeometry(
             store,
@@ -98,5 +99,51 @@ class WindowGeometryTest {
         assertEquals(640, restored.widthPx)
         assertEquals(480, restored.heightPx)
         assertEquals(WindowPlacement.Floating, restored.placement)
+    }
+
+    // ---- 落盘防污染：恢复没落定时，不许拿最小尺寸覆盖更大的存档 ----
+
+    private val stored647 = RestoredWindowGeometry(
+        widthPx = 647,
+        heightPx = 954,
+        position = WindowPosition.Absolute(462.dp, 403.dp),
+        placement = WindowPlacement.Floating,
+    )
+
+    @Test
+    fun `未证实恢复时最小尺寸不落盘`() {
+        // 启动竞态里量到的 240×300 不是读者调的，不能把 647×954 顶掉。
+        assertEquals(
+            false,
+            mayPersistGeometry(DpSize(240.dp, 300.dp), stored647, restoreVerified = false),
+        )
+    }
+
+    @Test
+    fun `未证实恢复时正常尺寸照常落盘`() {
+        // 窗口管理器把尺寸钳掉（比存档小、但不是下限）时仍要记，否则读者的调整会丢。
+        assertEquals(
+            true,
+            mayPersistGeometry(DpSize(640.dp, 900.dp), stored647, restoreVerified = false),
+        )
+    }
+
+    @Test
+    fun `恢复已证实时最小尺寸也照记`() {
+        // 读者真的把窗口拖到下限：这是合法选择，必须记住。
+        assertEquals(
+            true,
+            mayPersistGeometry(DpSize(240.dp, 300.dp), stored647, restoreVerified = true),
+        )
+    }
+
+    @Test
+    fun `存档本来就在下限时照记`() {
+        // 存档已经是小窗（默认值或读者上次的选择），没有「更大的历史值」可保护。
+        val stored240 = stored647.copy(widthPx = 240, heightPx = 300)
+        assertEquals(
+            true,
+            mayPersistGeometry(DpSize(240.dp, 300.dp), stored240, restoreVerified = false),
+        )
     }
 }

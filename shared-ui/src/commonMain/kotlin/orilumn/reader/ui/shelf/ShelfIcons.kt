@@ -23,6 +23,9 @@ internal object ShelfIcons {
     /** 导入：`add`（与字体面板的「本地导入」共用同一份路径）。 */
     val Import = AppIcons.Add
 
+    /** 导出：`download`（编辑态把选中书写入用户选的目录）。 */
+    val Export = AppIcons.Download
+
     /** 编辑（多选整理）：`layers`。 */
     val EditMode = pathIcon(
         "m11.99 18.54l-7.37-5.73L3 14.07l9 7l9-7l-1.63-1.27z" +

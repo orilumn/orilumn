@@ -98,6 +98,11 @@ import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.filemanager.FileManagerHost
+import orilumn.reader.ui.filemanager.FileManagerKind
+import orilumn.reader.ui.filemanager.FileManagerMode
+import orilumn.reader.ui.filemanager.FileManagerRequest
+import orilumn.reader.ui.filemanager.FileManagerScreen
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_ARGB
@@ -143,6 +148,8 @@ fun ShelfScreen(
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
+    /** 应用内文件管理器宿主；为空时导入仍退回系统文件选择器。 */
+    fileManagerHost: FileManagerHost? = null,
 ) {
     val p = appPalette()
     // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
@@ -150,6 +157,7 @@ fun ShelfScreen(
     val tagInputBg = LightFieldBg
     val shelfPanelBg = shelfPanelPalette.bg
     var settingsOpen by remember { mutableStateOf(false) }
+    var fileManagerRequest by remember { mutableStateOf<FileManagerRequest?>(null) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
     val shelfInteractive = !settingsOpen
     var viewName by rememberSaveable { mutableStateOf(initialView.name) }
@@ -662,6 +670,20 @@ fun ShelfScreen(
                                 icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive,
                                 onClick = { deleteConfirm = true },
                             )
+                            if (fileManagerHost != null) {
+                                ToolItem(
+                                    icon = ShelfIcons.Export, label = "导出",
+                                    enabled = shelfInteractive && selected.isNotEmpty(),
+                                    onClick = {
+                                        val ids = selected.map { it.toString() }
+                                        if (ids.isNotEmpty()) {
+                                            fileManagerRequest = FileManagerRequest(
+                                                FileManagerMode.Export, FileManagerKind.Book, ids,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
                         } else {
                             ToolItem(
                                 icon = if (view == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
@@ -675,7 +697,13 @@ fun ShelfScreen(
                             )
                             ToolItem(
                                 icon = ShelfIcons.Import, label = "导入", enabled = shelfInteractive,
-                                onClick = { picker.launch() },
+                                onClick = {
+                                    if (fileManagerHost != null) {
+                                        fileManagerRequest = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book)
+                                    } else {
+                                        picker.launch()
+                                    }
+                                },
                             )
                             ToolItem(
                                 icon = ShelfIcons.EditMode, label = "编辑", enabled = shelfInteractive, onClick = {
@@ -1056,6 +1084,22 @@ fun ShelfScreen(
                 }
 
             }
+        }
+        // 应用内文件管理器：整屏覆盖书架，关闭后回到原状态；导入/导出结果走书架 Snackbar。
+        val fmHost = fileManagerHost
+        val fmRequest = fileManagerRequest
+        if (fmHost != null && fmRequest != null) {
+            FileManagerScreen(
+                request = fmRequest,
+                host = fmHost,
+                onClose = { result ->
+                    fileManagerRequest = null
+                    if (result != null) {
+                        scope.launch { snackbarHostState.showSnackbar(result) }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         // 抽屉与遮罩从系统状态栏下方起算：状态栏继续显示书架顶栏配色，面板不与之重叠。
         Column(modifier = Modifier.fillMaxSize()) {

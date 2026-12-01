@@ -10,8 +10,6 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,10 +34,16 @@ import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.host.AndroidDb
+import orilumn.reader.host.AndroidFileManagerHost
+import orilumn.reader.ui.filemanager.FileManagerKind
+import orilumn.reader.ui.filemanager.FileManagerMode
+import orilumn.reader.ui.filemanager.FileManagerRequest
+import orilumn.reader.ui.filemanager.FileManagerScreen
 import orilumn.reader.host.AndroidFontScan
 import orilumn.reader.data.font.FontRepository
 import orilumn.reader.data.font.FontEntry
@@ -82,7 +86,7 @@ import org.json.JSONObject
  *    遮罩/上下栏全走 shared-ui（引擎三路 skia 行窗口同源，见 TabletReaderHost.doc）；
  *  - 覆盖层：设置/目录/标注抽屉共用 shared-ui（[ReaderSettingsPanel]/[ReaderSidePanel]/[ReaderTocBody]/
  *    [ReaderAnnotationPanel]，R3 收敛；
- *    返回键/SAF 导入/WiFi 对话框/字库同步/系统亮度读值/主题预设持久化由本壳承载，不进面板）。
+ *    返回键/文件管理器/字库同步/系统亮度读值/主题预设持久化由本壳承载，不进面板）。
  *  - 环境：保留系统栏沉浸（show/hide chrome + WindowInsetsAnimationCompat 逐帧 statusInset）、
  *    Room 设置持久化（全局项 + 每书稀疏覆盖，见 `docs/设置模型整改计划.md`）、版式重排节流
  *    （deferCanonical / prepareRelayout 循环 / 关面板后 finalizeRelayoutAll 全书重排）；
@@ -175,7 +179,9 @@ class ReaderActivity : ComponentActivity() {
     private var fontScanProgress by mutableStateOf<FontScanProgress?>(null)
     /** 自定义阅读主题预设（SharedPreferences 持久化，喂共享面板）。 */
     private var customThemes by mutableStateOf<List<ThemePreset>>(emptyList())
-    private lateinit var fontImportLauncher: ActivityResultLauncher<Array<String>>
+    /** 字体导入/导出改走应用内文件管理器（入口锁定方向 + FONT）。 */
+    private var fontManagerRequest by mutableStateOf<FileManagerRequest?>(null)
+    private lateinit var fileManagerHost: AndroidFileManagerHost
 
     /** 面板打开时的排版指纹；关闭时变化 → 全书 canonical 重排。 */
     private var panelGate: orilumn.reader.engine.PanelRelayoutGate? = null
@@ -241,6 +247,24 @@ class ReaderActivity : ComponentActivity() {
         settingsStore = ReaderSettingsStore(File(filesDir, "settings").absolutePath)
         bookSettingsStore = BookSettingsStore(File(filesDir, "settings").absolutePath)
         fontRepository = FontRepository(this, AndroidDb.library(this))
+        fileManagerHost = AndroidFileManagerHost(
+            this,
+            AndroidDb.repository(this),
+            BookImporter(this, AndroidDb.repository(this)),
+            fontRepository,
+            getSharedPreferences("reader_prefs", MODE_PRIVATE),
+        ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    startActivity(
+                        android.content.Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            android.net.Uri.parse("package:$packageName"),
+                        ),
+                    )
+                }
+            }
+        }
         // 开书就直读一次字库（与桌面开书 `LaunchedEffect(book)` 同式）：批注字体是**全局设置**，
         // 解析成可绘制字形要拿完整字库表；只在面板打开时读，冷启动直接开书时批注会退回系统默认字体。
         loadPanelFonts()
@@ -250,15 +274,6 @@ class ReaderActivity : ComponentActivity() {
             runCatching { AndroidFontScan.scanner(this@ReaderActivity).detectOnStart() }
         }
         customThemes = loadCustomThemes()
-        // 本地字体导入（SAF）：launcher 归壳持有，共享面板经 onFontImport 触发。
-        fontImportLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            if (uris.isEmpty()) return@registerForActivityResult
-            lifecycleScope.launch {
-                uris.forEach { uri -> runCatching { fontRepository.import(uri) } }
-                loadPanelFonts()
-                refreshFontsAndRelayout()
-            }
-        }
 
         // 合成生效值走共享入口（全局 + 本书稀疏覆盖），与桌面开书同一条路；
         // 归属与合成规则只在保存层一处，壳不再各写一份。
@@ -626,7 +641,16 @@ class ReaderActivity : ComponentActivity() {
                     }
                 },
                 canFontImport = true,
-                onFontImport = { fontImportLauncher.launch(FONT_MIMES) },
+                onFontImport = {
+                    fontManagerRequest = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Font)
+                },
+                onFontExport = { ids ->
+                    fontManagerRequest = FileManagerRequest(
+                        FileManagerMode.Export,
+                        FileManagerKind.Font,
+                        ids.map { it.toString() },
+                    )
+                },
                 canFontWifiImport = true,
                 wifiUploadDir = File(cacheDir, "wifi_fonts").absolutePath,
                 onWifiUpload = { path ->
@@ -638,6 +662,28 @@ class ReaderActivity : ComponentActivity() {
                 },
                 showImportedSection = true,
             )
+            fontManagerRequest?.let { request ->
+                FileManagerScreen(
+                    request = request,
+                    host = fileManagerHost,
+                    onClose = { message ->
+                        fontManagerRequest = null
+                        if (message != null) {
+                            if (request.mode == FileManagerMode.Import) {
+                                loadPanelFonts()
+                                refreshFontsAndRelayout()
+                            } else {
+                                android.widget.Toast.makeText(
+                                    this@ReaderActivity,
+                                    message,
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 
@@ -1343,13 +1389,6 @@ class ReaderActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "Orilumn.Reader"
-
-        /** SAF 可选字体 MIME（各 ROM 写法不一，兼容并集）。 */
-        private val FONT_MIMES = arrayOf(
-            "font/ttf", "font/otf", "font/woff", "font/woff2",
-            "application/x-font-ttf", "application/vnd.ms-opentype",
-            "application/octet-stream",
-        )
 
         /** 自定义阅读主题预设的 SharedPreferences 键（与旧面板同一存储，升级不断档）。 */
         private const val KEY_THEMES = "theme_presets"

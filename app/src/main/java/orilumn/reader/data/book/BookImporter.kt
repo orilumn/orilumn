@@ -63,6 +63,19 @@ class BookImporter(
         importBytes(bytes)
     }
 
+    /** 应用内文件管理器的按路径预检（与 [scan] 同一解析门控，不落库、不拷贝）。 */
+    suspend fun scanPath(path: String): ScannedBook? = withContext(Dispatchers.IO) {
+        val bytes = runCatching { File(path).readBytes() }.getOrNull() ?: return@withContext null
+        scanBytes(bytes)
+    }
+
+    /** 应用内文件管理器的按路径导入（与 [importBytes] 同一落库/封面/结构预建流程）。 */
+    suspend fun importPath(path: String): Result<Long> = withContext(Dispatchers.IO) {
+        val bytes = runCatching { File(path).readBytes() }.getOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("无法读取所选文件"))
+        importBytes(bytes)
+    }
+
     /**
      * Import pre-check (byte version for shared-ui [ShelfHost]): only parses metadata,
      * copies no files, stores nothing. Used for duplicate detection. Returns null on failure.

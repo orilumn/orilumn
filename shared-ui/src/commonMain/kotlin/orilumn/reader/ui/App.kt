@@ -4,6 +4,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import orilumn.reader.ui.filemanager.FileManagerHost
 import orilumn.reader.ui.shelf.ShelfBook
 import orilumn.reader.ui.shelf.ShelfHost
 import orilumn.reader.ui.shelf.ShelfRepository
@@ -42,6 +43,7 @@ fun App(
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
+    fileManagerHost: FileManagerHost? = null,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     ShelfScreen(
@@ -64,5 +66,6 @@ fun App(
         screenClass = screenClass,
         shelfCoverSize = shelfCoverSize,
         onShelfCoverSizeChange = onShelfCoverSizeChange,
+        fileManagerHost = fileManagerHost,
     )
 }

@@ -188,6 +188,8 @@ fun FontLibraryPanel(
     onUnhide: (List<Long>) -> Unit,
     onDelete: (String) -> Unit,
     onImport: () -> Unit,
+    /** 导出已导入字体（传该族全部面的 id；系统字体只读，不参与导出）。 */
+    onExport: (List<Long>) -> Unit = {},
     onMouseMove: () -> Unit,
     listState: LazyListState,
     modifier: Modifier = Modifier,
@@ -308,6 +310,11 @@ fun FontLibraryPanel(
                             sourceLabel = sourceLabel,
                             onTap = { openKey = null; onUnhide(ids) },
                             onAction = { onUnhide(ids) },
+                            // 隐藏的导入字体仍可导出；系统字体只读，不给导出。
+                            secondaryActionLabel = if (isSystem) null else "导出",
+                            secondaryTone = if (isSystem) null else SwipeActionTone.Export,
+                            secondaryActionIcon = AppIcons.Download,
+                            onSecondaryAction = if (isSystem) null else ({ onExport(ids) }),
                             openKey = openKey, onOpenChange = { openKey = it })
                         isSystem -> FontManageRow(row.family, preview, row.selected,
                             "隐藏", SwipeActionTone.Hide, nav, rowIndex, p, subtitle,
@@ -330,6 +337,11 @@ fun FontLibraryPanel(
                                 else onSelect(row.family)
                             },
                             onAction = { onDelete(row.family) },
+                            // 左滑多露一格「导出」：该族全部面写入用户选的目录。
+                            secondaryActionLabel = "导出",
+                            secondaryTone = SwipeActionTone.Export,
+                            secondaryActionIcon = AppIcons.Download,
+                            onSecondaryAction = { onExport(ids) },
                             openKey = openKey, onOpenChange = { openKey = it })
                     }
                     }
@@ -562,6 +574,11 @@ private fun FontManageRow(
     sourceLabel: String? = null,
     /** 左滑按钮图标；删除由左滑组件统一补，隐藏 / 显示在这里显式给。 */
     actionIcon: ImageVector? = null,
+    /** 主操作左边再露一个次操作（如导入字体的「导出」）；null 即只有主操作。 */
+    secondaryActionLabel: String? = null,
+    secondaryTone: SwipeActionTone? = null,
+    secondaryActionIcon: ImageVector? = null,
+    onSecondaryAction: (() -> Unit)? = null,
 ) {
     val rowKey = "font:$family:${actionLabel ?: "pick"}"
     val clickSrc = remember { MutableInteractionSource() }
@@ -575,6 +592,16 @@ private fun FontManageRow(
         action = if (swipeEnabled) actionLabel?.let { label ->
             tone?.let {
                 SwipeAction(label = label, tone = it, icon = actionIcon, onClick = { onAction?.invoke() })
+            }
+        } else null,
+        secondaryAction = if (swipeEnabled) secondaryActionLabel?.let { label ->
+            secondaryTone?.let {
+                SwipeAction(
+                    label = label,
+                    tone = it,
+                    icon = secondaryActionIcon,
+                    onClick = { onSecondaryAction?.invoke() },
+                )
             }
         } else null,
     ) {

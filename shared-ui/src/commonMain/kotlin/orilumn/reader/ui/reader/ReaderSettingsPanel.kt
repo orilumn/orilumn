@@ -156,6 +156,8 @@ fun ReaderSettingsPanel(
     /** 本地导入按钮（桌面 FileKit / 平板 SAF，经 [onFontImport] 交壳；与无线导入独立）。 */
     canFontImport: Boolean = false,
     onFontImport: () -> Unit = {},
+    /** 导出已导入字体（族内全部面的 id；系统字体只读，不参与导出）。 */
+    onFontExport: (List<Long>) -> Unit = {},
     /**
      * 无线导入下钻页（双端同页）：服务走共享 [FontUploadServer]，页面进出即启停；
      * 壳只给暂存目录 + 落盘入库回调（`onWifiUpload(path)` 内导入并刷新，线程自理）。
@@ -853,6 +855,7 @@ fun ReaderSettingsPanel(
                                 onUnhide = onFontUnhide,
                                 onDelete = onFontDelete,
                                 onImport = onFontImport,
+                                onExport = onFontExport,
                                 // 无线走面板内下钻（返回‹/Esc 即回字体列表），不经壳弹框。
                                 onImportWifi = { stack.add(Sub.WifiImport) },
                                 // 多字重行点按下钻字重页（与键盘共用 enterFontRow 口径）；

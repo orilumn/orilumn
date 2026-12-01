@@ -17,6 +17,7 @@ import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.font.FontRepository
 import orilumn.reader.data.settings.ReaderSettingsStore
 import orilumn.reader.host.AndroidDb
+import orilumn.reader.host.AndroidFileManagerHost
 import orilumn.reader.host.AndroidFontScan
 import orilumn.reader.host.AndroidShelfHost
 import orilumn.reader.host.AndroidShelfRepository
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
 
     private val repository by lazy { AndroidDb.repository(this) }
     private val importer by lazy { BookImporter(this, repository) }
+    private val fontRepository by lazy { FontRepository(this, AndroidDb.library(this)) }
 
     /** Reading config; autoContinue decides whether to auto-enter the last read book on shelf launch. */
     private val settingsStore by lazy { ReaderSettingsStore(File(filesDir, "settings").absolutePath) }
@@ -96,6 +98,18 @@ class MainActivity : ComponentActivity() {
 
         val shelfRepository = AndroidShelfRepository(repository)
         val shelfHost = AndroidShelfHost(this, repository, importer)
+        val fileManagerHost = AndroidFileManagerHost(this, repository, importer, fontRepository, prefs) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                runCatching {
+                    startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            android.net.Uri.parse("package:$packageName"),
+                        ),
+                    )
+                }
+            }
+        }
         val initialSort = runCatching {
             ShelfSort.valueOf(loadPref(prefs, KEY_SORT_NAME, ShelfSort.Added.name))
         }.getOrDefault(ShelfSort.Added)
@@ -141,6 +155,7 @@ class MainActivity : ComponentActivity() {
                     onShelfCoverSizeChange = { size ->
                         settingsStore.save(settingsStore.load().copy(shelfCoverSize = size))
                     },
+                    fileManagerHost = fileManagerHost,
                 )
             }
         }

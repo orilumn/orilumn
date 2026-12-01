@@ -49,6 +49,19 @@ class DesktopShelfHost(
         importParsed(bytes, scanned, overwrite)
     }
 
+    /** 应用内文件管理器：按路径预检（与 [scan] 同一解析门控，不落库）。 */
+    suspend fun scanPath(path: String): ScannedShelfBook? = withContext(Dispatchers.IO) {
+        val bytes = runCatching { File(path).readBytes() }.getOrNull() ?: return@withContext null
+        parseInTmp(bytes)?.let { ScannedShelfBook(it.title, it.author) }
+    }
+
+    /** 应用内文件管理器：按路径导入（查重由调用方先做，这里只负责落库）。 */
+    suspend fun importPath(path: String): Boolean = withContext(Dispatchers.IO) {
+        val bytes = runCatching { File(path).readBytes() }.getOrNull() ?: return@withContext false
+        val scanned = parseInTmp(bytes) ?: return@withContext false
+        importParsed(bytes, scanned, overwrite = false)
+    }
+
     /**
      * 启动参数开书（平台层·桌面壳）：路径解析出书名/作者后与书架比对决定开哪份——
      * - 已在架且书架副本与源文件**内容一致**（[epubContentMatches]）⇒ 直接回该条目

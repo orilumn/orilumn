@@ -20,8 +20,14 @@ import orilumn.reader.ui.reader.TextRevisionDeleteOutcome
 import orilumn.reader.ui.reader.ThemePreset
 import orilumn.reader.ui.reader.chapterTitlesOf
 import orilumn.reader.ui.reader.addBookmarkAt
+import orilumn.reader.ui.filemanager.FileManagerHost
+import orilumn.reader.ui.filemanager.FileManagerKind
+import orilumn.reader.ui.filemanager.FileManagerMode
+import orilumn.reader.ui.filemanager.FileManagerRequest
+import orilumn.reader.ui.filemanager.FileManagerScreen
 import orilumn.reader.ui.shelf.ShelfBook
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,13 +42,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import io.github.vinceglb.filekit.PlatformFile
-import io.github.vinceglb.filekit.dialogs.FileKitDialogSettings
-import io.github.vinceglb.filekit.dialogs.FileKitMode
-import io.github.vinceglb.filekit.dialogs.FileKitType
-import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
-import io.github.vinceglb.filekit.name
-import io.github.vinceglb.filekit.readBytes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
@@ -79,6 +78,7 @@ fun ReaderView(
     onSettingsChange: (ReaderSettings) -> Unit,
     onSaveTheme: (ThemePreset) -> Unit,
     onDeleteTheme: (ThemePreset) -> Unit,
+    fileManagerHost: FileManagerHost,
     modifier: Modifier = Modifier,
 ) {
     var anchorOverride by remember(book) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -88,6 +88,7 @@ fun ReaderView(
     LaunchedEffect(session) { anchorOverride = null }
     var currentPos by remember(book) { mutableStateOf<ReaderPos?>(null) }
     var settingsOpen by remember(book) { mutableStateOf(false) }
+    var fontManagerRequest by remember(book) { mutableStateOf<FileManagerRequest?>(null) }
     /**
      * 面板内设置（与平板 `panelSettings` 同口径）：打开面板时以当前生效值为底，叠加**只读读数**
      * （原书实测缩进/行高，见 `DesktopReaderHost.bookStyleReadings`），让读者没配的滑块显示书的
@@ -116,30 +117,14 @@ fun ReaderView(
     // - 发现链在 `DesktopFontScan`（应用级共享池 45/5 档）：skia 系统枚举 + 中文名链
     //   （方案B name 表 → 方案A CoreText），逐族落库 displayName；与平板 systemFontFaces 同源，
     //   只是本地化名来源不同；启动检测一次、面板打开提档实扫（方案 §2.2/§2.4）；
-    // - 列表不再只留系统行：导入/隐藏/删除与平板同一 `buildFontRows`（导入区 + 已导入区全开，
-    //   本地导入经 FileKit 原生对话框、无线导入经桌面独写对话框，同走共享服务；SAF/Android Dialog
-    //   是平板 UI，不进共享）。
+    // - 列表不再只留系统行：导入/导出/隐藏/删除与平板同一 `buildFontRows`（导入区 + 已导入区全开，
+    //   本地导入走应用内文件管理器、无线导入经面板内下钻页，两端共享同一套界面与文件服务）。
     val fontLibrary = remember(store) { store.fontLibrary() }
     var fontEntries by remember(book) { mutableStateOf<List<FontEntry>>(emptyList()) }
     /** 系统字体扫描实时进度（方案 §2.4）：面板可见且扫描在途时非 null。 */
     var fontScanProgress by remember(book) { mutableStateOf<FontScanProgress?>(null) }
     fun refreshFonts() = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
         fontEntries = fontLibrary.allEntries(fontLibrary.list())
-    }
-    // 本地导入（桌面 UI）：FileKit 原生多选对话框 → 字节入库（与平板 SAF 同一 `importBytes`）。
-    val fontPicker = rememberFilePickerLauncher(
-        type = FileKitType.File(extensions = listOf("ttf", "otf", "ttc", "woff", "woff2")),
-        mode = FileKitMode.Multiple(),
-        dialogSettings = FileKitDialogSettings.createDefault(),
-    ) { files: List<PlatformFile>? ->
-        val picked = files.orEmpty()
-        if (picked.isEmpty()) return@rememberFilePickerLauncher
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            picked.forEach { f ->
-                runCatching { fontLibrary.importBytes(f.readBytes(), f.name) }
-            }
-            refreshFonts().join()
-        }
     }
     /** 隐藏/删除的族若正被槽位引用 → 回退跟随原书（系统/导入同查，与平板同口径）。 */
     fun fallBackFontSlots(family: String, s: ReaderSettings) {
@@ -512,12 +497,21 @@ fun ReaderView(
             // 面板读的是「生效值 + 只读读数」（见上）；读数为空时就是生效值。
             settings = panelSettings ?: settings,
             // 内容与平板同口径：导入区 + 已导入区全开；
-            // 导入经 FileKit（桌面 UI），WiFi 经桌面独写对话框（服务共享），发现链见上（macOS 独有，保留）。
+            // 导入/导出走应用内文件管理器，WiFi 走面板内下钻页，发现链见上（macOS 独有，保留）。
             fontEntries = fontEntries,
             fontScanProgress = fontScanProgress,
             showImportedSection = true,
             canFontImport = true,
-            onFontImport = { fontPicker.launch() },
+            onFontImport = {
+                fontManagerRequest = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Font)
+            },
+            onFontExport = { ids ->
+                fontManagerRequest = FileManagerRequest(
+                    FileManagerMode.Export,
+                    FileManagerKind.Font,
+                    ids.map { it.toString() },
+                )
+            },
             canFontWifiImport = true,
             // 无线走面板内下钻（与平板同页）：壳只给暂存目录 + 落盘入库。
             wifiUploadDir = java.io.File(DesktopPaths.cacheDir, "wifi_fonts").absolutePath,
@@ -576,6 +570,19 @@ fun ReaderView(
             onSaveTheme = onSaveTheme,
             onDeleteTheme = onDeleteTheme,
         )
+        fontManagerRequest?.let { request ->
+            FileManagerScreen(
+                request = request,
+                host = fileManagerHost,
+                onClose = { message ->
+                    fontManagerRequest = null
+                    if (message != null && request.mode == FileManagerMode.Import) {
+                        refreshFonts()
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         val panelToc = desktopHost?.toc ?: emptyList()
         val panelChapterTitles = remember(panelToc) { chapterTitlesOf(panelToc) }

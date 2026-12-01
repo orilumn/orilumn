@@ -12,6 +12,12 @@
     <!-- WIFI 字体导入：在本机起 HTTP 服务器，供局域网电脑浏览器上传；监听 socket 需要 INTERNET。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 应用内文件管理器：用户明确选择「申请全盘文件权限」后按真实路径浏览导入/导出；
+         未授权时只列应用私有目录。Google Play 属受限权限，发版说明需写明核心功能依赖。 -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
     <application
         android:allowBackup="true"
         android:supportsRtl="true"

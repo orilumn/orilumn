@@ -472,6 +472,7 @@ private fun DesktopRoot(
     val scope = rememberCoroutineScope()
     // 书架宿主单实例：启动开书（下方 LaunchedEffect）与书架界面走同一个（导入进度一致）。
     val shelfHost = remember(store) { DesktopShelfHost(store) }
+    val fileManagerHost = remember(store, shelfHost) { DesktopFileManagerHost(store, shelfHost) }
 
     var settings by remember { mutableStateOf(settingsStore.load()) }
     var customs by remember { mutableStateOf(emptyList<ThemePreset>()) }
@@ -582,6 +583,7 @@ private fun DesktopRoot(
                 onShelfCoverSizeChange = { size ->
                     persistSettings(settings.copy(shelfCoverSize = size))
                 },
+                fileManagerHost = fileManagerHost,
                 modifier = Modifier.fillMaxSize(),
             )
         } else if (readerSettingsBook != openBook!!.id) {
@@ -605,6 +607,7 @@ private fun DesktopRoot(
                         }
                     },
                     onSettingsChange = { persistSettings(it) },
+                    fileManagerHost = fileManagerHost,
                     onSaveTheme = { preset ->
                         scope.launch {
                             store.saveTheme(preset)

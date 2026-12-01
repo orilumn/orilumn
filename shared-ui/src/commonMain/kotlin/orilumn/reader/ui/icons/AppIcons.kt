@@ -89,4 +89,14 @@ internal object AppIcons {
 
     /** 勾选：`check`（图标模式封面左上角的紧凑选框）。 */
     val Check = pathIcon("M9,16.17L4.83,12l-1.42,1.41L9,19L21,7l-1.41,-1.41L9,16.17Z")
+
+    /** 添加到书库：`library_add`（导入确认的部分导入）。 */
+    val LibraryAdd = pathIcon(
+        "M13,14h2V11h3V9H15V6H13V9H10v2h3v3ZM8,18q-0.82,0-1.41-0.59T6,16V4Q6,3.17 6.59,2.59T8,2H20q0.83,0 1.41,0.59T22,4V16q0,0.82-0.59,1.41T20,18H8Zm0-2H20V4H8V16ZM4,22q-0.82,0-1.41-0.59T2,20V6H4V20H18v2H4ZM8,4V16V4Z",
+    )
+
+    /** 书库：`library_books`（导入确认的全部导入）。 */
+    val LibraryBooks = pathIcon(
+        "M10,14h4V12H10v2Zm0-3h8V9H10v2Zm0-3h8V6H10V8ZM8,18q-0.82,0-1.41-0.59T6,16V4Q6,3.17 6.59,2.59T8,2H20q0.83,0 1.41,0.59T22,4V16q0,0.82-0.59,1.41T20,18H8Zm0-2H20V4H8V16ZM4,22q-0.82,0-1.41-0.59T2,20V6H4V20H18v2H4ZM8,4V16V4Z",
+    )
 }

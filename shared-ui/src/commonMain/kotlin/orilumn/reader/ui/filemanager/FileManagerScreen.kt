@@ -35,11 +35,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -102,7 +104,7 @@ private data class ImportPromptState(
  * 导入只显示本次类型相关的文件与含相关内容的目录；导出只显示目录和可导出文件，目录直接作目标。
  * 调用方须先确认宿主权限已经取得，未取得时不得进入本页面。
  */
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun FileManagerScreen(
     request: FileManagerRequest,
@@ -836,7 +838,8 @@ private fun ListCheckMark(state: SelectState, p: AppPalette, onClick: () -> Unit
 private fun indeterminateGray(p: AppPalette): Color =
     if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
 
-/** 导入前对照书库的确认框：提示重复数量与覆盖风险，重复书可全部导入或只导入新书。 */
+/** 导入前对照书库的确认框：提示重复数量与覆盖风险，重复书可全部导入或部分导入。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportConfirmDialog(
     prompt: ImportPromptState,
@@ -852,62 +855,98 @@ private fun ImportConfirmDialog(
     val freshCount = inspection.fresh.size
     AlertDialog(
         onDismissRequest = onCancel,
-        // 内容只有几行分组标题，别撑到 Material 默认的 560dp 宽；固定屏幕中间的一小块。
-        modifier = Modifier.widthIn(max = 320.dp),
-        // 与分类设置弹窗同一副样子：面板底色、文字色和中等圆角。
-        containerColor = panel.bg,
-        titleContentColor = panel.text,
-        textContentColor = panel.text,
-        shape = MaterialTheme.shapes.medium,
-        title = { Text(FileManagerCopy.IMPORT_CONFIRM_TITLE) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 320.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
+    ) {
+        Surface(
+            color = panel.bg,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.widthIn(max = 320.dp),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 12.dp)) {
                 Text(
-                    text = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size),
-                    color = p.panelFg,
-                    fontSize = 14.sp,
+                    text = FileManagerCopy.IMPORT_CONFIRM_TITLE,
+                    color = panel.text,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Spacer(Modifier.height(8.dp))
-                ImportGroup(
-                    label = FileManagerCopy.importDuplicateGroup(duplicates.size),
-                    items = duplicates,
-                    expanded = "dup" in expanded,
-                    p = p,
-                    onToggle = {
-                        expanded = if ("dup" in expanded) expanded - "dup" else expanded + "dup"
-                    },
-                )
-                ImportGroup(
-                    label = FileManagerCopy.importFreshGroup(inspection.fresh.size),
-                    items = inspection.fresh,
-                    expanded = "fresh" in expanded,
-                    p = p,
-                    onToggle = {
-                        expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
-                    },
-                )
-            }
-        },
-        confirmButton = {
-            if (freshCount > 0) {
-                TextButton(onClick = onImportNewBooks) { Text(FileManagerCopy.IMPORT_NEW_BOOKS) }
-            } else {
-                TextButton(onClick = onCancel) { Text(FileManagerCopy.CANCEL) }
-            }
-        },
-        dismissButton = {
-            Row {
-                if (freshCount > 0) {
-                    TextButton(onClick = onCancel) { Text(FileManagerCopy.CANCEL) }
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size),
+                        color = p.panelFg,
+                        fontSize = 14.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ImportGroup(
+                        label = FileManagerCopy.importDuplicateGroup(duplicates.size),
+                        items = duplicates,
+                        expanded = "dup" in expanded,
+                        p = p,
+                        onToggle = {
+                            expanded = if ("dup" in expanded) expanded - "dup" else expanded + "dup"
+                        },
+                    )
+                    ImportGroup(
+                        label = FileManagerCopy.importFreshGroup(inspection.fresh.size),
+                        items = inspection.fresh,
+                        expanded = "fresh" in expanded,
+                        p = p,
+                        onToggle = {
+                            expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
+                        },
+                    )
                 }
-                TextButton(onClick = onImportAll) { Text(FileManagerCopy.IMPORT_ALL) }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onCancel) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(AppIcons.Cancel, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
+                            Text(FileManagerCopy.CANCEL, color = p.panelFg)
+                        }
+                    }
+                    Row {
+                        TextButton(onClick = onImportAll) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(AppIcons.LibraryBooks, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
+                                Text(FileManagerCopy.IMPORT_ALL, color = p.panelFg)
+                            }
+                        }
+                        TextButton(onClick = onImportNewBooks, enabled = freshCount > 0) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(
+                                    AppIcons.LibraryAdd,
+                                    contentDescription = null,
+                                    tint = if (freshCount > 0) p.panelFg else p.panelMuted,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    FileManagerCopy.IMPORT_NEW_BOOKS,
+                                    color = if (freshCount > 0) p.panelFg else p.panelMuted,
+                                )
+                            }
+                        }
+                    }
+                }
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable

@@ -754,12 +754,13 @@ private fun EntryGridCell(
         modifier = Modifier.fillMaxWidth().then(cellClick).padding(2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // 图标模式不铺底色：桌面导入/导出界面里那一圈色块只是占位板，读者不需要，
+        // 文件夹与无封面文件直接浮在页面上更干净。封面仍走 `clip`，圆角不受影响。
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(3f / 4f)
-                .clip(shape)
-                .background(p.placeholderBg),
+                .clip(shape),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -792,6 +793,9 @@ private fun EntryGridCell(
             text = entry.name,
             color = p.panelFg,
             fontSize = 12.sp,
+            // 不写 lineHeight 会吃到正文样式的 24sp，两行名字之间空出半个字号；
+            // 这里 18sp 正好把行间距砍掉一半（24 → 18），名字折行时更紧凑。
+            lineHeight = 18.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )

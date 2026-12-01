@@ -11,8 +11,8 @@ import kotlinx.coroutines.withContext
 /**
  * 平台取到的系统文件夹图标。
  *
- * 桌面取到的是系统当前主题下的原生图标，自带颜色；Android 没有公开的文件夹
- * 图标资源，只能按名字查框架内置矢量，必要时用中性灰着色，绝不套书架的金色强调色。
+ * 桌面取到的是系统当前主题下的原生图标，自带颜色；Android 没有公开的文件夹图标资源，
+ * 按 macOS 系统文件夹的样子画一个蓝色文件夹，与桌面端视觉一致，绝不套书架的金色强调色。
  */
 internal data class SystemFolderIcon(
     val bitmap: ImageBitmap,

@@ -93,6 +93,34 @@ fun selectStateOf(selected: Set<String>, entry: FsEntry, subtreeFiles: List<Stri
     }
 }
 
+/** 当前列出的全部可导入文件：文件用自己的路径，目录按列目录时缓存的子树清单展开。 */
+fun visibleFilePaths(entries: List<FsEntry>, folderFiles: Map<String, List<String>>): Set<String> =
+    entries.flatMap { entry ->
+        if (entry.isDirectory) folderFiles[entry.path].orEmpty() else listOf(entry.path)
+    }.toSet()
+
+/** 全选当前目录：补上本页列出的内容，其它目录里已选的文件不动。 */
+fun selectAllVisible(
+    selected: Set<String>,
+    entries: List<FsEntry>,
+    folderFiles: Map<String, List<String>>,
+): Set<String> = selected + visibleFilePaths(entries, folderFiles)
+
+/**
+ * 反选当前目录：逐个切换本页列出的文件，目录里的清单也一起切；其它目录里已选的文件保留。
+ */
+fun invertVisibleSelection(
+    selected: Set<String>,
+    entries: List<FsEntry>,
+    folderFiles: Map<String, List<String>>,
+): Set<String> {
+    val next = selected.toMutableSet()
+    for (path in visibleFilePaths(entries, folderFiles)) {
+        if (!next.add(path)) next.remove(path)
+    }
+    return next
+}
+
 /** 扩展名是否属于本次调用锁定的类型。 */
 fun isSupportedFile(name: String, kind: FileManagerKind): Boolean {
     val ext = name.substringAfterLast('.', "").lowercase()
@@ -194,11 +222,10 @@ fun duplicateExportNames(names: List<String>): Set<String> =
     names.groupingBy { it.lowercase() }.eachCount().filterValues { it > 1 }.keys
 
 /** 导入结果一句话（Snackbar 用）。 */
-fun importSummary(outcome: FileImportOutcome): String {
+fun importSummary(outcome: FileImportOutcome, kind: FileManagerKind = FileManagerKind.Book): String {
     val parts = mutableListOf<String>()
-    if (outcome.imported > 0) parts += FileManagerCopy.imported(outcome.imported)
-    if (outcome.duplicates > 0) parts += FileManagerCopy.duplicates(outcome.duplicates)
-    if (outcome.skipped > 0) parts += FileManagerCopy.skipped(outcome.skipped)
+    if (outcome.imported > 0) parts += FileManagerCopy.imported(outcome.imported, kind)
+    if (outcome.imported == 0 && outcome.duplicates > 0) parts += FileManagerCopy.duplicates(outcome.duplicates)
     if (outcome.failed > 0) parts += FileManagerCopy.importFailed(outcome.failed)
     val base = parts.joinToString("，").ifEmpty { FileManagerCopy.NOTHING_IMPORTED }
     return outcome.note?.takeIf { it.isNotBlank() }?.let { "$base（$it）" } ?: base

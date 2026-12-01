@@ -6,7 +6,11 @@ import android.os.Environment
 import androidx.compose.ui.graphics.ImageBitmap
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
+import orilumn.reader.data.epub.EpubFingerprint
 import orilumn.reader.data.epub.readEpubFingerprint
+import orilumn.reader.ui.filemanager.ImportLibraryBook
+import orilumn.reader.ui.filemanager.inspectBookImports
+import java.util.concurrent.ConcurrentHashMap
 import orilumn.reader.data.font.FontFace
 import orilumn.reader.data.font.FontRepository
 import orilumn.reader.io.Logger
@@ -156,6 +160,17 @@ class AndroidFileManagerHost(
         FileImportOutcome(imported = imported, failed = failed, duplicates = duplicates)
     }
 
+    private fun cachedFingerprint(path: String): EpubFingerprint? {
+        val file = File(path)
+        if (!file.isFile) return null
+        val identity = "${file.absolutePath}|${file.length()}|${file.lastModified()}"
+        fingerprintCache[identity]?.let { return it }
+        val fp = runCatching { readEpubFingerprint(path) }.getOrNull() ?: return null
+        if (fingerprintCache.size >= 512) fingerprintCache.clear()
+        fingerprintCache[identity] = fp
+        return fp
+    }
+
     override suspend fun inspectImport(
         kind: FileManagerKind,
         paths: List<String>,
@@ -165,44 +180,14 @@ class AndroidFileManagerHost(
         if (kind != FileManagerKind.Book) {
             return@withContext ImportInspection(fresh = paths.map { ImportCandidate(it, leafName(it)) })
         }
-        val books = repository.allBooks()
-        val libraryVersions = HashMap<Long, Long?>()
-        val newer = mutableListOf<ImportCandidate>()
-        val older = mutableListOf<ImportCandidate>()
-        val fresh = mutableListOf<ImportCandidate>()
-        paths.forEachIndexed { index, path ->
-            onProgress(index + 1, paths.size)
-            val fingerprint = runCatching { readEpubFingerprint(path) }.getOrNull()
-            if (fingerprint == null) {
-                // 解不开的文件后面导入会失败，这里不伪装成书库里的某一本。
-                fresh += ImportCandidate(path, leafName(path))
-                return@forEachIndexed
-            }
-            val match = books.firstOrNull { it.sameBookAs(fingerprint.title, fingerprint.author) }
-            if (match == null) {
-                fresh += ImportCandidate(path, fingerprint.title, fingerprint.author, fingerprint.versionAtMillis)
-            } else {
-                if (!libraryVersions.containsKey(match.id)) {
-                    libraryVersions[match.id] = runCatching {
-                        readEpubFingerprint(match.filePath)?.versionAtMillis
-                    }.getOrNull()
-                }
-                val libraryVersion = libraryVersions[match.id]
-                val candidate = ImportCandidate(
-                    path = path,
-                    title = fingerprint.title,
-                    author = fingerprint.author,
-                    versionAtMillis = fingerprint.versionAtMillis,
-                    libraryVersionAtMillis = libraryVersion,
-                )
-                if (classifyImportVersion(fingerprint.versionAtMillis, libraryVersion) == ImportFreshness.Newer) {
-                    newer += candidate
-                } else {
-                    older += candidate
-                }
-            }
-        }
-        ImportInspection(newer = newer, older = older, fresh = fresh).also {
+        val books = repository.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath) }
+        inspectBookImports(
+            paths = paths,
+            books = books,
+            onProgress = onProgress,
+            readFingerprint = { path -> cachedFingerprint(path) },
+            readLibraryVersion = { book -> cachedFingerprint(book.filePath)?.versionAtMillis },
+        ).also {
             Logger.i(
                 "Orilumn.Import",
                 "对照书库 ${paths.size} 本耗时 ${System.currentTimeMillis() - startedAt}ms",
@@ -325,5 +310,6 @@ class AndroidFileManagerHost(
     companion object {
         const val KEY_IMPORT_DIR = "file_manager_import_dir"
         const val KEY_EXPORT_DIR = "file_manager_export_dir"
+        private val fingerprintCache = ConcurrentHashMap<String, EpubFingerprint>()
     }
 }

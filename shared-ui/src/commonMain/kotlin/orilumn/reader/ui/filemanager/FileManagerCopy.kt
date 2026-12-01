@@ -20,8 +20,10 @@ object FileManagerCopy {
     const val EMPTY_IMPORT_FOLDER = "此文件夹中没有可导入的内容"
     const val UP = "上一级"
     const val ENTER_FOLDER = "进入文件夹"
-    const val SWITCH_TO_ICON_VIEW = "切换为图标显示"
-    const val SWITCH_TO_LIST_VIEW = "切换为列表显示"
+    const val VIEW_GRID = "网格"
+    const val VIEW_LIST = "列表"
+    const val SELECT_ALL = "全选"
+    const val INVERT = "反选"
 
     // ---- 覆盖确认 ----
     const val OVERWRITE_TITLE = "覆盖确认"
@@ -37,15 +39,19 @@ object FileManagerCopy {
 
     // ---- 导入前书库对照 ----
     const val IMPORT_CONFIRM_TITLE = "导入确认"
-    const val IMPORT_NEWER_AND_NEW = "导入较新和未收录"
+    const val IMPORT_NEW_BOOKS = "导入新书"
     const val IMPORT_ALL = "全部导入"
-    const val IMPORT_NOTHING_NEW = "关闭"
 
-    fun importNewerGroup(count: Int) = "$count 本书比书库新"
+    fun importDuplicateSummary(total: Int, duplicate: Int): String =
+        if (duplicate == total) {
+            "选中的${total}本书全部与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。"
+        } else {
+            "已选中${total}本书，其中${duplicate}本与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。"
+        }
 
-    fun importOlderGroup(count: Int) = "$count 本书比书库旧"
+    fun importDuplicateGroup(count: Int) = "重复书籍清单"
 
-    fun importFreshGroup(count: Int) = "$count 本未包含在书库中"
+    fun importFreshGroup(count: Int) = "新书清单"
 
     fun checkingLibrary(done: Int, total: Int) = "正在检查书库（$done/$total）"
 
@@ -55,10 +61,8 @@ object FileManagerCopy {
     const val WIFI_START_FAILED = "服务启动失败。请确认设备已连接 Wi-Fi，然后重新进入此页。"
 
     // ---- 带数量的文案 ----
-    fun selectedItems(count: Int, kind: FileManagerKind) = when (kind) {
-        FileManagerKind.Book -> "已选择 $count 本书"
-        FileManagerKind.Font -> "已选择 $count 个字体"
-    }
+    /** 右上角选中数：与书架编辑栏同一说法，不区分书/字体。 */
+    fun selectedCount(count: Int) = "已选 $count"
 
     fun importing(done: Int, total: Int) = "正在导入（$done/$total）"
 
@@ -66,13 +70,12 @@ object FileManagerCopy {
 
     fun exportingSources(count: Int) = "将导出 $count 个文件"
 
-    fun imported(count: Int) = "成功导入 $count 个"
+    fun imported(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        if (kind == FileManagerKind.Book) "成功导入 ${count} 本书籍" else "成功导入 ${count} 个字体"
 
-    fun duplicates(count: Int) = "跳过重复 $count 个"
+    fun duplicates(count: Int) = "跳过重复 ${count} 本书"
 
-    fun skipped(count: Int) = "跳过不支持的文件 $count 个"
-
-    fun importFailed(count: Int) = "导入失败 $count 个"
+    fun importFailed(count: Int) = "${count} 本书导入失败"
 
     fun exported(count: Int) = "成功导出 $count 个"
 

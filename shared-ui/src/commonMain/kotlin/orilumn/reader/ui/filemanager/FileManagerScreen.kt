@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,12 +58,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -75,7 +74,9 @@ import kotlinx.coroutines.launch
 import orilumn.reader.net.FileTransferServer
 import orilumn.reader.net.TransferFile
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.panel.PanelHLine
+import orilumn.reader.ui.reader.BackChip
 import orilumn.reader.ui.reader.PageTab
 import orilumn.reader.ui.reader.Palette
 import orilumn.reader.ui.reader.readerPanelPalette
@@ -185,6 +186,18 @@ fun FileManagerScreen(
         selected = toggleSelection(selected, entry, subtree)
     }
 
+    fun selectAllCurrent() {
+        if (request.mode == FileManagerMode.Import) {
+            selected = selectAllVisible(selected, entries, folderFiles)
+        }
+    }
+
+    fun invertCurrent() {
+        if (request.mode == FileManagerMode.Import) {
+            selected = invertVisibleSelection(selected, entries, folderFiles)
+        }
+    }
+
     fun rememberDir(directory: String) {
         host.saveLastDirectory(request.mode, directory)
     }
@@ -198,9 +211,9 @@ fun FileManagerScreen(
         progressText = ""
         if (outcome.imported > 0) {
             if (current.isNotBlank()) rememberDir(current)
-            onClose(importSummary(outcome))
+            onClose(importSummary(outcome, request.kind))
         } else {
-            message = importSummary(outcome)
+            message = importSummary(outcome, request.kind)
         }
     }
 
@@ -283,24 +296,19 @@ fun FileManagerScreen(
     ) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars).background(p.barBg))
         Row(
-            modifier = Modifier.fillMaxWidth().height(52.dp).background(p.barBg).padding(horizontal = 6.dp),
+            modifier = Modifier.fillMaxWidth().background(p.barBg).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { onClose(null) }) {
-                Icon(AppIcons.Close, contentDescription = FileManagerCopy.CLOSE_MANAGER, tint = p.barFg)
-            }
+            BackChip { onClose(null) }
             Text(
                 text = request.title,
                 color = p.barFg,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
             )
-            Spacer(Modifier.width(12.dp))
             Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PageTab(FileManagerCopy.TAB_LOCAL, tab == TAB_LOCAL, panel) { tab = TAB_LOCAL }
@@ -329,6 +337,8 @@ fun FileManagerScreen(
                 onUp = ::goUp,
                 onOpen = ::navigateTo,
                 onToggle = ::toggle,
+                onSelectAll = ::selectAllCurrent,
+                onInvert = ::invertCurrent,
                 onAction = {
                     if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
                 },
@@ -373,13 +383,13 @@ fun FileManagerScreen(
             p = p,
             panel = panel,
             onCancel = { importPrompt = null },
-            onImportNewer = {
+            onImportNewBooks = {
                 importPrompt = null
                 val current = stack.lastOrNull().orEmpty()
                 scope.launch {
                     busy = true
                     message = null
-                    importNow(prompt.files, prompt.inspection.newer.map { it.path }.toSet(), current)
+                    importNow(prompt.inspection.fresh.map { it.path }, emptySet(), current)
                 }
             },
             onImportAll = {
@@ -416,6 +426,8 @@ private fun LocalPage(
     onUp: () -> Unit,
     onOpen: (String) -> Unit,
     onToggle: (FsEntry) -> Unit,
+    onSelectAll: () -> Unit,
+    onInvert: () -> Unit,
     onAction: () -> Unit,
 ) {
     val current = stack.lastOrNull()
@@ -459,18 +471,18 @@ private fun LocalPage(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onToggleView) {
-                Icon(
-                    // 图标表示当前显示方式，与书架一致：现在是什么就画什么。
-                    imageVector = if (iconView) AppIcons.GridView else AppIcons.ListView,
-                    contentDescription = if (iconView) {
-                        FileManagerCopy.SWITCH_TO_LIST_VIEW
-                    } else {
-                        FileManagerCopy.SWITCH_TO_ICON_VIEW
-                    },
-                    tint = p.panelFg,
-                )
-            }
+            // 与书架编辑栏同一位置、同一说法：右上角只报数量，不再带「本书」。
+            Text(
+                text = if (importMode) {
+                    FileManagerCopy.selectedCount(selectedCount)
+                } else {
+                    FileManagerCopy.exportingSources(request.sourceIds.size)
+                },
+                color = p.barFg,
+                fontSize = 13.sp,
+                textAlign = TextAlign.End,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
         }
         PanelHLine(
             panel.borderSoft,
@@ -526,29 +538,47 @@ private fun LocalPage(
             }
         }
 
-        Column(
-            modifier = Modifier.fillMaxWidth().background(p.barBg).padding(horizontal = 14.dp, vertical = 8.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
             if (progressText.isNotEmpty()) {
-                Text(progressText, color = p.panelMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = progressText,
+                    color = p.panelMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp),
+                )
+                Spacer(Modifier.height(2.dp))
             }
             if (message != null) {
-                Text(message, color = Color(0xFFC0392B), fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (importMode) {
-                        FileManagerCopy.selectedItems(selectedCount, request.kind)
-                    } else {
-                        FileManagerCopy.exportingSources(request.sourceIds.size)
-                    },
-                    color = p.panelFg,
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f),
+                    text = message,
+                    color = Color(0xFFC0392B),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp),
                 )
-                FileManagerAction(
+                Spacer(Modifier.height(2.dp))
+            }
+            Row(modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                BottomBarToolItem(
+                    icon = if (iconView) ShelfIcons.GridView else ShelfIcons.ListView,
+                    label = if (iconView) FileManagerCopy.VIEW_GRID else FileManagerCopy.VIEW_LIST,
+                    enabled = !busy,
+                    onClick = onToggleView,
+                )
+                if (importMode) {
+                    BottomBarToolItem(
+                        icon = ShelfIcons.SelectAll,
+                        label = FileManagerCopy.SELECT_ALL,
+                        enabled = !busy,
+                        onClick = onSelectAll,
+                    )
+                    BottomBarToolItem(
+                        icon = ShelfIcons.Invert,
+                        label = FileManagerCopy.INVERT,
+                        enabled = !busy,
+                        onClick = onInvert,
+                    )
+                }
+                BottomBarToolItem(
                     icon = if (importMode) AppIcons.Add else AppIcons.Download,
                     label = actionLabel(request),
                     enabled = !busy && if (importMode) {
@@ -558,7 +588,6 @@ private fun LocalPage(
                         stack.isNotEmpty() && request.sourceIds.isNotEmpty()
                     },
                     busy = busy,
-                    p = p,
                     onClick = onAction,
                 )
             }
@@ -807,59 +836,20 @@ private fun ListCheckMark(state: SelectState, p: AppPalette, onClick: () -> Unit
 private fun indeterminateGray(p: AppPalette): Color =
     if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
 
-/** 底部动作按钮：与书架底栏同样的「上图标下文字」透明按钮，按压整体高亮。 */
-@Composable
-private fun FileManagerAction(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    busy: Boolean,
-    p: AppPalette,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val tint = if (enabled) p.panelFg else p.placeholderFg
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (pressed && enabled) p.pressed else Color.Transparent)
-            .clickable(
-                enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = 14.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (busy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = tint,
-                strokeWidth = 2.dp,
-            )
-        } else {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-        }
-        Spacer(Modifier.height(2.dp))
-        Text(text = label, fontSize = 12.sp, color = tint, fontWeight = FontWeight.Medium)
-    }
-}
-
-/** 导入前对照书库的确认框：三组数量可展开看明细，默认只导入较新与未收录。 */
+/** 导入前对照书库的确认框：提示重复数量与覆盖风险，重复书可全部导入或只导入新书。 */
 @Composable
 private fun ImportConfirmDialog(
     prompt: ImportPromptState,
     p: AppPalette,
     panel: Palette,
     onCancel: () -> Unit,
-    onImportNewer: () -> Unit,
+    onImportNewBooks: () -> Unit,
     onImportAll: () -> Unit,
 ) {
     val inspection = prompt.inspection
-    var expanded by remember { mutableStateOf<Set<ImportFreshness>>(emptySet()) }
-    val importableCount = inspection.defaultSelection.size
+    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val duplicates = inspection.newer + inspection.older
+    val freshCount = inspection.fresh.size
     AlertDialog(
         onDismissRequest = onCancel,
         // 内容只有几行分组标题，别撑到 Material 默认的 560dp 宽；固定屏幕中间的一小块。
@@ -876,64 +866,45 @@ private fun ImportConfirmDialog(
                     .heightIn(max = 320.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
+                Text(
+                    text = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size),
+                    color = p.panelFg,
+                    fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(8.dp))
                 ImportGroup(
-                    freshness = ImportFreshness.Newer,
-                    items = inspection.newer,
-                    expanded = ImportFreshness.Newer in expanded,
+                    label = FileManagerCopy.importDuplicateGroup(duplicates.size),
+                    items = duplicates,
+                    expanded = "dup" in expanded,
                     p = p,
                     onToggle = {
-                        expanded = if (ImportFreshness.Newer in expanded) {
-                            expanded - ImportFreshness.Newer
-                        } else {
-                            expanded + ImportFreshness.Newer
-                        }
+                        expanded = if ("dup" in expanded) expanded - "dup" else expanded + "dup"
                     },
                 )
                 ImportGroup(
-                    freshness = ImportFreshness.Older,
-                    items = inspection.older,
-                    expanded = ImportFreshness.Older in expanded,
-                    p = p,
-                    onToggle = {
-                        expanded = if (ImportFreshness.Older in expanded) {
-                            expanded - ImportFreshness.Older
-                        } else {
-                            expanded + ImportFreshness.Older
-                        }
-                    },
-                )
-                ImportGroup(
-                    freshness = ImportFreshness.New,
+                    label = FileManagerCopy.importFreshGroup(inspection.fresh.size),
                     items = inspection.fresh,
-                    expanded = ImportFreshness.New in expanded,
+                    expanded = "fresh" in expanded,
                     p = p,
                     onToggle = {
-                        expanded = if (ImportFreshness.New in expanded) {
-                            expanded - ImportFreshness.New
-                        } else {
-                            expanded + ImportFreshness.New
-                        }
+                        expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
                     },
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = if (importableCount > 0) onImportNewer else onCancel) {
-                Text(
-                    if (importableCount > 0) {
-                        FileManagerCopy.IMPORT_NEWER_AND_NEW
-                    } else {
-                        FileManagerCopy.IMPORT_NOTHING_NEW
-                    },
-                )
+            if (freshCount > 0) {
+                TextButton(onClick = onImportNewBooks) { Text(FileManagerCopy.IMPORT_NEW_BOOKS) }
+            } else {
+                TextButton(onClick = onCancel) { Text(FileManagerCopy.CANCEL) }
             }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = onCancel) { Text(FileManagerCopy.CANCEL) }
-                if (inspection.older.isNotEmpty()) {
-                    TextButton(onClick = onImportAll) { Text(FileManagerCopy.IMPORT_ALL) }
+                if (freshCount > 0) {
+                    TextButton(onClick = onCancel) { Text(FileManagerCopy.CANCEL) }
                 }
+                TextButton(onClick = onImportAll) { Text(FileManagerCopy.IMPORT_ALL) }
             }
         },
     )
@@ -941,18 +912,13 @@ private fun ImportConfirmDialog(
 
 @Composable
 private fun ImportGroup(
-    freshness: ImportFreshness,
+    label: String,
     items: List<ImportCandidate>,
     expanded: Boolean,
     p: AppPalette,
     onToggle: () -> Unit,
 ) {
     if (items.isEmpty()) return
-    val label = when (freshness) {
-        ImportFreshness.Newer -> FileManagerCopy.importNewerGroup(items.size)
-        ImportFreshness.Older -> FileManagerCopy.importOlderGroup(items.size)
-        ImportFreshness.New -> FileManagerCopy.importFreshGroup(items.size)
-    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1032,7 +998,7 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
                     if (outcome.imported > 0) {
                         receiptCount++
                     } else {
-                        note = importSummary(outcome)
+                        note = importSummary(outcome, request.kind)
                     }
                 }
             },

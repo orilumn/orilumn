@@ -256,7 +256,7 @@ fun ReaderBars(
 
 /** 顶栏「书架」返回键：左侧用项目目录的左箭头图标，描边圆角，按下变灰。 */
 @Composable
-private fun BackChip(onClick: () -> Unit) {
+fun BackChip(onClick: () -> Unit) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()

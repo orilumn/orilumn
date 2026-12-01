@@ -88,8 +88,8 @@ data class ImportInspection(
 ) {
     val hasExisting: Boolean get() = newer.isNotEmpty() || older.isNotEmpty()
 
-    /** 默认要导入的条目：新版本 + 书库还没有的。 */
-    val defaultSelection: List<ImportCandidate> get() = newer + fresh
+    /** 仅导入书库里没有的书：不覆盖任何已存在条目。 */
+    val freshOnly: List<ImportCandidate> get() = fresh
 }
 
 /** 本地导出汇总；[conflicts] 非空表示存在同名目标、未写盘，等用户确认覆盖后重试。 */

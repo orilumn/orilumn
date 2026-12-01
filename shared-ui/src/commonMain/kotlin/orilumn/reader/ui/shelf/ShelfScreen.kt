@@ -12,8 +12,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,7 +76,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
@@ -105,6 +102,8 @@ import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FileManagerScreen
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.reader.BackChip
+import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_RADIUS_DP
@@ -570,33 +569,20 @@ fun ShelfScreen(
                         horizontalArrangement = Arrangement.Start,
                     ) {
                         if (editMode) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = AppIcons.ArrowBack,
-                                    contentDescription = "返回",
-                                    tint = p.barFg,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = shelfInteractive) {
-                                            editMode = false
-                                            selected = emptySet()
-                                        }
-                                        .padding(8.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "返回书架",
-                                    fontSize = 16.sp,
-                                    color = p.barFg,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = shelfInteractive) {
-                                            editMode = false
-                                            selected = emptySet()
-                                        }
-                                        .padding(vertical = 6.dp),
-                                )
+                            BackChip {
+                                if (shelfInteractive) {
+                                    editMode = false
+                                    selected = emptySet()
+                                }
                             }
+                            Text(
+                                text = "编辑书架",
+                                color = p.barFg,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp),
+                            )
                         } else {
                             Text(
                                 text = "书架",
@@ -665,7 +651,7 @@ fun ShelfScreen(
                 Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
                     Row(modifier = Modifier.fillMaxWidth().height(56.dp)) {
                         if (editMode) {
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.SelectAll,
                                 label = "全选",
                                 enabled = shelfInteractive,
@@ -675,22 +661,22 @@ fun ShelfScreen(
                                     }
                                 },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.Invert,
                                 label = "反选",
                                 enabled = shelfInteractive,
                                 onClick = { books.forEach { b -> selected = if (b.id in selected) selected - b.id else selected + b.id } },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.Group, label = "分类", enabled = shelfInteractive,
                                 onClick = { openTagManageDialog() },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive,
                                 onClick = { deleteConfirm = true },
                             )
                             if (fileManagerHost != null) {
-                                ToolItem(
+                                BottomBarToolItem(
                                     icon = ShelfIcons.Export, label = "导出",
                                     enabled = shelfInteractive && selected.isNotEmpty(),
                                     onClick = {
@@ -706,7 +692,7 @@ fun ShelfScreen(
                                 )
                             }
                         } else {
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = if (view == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
                                 label = if (view == ShelfView.Grid) "网格" else "列表",
                                 enabled = shelfInteractive,
@@ -716,7 +702,7 @@ fun ShelfScreen(
                                     onPersistView(next)
                                 },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.Import, label = "导入", enabled = shelfInteractive,
                                 onClick = {
                                     if (fileManagerHost != null) {
@@ -728,13 +714,13 @@ fun ShelfScreen(
                                     }
                                 },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.EditMode, label = "编辑", enabled = shelfInteractive, onClick = {
                                     editMode = !editMode
                                     if (!editMode) selected = emptySet()
                                 },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
                                 onClick = { settingsOpen = true },
                             )
@@ -1137,49 +1123,6 @@ fun ShelfScreen(
                     onCoverSizeCommit = { onShelfCoverSizeChange(it) },
                     onDismiss = { settingsOpen = false },
                 )
-            }
-        }
-    }
-}
-
-/**
- * 底部工具栏按钮：上图标下文字，各占一行等分；「图标+文字」作为一个圆角按钮，按压整体高亮。
- * 对齐阅读面 .tool（上图标下文字、:active 高亮）的外观与交互。
- */
-@Composable
-private fun RowScope.ToolItem(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val p = appPalette()
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    Column(
-        modifier = Modifier
-            .weight(1f)
-            .fillMaxHeight(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (pressed) p.pressed else Color.Transparent)
-                .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = p.barFg,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(text = label, fontSize = 12.sp, color = p.barFg, fontWeight = FontWeight.Medium)
             }
         }
     }

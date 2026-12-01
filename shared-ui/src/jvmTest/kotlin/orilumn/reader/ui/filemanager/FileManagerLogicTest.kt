@@ -224,9 +224,9 @@ class FileManagerLogicTest {
     }
 
     @Test
-    fun `状态栏按类型说明选中数量`() {
-        assertEquals("已选择 3 本书", FileManagerCopy.selectedItems(3, FileManagerKind.Book))
-        assertEquals("已选择 2 个字体", FileManagerCopy.selectedItems(2, FileManagerKind.Font))
+    fun `右上角选中数按编辑栏说法`() {
+        assertEquals("已选 3", FileManagerCopy.selectedCount(3))
+        assertEquals("已选 0", FileManagerCopy.selectedCount(0))
     }
 
     @Test
@@ -257,7 +257,7 @@ class FileManagerLogicTest {
     fun `导入前分组只在与书库有重合时需要确认`() {
         val empty = ImportInspection(fresh = listOf(ImportCandidate("/a.epub", "A")))
         assertFalse(empty.hasExisting)
-        assertEquals(listOf("/a.epub"), empty.defaultSelection.map { it.path })
+        assertEquals(listOf("/a.epub"), empty.freshOnly.map { it.path })
 
         val mixed = ImportInspection(
             newer = listOf(ImportCandidate("/b.epub", "B")),
@@ -265,19 +265,26 @@ class FileManagerLogicTest {
             fresh = listOf(ImportCandidate("/a.epub", "A")),
         )
         assertTrue(mixed.hasExisting)
-        assertEquals(listOf("/b.epub", "/a.epub"), mixed.defaultSelection.map { it.path })
-        assertEquals("2 本书比书库新", FileManagerCopy.importNewerGroup(2))
-        assertEquals("1 本书比书库旧", FileManagerCopy.importOlderGroup(1))
-        assertEquals("4 本未包含在书库中", FileManagerCopy.importFreshGroup(4))
+        assertEquals(listOf("/a.epub"), mixed.freshOnly.map { it.path })
+        assertEquals("重复书籍清单", FileManagerCopy.importDuplicateGroup(3))
+        assertEquals("新书清单", FileManagerCopy.importFreshGroup(4))
+        assertEquals(
+            "已选中5本书，其中3本与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。",
+            FileManagerCopy.importDuplicateSummary(5, 3),
+        )
+        assertEquals(
+            "选中的3本书全部与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。",
+            FileManagerCopy.importDuplicateSummary(3, 3),
+        )
     }
 
     @Test
     fun `结果文案`() {
-        assertEquals("成功导入 2 个，跳过重复 1 个", importSummary(FileImportOutcome(imported = 2, duplicates = 1)))
+        assertEquals("成功导入 2 本书籍", importSummary(FileImportOutcome(imported = 2, duplicates = 1)))
         assertEquals("没有可导入的文件", importSummary(FileImportOutcome()))
         assertEquals("成功导出 3 个，导出失败 1 个", exportSummary(FileExportOutcome(written = 3, failed = 1)))
         assertEquals(
-            "成功导入 1 个，跳过不支持的文件 2 个，导入失败 3 个",
+            "成功导入 1 本书籍，3 本书导入失败",
             importSummary(FileImportOutcome(imported = 1, skipped = 2, failed = 3)),
         )
     }
@@ -329,5 +336,37 @@ class FileManagerLogicTest {
         val selected = setOf("/d/sub/deep/c.epub")
         assertEquals(SelectState.Partial, selectStateOf(selected, FsEntry("sub", "/d/sub", true), cache["/d/sub"].orEmpty()))
         assertEquals(SelectState.All, selectStateOf(selected, FsEntry("deep", "/d/sub/deep", true), cache["/d/sub/deep"].orEmpty()))
+    }
+
+    @Test
+    fun `全选当前目录会把目录清单展开成文件并保留别处已选`() {
+        val entries = listOf(
+            FsEntry("sub", "/d/sub", true),
+            FsEntry("a.epub", "/d/a.epub", false),
+        )
+        val cache = mapOf("/d/sub" to listOf("/d/sub/b.epub", "/d/sub/c.epub"))
+        assertEquals(
+            setOf("/d/a.epub", "/d/sub/b.epub", "/d/sub/c.epub"),
+            selectAllVisible(emptySet(), entries, cache),
+        )
+        assertEquals(
+            setOf("/d/a.epub", "/d/sub/b.epub", "/d/sub/c.epub", "/other/x.epub"),
+            selectAllVisible(setOf("/other/x.epub"), entries, cache),
+        )
+    }
+
+    @Test
+    fun `反选只切换当前目录并保留别处已选文件`() {
+        val entries = listOf(
+            FsEntry("sub", "/d/sub", true),
+            FsEntry("a.epub", "/d/a.epub", false),
+        )
+        val cache = mapOf("/d/sub" to listOf("/d/sub/b.epub"))
+        val selected = setOf("/d/a.epub", "/other/x.epub")
+        assertEquals(
+            setOf("/d/sub/b.epub", "/other/x.epub"),
+            invertVisibleSelection(selected, entries, cache),
+        )
+        assertEquals(emptySet<String>(), invertVisibleSelection(setOf("/d/a.epub", "/d/sub/b.epub"), entries, cache))
     }
 }

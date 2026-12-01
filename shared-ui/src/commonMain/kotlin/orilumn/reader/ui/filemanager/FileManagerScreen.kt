@@ -754,13 +754,15 @@ private fun EntryGridCell(
         modifier = Modifier.fillMaxWidth().then(cellClick).padding(2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 图标模式不铺底色：桌面导入/导出界面里那一圈色块只是占位板，读者不需要，
-        // 文件夹与无封面文件直接浮在页面上更干净。封面仍走 `clip`，圆角不受影响。
+        // 目录保留占位底色：文件夹图标只占格子中间一块，不铺底色时图标与下方名字
+        // 之间空出一大片，看着像两件事；色块把两者连成一格。书籍封面自己铺满格子，
+        // 无封面文件也不铺，免得页面上一堆色块。
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(3f / 4f)
-                .clip(shape),
+                .clip(shape)
+                .then(if (entry.isDirectory) Modifier.background(p.placeholderBg) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             when {

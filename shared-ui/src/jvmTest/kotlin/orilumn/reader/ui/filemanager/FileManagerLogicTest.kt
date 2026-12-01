@@ -111,12 +111,16 @@ class FileManagerLogicTest {
     }
 
     @Test
-    fun `同一批导出重名自动加序号`() {
+    fun `同一批导出重名被识别`() {
         assertEquals(
-            listOf("a.epub", "a (2).epub", "A (3).epub", "b.epub"),
-            uniqueExportNames(listOf("a.epub", "a.epub", "A.epub", "b.epub")),
+            setOf("a.epub"),
+            duplicateExportNames(listOf("a.epub", "A.epub", "b.epub")),
         )
-        assertEquals(listOf("无扩展名", "无扩展名 (2)"), uniqueExportNames(listOf("无扩展名", "无扩展名")))
+        assertEquals(
+            setOf("font.ttf", "书.epub"),
+            duplicateExportNames(listOf("font.ttf", "FONT.TTF", "书.epub", "书.EPUB")),
+        )
+        assertTrue(duplicateExportNames(listOf("a.epub", "b.epub")).isEmpty())
     }
 
     @Test

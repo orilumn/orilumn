@@ -115,25 +115,11 @@ fun sanitizeExportFileName(raw: String, kind: FileManagerKind): String {
 }
 
 /**
- * 同一批导出里的重名文件自动加序号（`书名 (2).epub`），避免后写的覆盖先写的。
- * 按不区分大小写判重，兼容 Windows/macOS 的文件系统。
+ * 同一批导出里重复的目标文件名（统一小写返回，便于不区分大小写判重）。
+ * 这类重名也要先走覆盖确认，由读者决定是否让后一个源覆盖前一个，不自动改名。
  */
-fun uniqueExportNames(names: List<String>): List<String> {
-    val used = hashSetOf<String>()
-    return names.map { raw ->
-        if (used.add(raw.lowercase())) return@map raw
-        val dot = raw.lastIndexOf('.')
-        val stem = if (dot > 0) raw.substring(0, dot) else raw
-        val ext = if (dot > 0) raw.substring(dot) else ""
-        var n = 2
-        var candidate: String
-        do {
-            candidate = "$stem ($n)$ext"
-            n++
-        } while (!used.add(candidate.lowercase()))
-        candidate
-    }
-}
+fun duplicateExportNames(names: List<String>): Set<String> =
+    names.groupingBy { it.lowercase() }.eachCount().filterValues { it > 1 }.keys
 
 /** 导入结果一句话（Snackbar 用）。 */
 fun importSummary(outcome: FileImportOutcome): String {

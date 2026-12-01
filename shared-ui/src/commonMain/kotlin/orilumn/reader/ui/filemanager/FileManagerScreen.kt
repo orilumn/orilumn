@@ -268,10 +268,10 @@ fun FileManagerScreen(
     if (overwriteConflicts.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { overwriteConflicts = emptyList() },
-            title = { Text("目标位置已有同名文件") },
+            title = { Text("目标位置存在同名文件") },
             text = {
                 Text(
-                    "以下 ${overwriteConflicts.size} 个文件已存在，继续会覆盖：\n" +
+                    "以下 ${overwriteConflicts.size} 个文件已存在或本批内重名，继续会覆盖：\n" +
                         overwriteConflicts.take(6).joinToString("\n") +
                         if (overwriteConflicts.size > 6) "\n…" else "",
                 )

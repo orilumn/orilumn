@@ -9,8 +9,8 @@ import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FsEntry
 import orilumn.reader.ui.filemanager.TransferSource
+import orilumn.reader.ui.filemanager.duplicateExportNames
 import orilumn.reader.ui.filemanager.sanitizeExportFileName
-import orilumn.reader.ui.filemanager.uniqueExportNames
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.Path.Companion.toPath
@@ -167,66 +167,51 @@ class DesktopFileManagerHost(
         overwrite: Boolean,
         onProgress: (done: Int, total: Int) -> Unit,
     ): FileExportOutcome = withContext(Dispatchers.IO) {
-        val picked = sources(request)
-        if (picked.isEmpty()) return@withContext FileExportOutcome(note = "没有找到要导出的内容")
-        // 同一批里文件名可能重名：先加序号，避免后写的把先写的覆盖掉。
-        val items = picked.zip(uniqueExportNames(picked.map { it.fileName }))
+        val items = sources(request)
+        if (items.isEmpty()) return@withContext FileExportOutcome(note = "没有找到要导出的内容")
+        // 同一批里文件名可能重名：这些目标也要先问一次，读者确认后才让后一个覆盖前一个。
+        val duplicateNames = duplicateExportNames(items.map { it.fileName })
         val total = items.size * destinationDirs.size
         var done = 0
         var written = 0
         var overwritten = 0
         var failed = 0
-        var samePath = 0
-        val conflicts = mutableListOf<String>()
+        val conflicts = linkedSetOf<String>()
 
         if (!overwrite) {
             for (dir in destinationDirs) {
-                for ((src, fileName) in items) {
-                    val target = File(dir, fileName)
-                    if (!target.exists()) continue
-                    val source = sourcePath(request, src.id)
-                    val same = source != null && runCatching {
-                        File(source).canonicalFile == target.canonicalFile
-                    }.getOrDefault(false)
-                    if (!same) conflicts += target.absolutePath
+                for (src in items) {
+                    val target = File(dir, src.fileName)
+                    val duplicated = src.fileName.lowercase() in duplicateNames
+                    if (!duplicated && !target.exists()) continue
+                    conflicts += target.absolutePath
                 }
             }
             if (conflicts.isNotEmpty()) {
-                return@withContext FileExportOutcome(conflicts = conflicts)
+                return@withContext FileExportOutcome(conflicts = conflicts.toList())
             }
         }
 
         for (dir in destinationDirs) {
-            for ((src, fileName) in items) {
-                val target = File(dir, fileName)
+            for (src in items) {
+                val target = File(dir, src.fileName)
                 val existed = target.exists()
                 val source = sourcePath(request, src.id)
-                // 目标目录就是库目录时，源文件与目标可能同名：写自己会把源文件截断，直接跳过。
+                // 目标目录就是库目录时，源文件与目标可能是同一个文件：copyTo 会先删目标，
+                // 等于删掉源文件本身。确认覆盖后按「已在目标位置」处理，不重复写盘。
                 val same = source != null && runCatching {
                     File(source).canonicalFile == target.canonicalFile
                 }.getOrDefault(false)
-                if (same) samePath++
-                val ok = source != null && !same && runCatching {
+                val ok = source != null && (same || runCatching {
                     target.parentFile?.mkdirs()
                     File(source).copyTo(target, overwrite = true)
-                }.isSuccess
+                }.isSuccess)
                 done++
                 onProgress(done, total)
-                if (!ok) {
-                    if (!same) failed++
-                } else if (existed) {
-                    overwritten++
-                } else {
-                    written++
-                }
+                if (!ok) failed++ else if (existed) overwritten++ else written++
             }
         }
-        FileExportOutcome(
-            written = written,
-            failed = failed,
-            overwritten = overwritten,
-            note = if (samePath > 0) "有 $samePath 个目标与原文件相同，已跳过" else null,
-        )
+        FileExportOutcome(written = written, failed = failed, overwritten = overwritten)
     }
 
     private fun deleteTemp(path: String) {

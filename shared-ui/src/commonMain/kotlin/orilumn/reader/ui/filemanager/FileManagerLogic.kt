@@ -48,6 +48,28 @@ suspend fun importableFsEntries(
 }
 
 /**
+ * 桌面导入：目录能不能直接勾选，只列一层就能定。
+ *
+ * 可见子目录一个都没有的目录，勾选它就是导入它自己这一层的文件，不涉及子树，返回这批文件；
+ * 有子目录的目录返回 null —— 勾它等于隐式递归整棵子树，桌面上不提供这种勾选，改为进入下一级。
+ * 判定结果记进 [cache]，勾选、计数与导入共用这一份，不再重复列目录。隐藏项不显示也不导入，
+ * 因此隐藏子目录不算「有子目录」。
+ */
+suspend fun selectableFolderFilesOrNull(
+    directory: String,
+    kind: FileManagerKind,
+    listDirectory: suspend (String) -> List<FsEntry>,
+    cache: MutableMap<String, List<String>> = mutableMapOf(),
+): List<String>? {
+    cache[directory]?.let { return it }
+    val children = visibleFsEntries(listDirectory(directory))
+    if (children.any { it.isDirectory }) return null
+    val files = children.filter { !it.isDirectory && isSupportedFile(it.name, kind) }.map { it.path }
+    cache[directory] = files
+    return files
+}
+
+/**
  * 选中项展开后的书籍/字体数量：每个文件算一个，目录按 [cache] 里子树中的文件数计。
  * 只选了文件时不碰文件系统，直接就是选中项个数。
  */

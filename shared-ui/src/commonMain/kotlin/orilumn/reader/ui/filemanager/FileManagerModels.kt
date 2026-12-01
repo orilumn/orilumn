@@ -119,6 +119,15 @@ interface FileManagerHost {
     /** 列目录；不可访问返回空表（UI 显示空目录，不崩溃）。 */
     suspend fun listDirectory(path: String): List<FsEntry>
 
+    /**
+     * 导入模式是否只显示「子树里确有本次类型文件」的目录。
+     *
+     * 手机/平板目录浅、文件少，列目录时顺手把子树扫完最划算；桌面根目录就是整个磁盘，
+     * 预扫会让首屏卡死，所以桌面关掉过滤：目录一概显示，改用「只给没有子目录的目录勾选框」
+     * 这条规则，勾选只覆盖一层，永远不需要递归整棵子树。
+     */
+    val importFiltersDirectories: Boolean get() = true
+
     /** 图标模式下文件的封面；null 表示没有封面或解码失败，UI 回退到文件图标。 */
     suspend fun coverForPath(path: String): ImageBitmap? = null
 

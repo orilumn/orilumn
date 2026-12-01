@@ -127,9 +127,13 @@ fun FileManagerScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var overwriteConflicts by remember { mutableStateOf<List<String>>(emptyList()) }
     var importPrompt by remember { mutableStateOf<ImportPromptState?>(null) }
-    // 目录子树里的文件清单：列目录时就算好，勾选目录后左下角立刻能报出里面有多少本书，
-    // 导入也直接取这份清单，不再重复遍历同一棵树。
+    // 目录的文件清单：勾选目录后左下角立刻能报出里面有多少本书，导入也直接取这份清单，不重复遍历。
+    // 手机/平板是整棵子树；桌面只有「没有子目录」的目录会有清单（就是它这一层），见下面列目录处的说明。
     var folderFiles by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    // 桌面导入：当前页里能勾选的目录（没有可见子目录、且这一层确有可导入文件）。
+    var tickableFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 桌面导入：已经确认含子目录的目录，返回上一级时不再重复列一遍。
+    var branchFolders by remember { mutableStateOf<Set<String>>(emptySet()) }
     var initialized by remember { mutableStateOf(false) }
     var roots by remember { mutableStateOf<List<FsEntry>>(emptyList()) }
     var iconView by remember { mutableStateOf(true) }
@@ -155,10 +159,13 @@ fun FileManagerScreen(
         val listed = sortFsEntries(
             if (stack.isEmpty()) host.roots() else host.listDirectory(stack.last()),
         )
-        entries = when (request.mode) {
-            // 导入时目录只有子树里确有本次类型的文件才出现，能显示的就一定能导入；
+        val shown = displayFsEntries(listed, request.kind)
+        entries = when {
+            // 导出时所有目录都保留，文件只留本次类型，作为可导出内容展示。
+            request.mode == FileManagerMode.Export -> shown
+            // 导入（手机/平板）：目录只有子树里确有本次类型的文件才出现，能显示的就一定能导入；
             // 顺带把每个目录里的文件清单算好，左下角计数与导入都用这份结果。
-            FileManagerMode.Import -> {
+            host.importFiltersDirectories -> {
                 val cache = folderFiles.toMutableMap()
                 val visible = importableFsEntries(listed, request.kind, cache) {
                     host.listDirectory(it)
@@ -166,8 +173,34 @@ fun FileManagerScreen(
                 folderFiles = cache
                 visible
             }
-            // 导出时所有目录都保留，文件只留本次类型，作为可导出内容展示。
-            FileManagerMode.Export -> displayFsEntries(listed, request.kind)
+            // 导入（桌面）：目录不过滤，但只有「没有可见子目录」的目录能勾选——勾它只导入这一层，
+            // 不涉及递归，判定也只列一层；有子目录的目录不画勾选标记，只负责进入下一级。
+            else -> {
+                val cache = folderFiles.toMutableMap()
+                val tickable = mutableSetOf<String>()
+                val branch = branchFolders.toMutableSet()
+                for (entry in shown) {
+                    if (!entry.isDirectory) continue
+                    val known = cache[entry.path]
+                    when {
+                        known != null -> if (known.isNotEmpty()) tickable += entry.path
+                        entry.path in branch -> Unit
+                        else -> {
+                            val files = selectableFolderFilesOrNull(
+                                entry.path,
+                                request.kind,
+                                listDirectory = { host.listDirectory(it) },
+                                cache = cache,
+                            )
+                            if (files == null) branch += entry.path else if (files.isNotEmpty()) tickable += entry.path
+                        }
+                    }
+                }
+                folderFiles = cache
+                tickableFolders = tickable
+                branchFolders = branch
+                shown
+            }
         }
         loading = false
     }
@@ -335,6 +368,7 @@ fun FileManagerScreen(
                 loading = loading,
                 selectStates = selectStates,
                 selectedCount = countSelectedFiles(selected, entries, folderFiles),
+                tickableFolders = tickableFolders,
                 busy = busy,
                 progressText = progressText,
                 message = message,
@@ -427,6 +461,7 @@ private fun LocalPage(
     loading: Boolean,
     selectStates: Map<String, SelectState>,
     selectedCount: Int,
+    tickableFolders: Set<String>,
     busy: Boolean,
     progressText: String,
     message: String?,
@@ -442,6 +477,10 @@ private fun LocalPage(
 ) {
     val current = stack.lastOrNull()
     val importMode = request.mode == FileManagerMode.Import
+    // 导入模式下每条该不该画勾选标记：桌面只有「没有可见子目录、且这一层确实有可导入文件」的目录
+    // 才画——勾它就是导入这一层，有子目录的目录勾了等于隐式递归整棵树，不提供这种勾选。
+    fun showTick(entry: FsEntry): Boolean = importMode &&
+        (!entry.isDirectory || host.importFiltersDirectories || entry.path in tickableFolders)
     val folderIconSize = with(LocalDensity.current) { 56.dp.roundToPx() }
     val folderIcon = rememberSystemFolderIcon(p.dark, folderIconSize)
     // 目录名与完整路径连成一段文字：路径紧跟名称右侧，超长时整体末尾省略，不再单独靠右。
@@ -522,7 +561,7 @@ private fun LocalPage(
                             entry = entry,
                             state = selectStates[entry.path] ?: SelectState.None,
                             selectable = isSelectable(entry, request),
-                            showCheckbox = importMode,
+                            showCheckbox = showTick(entry),
                             folderIcon = folderIcon,
                             host = host,
                             p = p,
@@ -537,7 +576,7 @@ private fun LocalPage(
                             entry = entry,
                             state = selectStates[entry.path] ?: SelectState.None,
                             selectable = isSelectable(entry, request),
-                            showCheckbox = importMode,
+                            showCheckbox = showTick(entry),
                             folderIcon = folderIcon,
                             host = host,
                             p = p,

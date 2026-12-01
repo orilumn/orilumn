@@ -58,6 +58,10 @@ class DesktopFileManagerHost(
         roots.distinctBy { it.path }
     }
 
+    // 桌面根目录就是整个磁盘（非 Windows 是「/」加用户目录），列目录时预扫子树会把首屏卡死，
+    // 因此导入模式不按内容过滤目录：目录一律显示，只有没有子目录的目录才给勾选框。
+    override val importFiltersDirectories: Boolean get() = false
+
     override suspend fun listDirectory(path: String): List<FsEntry> = withContext(Dispatchers.IO) {
         val dir = File(path)
         if (!dir.isDirectory) return@withContext emptyList()

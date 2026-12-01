@@ -3,6 +3,7 @@ package orilumn.reader.ui.filemanager
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -161,8 +162,66 @@ class FileManagerLogicTest {
     }
 
     @Test
-    fun `路径末段`() {
-        assertEquals("b", leafName("/a/b/"))
+    fun `桌面只让没有子目录的目录可勾选`() = runBlocking {
+        val tree = mapOf(
+            "/leaf" to listOf(
+                FsEntry("a.epub", "/leaf/a.epub", false),
+                FsEntry("cover.jpg", "/leaf/cover.jpg", false),
+            ),
+            "/branch" to listOf(
+                FsEntry("sub", "/branch/sub", true),
+                FsEntry("b.epub", "/branch/b.epub", false),
+            ),
+            "/empty" to listOf(FsEntry("readme.txt", "/empty/readme.txt", false)),
+            "/hiddenSub" to listOf(
+                FsEntry("c.epub", "/hiddenSub/c.epub", false),
+                FsEntry(".cache", "/hiddenSub/.cache", true, isHidden = true),
+            ),
+        )
+        val cache = mutableMapOf<String, List<String>>()
+        // 只有这一层没有可见子目录的目录才能勾选，返回的是它这一层的文件，不涉及子树。
+        assertEquals(
+            listOf("/leaf/a.epub"),
+            selectableFolderFilesOrNull("/leaf", FileManagerKind.Book, listDirectory = { tree[it].orEmpty() }, cache = cache),
+        )
+        assertNull(selectableFolderFilesOrNull("/branch", FileManagerKind.Book, listDirectory = { tree[it].orEmpty() }, cache = cache))
+        // 叶子目录哪怕没有可导入文件也要有结果（空清单），由调用方决定画不画勾选。
+        assertEquals(
+            emptyList<String>(),
+            selectableFolderFilesOrNull("/empty", FileManagerKind.Book, listDirectory = { tree[it].orEmpty() }, cache = cache),
+        )
+        // 隐藏子目录既不显示也不导入，因此不算「有子目录」，这一层仍可勾选。
+        assertEquals(
+            listOf("/hiddenSub/c.epub"),
+            selectableFolderFilesOrNull("/hiddenSub", FileManagerKind.Book, listDirectory = { tree[it].orEmpty() }, cache = cache),
+        )
+    }
+
+    @Test
+    fun `勾选叶子目录后计数与导入都取这一层的文件`() = runBlocking {
+        val tree = mapOf(
+            "/leaf" to listOf(
+                FsEntry("a.epub", "/leaf/a.epub", false),
+                FsEntry("b.epub", "/leaf/b.epub", false),
+                FsEntry("cover.jpg", "/leaf/cover.jpg", false),
+            ),
+            "/branch" to listOf(FsEntry("sub", "/branch/sub", true)),
+        )
+        val entries = listOf(FsEntry("leaf", "/leaf", true), FsEntry("branch", "/branch", true))
+        val cache = mutableMapOf<String, List<String>>()
+        for (entry in entries) {
+            selectableFolderFilesOrNull(entry.path, FileManagerKind.Book, listDirectory = { tree[it].orEmpty() }, cache = cache)
+        }
+        assertEquals(2, countSelectedFiles(setOf("/leaf"), entries, cache))
+        assertEquals(emptyList<String>(), collectImportFiles(listOf("/branch"), entries, FileManagerKind.Book, cache) { emptyList() })
+        assertEquals(
+            listOf("/leaf/a.epub", "/leaf/b.epub"),
+            collectImportFiles(listOf("/leaf"), entries, FileManagerKind.Book, cache) { tree[it].orEmpty() },
+        )
+    }
+
+    @Test
+    fun `路径末段`() {        assertEquals("b", leafName("/a/b/"))
         assertEquals("根", leafName("根"))
     }
 

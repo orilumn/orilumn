@@ -53,6 +53,9 @@ internal object AppIcons {
     /** 左箭头：`chevron_left`（项目根目录 SVG 官方路径，阅读顶栏返回书架用）。 */
     val ChevronLeft = pathIcon("M14,18L8,12l6-6l1.4,1.4L10.8,12l4.6,4.6L14,18Z")
 
+    /** 向上箭头：`arrow_upward`（文件管理器返回上一级目录用）。 */
+    val ArrowUpward = pathIcon("M11,20V7.82l-5.6,5.6L4,12l8-8l8,8l-1.4,1.42L13,7.82V20H11Z")
+
     /** 删除：`delete`（空心版，所有左滑删除按钮共用）。 */
     val Delete = pathIcon(
         "M7 21q-.825 0-1.412-.587T5 19V6H4V4h5V3h6v1h5v2h-1v13q0 .825-.587 " +

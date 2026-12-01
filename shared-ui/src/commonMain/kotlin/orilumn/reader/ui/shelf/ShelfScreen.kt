@@ -672,7 +672,8 @@ fun ShelfScreen(
                                 onClick = { openTagManageDialog() },
                             )
                             BottomBarToolItem(
-                                icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive,
+                                icon = ShelfIcons.Delete, label = "删除",
+                                enabled = shelfInteractive && selected.isNotEmpty(),
                                 onClick = { deleteConfirm = true },
                             )
                             if (fileManagerHost != null) {

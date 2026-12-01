@@ -131,19 +131,19 @@ fun FileManagerScreen(
     // 导入也直接取这份清单，不再重复遍历同一棵树。
     var folderFiles by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var initialized by remember { mutableStateOf(false) }
-    var rootCount by remember { mutableStateOf(0) }
+    var roots by remember { mutableStateOf<List<FsEntry>>(emptyList()) }
     var iconView by remember { mutableStateOf(true) }
 
     // 首次进入：该方向有上次目录且仍在系统根下就直达；只有一个系统根时直接进入它的内容，
     // 否则停在平台根列表。应用私有目录不再作为根，也不会从旧「上次目录」恢复进来。
     LaunchedEffect(Unit) {
-        val roots = host.roots()
-        rootCount = roots.size
+        val loadedRoots = host.roots()
+        roots = loadedRoots
         val last = host.loadLastDirectory(request.mode)
         stack = when {
-            last != null && isUnderAnyRoot(last, roots) && host.isAccessibleDirectory(last) ->
+            last != null && isUnderAnyRoot(last, loadedRoots) && host.isAccessibleDirectory(last) ->
                 listOf(last)
-            roots.size == 1 -> listOf(roots.single().path)
+            loadedRoots.size == 1 -> listOf(loadedRoots.single().path)
             else -> emptyList()
         }
         initialized = true
@@ -178,8 +178,13 @@ fun FileManagerScreen(
     }
 
     fun goUp() {
-        if (stack.isEmpty()) return
-        stack = stack.dropLast(1)
+        val current = stack.lastOrNull() ?: return
+        if (stack.size > 1) {
+            stack = stack.dropLast(1)
+        } else {
+            val parent = parentDirectoryPath(current)
+            stack = if (parent != null && isUnderAnyRoot(parent, roots)) listOf(parent) else emptyList()
+        }
         message = null
     }
 
@@ -333,7 +338,10 @@ fun FileManagerScreen(
                 busy = busy,
                 progressText = progressText,
                 message = message,
-                canGoUp = stack.size > 1 || rootCount > 1,
+                canGoUp = run {
+                    val current = stack.lastOrNull()
+                    stack.size > 1 || roots.size > 1 || (current != null && parentDirectoryPath(current)?.let { isUnderAnyRoot(it, roots) } == true)
+                },
                 iconView = iconView,
                 onToggleView = { iconView = !iconView },
                 onUp = ::goUp,
@@ -455,7 +463,7 @@ private fun LocalPage(
             if (canGoUp) {
                 IconButton(onClick = onUp) {
                     Icon(
-                        AppIcons.ChevronLeft,
+                        AppIcons.ArrowUpward,
                         contentDescription = FileManagerCopy.UP,
                         tint = p.panelFg,
                     )
@@ -814,6 +822,14 @@ private fun SelectionMark(
 /** 半选灰：与书架分类弹窗的灰勾同源（深色主题稍暗，浅色主题更浅，避免跟黑勾混）。 */
 private fun indeterminateGray(p: AppPalette): Color =
     if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
+
+private fun parentDirectoryPath(path: String): String? {
+    val trimmed = path.trimEnd('/', '\\')
+    val idx = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
+    if (idx < 0) return null
+    val parent = trimmed.substring(0, idx + 1)
+    return if (parent == path) null else parent
+}
 
 /** 导入前对照书库的确认框：提示重复数量与覆盖风险，重复书可全部导入或部分导入。 */
 @OptIn(ExperimentalMaterial3Api::class)

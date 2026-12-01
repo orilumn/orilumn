@@ -77,27 +77,42 @@ class AndroidFileManagerHost(
         volumes
     }
 
-    /** 可移动卷（SD 卡等）：新版本直接问系统，老版本从各卷的应用私有目录反推卷根。 */
+    /**
+     * 可移动卷（SD 卡、U 盘等），两路来源合并去重：
+     *
+     * 1. 系统卷列表：优先用 `directory`；Android 11+ 某些机型会返回 null，
+     *    再用卷 UUID 拼 `/storage/<UUID>` 兜底——U 盘常见这条路径存在但 `directory` 为空。
+     * 2. 各卷上的应用私有目录反推卷根，覆盖老系统与系统没给出路径的情况。
+     */
     private fun androidVolumes(): List<Pair<String, File>> {
-        val volumes = mutableListOf<Pair<String, File>>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val manager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
-            manager?.storageVolumes.orEmpty().forEach { volume ->
-                val dir = volume.directory?.takeIf { it.isDirectory && it.canRead() } ?: return@forEach
-                volumes += (volume.getDescription(context).ifBlank { dir.name } to dir)
+        val found = linkedMapOf<String, Pair<String, File>>() // 卷根路径 → (显示名, 目录)
+        val labelByUuidPath = mutableMapOf<String, String>()
+        val manager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+        manager?.storageVolumes.orEmpty().forEach { volume ->
+            val label = volume.getDescription(context).orEmpty()
+            val uuid = volume.uuid?.takeIf { it.isNotBlank() }
+            if (uuid != null) labelByUuidPath["/storage/$uuid"] = label
+            val candidates = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    volume.directory?.let(::add)
+                }
+                if (uuid != null) add(File("/storage/$uuid"))
             }
+            val dir = candidates.firstOrNull { it.isDirectory && it.canRead() } ?: return@forEach
+            found[dir.absolutePath] = label.ifBlank { dir.name } to dir
         }
-        if (volumes.isEmpty()) {
-            val marker = "/Android/data/"
-            context.getExternalFilesDirs(null).orEmpty().forEach { appDir ->
-                val path = appDir?.absolutePath ?: return@forEach
-                val cut = path.indexOf(marker)
-                if (cut <= 0) return@forEach
-                val dir = File(path.substring(0, cut))
-                if (dir.isDirectory && dir.canRead()) volumes += ("存储卡" to dir)
-            }
+
+        val marker = "/Android/data/"
+        context.getExternalFilesDirs(null).orEmpty().forEach { appDir ->
+            val path = appDir?.absolutePath ?: return@forEach
+            val cut = path.indexOf(marker)
+            if (cut <= 0) return@forEach
+            val dir = File(path.substring(0, cut))
+            if (dir.absolutePath in found) return@forEach
+            if (!dir.isDirectory || !dir.canRead()) return@forEach
+            found[dir.absolutePath] = (labelByUuidPath[dir.absolutePath] ?: "存储卡") to dir
         }
-        return volumes
+        return found.values.toList()
     }
 
     override fun displayName(path: String): String {

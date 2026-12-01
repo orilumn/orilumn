@@ -22,6 +22,35 @@ class EpubParser {
     /** XML parsing uses [orilumn.reader.xml.XmlParser] (mini DOM, commonMain, XXE-safe). */
     private val xmlParser = orilumn.reader.xml.XmlParser()
 
+    /**
+     * 只读元数据的轻量解析：container.xml + OPF 的 metadata，跳过 manifest/spine/目录/封面/加密表。
+     *
+     * 导入前对照书库只要书名、作者和内容版本时间，走这条路径比整本解析快一个量级
+     * （省掉目录 nav/NCX 这类几十上百条目的 XML 解析）。
+     */
+    fun parseMetadataOnly(reader: EpubResourceReader): EpubMetadata {
+        val opfPath = resolveOpfPath(reader)
+            ?: throw EpubFormatException("未找到 META-INF/container.xml 或其中不含 rootfile")
+        val opfXml = reader.readText(opfPath)
+            ?: throw EpubFormatException("读取 OPF 失败：$opfPath")
+        val opf = parseXml(opfXml).documentElement
+        val (title, author) = parseMetadata(opf)
+        return EpubMetadata(title, author, resolveModifiedAt(opf, reader, opfPath))
+    }
+
+    /**
+     * 只解析封面路径：container + OPF 的 manifest 与封面指向，不读书脊、目录、加密表。
+     *
+     * 文件管理器图标模式一屏几十本书要各取一张封面，整本解析（尤其目录 nav/NCX）会把取封面拖成秒级。
+     */
+    fun parseCoverOnly(reader: EpubResourceReader): String? {
+        val opfPath = resolveOpfPath(reader) ?: return null
+        val opfXml = reader.readText(opfPath) ?: return null
+        val opf = parseXml(opfXml).documentElement
+        val manifest = parseManifest(opf)
+        return resolveCover(opf, opfPath.substringBeforeLast('/', ""), manifest)
+    }
+
     fun parse(reader: EpubResourceReader): EpubBook {
         val opfPath = resolveOpfPath(reader)
             ?: throw EpubFormatException("未找到 META-INF/container.xml 或其中不含 rootfile")
@@ -46,8 +75,9 @@ class EpubParser {
         val toc = resolveToc(reader, opfDir, spine, manifest.values)
         val uid = resolveUid(opf)
         val obfuscated = parseObfuscation(reader, opfDir)
+        val modifiedAt = resolveModifiedAt(opf, reader, opfPath)
 
-        return EpubBook(title ?: "未知书名", author, spine, toc, cover, uid, obfuscated)
+        return EpubBook(title ?: "未知书名", author, spine, toc, cover, uid, obfuscated, modifiedAt)
     }
 
     // ---- container.xml / OPF location ----
@@ -96,6 +126,35 @@ class EpubParser {
         val title = metadata.firstDescendant("title")?.textContent?.trim()?.takeIf { it.isNotEmpty() }
         val author = metadata.firstDescendant("creator")?.textContent?.trim()?.takeIf { it.isNotEmpty() }
         return title to author
+    }
+
+    /**
+     * 内容版本时间：EPUB3 的 `dcterms:modified` 优先；没有（多见于 EPUB2）就用 OPF 条目在
+     * zip 里的时间。两者都取不到回 null，导入前按「不比书库新」处理，绝不静默覆盖。
+     *
+     * EPUB3 的标准写法是 `<meta property="dcterms:modified">…</meta>`；也兼容直接写
+     * `<dcterms:modified>`、或把时间放在 `content` 属性里的少见写法。
+     */
+    private fun resolveModifiedAt(
+        opf: XmlElement,
+        reader: EpubResourceReader,
+        opfPath: String,
+    ): Long? {
+        val metadata = opf.elementChildren("metadata").firstOrNull()
+        val raw = metadata?.let { meta ->
+            meta.elementChildren("meta")
+                .firstOrNull {
+                    val property = it.getAttribute("property").trim()
+                    property == "dcterms:modified" ||
+                        property == "http://purl.org/dc/terms/modified"
+                }
+                ?.let { it.textContent.trim().ifEmpty { it.getAttribute("content").trim() } }
+                ?.takeIf { it.isNotEmpty() }
+                ?: meta.elementChildren("modified").firstOrNull()
+                    ?.textContent?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+        }
+        return raw?.let(::parseIso8601Millis) ?: reader.lastModifiedAtMillis(opfPath)
     }
 
     private fun parseManifest(opf: XmlElement): Map<String, ManifestItem> {

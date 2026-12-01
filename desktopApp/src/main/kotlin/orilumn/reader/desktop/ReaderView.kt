@@ -505,13 +505,6 @@ fun ReaderView(
             onFontImport = {
                 fontManagerRequest = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Font)
             },
-            onFontExport = { ids ->
-                fontManagerRequest = FileManagerRequest(
-                    FileManagerMode.Export,
-                    FileManagerKind.Font,
-                    ids.map { it.toString() },
-                )
-            },
             canFontWifiImport = true,
             // 无线走面板内下钻（与平板同页）：壳只给暂存目录 + 落盘入库。
             wifiUploadDir = java.io.File(DesktopPaths.cacheDir, "wifi_fonts").absolutePath,

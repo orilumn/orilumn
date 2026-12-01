@@ -4,6 +4,7 @@ import okio.FileSystem
 import okio.Path.Companion.toPath
 import orilumn.reader.io.Logger
 import orilumn.reader.time.platformNowMs
+import kotlin.random.Random
 
 /**
  * Q1-8 收敛：EPUB 字节的 tmp-parse 模板单源。
@@ -18,7 +19,7 @@ import orilumn.reader.time.platformNowMs
  *  不改变回 null 语义——"书打不开"不再靠猜。 */
 fun parseEpubBytes(bytes: ByteArray, tmpDirPath: String): EpubBook? {
     val fs = FileSystem.SYSTEM
-    val tmp = tmpDirPath.toPath() / "scan_${platformNowMs()}.epub"
+    val tmp = tmpDirPath.toPath() / tmpFileName("scan")
     return try {
         fs.createDirectories(tmpDirPath.toPath())
         fs.write(tmp) { write(bytes) }
@@ -34,7 +35,7 @@ fun parseEpubBytes(bytes: ByteArray, tmpDirPath: String): EpubBook? {
 /** 从字节中直读 zip 内某条目（封面等；异常回 null，tmp 必删）。 */
 fun readEpubEntry(bytes: ByteArray, tmpDirPath: String, href: String): ByteArray? {
     val fs = FileSystem.SYSTEM
-    val tmp = tmpDirPath.toPath() / "entry_${platformNowMs()}.epub"
+    val tmp = tmpDirPath.toPath() / tmpFileName("entry")
     return try {
         fs.createDirectories(tmpDirPath.toPath())
         fs.write(tmp) { write(bytes) }
@@ -46,3 +47,7 @@ fun readEpubEntry(bytes: ByteArray, tmpDirPath: String, href: String): ByteArray
         runCatching { fs.delete(tmp) }
     }
 }
+
+/** 临时文件名：毫秒时间戳会撞车（同一毫秒的两次解析各自把对方的文件删掉），必须再带随机后缀。 */
+private fun tmpFileName(prefix: String): String =
+    "${prefix}_${platformNowMs()}_${Random.nextLong().toULong().toString(16)}.epub"

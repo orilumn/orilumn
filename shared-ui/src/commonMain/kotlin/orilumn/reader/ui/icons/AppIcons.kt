@@ -41,6 +41,12 @@ internal object AppIcons {
     /** 返回：`arrow_back`。 */
     val ArrowBack = pathIcon("M20 11H7.83l5.59-5.59L12 4l-8 8l8 8l1.41-1.41L7.83 13H20z")
 
+    /** 关闭：`close`（文件管理器顶栏退出用，与「上一级」的左箭头区分开）。 */
+    val Close = pathIcon(
+        "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19" +
+            "L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
+    )
+
     /** 右箭头：`chevron_right`（项目根目录 SVG 官方路径，逐级下钻行共用）。 */
     val ChevronRight = pathIcon("M12.6,12L8,7.4L9.4,6l6,6l-6,6L8,16.6L12.6,12Z")
 
@@ -72,4 +78,15 @@ internal object AppIcons {
 
     /** 导出/下载：`download`（文件管理器与字体导出行共用）。 */
     val Download = pathIcon("M19,9h-4V3H9v6H5l7,7l7,-7ZM5,18v2h14v-2H5Z")
+
+    /** 网格视图：`grid_view`（文件管理器「切换为图标显示」）。 */
+    val GridView = pathIcon("M4,11h6V4H4v7Zm0,9h6v-7H4v7Zm10,0h6v-7h-6v7Zm0-16v7h6V4h-6Z")
+
+    /** 列表视图：`list`（文件管理器「切换为列表显示」）。 */
+    val ListView = pathIcon(
+        "M3,13h2v-2H3v2Zm0,4h2v-2H3v2Zm0-8h2V7H3v2Zm4,4h14v-2H7v2Zm0,4h14v-2H7v2ZM7,7v2h14V7H7Z",
+    )
+
+    /** 勾选：`check`（图标模式封面左上角的紧凑选框）。 */
+    val Check = pathIcon("M9,16.17L4.83,12l-1.42,1.41L9,19L21,7l-1.41,-1.41L9,16.17Z")
 }

@@ -1,22 +1,97 @@
 package orilumn.reader.ui.filemanager
 
-/** 文件夹批量导入的硬上限（方案 §12）：最多 200 个文件、合计 512 MiB。 */
-const val MAX_FOLDER_IMPORT_FILES = 200
-const val MAX_FOLDER_IMPORT_BYTES = 512L * 1024 * 1024
-
-/** 一次文件夹展开的结果：受支持的文件 + 被跳过的数量。 */
-data class FolderScan(
-    val files: List<String>,
-    val skipped: Int,
-    val truncated: Boolean = false,
-)
-
 /** 目录项排序：目录在前，名称不区分大小写（统一三端顺序）。 */
 fun sortFsEntries(entries: List<FsEntry>): List<FsEntry> =
     entries.sortedWith(
         compareByDescending<FsEntry> { it.isDirectory }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
     )
+
+/** 默认隐藏项始终不参与浏览与递归扫描。 */
+fun visibleFsEntries(entries: List<FsEntry>): List<FsEntry> = entries.filterNot { it.isHidden }
+
+/** 目录浏览只显示目录与本次调用支持的文件，不支持的文件不占一行。 */
+fun displayFsEntries(entries: List<FsEntry>, kind: FileManagerKind): List<FsEntry> =
+    visibleFsEntries(entries).filter { it.isDirectory || isSupportedFile(it.name, kind) }
+
+/**
+ * 目录子树里全部受支持的文件清单（同一目录只遍历一次）。
+ *
+ * 列目录时就把每个可见目录（含其子目录）的清单算好并记进 [cache]：读者勾选目录时左下角能
+ * 立刻报出里面有几本书，进入子目录后各级目录的半选/全选也能直接推导，不用再等一次扫描；
+ * 导入也直接取这份清单，整棵树只走一遍。
+ */
+suspend fun folderFilesOf(
+    directory: String,
+    kind: FileManagerKind,
+    listDirectory: suspend (String) -> List<FsEntry>,
+    cache: MutableMap<String, List<String>> = mutableMapOf(),
+): List<String> {
+    cache[directory]?.let { return it }
+    val files = scanFoldersForImport(listOf(directory), kind, listDirectory, cache)
+    cache[directory] = files
+    return files
+}
+
+/** 导入模式：只留下受支持的文件，以及子树中确有受支持文件的目录。 */
+suspend fun importableFsEntries(
+    entries: List<FsEntry>,
+    kind: FileManagerKind,
+    cache: MutableMap<String, List<String>> = mutableMapOf(),
+    listDirectory: suspend (String) -> List<FsEntry>,
+): List<FsEntry> {
+    val out = mutableListOf<FsEntry>()
+    for (entry in displayFsEntries(entries, kind)) {
+        if (!entry.isDirectory || folderFilesOf(entry.path, kind, listDirectory, cache).isNotEmpty()) out += entry
+    }
+    return out
+}
+
+/**
+ * 选中项展开后的书籍/字体数量：每个文件算一个，目录按 [cache] 里子树中的文件数计。
+ * 只选了文件时不碰文件系统，直接就是选中项个数。
+ */
+fun countSelectedFiles(
+    selected: Set<String>,
+    entries: List<FsEntry>,
+    cache: Map<String, List<String>>,
+): Int = selected.sumOf { path ->
+    val entry = entries.firstOrNull { it.path == path }
+    if (entry != null && entry.isDirectory) cache[path]?.size ?: 0 else 1
+}
+
+/**
+ * 一项的勾选状态：目录子树里只选了一部分文件时是 [Partial]，选框画成灰色。
+ *
+ * 目录不单独记「选中」，一律按它子树里的文件算：这样进入选中目录的子目录、返回上一级看到
+ * 父目录半选，都是同一份事实推导出来的，不会出现父子各记一套状态互相打架。
+ */
+enum class SelectState { None, Partial, All }
+
+/**
+ * 切换一项的勾选：文件只动自己；目录一次带上（或去掉）它子树里的全部文件。
+ * [subtreeFiles] 是列目录时已经算好的清单，这里不再遍历文件系统。
+ */
+fun toggleSelection(selected: Set<String>, entry: FsEntry, subtreeFiles: List<String>): Set<String> {
+    if (!entry.isDirectory) {
+        return if (entry.path in selected) selected - entry.path else selected + entry.path
+    }
+    if (subtreeFiles.isEmpty()) return selected
+    val files = subtreeFiles.toSet()
+    return if (files.all { it in selected }) selected - files else selected + files
+}
+
+/** 一项该显示成什么状态：文件看自己，目录看子树里已选文件数（全选/半选/未选）。 */
+fun selectStateOf(selected: Set<String>, entry: FsEntry, subtreeFiles: List<String>): SelectState {
+    if (!entry.isDirectory) return if (entry.path in selected) SelectState.All else SelectState.None
+    if (subtreeFiles.isEmpty()) return SelectState.None
+    val picked = subtreeFiles.count { it in selected }
+    return when (picked) {
+        0 -> SelectState.None
+        subtreeFiles.size -> SelectState.All
+        else -> SelectState.Partial
+    }
+}
 
 /** 扩展名是否属于本次调用锁定的类型。 */
 fun isSupportedFile(name: String, kind: FileManagerKind): Boolean {
@@ -25,77 +100,68 @@ fun isSupportedFile(name: String, kind: FileManagerKind): Boolean {
 }
 
 /**
- * 当前模式下这一行能不能被勾选：文件模式只勾本次类型支持的文件，文件夹模式只勾目录。
- * 其他文件仍然显示（目录浏览需要上下文），只是不可勾选。
+ * 导入模式下所有显示出来的条目都能勾选；导出模式下没有勾选框。
+ * 书/字体文件在导出模式只是展示，既不勾选也不可点击。
  */
-fun isSelectable(entry: FsEntry, folderMode: Boolean, kind: FileManagerKind): Boolean =
-    if (folderMode) entry.isDirectory else !entry.isDirectory && isSupportedFile(entry.name, kind)
+fun isSelectable(entry: FsEntry, request: FileManagerRequest): Boolean =
+    request.mode == FileManagerMode.Import && !entry.isHidden &&
+        (entry.isDirectory || isSupportedFile(entry.name, request.kind))
 
 /**
- * 文件夹模式导入：递归收集目录里受支持的文件（静默跳过其他文件）。
- * 超过 [maxFiles] 或 [maxBytes] 即停止并标记 [FolderScan.truncated]。
+ * 导入：选中的文件直接用，选中的目录取 [cache] 里已扫好的清单（没有才递归收集），
+ * 不设数量或体积上限。
+ */
+suspend fun collectImportFiles(
+    selected: List<String>,
+    entries: List<FsEntry>,
+    kind: FileManagerKind,
+    cache: MutableMap<String, List<String>> = mutableMapOf(),
+    listDirectory: suspend (String) -> List<FsEntry>,
+): List<String> {
+    val out = mutableListOf<String>()
+    val directories = mutableListOf<String>()
+    for (path in selected) {
+        val entry = entries.firstOrNull { it.path == path }
+        when {
+            entry == null || !entry.isDirectory -> out += path
+            else -> directories += path
+        }
+    }
+    for (dir in directories) out += folderFilesOf(dir, kind, listDirectory, cache)
+    // 同一路径被文件和目录同时选到时只导入一次。
+    return out.distinct()
+}
+
+/**
+ * 递归收集目录里全部受支持的文件，其他文件静默忽略；传了 [cache] 时顺手记下每层子目录的清单，
+ * 让进入子目录后的目录标记也能按同一份事实推导。
  */
 suspend fun scanFoldersForImport(
     directories: List<String>,
     kind: FileManagerKind,
     listDirectory: suspend (String) -> List<FsEntry>,
-    maxFiles: Int = MAX_FOLDER_IMPORT_FILES,
-    maxBytes: Long = MAX_FOLDER_IMPORT_BYTES,
-): FolderScan {
+    cache: MutableMap<String, List<String>>? = null,
+): List<String> {
     val out = mutableListOf<String>()
-    var skipped = 0
-    var bytes = 0L
-    var truncated = false
+    val visited = mutableSetOf<String>()
 
-    suspend fun walk(dir: String) {
-        if (truncated) return
-        for (entry in sortFsEntries(listDirectory(dir))) {
-            if (truncated) return
+    suspend fun walk(dir: String): List<String> {
+        if (!visited.add(dir)) return cache?.get(dir).orEmpty()
+        cache?.get(dir)?.let { return it }
+        val files = mutableListOf<String>()
+        for (entry in sortFsEntries(visibleFsEntries(listDirectory(dir)))) {
             if (entry.isDirectory) {
-                walk(entry.path)
-                continue
+                files += walk(entry.path)
+            } else if (isSupportedFile(entry.name, kind)) {
+                files += entry.path
             }
-            if (!isSupportedFile(entry.name, kind)) {
-                skipped++
-                continue
-            }
-            val size = entry.sizeBytes ?: 0L
-            if (out.size >= maxFiles || bytes + size > maxBytes) {
-                truncated = true
-                return
-            }
-            out += entry.path
-            bytes += size
         }
+        cache?.put(dir, files)
+        return files
     }
 
-    directories.forEach { walk(it) }
-    return FolderScan(out, skipped, truncated)
-}
-
-/** 文件模式导入：只保留受支持扩展名，其余静默跳过。 */
-fun filterImportFiles(paths: List<String>, kind: FileManagerKind): FolderScan {
-    val files = paths.filter { isSupportedFile(it, kind) }
-    return FolderScan(files, paths.size - files.size)
-}
-
-/** 最近一次选中的目录：文件模式取父目录，文件夹模式取选中的目录本身。 */
-fun rememberedDirectory(selected: List<String>, folderMode: Boolean, current: String): String {
-    val first = selected.firstOrNull() ?: return current
-    return if (folderMode) first else parentPath(first)
-}
-
-/** 跨平台父路径（只用于「成功后备忘目录」，界面导航另有路径栈）。 */
-fun parentPath(path: String): String {
-    val trimmed = path.trimEnd('/', '\\')
-    val cut = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
-    if (cut < 0) return trimmed
-    val parent = trimmed.take(cut)
-    return when {
-        parent.isEmpty() -> "/"
-        parent.length == 2 && parent[1] == ':' -> "$parent/"
-        else -> parent
-    }
+    directories.forEach { out += walk(it) }
+    return out
 }
 
 /** 路径末段（面包屑末项 / 根目录名）。 */
@@ -103,6 +169,12 @@ fun leafName(path: String): String {
     val trimmed = path.trimEnd('/', '\\')
     val cut = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
     return if (cut < 0) trimmed else trimmed.substring(cut + 1).ifEmpty { trimmed }
+}
+
+/** 路径是否位于给定平台根之下（用于忽略已不在根列表里的旧「上次目录」）。 */
+fun isUnderAnyRoot(path: String, roots: List<FsEntry>): Boolean = roots.any { root ->
+    val base = root.path.trimEnd('/', '\\')
+    path == root.path || path.startsWith("$base/") || path.startsWith("$base\\")
 }
 
 /** 导出文件名清洗：去掉路径分隔符与 Windows 非法字符，保留原扩展名。 */
@@ -124,31 +196,38 @@ fun duplicateExportNames(names: List<String>): Set<String> =
 /** 导入结果一句话（Snackbar 用）。 */
 fun importSummary(outcome: FileImportOutcome): String {
     val parts = mutableListOf<String>()
-    if (outcome.imported > 0) parts += "导入 ${outcome.imported} 个"
-    if (outcome.duplicates > 0) parts += "跳过重复 ${outcome.duplicates} 个"
-    if (outcome.skipped > 0) parts += "忽略不支持 ${outcome.skipped} 个"
-    if (outcome.failed > 0) parts += "失败 ${outcome.failed} 个"
-    val base = parts.joinToString("，").ifEmpty { "没有可导入的文件" }
+    if (outcome.imported > 0) parts += FileManagerCopy.imported(outcome.imported)
+    if (outcome.duplicates > 0) parts += FileManagerCopy.duplicates(outcome.duplicates)
+    if (outcome.skipped > 0) parts += FileManagerCopy.skipped(outcome.skipped)
+    if (outcome.failed > 0) parts += FileManagerCopy.importFailed(outcome.failed)
+    val base = parts.joinToString("，").ifEmpty { FileManagerCopy.NOTHING_IMPORTED }
     return outcome.note?.takeIf { it.isNotBlank() }?.let { "$base（$it）" } ?: base
 }
 
 /** 导出结果一句话（Snackbar 用）。 */
 fun exportSummary(outcome: FileExportOutcome): String {
     val parts = mutableListOf<String>()
-    if (outcome.written + outcome.overwritten > 0) parts += "导出 ${outcome.written + outcome.overwritten} 个"
-    if (outcome.failed > 0) parts += "失败 ${outcome.failed} 个"
-    val base = parts.joinToString("，").ifEmpty { "没有写入文件" }
+    if (outcome.written + outcome.overwritten > 0) parts += FileManagerCopy.exported(outcome.written + outcome.overwritten)
+    if (outcome.failed > 0) parts += FileManagerCopy.exportFailed(outcome.failed)
+    val base = parts.joinToString("，").ifEmpty { FileManagerCopy.NOTHING_EXPORTED }
     return outcome.note?.takeIf { it.isNotBlank() }?.let { "$base（$it）" } ?: base
 }
 
 /** 界面里给动作按钮的文案。 */
-fun actionLabel(request: FileManagerRequest, folderMode: Boolean, count: Int): String = when {
-    request.mode == FileManagerMode.Import && folderMode -> "导入所选文件夹（$count）"
-    request.mode == FileManagerMode.Import -> "导入所选（$count）"
-    folderMode -> "导出到所选目录（$count）"
-    else -> "导出到此处"
+fun actionLabel(request: FileManagerRequest): String = when (request.mode) {
+    FileManagerMode.Import -> FileManagerCopy.IMPORT
+    FileManagerMode.Export -> FileManagerCopy.EXPORT
 }
 
-/** 导出文件模式只能处理单个源；多选书籍/字体时提示改用文件夹模式。 */
-fun exportFileModeBlocked(request: FileManagerRequest): Boolean =
-    request.mode == FileManagerMode.Export && request.sourceIds.size > 1
+/**
+ * 所选文件相对书库副本的版本结论。
+ * 任一方没有版本时间、或两者相同，都按「不比书库新」处理：宁可少覆盖，也不静默拿旧内容换掉书库版本。
+ */
+fun classifyImportVersion(selectedVersionAtMillis: Long?, libraryVersionAtMillis: Long?): ImportFreshness =
+    if (selectedVersionAtMillis != null && libraryVersionAtMillis != null &&
+        selectedVersionAtMillis > libraryVersionAtMillis
+    ) {
+        ImportFreshness.Newer
+    } else {
+        ImportFreshness.Older
+    }

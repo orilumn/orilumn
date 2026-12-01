@@ -103,32 +103,32 @@ class FileTransferServer(
         routing {
             get("/") {
                 if (!authorized(call.request.queryParameters["t"])) {
-                    call.respondText("禁止访问：缺少或错误的 token", status = HttpStatusCode.Forbidden)
+                    call.respondText("访问被拒绝：令牌缺失或无效", status = HttpStatusCode.Forbidden)
                     return@get
                 }
                 call.respondText(importPage(), ContentType.Text.Html)
             }
             post("/upload") {
                 if (!authorized(call.request.queryParameters["t"])) {
-                    call.respondText("禁止访问：缺少或错误的 token", status = HttpStatusCode.Forbidden)
+                    call.respondText("访问被拒绝：令牌缺失或无效", status = HttpStatusCode.Forbidden)
                     return@post
                 }
                 if (!uploadEnabled) {
-                    call.respondText("本次调用是导出，不能上传", status = HttpStatusCode.Forbidden)
+                    call.respondText("当前任务仅支持下载，不支持上传", status = HttpStatusCode.Forbidden)
                     return@post
                 }
                 val raw = call.request.queryParameters["name"] ?: ""
                 val sanitized = FontUploadServer.sanitizeFileName(raw)
                 val ext = sanitized.substringAfterLast('.', "").lowercase()
                 if (ext !in acceptExtensions) {
-                    call.respondText("不支持的文件类型：.$ext", status = HttpStatusCode.BadRequest)
+                    call.respondText("不支持的文件格式：.$ext", status = HttpStatusCode.BadRequest)
                     return@post
                 }
                 val target = uniqueTarget(sanitized)
                 val size = runCatching { streamToFile(call.receiveChannel(), target.toString()) }.getOrDefault(-1)
                 if (size <= 0) {
                     runCatching { FileSystem.SYSTEM.delete(target) }
-                    call.respondText("上传失败，请重试", status = HttpStatusCode.BadRequest)
+                    call.respondText("文件上传失败，请重试", status = HttpStatusCode.BadRequest)
                     return@post
                 }
                 Logger.i(tag, "received ${target.name} (${size}B)")
@@ -137,14 +137,14 @@ class FileTransferServer(
             }
             get("/download/{id}") {
                 if (!authorized(call.request.queryParameters["t"])) {
-                    call.respondText("禁止访问：缺少或错误的 token", status = HttpStatusCode.Forbidden)
+                    call.respondText("访问被拒绝：令牌缺失或无效", status = HttpStatusCode.Forbidden)
                     return@get
                 }
                 val id = call.parameters["id"] ?: ""
                 val meta = listDownloads().firstOrNull { it.id == id }
                 val path = meta?.let { readDownload(it.id) }
                 if (meta == null || path == null) {
-                    call.respondText("文件不存在", status = HttpStatusCode.NotFound)
+                    call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
                     return@get
                 }
                 call.response.header(
@@ -230,7 +230,7 @@ class FileTransferServer(
             </style></head><body>
             <h1>$title</h1>
             ${if (uploadEnabled) """
-                <p>选择上传文件（$accept），可多选。上传完成后会直接进入书库/字体库。</p>
+                <p>请选择要上传的文件（$accept），可多选；上传完成后将自动导入。</p>
                 <div class="drop" id="drop">点击选择文件</div>
                 <input type="file" id="file" multiple accept="$accept" style="display:none">
                 <div class="list" id="list"></div>
@@ -259,14 +259,14 @@ class FileTransferServer(
                   await Promise.all(labels.slice(0,4).map(worker));
                 };
                 </script>
-            """ else "<p>在电脑浏览器里点击下方文件即可下载。</p>$downloadSection"}
+            """ else "<p>请在电脑浏览器中点击下方文件进行下载。</p>$downloadSection"}
             </body></html>
         """.trimIndent()
     }
 
     private fun mimePage(name: String): String = "<!DOCTYPE html><html lang=\"zh\"><meta charset=\"utf-8\"><body>" +
-        "<p style='color:#1a7f37'>${escape(name)} 已上传并导入</p>" +
-        "<p><a href='?t=${escape(token)}'>继续上传</a></p></body></html>"
+        "<p style='color:#1a7f37'>${escape(name)} 已上传，正在导入</p>" +
+        "<p><a href='?t=${escape(token)}'>继续上传文件</a></p></body></html>"
 
     companion object {
         /** Wi-Fi 文件传输端口起点（避开字体上传页的 8080）。 */

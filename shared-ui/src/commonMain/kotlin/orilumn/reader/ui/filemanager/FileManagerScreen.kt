@@ -1,37 +1,45 @@
 package orilumn.reader.ui.filemanager
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items as listItems
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,23 +47,39 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.backhandler.BackHandler
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import orilumn.reader.net.FileTransferServer
 import orilumn.reader.net.TransferFile
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.panel.PanelHLine
+import orilumn.reader.ui.reader.PageTab
+import orilumn.reader.ui.reader.Palette
+import orilumn.reader.ui.reader.readerPanelPalette
+import orilumn.reader.ui.shelf.ShelfIcons
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.appPalette
 import kotlin.random.Random
@@ -63,11 +87,19 @@ import kotlin.random.Random
 private const val TAB_LOCAL = 0
 private const val TAB_WIFI = 1
 
+/** 导入前确认对话框的状态：本轮要导入的文件 + 与书库的对照结果。 */
+private data class ImportPromptState(
+    val files: List<String>,
+    val inspection: ImportInspection,
+)
+
 /**
  * 应用内文件管理器（用户层·共享 UI）。
  *
  * 一次调用只做一件事：[request] 锁定的方向与类型在页面内不可切换；本页只负责
- * 目录浏览、多选、文件夹开关、上次目录与 Wi-Fi 分页，导入/导出与持久化交给 [FileManagerHost]。
+ * 目录浏览、导入多选、上次目录与 Wi-Fi 分页，导入/导出与持久化交给 [FileManagerHost]。
+ * 导入只显示本次类型相关的文件与含相关内容的目录；导出只显示目录和可导出文件，目录直接作目标。
+ * 调用方须先确认宿主权限已经取得，未取得时不得进入本页面。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -78,65 +110,98 @@ fun FileManagerScreen(
     modifier: Modifier = Modifier,
 ) {
     val p = appPalette()
+    // 开关与页签直接复用阅读设置面板的外观，避免文件管理器自成一套样式。
+    val panel = readerPanelPalette(p.dark)
     val scope = rememberCoroutineScope()
+    val blocker = remember { MutableInteractionSource() }
     var tab by remember { mutableStateOf(TAB_LOCAL) }
     var stack by remember { mutableStateOf<List<String>>(emptyList()) }
     var entries by remember { mutableStateOf<List<FsEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var folderMode by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var progressText by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var overwriteConflicts by remember { mutableStateOf<List<String>>(emptyList()) }
-    var permissionEpoch by remember { mutableStateOf(0) }
-    /** 已把用户送去授权页，等权限状态变化后自动重列根目录。 */
-    var waitingForAccess by remember { mutableStateOf(false) }
+    var importPrompt by remember { mutableStateOf<ImportPromptState?>(null) }
+    // 目录子树里的文件清单：列目录时就算好，勾选目录后左下角立刻能报出里面有多少本书，
+    // 导入也直接取这份清单，不再重复遍历同一棵树。
+    var folderFiles by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var initialized by remember { mutableStateOf(false) }
+    var rootCount by remember { mutableStateOf(0) }
+    var iconView by remember { mutableStateOf(true) }
 
-    // 首次进入：该方向有上次目录且还能打开就直达，否则停在平台根列表。
+    // 首次进入：该方向有上次目录且仍在系统根下就直达；只有一个系统根时直接进入它的内容，
+    // 否则停在平台根列表。应用私有目录不再作为根，也不会从旧「上次目录」恢复进来。
     LaunchedEffect(Unit) {
+        val roots = host.roots()
+        rootCount = roots.size
         val last = host.loadLastDirectory(request.mode)
-        if (last != null && host.isAccessibleDirectory(last)) stack = listOf(last)
+        stack = when {
+            last != null && isUnderAnyRoot(last, roots) && host.isAccessibleDirectory(last) ->
+                listOf(last)
+            roots.size == 1 -> listOf(roots.single().path)
+            else -> emptyList()
+        }
         initialized = true
     }
 
-    LaunchedEffect(stack, tab, permissionEpoch, initialized) {
+    LaunchedEffect(request, stack, tab, initialized) {
         if (!initialized || tab != TAB_LOCAL) return@LaunchedEffect
         loading = true
-        entries = sortFsEntries(
+        val listed = sortFsEntries(
             if (stack.isEmpty()) host.roots() else host.listDirectory(stack.last()),
         )
+        entries = when (request.mode) {
+            // 导入时目录只有子树里确有本次类型的文件才出现，能显示的就一定能导入；
+            // 顺带把每个目录里的文件清单算好，左下角计数与导入都用这份结果。
+            FileManagerMode.Import -> {
+                val cache = folderFiles.toMutableMap()
+                val visible = importableFsEntries(listed, request.kind, cache) {
+                    host.listDirectory(it)
+                }
+                folderFiles = cache
+                visible
+            }
+            // 导出时所有目录都保留，文件只留本次类型，作为可导出内容展示。
+            FileManagerMode.Export -> displayFsEntries(listed, request.kind)
+        }
         loading = false
-    }
-
-    // 授权页在另一个 Activity/设置里，回来时权限状态没有回调；短暂轮询到变化后重列根目录。
-    LaunchedEffect(waitingForAccess) {
-        if (!waitingForAccess) return@LaunchedEffect
-        while (host.needsAllFilesAccess()) delay(500)
-        waitingForAccess = false
-        permissionEpoch++
     }
 
     fun navigateTo(dir: String) {
         stack = stack + dir
-        selected = emptySet()
         message = null
     }
 
     fun goUp() {
         if (stack.isEmpty()) return
         stack = stack.dropLast(1)
-        selected = emptySet()
         message = null
     }
 
-    fun toggle(path: String) {
-        selected = if (path in selected) selected - path else selected + path
+    fun toggle(entry: FsEntry) {
+        val subtree = if (entry.isDirectory) folderFiles[entry.path].orEmpty() else emptyList()
+        selected = toggleSelection(selected, entry, subtree)
     }
 
     fun rememberDir(directory: String) {
         host.saveLastDirectory(request.mode, directory)
+    }
+
+    suspend fun importNow(files: List<String>, replacePaths: Set<String>, current: String) {
+        progressText = FileManagerCopy.importing(0, files.size)
+        val outcome = host.importPaths(request.kind, files, replacePaths) { done, total ->
+            progressText = FileManagerCopy.importing(done, total)
+        }
+        busy = false
+        progressText = ""
+        if (outcome.imported > 0) {
+            if (current.isNotBlank()) rememberDir(current)
+            onClose(importSummary(outcome))
+        } else {
+            message = importSummary(outcome)
+        }
     }
 
     fun runImport() {
@@ -146,57 +211,51 @@ fun FileManagerScreen(
         scope.launch {
             busy = true
             message = null
-            val scan = if (folderMode) {
-                progressText = "正在扫描所选文件夹…"
-                scanFoldersForImport(picked, request.kind, { host.listDirectory(it) })
-            } else {
-                filterImportFiles(picked, request.kind)
+            // 目录清单在列目录时已经备好，这里通常只是把清单拼起来，不会真的再扫。
+            val files = collectImportFiles(picked, entries, request.kind, folderFiles.toMutableMap()) { dir ->
+                host.listDirectory(dir)
             }
-            if (scan.files.isEmpty()) {
+            if (files.isEmpty()) {
                 busy = false
                 progressText = ""
-                message = if (scan.truncated) {
-                    "所选文件夹超过 200 个文件或 512 MiB 上限，请改选更小的文件夹"
-                } else {
-                    "所选内容里没有可导入的${request.kind.label}文件"
-                }
+                message = FileManagerCopy.NOTHING_TO_IMPORT
                 return@launch
             }
-            progressText = "正在导入 0/${scan.files.size}"
-            val outcome = host.importPaths(request.kind, scan.files) { done, total ->
-                progressText = "正在导入 $done/$total"
+            // 导入前先对照书库：书籍有版本可比，字体没有版本概念直接导入。
+            if (request.kind == FileManagerKind.Book) {
+                progressText = FileManagerCopy.CHECKING_LIBRARY
+                val inspection = host.inspectImport(request.kind, files) { done, total ->
+                    progressText = FileManagerCopy.checkingLibrary(done, total)
+                }
+                if (inspection.hasExisting) {
+                    busy = false
+                    progressText = ""
+                    importPrompt = ImportPromptState(files, inspection)
+                    return@launch
+                }
             }
-            busy = false
-            progressText = ""
-            val merged = outcome.copy(skipped = outcome.skipped + scan.skipped)
-            if (merged.imported > 0) {
-                rememberDir(rememberedDirectory(picked, folderMode, current))
-                onClose(importSummary(merged))
-            } else {
-                message = importSummary(merged)
-            }
+            importNow(files, emptySet(), current)
         }
     }
 
     fun runExport(overwrite: Boolean) {
-        if (busy || exportFileModeBlocked(request)) return
-        if (request.mode != FileManagerMode.Export) return
-        val destinations = if (folderMode) selected.toList() else listOf(stack.lastOrNull().orEmpty())
-        if (destinations.isEmpty() || destinations.any { it.isBlank() }) return
+        if (busy || request.mode != FileManagerMode.Export) return
+        val destination = stack.lastOrNull().orEmpty()
+        if (destination.isBlank()) return
         scope.launch {
             busy = true
             message = null
             overwriteConflicts = emptyList()
-            progressText = "正在导出…"
-            val outcome = host.exportSources(request, destinations, overwrite) { done, total ->
-                progressText = "正在导出 $done/$total"
+            progressText = FileManagerCopy.EXPORTING
+            val outcome = host.exportSources(request, listOf(destination), overwrite) { done, total ->
+                progressText = FileManagerCopy.exporting(done, total)
             }
             busy = false
             progressText = ""
             when {
                 outcome.hasConflicts -> overwriteConflicts = outcome.conflicts
                 outcome.written + outcome.overwritten > 0 -> {
-                    rememberDir(destinations.first())
+                    rememberDir(destination)
                     onClose(exportSummary(outcome))
                 }
                 else -> message = exportSummary(outcome)
@@ -206,8 +265,21 @@ fun FileManagerScreen(
 
     BackHandler(enabled = true) { onClose(null) }
 
+    // 每个条目该显示成什么：目录按子树里已选文件数推导（半选＝灰框），父子只有一份事实。
+    val selectStates = remember(selected, entries, folderFiles) {
+        entries.associate { entry ->
+            val subtree = if (entry.isDirectory) folderFiles[entry.path].orEmpty() else emptyList()
+            entry.path to selectStateOf(selected, entry, subtree)
+        }
+    }
+
     Column(
-        modifier = modifier.fillMaxSize().background(p.panelBg),
+        modifier = modifier
+            .fillMaxSize()
+            .background(p.panelBg)
+            // 整屏吞掉点击：本页是覆盖层，空白处不能把点击漏给后面的书架/阅读页，
+            // 否则点面包屑或路径文字会误触并打开一本书。子项的可点击区域仍先于这里响应。
+            .clickable(interactionSource = blocker, indication = null) {},
     ) {
         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars).background(p.barBg))
         Row(
@@ -215,7 +287,7 @@ fun FileManagerScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { onClose(null) }) {
-                Icon(AppIcons.ArrowBack, contentDescription = "关闭文件管理器", tint = p.barFg)
+                Icon(AppIcons.Close, contentDescription = FileManagerCopy.CLOSE_MANAGER, tint = p.barFg)
             }
             Text(
                 text = request.title,
@@ -226,9 +298,15 @@ fun FileManagerScreen(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(12.dp))
-            Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
-                TabButton("本地", tab == TAB_LOCAL) { tab = TAB_LOCAL }
-                TabButton("Wi-Fi", tab == TAB_WIFI) { tab = TAB_WIFI }
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PageTab(FileManagerCopy.TAB_LOCAL, tab == TAB_LOCAL, panel) { tab = TAB_LOCAL }
+                Text("|", color = panel.muted2, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp))
+                PageTab(FileManagerCopy.TAB_WIFI, tab == TAB_WIFI, panel) { tab = TAB_WIFI }
             }
         }
         if (tab == TAB_LOCAL) {
@@ -236,25 +314,21 @@ fun FileManagerScreen(
                 request = request,
                 host = host,
                 p = p,
+                panel = panel,
                 stack = stack,
                 entries = entries,
                 loading = loading,
-                selected = selected,
-                folderMode = folderMode,
+                selectStates = selectStates,
+                selectedCount = countSelectedFiles(selected, entries, folderFiles),
                 busy = busy,
                 progressText = progressText,
                 message = message,
-                onFolderModeChange = {
-                    folderMode = it
-                    selected = emptySet()
-                },
+                canGoUp = stack.size > 1 || rootCount > 1,
+                iconView = iconView,
+                onToggleView = { iconView = !iconView },
                 onUp = ::goUp,
                 onOpen = ::navigateTo,
                 onToggle = ::toggle,
-                onRequestPermission = {
-                    host.requestAllFilesAccess()
-                    waitingForAccess = true
-                },
                 onAction = {
                     if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
                 },
@@ -268,10 +342,15 @@ fun FileManagerScreen(
     if (overwriteConflicts.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { overwriteConflicts = emptyList() },
-            title = { Text("目标位置存在同名文件") },
+            // 与分类设置弹窗同一副样子：面板底色 + 中等圆角（Material 默认的 28dp 太圆）。
+            containerColor = panel.bg,
+            titleContentColor = panel.text,
+            textContentColor = panel.text,
+            shape = MaterialTheme.shapes.medium,
+            title = { Text(FileManagerCopy.OVERWRITE_TITLE) },
             text = {
                 Text(
-                    "以下 ${overwriteConflicts.size} 个文件已存在或本批内重名，继续会覆盖：\n" +
+                    FileManagerCopy.OVERWRITE_MESSAGE + "\n" +
                         overwriteConflicts.take(6).joinToString("\n") +
                         if (overwriteConflicts.size > 6) "\n…" else "",
                 )
@@ -280,35 +359,39 @@ fun FileManagerScreen(
                 TextButton(onClick = {
                     overwriteConflicts = emptyList()
                     runExport(true)
-                }) { Text("覆盖") }
+                }) { Text(FileManagerCopy.CONFIRM_OVERWRITE) }
             },
             dismissButton = {
-                TextButton(onClick = { overwriteConflicts = emptyList() }) { Text("取消") }
+                TextButton(onClick = { overwriteConflicts = emptyList() }) { Text(FileManagerCopy.CANCEL) }
             },
         )
     }
-}
 
-@Composable
-private fun TabButton(text: String, active: Boolean, onClick: () -> Unit) {
-    val p = appPalette()
-    Box(
-        modifier = Modifier
-            .padding(horizontal = 3.dp)
-            .height(32.dp)
-            .background(
-                if (active) p.accent else Color.Transparent,
-                RoundedCornerShape(8.dp),
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (active) Color(0xFF1C1C1E) else p.barFg,
-            fontSize = 14.sp,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+    importPrompt?.let { prompt ->
+        ImportConfirmDialog(
+            prompt = prompt,
+            p = p,
+            panel = panel,
+            onCancel = { importPrompt = null },
+            onImportNewer = {
+                importPrompt = null
+                val current = stack.lastOrNull().orEmpty()
+                scope.launch {
+                    busy = true
+                    message = null
+                    importNow(prompt.files, prompt.inspection.newer.map { it.path }.toSet(), current)
+                }
+            },
+            onImportAll = {
+                importPrompt = null
+                val current = stack.lastOrNull().orEmpty()
+                val replace = (prompt.inspection.newer + prompt.inspection.older).map { it.path }.toSet()
+                scope.launch {
+                    busy = true
+                    message = null
+                    importNow(prompt.files, replace, current)
+                }
+            },
         )
     }
 }
@@ -318,38 +401,57 @@ private fun LocalPage(
     request: FileManagerRequest,
     host: FileManagerHost,
     p: AppPalette,
+    panel: Palette,
     stack: List<String>,
     entries: List<FsEntry>,
     loading: Boolean,
-    selected: Set<String>,
-    folderMode: Boolean,
+    selectStates: Map<String, SelectState>,
+    selectedCount: Int,
     busy: Boolean,
     progressText: String,
     message: String?,
-    onFolderModeChange: (Boolean) -> Unit,
+    canGoUp: Boolean,
+    iconView: Boolean,
+    onToggleView: () -> Unit,
     onUp: () -> Unit,
     onOpen: (String) -> Unit,
-    onToggle: (String) -> Unit,
-    onRequestPermission: () -> Unit,
+    onToggle: (FsEntry) -> Unit,
     onAction: () -> Unit,
 ) {
     val current = stack.lastOrNull()
-    val blocked = exportFileModeBlocked(request)
+    val importMode = request.mode == FileManagerMode.Import
+    val folderIconSize = with(LocalDensity.current) { 56.dp.roundToPx() }
+    val folderIcon = rememberSystemFolderIcon(p.dark, folderIconSize)
+    // 目录名与完整路径连成一段文字：路径紧跟名称右侧，超长时整体末尾省略，不再单独靠右。
+    val location = remember(current, host, p.panelMuted) {
+        buildAnnotatedString {
+            append(current?.let { host.displayName(it).ifBlank { it } } ?: FileManagerCopy.ROOT)
+            if (current != null) {
+                append("  ")
+                withStyle(SpanStyle(color = p.panelMuted, fontSize = 12.sp)) { append(current) }
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onUp, enabled = stack.isNotEmpty()) {
-                Icon(
-                    AppIcons.ChevronLeft,
-                    contentDescription = "上一级",
-                    tint = if (stack.isEmpty()) p.panelMuted else p.panelFg,
-                )
+            if (canGoUp) {
+                IconButton(onClick = onUp) {
+                    Icon(
+                        AppIcons.ChevronLeft,
+                        contentDescription = FileManagerCopy.UP,
+                        tint = p.panelFg,
+                    )
+                }
+            } else {
+                // 单根直达内部存储时没有可上的一级：不显示箭头，避免“看起来能点却没反应”。
+                Spacer(Modifier.width(48.dp))
             }
             Text(
-                text = current?.let { leafName(it).ifBlank { it } } ?: "根目录",
+                text = location,
                 color = p.panelFg,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
@@ -357,67 +459,66 @@ private fun LocalPage(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text("文件夹模式", color = p.panelMuted, fontSize = 13.sp)
-            Spacer(Modifier.width(6.dp))
-            Switch(
-                checked = folderMode,
-                onCheckedChange = onFolderModeChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color(0xFF1C1C1E),
-                    checkedTrackColor = p.accent,
-                ),
-            )
-        }
-        if (current != null) {
-            Text(
-                text = current,
-                color = p.panelMuted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 56.dp, vertical = 2.dp),
-            )
-        }
-        if (request.mode == FileManagerMode.Export && request.sourceIds.isNotEmpty()) {
-            Text(
-                text = "将导出 ${request.sourceIds.size} 个${request.kind.label}",
-                color = p.panelMuted,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 56.dp, vertical = 2.dp),
-            )
-        }
-        if (host.needsAllFilesAccess()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "尚未授予全盘文件权限，目前只能浏览应用私有目录。",
-                    color = p.panelMuted,
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f),
+            IconButton(onClick = onToggleView) {
+                Icon(
+                    // 图标表示当前显示方式，与书架一致：现在是什么就画什么。
+                    imageVector = if (iconView) AppIcons.GridView else AppIcons.ListView,
+                    contentDescription = if (iconView) {
+                        FileManagerCopy.SWITCH_TO_LIST_VIEW
+                    } else {
+                        FileManagerCopy.SWITCH_TO_ICON_VIEW
+                    },
+                    tint = p.panelFg,
                 )
-                TextButton(onClick = onRequestPermission) { Text("去授权") }
             }
         }
-
+        PanelHLine(
+            panel.borderSoft,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = p.accent)
                 }
                 entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("这个目录是空的", color = p.panelMuted, fontSize = 14.sp)
+                    Text(
+                        if (importMode) FileManagerCopy.EMPTY_IMPORT_FOLDER else FileManagerCopy.EMPTY_FOLDER,
+                        color = p.panelMuted,
+                        fontSize = 14.sp,
+                    )
+                }
+                iconView -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 96.dp),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    gridItems(entries, key = { it.path }) { entry ->
+                        EntryGridCell(
+                            entry = entry,
+                            state = selectStates[entry.path] ?: SelectState.None,
+                            selectable = isSelectable(entry, request),
+                            showCheckbox = importMode,
+                            folderIcon = folderIcon,
+                            host = host,
+                            p = p,
+                            onToggle = { onToggle(entry) },
+                            onOpen = { onOpen(entry.path) },
+                        )
+                    }
                 }
                 else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(entries, key = { it.path }) { entry ->
-                        val selectable = isSelectable(entry, folderMode, request.kind)
+                    listItems(entries, key = { it.path }) { entry ->
                         EntryRow(
                             entry = entry,
-                            isSelected = entry.path in selected,
-                            selectable = selectable,
+                            state = selectStates[entry.path] ?: SelectState.None,
+                            selectable = isSelectable(entry, request),
+                            showCheckbox = importMode,
+                            folderIcon = folderIcon,
                             p = p,
-                            onToggle = { onToggle(entry.path) },
+                            onToggle = { onToggle(entry) },
                             onOpen = { onOpen(entry.path) },
                         )
                     }
@@ -428,14 +529,6 @@ private fun LocalPage(
         Column(
             modifier = Modifier.fillMaxWidth().background(p.barBg).padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
-            if (blocked) {
-                Text(
-                    "一次只能导出一个${request.kind.label}；要导出多个请打开文件夹模式并选择目标文件夹。",
-                    color = p.panelMuted,
-                    fontSize = 12.sp,
-                )
-                Spacer(Modifier.height(4.dp))
-            }
             if (progressText.isNotEmpty()) {
                 Text(progressText, color = p.panelMuted, fontSize = 12.sp)
                 Spacer(Modifier.height(4.dp))
@@ -446,35 +539,28 @@ private fun LocalPage(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (folderMode) "已选 ${selected.size} 个文件夹" else "已选 ${selected.size} 个文件",
+                    text = if (importMode) {
+                        FileManagerCopy.selectedItems(selectedCount, request.kind)
+                    } else {
+                        FileManagerCopy.exportingSources(request.sourceIds.size)
+                    },
                     color = p.panelFg,
                     fontSize = 13.sp,
                     modifier = Modifier.weight(1f),
                 )
-                Button(
-                    onClick = onAction,
-                    enabled = !busy && !blocked && if (request.mode == FileManagerMode.Export && !folderMode) {
-                        stack.isNotEmpty()
+                FileManagerAction(
+                    icon = if (importMode) AppIcons.Add else AppIcons.Download,
+                    label = actionLabel(request),
+                    enabled = !busy && if (importMode) {
+                        // 统计出来的书数为 0 时不该看起来能点。
+                        selectedCount > 0
                     } else {
-                        selected.isNotEmpty()
+                        stack.isNotEmpty() && request.sourceIds.isNotEmpty()
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = p.accent,
-                        contentColor = Color(0xFF1C1C1E),
-                        disabledContainerColor = p.placeholderBg,
-                        disabledContentColor = p.placeholderFg,
-                    ),
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            color = Color(0xFF1C1C1E),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(actionLabel(request, folderMode, selected.size), fontSize = 14.sp)
-                }
+                    busy = busy,
+                    p = p,
+                    onClick = onAction,
+                )
             }
         }
     }
@@ -483,40 +569,38 @@ private fun LocalPage(
 @Composable
 private fun EntryRow(
     entry: FsEntry,
-    isSelected: Boolean,
+    state: SelectState,
     selectable: Boolean,
+    showCheckbox: Boolean,
+    folderIcon: SystemFolderIcon?,
     p: AppPalette,
     onToggle: () -> Unit,
     onOpen: () -> Unit,
 ) {
+    // 目录行只负责进入下一级，勾选只能走左侧选框；文件行整行可切换勾选。
+    // 导出模式的书本文件只展示：不挂点击，连按压涟漪也不给。
+    val rowClick = when {
+        entry.isDirectory -> Modifier.clickable { onOpen() }
+        selectable -> Modifier.clickable { onToggle() }
+        else -> Modifier
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { if (selectable) onToggle() else if (entry.isDirectory) onOpen() }
-            .background(if (isSelected) p.pressed else Color.Transparent)
+            .then(rowClick)
+            .background(if (showCheckbox && state == SelectState.All) p.pressed else Color.Transparent)
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (selectable) {
-            Checkbox(
-                checked = isSelected,
-                onCheckedChange = { onToggle() },
-                colors = CheckboxDefaults.colors(
-                    checkedColor = p.accent,
-                    checkmarkColor = Color(0xFF1C1C1E),
-                    uncheckedColor = p.panelBorder,
-                ),
-            )
+        if (showCheckbox) {
+            // 列表模式用方框选框：白底、黑框、黑勾，和分类弹窗同一套图标；
+            // 图标模式才用封面左上角的圆形标记。目录只选了一部分时画成灰框灰勾。
+            ListCheckMark(state = state, p = p, onClick = onToggle)
             Spacer(Modifier.width(2.dp))
         } else {
             Spacer(Modifier.width(12.dp))
         }
-        Icon(
-            imageVector = if (entry.isDirectory) AppIcons.Folder else AppIcons.File,
-            contentDescription = null,
-            tint = if (entry.isDirectory) p.accent else p.panelMuted,
-            modifier = Modifier.size(24.dp),
-        )
+        FsEntryIcon(entry = entry, folderIcon = folderIcon, size = 24.dp, p = p)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -532,7 +616,379 @@ private fun EntryRow(
         }
         if (entry.isDirectory) {
             IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
-                Icon(AppIcons.ChevronRight, contentDescription = "进入文件夹", tint = p.panelMuted)
+                Icon(AppIcons.ChevronRight, contentDescription = FileManagerCopy.ENTER_FOLDER, tint = p.panelMuted)
+            }
+        }
+    }
+}
+
+/**
+ * 图标模式：目录给大图标，文件给书籍封面（字体没有封面就回退文件图标）。
+ * 交互规则与列表一致：目录点按进入下一级、只有左上角选框切换选中；文件整格可切换选中。
+ */
+@Composable
+private fun EntryGridCell(
+    entry: FsEntry,
+    state: SelectState,
+    selectable: Boolean,
+    showCheckbox: Boolean,
+    folderIcon: SystemFolderIcon?,
+    host: FileManagerHost,
+    p: AppPalette,
+    onToggle: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val cover by produceState<ImageBitmap?>(initialValue = null, entry.path) {
+        value = if (entry.isDirectory) null else host.coverForPath(entry.path)
+    }
+    val coverImage = cover
+    val cellClick = when {
+        entry.isDirectory -> Modifier.clickable { onOpen() }
+        selectable -> Modifier.clickable { onToggle() }
+        else -> Modifier
+    }
+    val shape = RoundedCornerShape(8.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth().then(cellClick).padding(2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(3f / 4f)
+                .clip(shape)
+                .background(p.placeholderBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                entry.isDirectory -> FolderArt(folderIcon, 52.dp, p)
+                coverImage != null -> Image(
+                    bitmap = coverImage,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> Icon(
+                    AppIcons.File,
+                    contentDescription = null,
+                    tint = p.panelMuted,
+                    modifier = Modifier.size(40.dp),
+                )
+            }
+            if (showCheckbox) {
+                // 与书架编辑态同一套选中标记：白底未选、橙红底白勾；不套 Material 默认触控框。
+                SelectionMark(
+                    state = state,
+                    p = p,
+                    onClick = onToggle,
+                    modifier = Modifier.align(Alignment.TopStart).padding(2.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = entry.name,
+            color = p.panelFg,
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 条目图标：目录一律用系统文件夹图标，文件用文档图标。 */
+@Composable
+private fun FsEntryIcon(entry: FsEntry, folderIcon: SystemFolderIcon?, size: Dp, p: AppPalette) {
+    if (entry.isDirectory) {
+        FolderArt(folderIcon, size, p)
+    } else {
+        Icon(AppIcons.File, contentDescription = null, tint = p.panelMuted, modifier = Modifier.size(size))
+    }
+}
+
+/** 系统文件夹图标（取不到时回退到内置单色图标，用中性灰而不是主题金色）。 */
+@Composable
+private fun FolderArt(folderIcon: SystemFolderIcon?, size: Dp, p: AppPalette) {
+    if (folderIcon != null) {
+        Image(
+            bitmap = folderIcon.bitmap,
+            contentDescription = null,
+            colorFilter = folderIcon.tint?.let { ColorFilter.tint(it) },
+            modifier = Modifier.size(size),
+        )
+    } else {
+        Icon(AppIcons.Folder, contentDescription = null, tint = p.panelMuted, modifier = Modifier.size(size))
+    }
+}
+
+/**
+ * 选中标记：与书架编辑模式一致——未选白底圆形、选中橙红底白勾。
+ * 目录只选了一部分（子树里只有部分文件被选中）时灰底白勾，跟分类弹窗的灰勾同一套灰。
+ * 外圈保留 40dp 触控范围，比视觉圆点大，目录行只有这里切换选中。
+ */
+@Composable
+private fun SelectionMark(
+    state: SelectState,
+    p: AppPalette,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = Color(0xFFFF7043)
+    val gray = indeterminateGray(p)
+    val fill = when (state) {
+        SelectState.All -> accent
+        SelectState.Partial -> gray
+        SelectState.None -> Color.White
+    }
+    val ring = when (state) {
+        SelectState.All -> accent
+        SelectState.Partial -> gray
+        SelectState.None -> p.panelBorder
+    }
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(fill)
+                .border(1.dp, ring, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (state != SelectState.None) {
+                Icon(
+                    AppIcons.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 列表模式的方框选框：透明底、黑框、黑勾，图标与分类弹窗同源。
+ *
+ * 底色必须透明：图标自带边框笔画内缩，再垫一层白底会在黑框外面多出一圈白边。
+ * 半选（目录下只选了一部分文件）用灰框灰勾，与分类弹窗的灰勾同一套色。
+ * 外圈保留 40dp 触控范围，比视觉方框大，目录行只有这里切换选中。
+ */
+@Composable
+private fun ListCheckMark(state: SelectState, p: AppPalette, onClick: () -> Unit) {
+    val black = Color(0xFF1C1C1E)
+    val (icon, tint) = when (state) {
+        SelectState.All -> ShelfIcons.CheckBox to black
+        SelectState.Partial -> ShelfIcons.CheckBox to indeterminateGray(p)
+        SelectState.None -> ShelfIcons.CheckBoxOutlineBlank to black
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+/** 半选灰：与书架分类弹窗的灰勾同源（深色主题稍暗，浅色主题更浅，避免跟黑勾混）。 */
+private fun indeterminateGray(p: AppPalette): Color =
+    if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
+
+/** 底部动作按钮：与书架底栏同样的「上图标下文字」透明按钮，按压整体高亮。 */
+@Composable
+private fun FileManagerAction(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    busy: Boolean,
+    p: AppPalette,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val tint = if (enabled) p.panelFg else p.placeholderFg
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (pressed && enabled) p.pressed else Color.Transparent)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                color = tint,
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(text = label, fontSize = 12.sp, color = tint, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** 导入前对照书库的确认框：三组数量可展开看明细，默认只导入较新与未收录。 */
+@Composable
+private fun ImportConfirmDialog(
+    prompt: ImportPromptState,
+    p: AppPalette,
+    panel: Palette,
+    onCancel: () -> Unit,
+    onImportNewer: () -> Unit,
+    onImportAll: () -> Unit,
+) {
+    val inspection = prompt.inspection
+    var expanded by remember { mutableStateOf<Set<ImportFreshness>>(emptySet()) }
+    val importableCount = inspection.defaultSelection.size
+    AlertDialog(
+        onDismissRequest = onCancel,
+        // 内容只有几行分组标题，别撑到 Material 默认的 560dp 宽；固定屏幕中间的一小块。
+        modifier = Modifier.widthIn(max = 320.dp),
+        // 与分类设置弹窗同一副样子：面板底色、文字色和中等圆角。
+        containerColor = panel.bg,
+        titleContentColor = panel.text,
+        textContentColor = panel.text,
+        shape = MaterialTheme.shapes.medium,
+        title = { Text(FileManagerCopy.IMPORT_CONFIRM_TITLE) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                ImportGroup(
+                    freshness = ImportFreshness.Newer,
+                    items = inspection.newer,
+                    expanded = ImportFreshness.Newer in expanded,
+                    p = p,
+                    onToggle = {
+                        expanded = if (ImportFreshness.Newer in expanded) {
+                            expanded - ImportFreshness.Newer
+                        } else {
+                            expanded + ImportFreshness.Newer
+                        }
+                    },
+                )
+                ImportGroup(
+                    freshness = ImportFreshness.Older,
+                    items = inspection.older,
+                    expanded = ImportFreshness.Older in expanded,
+                    p = p,
+                    onToggle = {
+                        expanded = if (ImportFreshness.Older in expanded) {
+                            expanded - ImportFreshness.Older
+                        } else {
+                            expanded + ImportFreshness.Older
+                        }
+                    },
+                )
+                ImportGroup(
+                    freshness = ImportFreshness.New,
+                    items = inspection.fresh,
+                    expanded = ImportFreshness.New in expanded,
+                    p = p,
+                    onToggle = {
+                        expanded = if (ImportFreshness.New in expanded) {
+                            expanded - ImportFreshness.New
+                        } else {
+                            expanded + ImportFreshness.New
+                        }
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = if (importableCount > 0) onImportNewer else onCancel) {
+                Text(
+                    if (importableCount > 0) {
+                        FileManagerCopy.IMPORT_NEWER_AND_NEW
+                    } else {
+                        FileManagerCopy.IMPORT_NOTHING_NEW
+                    },
+                )
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onCancel) { Text(FileManagerCopy.CANCEL) }
+                if (inspection.older.isNotEmpty()) {
+                    TextButton(onClick = onImportAll) { Text(FileManagerCopy.IMPORT_ALL) }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ImportGroup(
+    freshness: ImportFreshness,
+    items: List<ImportCandidate>,
+    expanded: Boolean,
+    p: AppPalette,
+    onToggle: () -> Unit,
+) {
+    if (items.isEmpty()) return
+    val label = when (freshness) {
+        ImportFreshness.Newer -> FileManagerCopy.importNewerGroup(items.size)
+        ImportFreshness.Older -> FileManagerCopy.importOlderGroup(items.size)
+        ImportFreshness.New -> FileManagerCopy.importFreshGroup(items.size)
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = label, color = p.panelFg, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Icon(
+                AppIcons.ChevronRight,
+                contentDescription = null,
+                tint = p.panelMuted,
+                modifier = Modifier.size(20.dp).rotate(if (expanded) 90f else 0f),
+            )
+        }
+        if (expanded) {
+            items.forEach { book ->
+                Column(modifier = Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 6.dp)) {
+                    Text(
+                        text = book.author?.takeIf { it.isNotBlank() }
+                            ?.let { "${book.title}（$it）" }
+                            ?: book.title,
+                        color = p.panelFg,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = leafName(book.path),
+                        color = p.panelMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -599,18 +1055,18 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
     val p2 = p
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(
-            "电脑与当前设备连接同一个 Wi-Fi，在电脑浏览器打开下面的地址：",
+            FileManagerCopy.WIFI_HINT,
             color = p2.panelFg,
             fontSize = 14.sp,
         )
         Spacer(Modifier.height(10.dp))
         when {
             startFailed -> Text(
-                "启动服务失败：请确认设备已连接到 Wi-Fi，然后重新打开本页。",
+                FileManagerCopy.WIFI_START_FAILED,
                 color = Color(0xFFC0392B),
                 fontSize = 14.sp,
             )
-            address == null -> Text("正在启动服务…", color = p2.panelMuted, fontSize = 14.sp)
+            address == null -> Text(FileManagerCopy.WIFI_STARTING, color = p2.panelMuted, fontSize = 14.sp)
             else -> {
                 Box(
                     modifier = Modifier
@@ -623,16 +1079,16 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
                 Spacer(Modifier.height(12.dp))
                 Text(
                     if (request.mode == FileManagerMode.Import) {
-                        "只接受 ." + request.kind.extensions.joinToString(" / .") + " 文件，可多选；上传后直接进入${request.kind.label}库。"
+                        FileManagerCopy.wifiImportHint(request.kind.extensions)
                     } else {
-                        "页面只列出本次要导出的${request.kind.label}，点击即可下载。"
+                        FileManagerCopy.wifiExportHint()
                     },
                     color = p2.panelMuted,
                     fontSize = 12.sp,
                 )
                 if (request.mode == FileManagerMode.Import && receiptCount > 0) {
                     Spacer(Modifier.height(6.dp))
-                    Text("已导入 $receiptCount 个文件", color = p2.accent, fontSize = 12.sp)
+                    Text(FileManagerCopy.wifiImported(receiptCount), color = p2.accent, fontSize = 12.sp)
                 }
                 note?.let {
                     Spacer(Modifier.height(6.dp))

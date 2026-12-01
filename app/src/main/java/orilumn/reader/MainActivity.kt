@@ -19,6 +19,7 @@ import orilumn.reader.data.settings.ReaderSettingsStore
 import orilumn.reader.host.AndroidDb
 import orilumn.reader.host.AndroidFileManagerHost
 import orilumn.reader.host.AndroidFontScan
+import orilumn.reader.host.FileAccessRequester
 import orilumn.reader.host.AndroidShelfHost
 import orilumn.reader.host.AndroidShelfRepository
 import orilumn.reader.io.AppRoot
@@ -71,6 +72,9 @@ class MainActivity : ComponentActivity() {
     /** Records the primary key of the last opened book for cold-start "open and continue reading" navigation. */
     private val prefs by lazy { getSharedPreferences("reader_prefs", MODE_PRIVATE) }
 
+    /** 文件管理器入口的存储权限申请（必须在 onCreate 内、STARTED 之前注册）。 */
+    private lateinit var fileAccessRequester: FileAccessRequester
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // S30 横切注入：common Logger/AppRoot 的数据根（只首次生效；桌面壳/测试注入各自临时目录）。
@@ -98,17 +102,9 @@ class MainActivity : ComponentActivity() {
 
         val shelfRepository = AndroidShelfRepository(repository)
         val shelfHost = AndroidShelfHost(this, repository, importer)
-        val fileManagerHost = AndroidFileManagerHost(this, repository, importer, fontRepository, prefs) {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                runCatching {
-                    startActivity(
-                        android.content.Intent(
-                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            android.net.Uri.parse("package:$packageName"),
-                        ),
-                    )
-                }
-            }
+        fileAccessRequester = FileAccessRequester(this)
+        val fileManagerHost = AndroidFileManagerHost(this, repository, importer, fontRepository, prefs) { onResult ->
+            fileAccessRequester.request(onResult)
         }
         val initialSort = runCatching {
             ShelfSort.valueOf(loadPref(prefs, KEY_SORT_NAME, ShelfSort.Added.name))
@@ -159,6 +155,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (::fileAccessRequester.isInitialized) fileAccessRequester.onActivityResult(requestCode)
     }
 
     private fun openReader(bookId: Long, filePath: String) {

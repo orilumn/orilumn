@@ -98,6 +98,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.filemanager.FileManagerCopy
 import orilumn.reader.ui.filemanager.FileManagerHost
 import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
@@ -215,6 +216,24 @@ fun ShelfScreen(
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
+
+    /** 打开文件管理器前先取得存储权限；未取得时不进入页面，只给一句提示。 */
+    fun openFileManager(request: FileManagerRequest) {
+        val managerHost = fileManagerHost ?: return
+        if (!managerHost.needsAllFilesAccess()) {
+            fileManagerRequest = request
+            return
+        }
+        managerHost.requestAllFilesAccess { granted ->
+            if (granted) {
+                fileManagerRequest = request
+            } else {
+                scope.launch {
+                    snackbarHostState.showSnackbar(FileManagerCopy.ACCESS_DENIED)
+                }
+            }
+        }
+    }
 
     val view = ShelfView.valueOf(viewName)
     val sort = ShelfSort.valueOf(sortName)
@@ -677,8 +696,10 @@ fun ShelfScreen(
                                     onClick = {
                                         val ids = selected.map { it.toString() }
                                         if (ids.isNotEmpty()) {
-                                            fileManagerRequest = FileManagerRequest(
-                                                FileManagerMode.Export, FileManagerKind.Book, ids,
+                                            openFileManager(
+                                                FileManagerRequest(
+                                                    FileManagerMode.Export, FileManagerKind.Book, ids,
+                                                ),
                                             )
                                         }
                                     },
@@ -699,7 +720,9 @@ fun ShelfScreen(
                                 icon = ShelfIcons.Import, label = "导入", enabled = shelfInteractive,
                                 onClick = {
                                     if (fileManagerHost != null) {
-                                        fileManagerRequest = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book)
+                                        openFileManager(
+                                            FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book),
+                                        )
                                     } else {
                                         picker.launch()
                                     }

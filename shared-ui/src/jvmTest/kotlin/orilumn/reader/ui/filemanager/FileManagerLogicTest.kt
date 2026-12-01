@@ -30,19 +30,29 @@ class FileManagerLogicTest {
     }
 
     @Test
-    fun `勾选规则随文件夹开关切换`() {
+    fun `导入时文件和目录都能勾选`() {
         val file = FsEntry("a.epub", "/a.epub", false)
         val other = FsEntry("cover.jpg", "/cover.jpg", false)
         val dir = FsEntry("d", "/d", true)
-        assertTrue(isSelectable(file, folderMode = false, FileManagerKind.Book))
-        assertFalse(isSelectable(other, folderMode = false, FileManagerKind.Book))
-        assertFalse(isSelectable(dir, folderMode = false, FileManagerKind.Book))
-        assertTrue(isSelectable(dir, folderMode = true, FileManagerKind.Book))
-        assertFalse(isSelectable(file, folderMode = true, FileManagerKind.Book))
+        val hidden = FsEntry("hidden.epub", "/hidden.epub", false, isHidden = true)
+        val import = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book)
+        assertTrue(isSelectable(file, import))
+        assertFalse(isSelectable(other, import))
+        assertTrue(isSelectable(dir, import))
+        assertFalse(isSelectable(hidden, import))
     }
 
     @Test
-    fun `文件夹递归只收支持的文件并计数跳过`() = runBlocking {
+    fun `导出时只展示不勾选`() {
+        val file = FsEntry("a.epub", "/a.epub", false)
+        val dir = FsEntry("d", "/d", true)
+        val export = FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, listOf("1"))
+        assertFalse(isSelectable(file, export))
+        assertFalse(isSelectable(dir, export))
+    }
+
+    @Test
+    fun `文件夹递归只收支持的文件`() = runBlocking {
         val tree = mapOf(
             "/d" to listOf(
                 FsEntry("sub", "/d/sub", true),
@@ -54,59 +64,141 @@ class FileManagerLogicTest {
                 FsEntry("cover.jpg", "/d/sub/cover.jpg", false, 5),
             ),
         )
-        val scan = scanFoldersForImport(listOf("/d"), FileManagerKind.Book, { tree[it].orEmpty() })
-        assertEquals(listOf("/d/sub/b.epub", "/d/a.epub"), scan.files)
-        assertEquals(2, scan.skipped)
-        assertFalse(scan.truncated)
+        val files = scanFoldersForImport(listOf("/d"), FileManagerKind.Book, { tree[it].orEmpty() })
+        assertEquals(listOf("/d/sub/b.epub", "/d/a.epub"), files)
     }
 
     @Test
-    fun `文件夹递归达到文件上限即截断`() = runBlocking {
-        val files = (1..5).map { FsEntry("$it.epub", "/d/$it.epub", false, 1) }
-        val scan = scanFoldersForImport(listOf("/d"), FileManagerKind.Book, { files }, maxFiles = 3)
-        assertEquals(3, scan.files.size)
-        assertTrue(scan.truncated)
+    fun `文件夹递归不设文件数量上限`() = runBlocking {
+        val files = (1..250).map { FsEntry("$it.epub", "/d/$it.epub", false, 1) }
+        val scanned = scanFoldersForImport(listOf("/d"), FileManagerKind.Book, { files })
+        assertEquals(250, scanned.size)
     }
 
     @Test
-    fun `文件夹递归达到体积上限即截断`() = runBlocking {
-        val files = listOf(
-            FsEntry("a.epub", "/d/a.epub", false, 70),
-            FsEntry("b.epub", "/d/b.epub", false, 70),
+    fun `同时选文件和目录时合并导入`() = runBlocking {
+        val tree = mapOf(
+            "/d" to listOf(
+                FsEntry("sub", "/d/sub", true),
+                FsEntry("b.epub", "/d/b.epub", false, 10),
+            ),
+            "/d/sub" to listOf(FsEntry("c.epub", "/d/sub/c.epub", false, 10)),
         )
-        val scan = scanFoldersForImport(listOf("/d"), FileManagerKind.Book, { files }, maxBytes = 100)
-        assertEquals(listOf("/d/a.epub"), scan.files)
-        assertTrue(scan.truncated)
+        val entries = listOf(
+            FsEntry("a.epub", "/a.epub", false, 10),
+            FsEntry("d", "/d", true),
+        )
+        val files = collectImportFiles(
+            selected = listOf("/a.epub", "/d"),
+            entries = entries,
+            kind = FileManagerKind.Book,
+            listDirectory = { tree[it].orEmpty() },
+        )
+        assertEquals(listOf("/a.epub", "/d/sub/c.epub", "/d/b.epub"), files)
     }
 
     @Test
-    fun `文件模式只保留支持的扩展名`() {
-        val scan = filterImportFiles(listOf("/a.epub", "/b.pdf", "/c.EPUB"), FileManagerKind.Book)
-        assertEquals(listOf("/a.epub", "/c.EPUB"), scan.files)
-        assertEquals(1, scan.skipped)
+    fun `目录只有子树中确有相关文件才出现在导入列表`() = runBlocking {
+        val tree = mapOf(
+            "/has" to listOf(
+                FsEntry("sub", "/has/sub", true),
+                FsEntry("cover.jpg", "/has/cover.jpg", false),
+            ),
+            "/has/sub" to listOf(FsEntry("a.epub", "/has/sub/a.epub", false)),
+            "/empty" to listOf(FsEntry("readme.txt", "/empty/readme.txt", false)),
+            "/hidden" to listOf(FsEntry("b.epub", "/hidden/b.epub", false, isHidden = true)),
+        )
+        val entries = listOf(
+            FsEntry("has", "/has", true),
+            FsEntry("empty", "/empty", true),
+            FsEntry("hidden", "/hidden", true),
+            FsEntry("x.epub", "/x.epub", false),
+            FsEntry("cover.jpg", "/cover.jpg", false),
+        )
+        val visible = importableFsEntries(entries, FileManagerKind.Book) { tree[it].orEmpty() }
+        assertEquals(listOf("has", "x.epub"), visible.map { it.name })
     }
 
     @Test
-    fun `成功后备忘文件父目录或所选文件夹`() {
-        assertEquals("/storage/emulated/0/Books", rememberedDirectory(listOf("/storage/emulated/0/Books/a.epub"), false, "/x"))
-        assertEquals("/storage/emulated/0/Books", rememberedDirectory(listOf("/storage/emulated/0/Books"), true, "/x"))
-        assertEquals("/x", rememberedDirectory(emptyList(), false, "/x"))
+    fun `状态栏按目录里实际的书籍数计数`() = runBlocking {
+        val tree = mapOf(
+            "/d" to listOf(
+                FsEntry("sub", "/d/sub", true),
+                FsEntry("a.epub", "/d/a.epub", false),
+            ),
+            "/d/sub" to listOf(
+                FsEntry("b.epub", "/d/sub/b.epub", false),
+                FsEntry("c.epub", "/d/sub/c.epub", false),
+            ),
+        )
+        val entries = listOf(FsEntry("d", "/d", true), FsEntry("x.epub", "/x.epub", false))
+        val cache = mutableMapOf<String, List<String>>()
+        importableFsEntries(entries, FileManagerKind.Book, cache) { tree[it].orEmpty() }
+        // 勾选一个目录时要报出里面实际的三本书，而不是把目录当成一本。
+        assertEquals(3, countSelectedFiles(setOf("/d"), entries, cache))
+        assertEquals(4, countSelectedFiles(setOf("/d", "/x.epub"), entries, cache))
+        assertEquals(1, countSelectedFiles(setOf("/x.epub"), entries, cache))
+        assertEquals(0, countSelectedFiles(emptySet(), entries, cache))
     }
 
     @Test
-    fun `父路径与末段`() {
-        assertEquals("/a", parentPath("/a/b"))
-        assertEquals("/a", parentPath("/a/b/"))
-        assertEquals("/", parentPath("/a"))
-        assertEquals("C:", parentPath("C:/"))
+    fun `列目录时扫好的目录导入不再重复遍历`() = runBlocking {
+        var listings = 0
+        val tree = mapOf("/d" to listOf(FsEntry("a.epub", "/d/a.epub", false)))
+        val entries = listOf(FsEntry("d", "/d", true))
+        val cache = mutableMapOf<String, List<String>>()
+        importableFsEntries(entries, FileManagerKind.Book, cache) {
+            listings++
+            tree[it].orEmpty()
+        }
+        assertEquals(1, listings)
+        val files = collectImportFiles(listOf("/d"), entries, FileManagerKind.Book, cache) {
+            listings++
+            tree[it].orEmpty()
+        }
+        assertEquals(listOf("/d/a.epub"), files)
+        assertEquals(1, listings)
+    }
+
+    @Test
+    fun `路径末段`() {
         assertEquals("b", leafName("/a/b/"))
         assertEquals("根", leafName("根"))
+    }
+
+    @Test
+    fun `上次目录必须位于系统根之下`() {
+        val roots = listOf(FsEntry("内部存储", "/storage/emulated/0", true))
+        assertTrue(isUnderAnyRoot("/storage/emulated/0", roots))
+        assertTrue(isUnderAnyRoot("/storage/emulated/0/Books", roots))
+        assertFalse(isUnderAnyRoot("/storage/emulated/0-other", roots))
+        assertFalse(isUnderAnyRoot("/data/user/0/orilumn.reader/files/books", roots))
+
+        val windows = listOf(FsEntry("C:", "C:\\", true))
+        assertTrue(isUnderAnyRoot("C:\\Users\\reader", windows))
+    }
+
+    @Test
+    fun `隐藏文件始终不显示且不支持的文件不占一行`() {
+        val entries = listOf(
+            FsEntry("Books", "/Books", true),
+            FsEntry(".hidden", "/.hidden", true, isHidden = true),
+            FsEntry("a.epub", "/a.epub", false),
+            FsEntry(".cache", "/.cache", false, isHidden = true),
+            FsEntry("cover.jpg", "/cover.jpg", false),
+        )
+        assertEquals(listOf("Books", "a.epub", "cover.jpg"), visibleFsEntries(entries).map { it.name })
+        assertEquals(
+            listOf("Books", "a.epub"),
+            displayFsEntries(entries, FileManagerKind.Book).map { it.name },
+        )
     }
 
     @Test
     fun `导出文件名清洗与补扩展名`() {
         assertEquals("a_b.epub", sanitizeExportFileName("a/b", FileManagerKind.Book))
         assertEquals("书名.EPUB", sanitizeExportFileName("书名.EPUB", FileManagerKind.Book))
+        assertEquals("书名.epub", sanitizeExportFileName("书名", FileManagerKind.Book))
         assertEquals("font.ttf", sanitizeExportFileName("font", FileManagerKind.Font))
     }
 
@@ -124,16 +216,118 @@ class FileManagerLogicTest {
     }
 
     @Test
-    fun `导出文件模式只能处理单个源`() {
-        assertFalse(exportFileModeBlocked(FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, listOf("1"))))
-        assertTrue(exportFileModeBlocked(FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, listOf("1", "2"))))
-        assertFalse(exportFileModeBlocked(FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book)))
+    fun `动作按钮文案`() {
+        val import = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book)
+        assertEquals("导入", actionLabel(import))
+        val export = FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, listOf("1", "2"))
+        assertEquals("导出", actionLabel(export))
+    }
+
+    @Test
+    fun `状态栏按类型说明选中数量`() {
+        assertEquals("已选择 3 本书", FileManagerCopy.selectedItems(3, FileManagerKind.Book))
+        assertEquals("已选择 2 个字体", FileManagerCopy.selectedItems(2, FileManagerKind.Font))
+    }
+
+    @Test
+    fun `版本相同或缺版本时按不比书库新处理`() {
+        assertEquals(
+            ImportFreshness.Newer,
+            classifyImportVersion(2_000L, 1_000L),
+        )
+        assertEquals(
+            ImportFreshness.Older,
+            classifyImportVersion(1_000L, 2_000L),
+        )
+        assertEquals(
+            ImportFreshness.Older,
+            classifyImportVersion(1_000L, 1_000L),
+        )
+        assertEquals(
+            ImportFreshness.Older,
+            classifyImportVersion(null, 1_000L),
+        )
+        assertEquals(
+            ImportFreshness.Older,
+            classifyImportVersion(2_000L, null),
+        )
+    }
+
+    @Test
+    fun `导入前分组只在与书库有重合时需要确认`() {
+        val empty = ImportInspection(fresh = listOf(ImportCandidate("/a.epub", "A")))
+        assertFalse(empty.hasExisting)
+        assertEquals(listOf("/a.epub"), empty.defaultSelection.map { it.path })
+
+        val mixed = ImportInspection(
+            newer = listOf(ImportCandidate("/b.epub", "B")),
+            older = listOf(ImportCandidate("/c.epub", "C")),
+            fresh = listOf(ImportCandidate("/a.epub", "A")),
+        )
+        assertTrue(mixed.hasExisting)
+        assertEquals(listOf("/b.epub", "/a.epub"), mixed.defaultSelection.map { it.path })
+        assertEquals("2 本书比书库新", FileManagerCopy.importNewerGroup(2))
+        assertEquals("1 本书比书库旧", FileManagerCopy.importOlderGroup(1))
+        assertEquals("4 本未包含在书库中", FileManagerCopy.importFreshGroup(4))
     }
 
     @Test
     fun `结果文案`() {
-        assertEquals("导入 2 个，跳过重复 1 个", importSummary(FileImportOutcome(imported = 2, duplicates = 1)))
+        assertEquals("成功导入 2 个，跳过重复 1 个", importSummary(FileImportOutcome(imported = 2, duplicates = 1)))
         assertEquals("没有可导入的文件", importSummary(FileImportOutcome()))
-        assertEquals("导出 3 个，失败 1 个", exportSummary(FileExportOutcome(written = 3, failed = 1)))
+        assertEquals("成功导出 3 个，导出失败 1 个", exportSummary(FileExportOutcome(written = 3, failed = 1)))
+        assertEquals(
+            "成功导入 1 个，跳过不支持的文件 2 个，导入失败 3 个",
+            importSummary(FileImportOutcome(imported = 1, skipped = 2, failed = 3)),
+        )
+    }
+
+    @Test
+    fun `勾选目录展开子树全部文件并可整目录取消`() {
+        val dir = FsEntry("d", "/d", true)
+        val files = listOf("/d/a.epub", "/d/sub/b.epub")
+        val all = toggleSelection(emptySet(), dir, files)
+        assertEquals(files.toSet(), all)
+        assertEquals(SelectState.All, selectStateOf(all, dir, files))
+
+        val partial = all - "/d/sub/b.epub"
+        assertEquals(SelectState.Partial, selectStateOf(partial, dir, files))
+        assertEquals(all, toggleSelection(partial, dir, files))
+        assertEquals(emptySet<String>(), toggleSelection(all, dir, files))
+    }
+
+    @Test
+    fun `文件只切自己目录按子树显示半选`() {
+        val file = FsEntry("a.epub", "/d/a.epub", false)
+        val sub = FsEntry("sub", "/d/sub", true)
+        val selected = toggleSelection(emptySet(), file, emptyList())
+        assertEquals(setOf("/d/a.epub"), selected)
+        assertEquals(SelectState.All, selectStateOf(selected, file, emptyList()))
+        assertEquals(SelectState.Partial, selectStateOf(selected, sub, listOf("/d/a.epub", "/d/sub/b.epub")))
+        assertEquals(emptySet<String>(), toggleSelection(selected, file, emptyList()))
+    }
+
+    @Test
+    fun `列目录时各级子目录清单都进缓存`() = runBlocking {
+        val tree = mapOf(
+            "/d" to listOf(
+                FsEntry("sub", "/d/sub", true),
+                FsEntry("a.epub", "/d/a.epub", false),
+            ),
+            "/d/sub" to listOf(
+                FsEntry("deep", "/d/sub/deep", true),
+                FsEntry("b.epub", "/d/sub/b.epub", false),
+            ),
+            "/d/sub/deep" to listOf(FsEntry("c.epub", "/d/sub/deep/c.epub", false)),
+        )
+        val entries = listOf(FsEntry("d", "/d", true))
+        val cache = mutableMapOf<String, List<String>>()
+        importableFsEntries(entries, FileManagerKind.Book, cache) { tree[it].orEmpty() }
+
+        assertEquals(listOf("/d/sub/deep/c.epub", "/d/sub/b.epub"), cache["/d/sub"])
+        assertEquals(listOf("/d/sub/deep/c.epub"), cache["/d/sub/deep"])
+        val selected = setOf("/d/sub/deep/c.epub")
+        assertEquals(SelectState.Partial, selectStateOf(selected, FsEntry("sub", "/d/sub", true), cache["/d/sub"].orEmpty()))
+        assertEquals(SelectState.All, selectStateOf(selected, FsEntry("deep", "/d/sub/deep", true), cache["/d/sub/deep"].orEmpty()))
     }
 }

@@ -1,5 +1,7 @@
 package orilumn.reader.ui.filemanager
 
+import androidx.compose.ui.graphics.ImageBitmap
+
 /** 本次调用的方向：由入口锁定，文件管理器内不可切换。 */
 enum class FileManagerMode {
     Import,
@@ -31,6 +33,8 @@ data class FsEntry(
     val path: String,
     val isDirectory: Boolean,
     val sizeBytes: Long? = null,
+    /** 隐藏属性由平台宿主判定；界面与递归扫描一律跳过隐藏项。 */
+    val isHidden: Boolean = false,
 )
 
 /** 可导出/可下载的源条目（书或已导入字体）。 */
@@ -50,6 +54,44 @@ data class FileImportOutcome(
     val note: String? = null,
 )
 
+/** 导入前对照书库的单本结论。 */
+enum class ImportFreshness {
+    /** 书库里有同一本，且所选文件的内容版本更新。 */
+    Newer,
+
+    /** 书库里有同一本，但所选文件不比书库新（含版本相同/无法判断）。 */
+    Older,
+
+    /** 书库里还没有这一本。 */
+    New,
+}
+
+/** 导入前对照书库的一本书：标题/作者用于展示与匹配，版本时间用于判断新/旧。 */
+data class ImportCandidate(
+    val path: String,
+    val title: String,
+    val author: String? = null,
+    /** 所选文件的内容版本时间；null 表示 EPUB 没有可用的版本信息。 */
+    val versionAtMillis: Long? = null,
+    /** 书库里同一本的内容版本时间；null 表示书库副本没有可用的版本信息。 */
+    val libraryVersionAtMillis: Long? = null,
+)
+
+/**
+ * 导入前检查结果：按「比书库新 / 比书库旧 / 未收录」分组。
+ * 只有 [newer] 和 [older] 非空时才算与书库有重合，才需要先向读者确认。
+ */
+data class ImportInspection(
+    val newer: List<ImportCandidate> = emptyList(),
+    val older: List<ImportCandidate> = emptyList(),
+    val fresh: List<ImportCandidate> = emptyList(),
+) {
+    val hasExisting: Boolean get() = newer.isNotEmpty() || older.isNotEmpty()
+
+    /** 默认要导入的条目：新版本 + 书库还没有的。 */
+    val defaultSelection: List<ImportCandidate> get() = newer + fresh
+}
+
 /** 本地导出汇总；[conflicts] 非空表示存在同名目标、未写盘，等用户确认覆盖后重试。 */
 data class FileExportOutcome(
     val written: Int = 0,
@@ -68,11 +110,17 @@ data class FileExportOutcome(
  * 不引用 File/Uri/SharedPreferences 等平台类型。
  */
 interface FileManagerHost {
-    /** 平台根列表；Android 未授权全盘访问时只返回应用私有目录。 */
+    /** 平台根列表；调用方须先取得平台权限再打开文件管理器。 */
     suspend fun roots(): List<FsEntry>
+
+    /** 目录在面包屑里的显示名；默认取路径末段，平台可覆盖（如 Android 内部存储根）。 */
+    fun displayName(path: String): String = leafName(path)
 
     /** 列目录；不可访问返回空表（UI 显示空目录，不崩溃）。 */
     suspend fun listDirectory(path: String): List<FsEntry>
+
+    /** 图标模式下文件的封面；null 表示没有封面或解码失败，UI 回退到文件图标。 */
+    suspend fun coverForPath(path: String): ImageBitmap? = null
 
     /** 该路径是否为可访问目录（用于恢复上次目录，空目录也算可用）。 */
     suspend fun isAccessibleDirectory(path: String): Boolean
@@ -86,12 +134,29 @@ interface FileManagerHost {
     /** Wi-Fi 上传暂存目录，由壳保证存在。 */
     fun transferTempDir(): String
 
-    /** 按路径导入一批文件（文件夹模式由调用方递归展开后再传进来）。 */
+    /** 按路径导入一批文件（所选目录由调用方递归展开后再传进来）。
+     *
+     * [replacePaths] 中的文件明确要求更新书库：书库里同一本会先删旧记录/文件再导入。
+     * 不在其中的重复书仍然只计 [FileImportOutcome.duplicates]，不自动覆盖。
+     */
     suspend fun importPaths(
         kind: FileManagerKind,
         paths: List<String>,
+        replacePaths: Set<String> = emptySet(),
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): FileImportOutcome
+
+    /**
+     * 导入前对照书库：把所选书籍分成「比书库新 / 比书库旧 / 未收录」三组。
+     * 字体没有版本概念，默认全部属于「未收录」；宿主不实现时也按全新建处理。
+     */
+    suspend fun inspectImport(
+        kind: FileManagerKind,
+        paths: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): ImportInspection = ImportInspection(
+        fresh = paths.map { ImportCandidate(path = it, title = leafName(it)) },
+    )
 
     /**
      * 把本次调用的源条目写入每个目标目录。
@@ -113,9 +178,14 @@ interface FileManagerHost {
      */
     suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String?
 
-    /** Android 全盘访问是否尚未授权；桌面恒为 false。 */
+    /**
+     * 浏览真实文件系统所需的权限是否尚未获得；桌面恒为 false。
+     * 调用方必须在打开文件管理器之前检查，未获授权时不得进入本页面。
+     */
     fun needsAllFilesAccess(): Boolean = false
 
-    /** 引导用户去系统设置授权；桌面空实现。 */
-    fun requestAllFilesAccess() = Unit
+    /** 申请所需权限；完成后回调是否已经获得。桌面直接回调 true。 */
+    fun requestAllFilesAccess(onResult: (Boolean) -> Unit) {
+        onResult(true)
+    }
 }

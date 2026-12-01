@@ -1,6 +1,10 @@
 package orilumn.reader.desktop
 
+import androidx.compose.ui.graphics.ImageBitmap
+import orilumn.reader.data.epub.readEpubFingerprint
 import orilumn.reader.data.font.FontFace
+import orilumn.reader.io.Logger
+import orilumn.reader.ui.filemanager.CoverLoader
 import orilumn.reader.ui.filemanager.FileExportOutcome
 import orilumn.reader.ui.filemanager.FileImportOutcome
 import orilumn.reader.ui.filemanager.FileManagerHost
@@ -8,8 +12,13 @@ import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FsEntry
+import orilumn.reader.ui.filemanager.ImportCandidate
+import orilumn.reader.ui.filemanager.ImportFreshness
+import orilumn.reader.ui.filemanager.ImportInspection
 import orilumn.reader.ui.filemanager.TransferSource
+import orilumn.reader.ui.filemanager.classifyImportVersion
 import orilumn.reader.ui.filemanager.duplicateExportNames
+import orilumn.reader.ui.filemanager.leafName
 import orilumn.reader.ui.filemanager.sanitizeExportFileName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,6 +36,9 @@ class DesktopFileManagerHost(
     private val shelfHost: DesktopShelfHost,
 ) : FileManagerHost {
 
+    /** 图标模式的封面：缩略图 + 限流 + 失败也记账，见 [CoverLoader]。 */
+    private val coverLoader = CoverLoader()
+
     override suspend fun roots(): List<FsEntry> = withContext(Dispatchers.IO) {
         val roots = buildList {
             val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
@@ -37,9 +49,6 @@ class DesktopFileManagerHost(
             }
             File(System.getProperty("user.home")).takeIf { it.isDirectory }?.let {
                 add(FsEntry(it.name.ifBlank { "用户目录" }, it.absolutePath, true))
-            }
-            DesktopPaths.root.takeIf { it.isDirectory }?.let {
-                add(FsEntry("Orilumn 数据", it.absolutePath, true))
             }
         }
         roots.distinctBy { it.path }
@@ -55,10 +64,14 @@ class DesktopFileManagerHost(
                     path = file.absolutePath,
                     isDirectory = file.isDirectory,
                     sizeBytes = if (file.isFile) file.length() else null,
+                    isHidden = file.isHidden || file.name.startsWith("."),
                 )
             }.getOrNull()
         }
     }
+
+    override suspend fun coverForPath(path: String): ImageBitmap? =
+        withContext(Dispatchers.IO) { coverLoader.load(path) }
 
     override suspend fun isAccessibleDirectory(path: String): Boolean = withContext(Dispatchers.IO) {
         File(path).let { it.isDirectory && it.canRead() }
@@ -77,6 +90,7 @@ class DesktopFileManagerHost(
     override suspend fun importPaths(
         kind: FileManagerKind,
         paths: List<String>,
+        replacePaths: Set<String>,
         onProgress: (done: Int, total: Int) -> Unit,
     ): FileImportOutcome = withContext(Dispatchers.IO) {
         var imported = 0
@@ -84,16 +98,36 @@ class DesktopFileManagerHost(
         var duplicates = 0
         when (kind) {
             FileManagerKind.Book -> {
-                val existing = store.allBooks()
+                val existing = store.allBooks().toMutableList()
                 paths.forEachIndexed { index, path ->
                     onProgress(index + 1, paths.size)
                     val scanned = shelfHost.scanPath(path)
-                    val duplicate = scanned != null &&
-                        existing.any { it.sameBookAs(scanned.title, scanned.author) }
-                    when {
-                        duplicate -> duplicates++
-                        shelfHost.importPath(path) -> imported++
-                        else -> failed++
+                    val matches = scanned?.let { book ->
+                        existing.filter { it.sameBookAs(book.title, book.author) }
+                    }.orEmpty()
+                    val replace = path in replacePaths && matches.isNotEmpty()
+                    if (matches.isNotEmpty() && !replace) {
+                        duplicates++
+                    } else if (shelfHost.importPath(path)) {
+                        val oldIds = if (replace) matches.map { it.id }.toSet() else emptySet()
+                        if (replace) {
+                            // 桌面删书同时清掉书文件、封面和按书缓存目录，不需要再手动删文件。
+                            // 先导入后删：新文件打不开时书库旧版本仍在。
+                            matches.forEach { old ->
+                                store.delete(old.id)
+                                existing.remove(old)
+                            }
+                        }
+                        imported++
+                        // 同批里再出现同一本时按重复处理：把刚导入的记录也加入清单。
+                        scanned?.let { book ->
+                            store.allBooks()
+                                .filter { it.id !in oldIds && it.sameBookAs(book.title, book.author) }
+                                .maxByOrNull { it.id }
+                                ?.let(existing::add)
+                        }
+                    } else {
+                        failed++
                     }
                     deleteTemp(path)
                 }
@@ -109,6 +143,59 @@ class DesktopFileManagerHost(
             }
         }
         FileImportOutcome(imported = imported, failed = failed, duplicates = duplicates)
+    }
+
+    override suspend fun inspectImport(
+        kind: FileManagerKind,
+        paths: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): ImportInspection = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
+        if (kind != FileManagerKind.Book) {
+            return@withContext ImportInspection(fresh = paths.map { ImportCandidate(it, leafName(it)) })
+        }
+        val books = store.allBooks()
+        val libraryVersions = HashMap<Long, Long?>()
+        val newer = mutableListOf<ImportCandidate>()
+        val older = mutableListOf<ImportCandidate>()
+        val fresh = mutableListOf<ImportCandidate>()
+        paths.forEachIndexed { index, path ->
+            onProgress(index + 1, paths.size)
+            val fingerprint = runCatching { readEpubFingerprint(path) }.getOrNull()
+            if (fingerprint == null) {
+                fresh += ImportCandidate(path, leafName(path))
+                return@forEachIndexed
+            }
+            val match = books.firstOrNull { it.sameBookAs(fingerprint.title, fingerprint.author) }
+            if (match == null) {
+                fresh += ImportCandidate(path, fingerprint.title, fingerprint.author, fingerprint.versionAtMillis)
+            } else {
+                if (!libraryVersions.containsKey(match.id)) {
+                    libraryVersions[match.id] = runCatching {
+                        readEpubFingerprint(match.filePath)?.versionAtMillis
+                    }.getOrNull()
+                }
+                val libraryVersion = libraryVersions[match.id]
+                val candidate = ImportCandidate(
+                    path = path,
+                    title = fingerprint.title,
+                    author = fingerprint.author,
+                    versionAtMillis = fingerprint.versionAtMillis,
+                    libraryVersionAtMillis = libraryVersion,
+                )
+                if (classifyImportVersion(fingerprint.versionAtMillis, libraryVersion) == ImportFreshness.Newer) {
+                    newer += candidate
+                } else {
+                    older += candidate
+                }
+            }
+        }
+        ImportInspection(newer = newer, older = older, fresh = fresh).also {
+            Logger.i(
+                "Orilumn.Import",
+                "对照书库 ${paths.size} 本耗时 ${System.currentTimeMillis() - startedAt}ms",
+            )
+        }
     }
 
     override suspend fun sources(request: FileManagerRequest): List<TransferSource> =

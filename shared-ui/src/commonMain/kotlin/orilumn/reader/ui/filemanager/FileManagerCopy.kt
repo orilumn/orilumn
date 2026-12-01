@@ -1,0 +1,91 @@
+package orilumn.reader.ui.filemanager
+
+/**
+ * 文件管理器全部界面文案（单一来源）。
+ *
+ * 调整措辞只改这里，页面与结果摘要不再各自散落字符串；
+ * 新增文案也先在这里命名，避免同类提示在不同页面出现不同说法。
+ */
+object FileManagerCopy {
+    // ---- 通用 ----
+    const val TAB_LOCAL = "本地"
+    const val TAB_WIFI = "Wi-Fi"
+    const val CLOSE_MANAGER = "关闭文件管理器"
+    const val CANCEL = "取消"
+    const val CONFIRM_OVERWRITE = "覆盖"
+    const val ROOT = "根目录"
+    /** 系统内部存储根：Android 上 `/storage/emulated/0` 的末段是 `0`，直接显示没有意义。 */
+    const val INTERNAL_STORAGE = "内部存储"
+    const val EMPTY_FOLDER = "此文件夹为空"
+    const val EMPTY_IMPORT_FOLDER = "此文件夹中没有可导入的内容"
+    const val UP = "上一级"
+    const val ENTER_FOLDER = "进入文件夹"
+    const val SWITCH_TO_ICON_VIEW = "切换为图标显示"
+    const val SWITCH_TO_LIST_VIEW = "切换为列表显示"
+
+    // ---- 覆盖确认 ----
+    const val OVERWRITE_TITLE = "覆盖确认"
+    const val OVERWRITE_MESSAGE = "以下文件已存在，是否覆盖？"
+
+    // ---- 本地操作 ----
+    const val EXPORTING = "正在导出…"
+    const val ACCESS_DENIED = "未获取系统文件管理权限，无法使用文件管理器。"
+    const val NOTHING_TO_IMPORT = "所选内容中没有可导入的文件"
+    const val NOTHING_IMPORTED = "没有可导入的文件"
+    const val NOTHING_EXPORTED = "没有可写入的文件"
+    const val CHECKING_LIBRARY = "正在检查书库…"
+
+    // ---- 导入前书库对照 ----
+    const val IMPORT_CONFIRM_TITLE = "导入确认"
+    const val IMPORT_NEWER_AND_NEW = "导入较新和未收录"
+    const val IMPORT_ALL = "全部导入"
+    const val IMPORT_NOTHING_NEW = "关闭"
+
+    fun importNewerGroup(count: Int) = "$count 本书比书库新"
+
+    fun importOlderGroup(count: Int) = "$count 本书比书库旧"
+
+    fun importFreshGroup(count: Int) = "$count 本未包含在书库中"
+
+    fun checkingLibrary(done: Int, total: Int) = "正在检查书库（$done/$total）"
+
+    // ---- Wi-Fi ----
+    const val WIFI_STARTING = "正在启动服务…"
+    const val WIFI_HINT = "请确保电脑与本设备处于同一 Wi-Fi，然后在电脑浏览器中访问以下地址："
+    const val WIFI_START_FAILED = "服务启动失败。请确认设备已连接 Wi-Fi，然后重新进入此页。"
+
+    // ---- 带数量的文案 ----
+    fun selectedItems(count: Int, kind: FileManagerKind) = when (kind) {
+        FileManagerKind.Book -> "已选择 $count 本书"
+        FileManagerKind.Font -> "已选择 $count 个字体"
+    }
+
+    fun importing(done: Int, total: Int) = "正在导入（$done/$total）"
+
+    fun exporting(done: Int, total: Int) = "正在导出（$done/$total）"
+
+    fun exportingSources(count: Int) = "将导出 $count 个文件"
+
+    fun imported(count: Int) = "成功导入 $count 个"
+
+    fun duplicates(count: Int) = "跳过重复 $count 个"
+
+    fun skipped(count: Int) = "跳过不支持的文件 $count 个"
+
+    fun importFailed(count: Int) = "导入失败 $count 个"
+
+    fun exported(count: Int) = "成功导出 $count 个"
+
+    fun exportFailed(count: Int) = "导出失败 $count 个"
+
+    fun wifiImportHint(extensions: Set<String>) =
+        "仅支持 ${extensions.joinToString("、") { ".$it" }} 格式，可多选；上传完成后将自动导入。"
+
+    fun wifiExportHint() = "此处仅列出本次可导出的文件，点击即可下载。"
+
+    fun wifiImported(count: Int) = "已导入 $count 个文件"
+
+    // ---- 动作按钮 ----
+    const val IMPORT = "导入"
+    const val EXPORT = "导出"
+}

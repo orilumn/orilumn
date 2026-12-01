@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
@@ -40,6 +41,8 @@ import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.host.AndroidDb
 import orilumn.reader.host.AndroidFileManagerHost
+import orilumn.reader.host.FileAccessRequester
+import orilumn.reader.ui.filemanager.FileManagerCopy
 import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
@@ -182,6 +185,7 @@ class ReaderActivity : ComponentActivity() {
     /** 字体导入/导出改走应用内文件管理器（入口锁定方向 + FONT）。 */
     private var fontManagerRequest by mutableStateOf<FileManagerRequest?>(null)
     private lateinit var fileManagerHost: AndroidFileManagerHost
+    private lateinit var fileAccessRequester: FileAccessRequester
 
     /** 面板打开时的排版指纹；关闭时变化 → 全书 canonical 重排。 */
     private var panelGate: orilumn.reader.engine.PanelRelayoutGate? = null
@@ -247,23 +251,15 @@ class ReaderActivity : ComponentActivity() {
         settingsStore = ReaderSettingsStore(File(filesDir, "settings").absolutePath)
         bookSettingsStore = BookSettingsStore(File(filesDir, "settings").absolutePath)
         fontRepository = FontRepository(this, AndroidDb.library(this))
+        fileAccessRequester = FileAccessRequester(this)
         fileManagerHost = AndroidFileManagerHost(
             this,
             AndroidDb.repository(this),
             BookImporter(this, AndroidDb.repository(this)),
             fontRepository,
             getSharedPreferences("reader_prefs", MODE_PRIVATE),
-        ) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                runCatching {
-                    startActivity(
-                        android.content.Intent(
-                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            android.net.Uri.parse("package:$packageName"),
-                        ),
-                    )
-                }
-            }
+        ) { onResult ->
+            fileAccessRequester.request(onResult)
         }
         // 开书就直读一次字库（与桌面开书 `LaunchedEffect(book)` 同式）：批注字体是**全局设置**，
         // 解析成可绘制字形要拿完整字库表；只在面板打开时读，冷启动直接开书时批注会退回系统默认字体。
@@ -642,14 +638,7 @@ class ReaderActivity : ComponentActivity() {
                 },
                 canFontImport = true,
                 onFontImport = {
-                    fontManagerRequest = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Font)
-                },
-                onFontExport = { ids ->
-                    fontManagerRequest = FileManagerRequest(
-                        FileManagerMode.Export,
-                        FileManagerKind.Font,
-                        ids.map { it.toString() },
-                    )
+                    openFontManager(FileManagerRequest(FileManagerMode.Import, FileManagerKind.Font))
                 },
                 canFontWifiImport = true,
                 wifiUploadDir = File(cacheDir, "wifi_fonts").absolutePath,
@@ -765,6 +754,25 @@ class ReaderActivity : ComponentActivity() {
     }
 
     // ---- Settings panel font/theme platform seams (shell-owned) ----
+
+    /** 打开字体文件管理器：未获得存储权限时先申请，未获授权则不打开。 */
+    private fun openFontManager(request: FileManagerRequest) {
+        if (!fileManagerHost.needsAllFilesAccess()) {
+            fontManagerRequest = request
+            return
+        }
+        fileManagerHost.requestAllFilesAccess { granted ->
+            if (granted) {
+                fontManagerRequest = request
+            } else {
+                android.widget.Toast.makeText(
+                    this@ReaderActivity,
+                    FileManagerCopy.ACCESS_DENIED,
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
 
     /**
      * 字库**只读 DB** 重载（与桌面 `refreshFonts` 同式，方案 §2.1 收口）：
@@ -1157,6 +1165,12 @@ class ReaderActivity : ComponentActivity() {
     }
 
     // ---- Environment ----
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (::fileAccessRequester.isInitialized) fileAccessRequester.onActivityResult(requestCode)
+    }
 
     override fun onResume() {
         super.onResume()

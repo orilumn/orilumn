@@ -40,7 +40,7 @@ object FileManagerCopy {
 
     // ---- 导入前书库对照 ----
     const val IMPORT_CONFIRM_TITLE = "导入确认"
-    const val IMPORT_NEW_BOOKS = "部分导入"
+    const val IMPORT_NEW_BOOKS = "增量导入"
     const val IMPORT_ALL = "全部导入"
 
     fun importDuplicateSummary(total: Int, duplicate: Int): String =

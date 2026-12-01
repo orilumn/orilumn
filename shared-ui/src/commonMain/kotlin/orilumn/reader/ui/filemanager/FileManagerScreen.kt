@@ -876,7 +876,7 @@ private fun parentDirectoryPath(path: String): String? {
     return if (parent == path) null else parent
 }
 
-/** 导入前对照书库的确认框：提示重复数量与覆盖风险，重复书可全部导入或部分导入。 */
+/** 导入前对照书库的确认框：提示重复数量与覆盖风险，重复书可全部导入或增量导入。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportConfirmDialog(

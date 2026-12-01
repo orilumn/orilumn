@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -114,6 +115,7 @@ import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.reader.SwipeAction
 import orilumn.reader.ui.reader.SwipeActionTone
 import orilumn.reader.ui.reader.SwipeRevealRow
+import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.appPalette
 
@@ -871,6 +873,7 @@ fun ShelfScreen(
                         Surface(
                             color = shelfPanelBg,
                             shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.widthIn(max = AppDialogMaxWidth),
                         ) {
                             Column(modifier = Modifier.padding(vertical = 12.dp)) {
                                 // 就地编辑的那一行：新增和左滑改名都会把输入框放进这一行。

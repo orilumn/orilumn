@@ -83,6 +83,7 @@ import orilumn.reader.ui.reader.PageTab
 import orilumn.reader.ui.reader.Palette
 import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.shelf.ShelfIcons
+import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.appPalette
 import kotlin.random.Random
@@ -897,7 +898,7 @@ private fun ImportConfirmDialog(
         Surface(
             color = panel.bg,
             shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.widthIn(max = 320.dp),
+            modifier = Modifier.widthIn(max = AppDialogMaxWidth),
         ) {
             Column(modifier = Modifier.padding(vertical = 12.dp)) {
                 Text(

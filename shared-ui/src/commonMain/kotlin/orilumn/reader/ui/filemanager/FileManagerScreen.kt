@@ -531,6 +531,7 @@ private fun LocalPage(
                             selectable = isSelectable(entry, request),
                             showCheckbox = importMode,
                             folderIcon = folderIcon,
+                            host = host,
                             p = p,
                             onToggle = { onToggle(entry) },
                             onOpen = { onOpen(entry.path) },
@@ -604,12 +605,15 @@ private fun EntryRow(
     selectable: Boolean,
     showCheckbox: Boolean,
     folderIcon: SystemFolderIcon?,
+    host: FileManagerHost,
     p: AppPalette,
     onToggle: () -> Unit,
     onOpen: () -> Unit,
 ) {
-    // 目录行只负责进入下一级，勾选只能走左侧选框；文件行整行可切换勾选。
-    // 导出模式的书本文件只展示：不挂点击，连按压涟漪也不给。
+    val cover by produceState<ImageBitmap?>(initialValue = null, entry.path) {
+        value = if (entry.isDirectory) null else host.coverForPath(entry.path)
+    }
+    // 目录行只负责进入下一级；文件行整行可切换选中。选中标记放右侧，与书架编辑列表一致。
     val rowClick = when {
         entry.isDirectory -> Modifier.clickable { onOpen() }
         selectable -> Modifier.clickable { onToggle() }
@@ -618,21 +622,38 @@ private fun EntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (state == SelectState.All || state == SelectState.Partial) p.pressed else Color.Transparent)
             .then(rowClick)
-            .background(if (showCheckbox && state == SelectState.All) p.pressed else Color.Transparent)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showCheckbox) {
-            // 列表模式用方框选框：白底、黑框、黑勾，和分类弹窗同一套图标；
-            // 图标模式才用封面左上角的圆形标记。目录只选了一部分时画成灰框灰勾。
-            ListCheckMark(state = state, p = p, onClick = onToggle)
-            Spacer(Modifier.width(2.dp))
-        } else {
-            Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(52.dp, 78.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(p.placeholderBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            val coverImage = cover
+            when {
+                entry.isDirectory -> FolderArt(folderIcon, 32.dp, p)
+                coverImage != null -> Image(
+                    bitmap = coverImage,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> Icon(
+                    AppIcons.File,
+                    contentDescription = null,
+                    tint = p.panelMuted,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
         }
-        FsEntryIcon(entry = entry, folderIcon = folderIcon, size = 24.dp, p = p)
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = entry.name,
@@ -644,6 +665,9 @@ private fun EntryRow(
             if (!entry.isDirectory && entry.sizeBytes != null) {
                 Text(formatSize(entry.sizeBytes), color = p.panelMuted, fontSize = 11.sp)
             }
+        }
+        if (showCheckbox) {
+            SelectionMark(state = state, p = p, onClick = onToggle)
         }
         if (entry.isDirectory) {
             IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
@@ -727,15 +751,6 @@ private fun EntryGridCell(
     }
 }
 
-/** 条目图标：目录一律用系统文件夹图标，文件用文档图标。 */
-@Composable
-private fun FsEntryIcon(entry: FsEntry, folderIcon: SystemFolderIcon?, size: Dp, p: AppPalette) {
-    if (entry.isDirectory) {
-        FolderArt(folderIcon, size, p)
-    } else {
-        Icon(AppIcons.File, contentDescription = null, tint = p.panelMuted, modifier = Modifier.size(size))
-    }
-}
 
 /** 系统文件夹图标（取不到时回退到内置单色图标，用中性灰而不是主题金色）。 */
 @Composable
@@ -754,7 +769,7 @@ private fun FolderArt(folderIcon: SystemFolderIcon?, size: Dp, p: AppPalette) {
 
 /**
  * 选中标记：与书架编辑模式一致——未选白底圆形、选中橙红底白勾。
- * 目录只选了一部分（子树里只有部分文件被选中）时灰底白勾，跟分类弹窗的灰勾同一套灰。
+ * 目录只选了一部分（子树里只有部分文件被选中）时灰底白勾。
  * 外圈保留 40dp 触控范围，比视觉圆点大，目录行只有这里切换选中。
  */
 @Composable
@@ -765,16 +780,10 @@ private fun SelectionMark(
     modifier: Modifier = Modifier,
 ) {
     val accent = Color(0xFFFF7043)
-    val gray = indeterminateGray(p)
     val fill = when (state) {
         SelectState.All -> accent
-        SelectState.Partial -> gray
+        SelectState.Partial -> indeterminateGray(p)
         SelectState.None -> Color.White
-    }
-    val ring = when (state) {
-        SelectState.All -> accent
-        SelectState.Partial -> gray
-        SelectState.None -> p.panelBorder
     }
     Box(
         modifier = modifier
@@ -787,8 +796,7 @@ private fun SelectionMark(
             modifier = Modifier
                 .size(24.dp)
                 .clip(CircleShape)
-                .background(fill)
-                .border(1.dp, ring, CircleShape),
+                .background(fill),
             contentAlignment = Alignment.Center,
         ) {
             if (state != SelectState.None) {
@@ -796,41 +804,10 @@ private fun SelectionMark(
                     AppIcons.Check,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
-    }
-}
-
-/**
- * 列表模式的方框选框：透明底、黑框、黑勾，图标与分类弹窗同源。
- *
- * 底色必须透明：图标自带边框笔画内缩，再垫一层白底会在黑框外面多出一圈白边。
- * 半选（目录下只选了一部分文件）用灰框灰勾，与分类弹窗的灰勾同一套色。
- * 外圈保留 40dp 触控范围，比视觉方框大，目录行只有这里切换选中。
- */
-@Composable
-private fun ListCheckMark(state: SelectState, p: AppPalette, onClick: () -> Unit) {
-    val black = Color(0xFF1C1C1E)
-    val (icon, tint) = when (state) {
-        SelectState.All -> ShelfIcons.CheckBox to black
-        SelectState.Partial -> ShelfIcons.CheckBox to indeterminateGray(p)
-        SelectState.None -> ShelfIcons.CheckBoxOutlineBlank to black
-    }
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(24.dp),
-        )
     }
 }
 

@@ -792,6 +792,7 @@ fun ShelfScreen(
                                 CoverListRow(
                                     book = book,
                                     selected = sel,
+                                    editMode = editMode,
                                     enabled = shelfInteractive,
                                     loadCover = host::loadCover,
                                     onClick = {
@@ -1211,13 +1212,11 @@ private fun BookCoverGridItem(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (selected) {
-                            Text(
-                                text = "✓",
-                                // 勾的字形视觉重心偏低，缩小并上移一点才真正落在圆圈中心。
-                                modifier = Modifier.offset(y = (-1).dp),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                            Icon(
+                                AppIcons.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
                             )
                         }
                     }
@@ -1235,12 +1234,13 @@ private fun BookCoverGridItem(
     }
 }
 
-/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑模式右侧显示选中/未选中标记。 */
+/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑模式右侧显示选中标记。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun CoverListRow(
     book: ShelfBook,
     selected: Boolean,
+    editMode: Boolean,
     enabled: Boolean = true,
     loadCover: suspend (coverRef: String?) -> ImageBitmap?,
     onClick: () -> Unit,
@@ -1281,12 +1281,23 @@ private fun CoverListRow(
                 )
             }
         }
-        if (selected) {
-            Text(
-                text = "✓",
-                fontSize = 22.sp,
-                color = p.accent,
-            )
+        if (editMode) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Color(0xFFFF7043) else Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        AppIcons.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
     }
 }

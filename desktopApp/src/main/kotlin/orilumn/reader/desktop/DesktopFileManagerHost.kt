@@ -28,9 +28,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.Path.Companion.toPath
 import java.io.File
+import java.nio.file.Files
 
 /**
- * 桌面文件管理器宿主（平台壳）：Windows 盘符 / macOS、Linux 根与用户主目录。
+ * 桌面文件管理器宿主（平台壳）：Windows 盘符 / macOS、Linux 根与用户主目录，
+ * 以及各平台已挂载的卷（U 盘、外置盘、网盘、网络挂载）。
  *
  * 数据走既有 `DesktopShelfStore` + `FontLibrary`；上次目录存在 `~/.orilumn/prefs.properties`，
  * 不污染阅读设置与分页参数。
@@ -44,18 +46,72 @@ class DesktopFileManagerHost(
     private val coverLoader = CoverLoader()
 
     override suspend fun roots(): List<FsEntry> = withContext(Dispatchers.IO) {
+        val os = System.getProperty("os.name").orEmpty()
+        val isWindows = os.startsWith("Windows", ignoreCase = true)
+        val isMac = os.contains("Mac", ignoreCase = true)
+        // macOS 上 Time Machine 备份卷带 nobrowse 标记，Finder 也不显示，位置列表同样跳过。
+        val nobrowseMounts = if (isMac) nobrowseMounts() else emptySet()
         val roots = buildList {
-            val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
             if (isWindows) {
+                // Windows 盘符天然包括 U 盘与映射的网络驱动器。
                 File.listRoots().orEmpty().forEach { add(FsEntry(it.path, it.absolutePath, true)) }
             } else {
                 add(FsEntry("/", "/", true))
+                // 其他挂载卷：macOS 的 /Volumes（U 盘、外置盘、网络挂载、网盘）；
+                // Linux 的 /media、/mnt 与 /run/media/<用户>，覆盖插入的 U 盘和挂载的网络盘。
+                val parents = if (isMac) {
+                    listOf(File("/Volumes"))
+                } else {
+                    listOf(File("/media"), File("/mnt")) +
+                        (File("/run/media").listFiles().orEmpty().filter { it.isDirectory })
+                }
+                parents.forEach { parent ->
+                    parent.listFiles().orEmpty().forEach { volume ->
+                        if (volume.name.startsWith(".") || volume.name.startsWith("com.apple.")) return@forEach
+                        if (volume.absolutePath in nobrowseMounts) return@forEach
+                        if (!volume.isDirectory || !volume.canRead()) return@forEach
+                        // /Volumes 里可能有指向 / 的旧式别名，避免和系统磁盘重复。
+                        if (runCatching { Files.isSymbolicLink(volume.toPath()) }.getOrDefault(false)) return@forEach
+                        add(FsEntry(volume.name, volume.absolutePath, true))
+                    }
+                }
             }
             File(System.getProperty("user.home")).takeIf { it.isDirectory }?.let {
                 add(FsEntry(it.name.ifBlank { "用户目录" }, it.absolutePath, true))
             }
         }
         roots.distinctBy { it.path }
+    }
+
+    /** `mount` 输出里带 nobrowse 标记的挂载点：Time Machine 备份卷这类 Finder 也不列的位置。 */
+    private fun nobrowseMounts(): Set<String> = runCatching {
+        val process = ProcessBuilder("mount").redirectErrorStream(true).start()
+        val lines = process.inputStream.bufferedReader().use { it.readLines() }
+        process.waitFor()
+        lines.mapNotNull { line ->
+            if (!line.contains("nobrowse")) return@mapNotNull null
+            val start = line.indexOf(" on ")
+            if (start < 0) return@mapNotNull null
+            val rest = line.substring(start + 4)
+            val end = rest.indexOf(" (")
+            if (end < 0) null else unescapeMountPath(rest.substring(0, end))
+        }.toSet()
+    }.getOrDefault(emptySet())
+
+    /** mount 输出把空格等字符写成八进制转义，比较前还原成真实路径。 */
+    private fun unescapeMountPath(path: String): String = buildString {
+        var i = 0
+        while (i < path.length) {
+            if (path[i] == '\\' && i + 3 < path.length &&
+                path[i + 1] in '0'..'7' && path[i + 2] in '0'..'7' && path[i + 3] in '0'..'7'
+            ) {
+                append((((path[i + 1] - '0') shl 6) or ((path[i + 2] - '0') shl 3) or (path[i + 3] - '0')).toChar())
+                i += 4
+            } else {
+                append(path[i])
+                i++
+            }
+        }
     }
 
     // 桌面根目录就是整个磁盘（非 Windows 是「/」加用户目录），列目录时预扫子树会把首屏卡死，

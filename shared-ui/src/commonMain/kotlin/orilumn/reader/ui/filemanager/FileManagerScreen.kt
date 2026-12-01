@@ -486,7 +486,7 @@ private fun LocalPage(
     // 目录名与完整路径连成一段文字：路径紧跟名称右侧，超长时整体末尾省略，不再单独靠右。
     val location = remember(current, host, p.panelMuted) {
         buildAnnotatedString {
-            append(current?.let { host.displayName(it).ifBlank { it } } ?: FileManagerCopy.ROOT)
+            append(current?.let { host.displayName(it).ifBlank { it } } ?: FileManagerCopy.LOCATIONS)
             if (current != null) {
                 append("  ")
                 withStyle(SpanStyle(color = p.panelMuted, fontSize = 12.sp)) { append(current) }

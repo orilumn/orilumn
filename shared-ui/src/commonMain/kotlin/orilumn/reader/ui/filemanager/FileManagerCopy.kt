@@ -13,7 +13,8 @@ object FileManagerCopy {
     const val CLOSE_MANAGER = "关闭文件管理器"
     const val CANCEL = "取消"
     const val CONFIRM_OVERWRITE = "覆盖"
-    const val ROOT = "根目录"
+    /** 顶层列的不是某个磁盘根，而是一组可进入的盘符/用户目录/存储，故称「位置」。 */
+    const val LOCATIONS = "位置"
     /** 系统内部存储根：Android 上 `/storage/emulated/0` 的末段是 `0`，直接显示没有意义。 */
     const val INTERNAL_STORAGE = "内部存储"
     const val EMPTY_FOLDER = "此文件夹为空"

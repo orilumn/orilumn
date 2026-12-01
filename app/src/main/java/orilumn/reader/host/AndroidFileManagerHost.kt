@@ -2,7 +2,9 @@ package orilumn.reader.host
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import androidx.compose.ui.graphics.ImageBitmap
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
@@ -54,18 +56,55 @@ class AndroidFileManagerHost(
     /** 图标模式的封面：缩略图 + 限流 + 失败也记账，见 [CoverLoader]。 */
     private val coverLoader = CoverLoader()
 
+    /** 各存储卷的系统显示名，由 roots() 刷新；面包屑沿用同一说法。 */
+    @Volatile
+    private var volumeLabels: Map<String, String> = emptyMap()
+
     override suspend fun roots(): List<FsEntry> = withContext(Dispatchers.IO) {
-        // 只列系统存储根：应用私有书库/字库/缓存不是读者要浏览的文件系统，
+        // 只列系统存储卷：应用私有书库/字库/缓存不是读者要浏览的文件系统，
         // 它们既不能作为导入来源，也没有必要占一排入口。
         if (!context.hasAllFilesAccess()) return@withContext emptyList()
-        Environment.getExternalStorageDirectory()?.takeIf { it.isDirectory }?.let {
-            listOf(FsEntry(FileManagerCopy.INTERNAL_STORAGE, it.absolutePath, true))
-        }.orEmpty()
+        val internal = Environment.getExternalStorageDirectory()?.absolutePath
+        val volumes = buildList {
+            internal?.let { add(FsEntry(FileManagerCopy.INTERNAL_STORAGE, it, true)) }
+            androidVolumes().forEach { (label, dir) ->
+                val path = dir.absolutePath
+                if (path == internal || !dir.isDirectory || !dir.canRead()) return@forEach
+                add(FsEntry(label, path, true))
+            }
+        }.distinctBy { it.path }
+        volumeLabels = volumes.associate { it.path to it.name }
+        volumes
+    }
+
+    /** 可移动卷（SD 卡等）：新版本直接问系统，老版本从各卷的应用私有目录反推卷根。 */
+    private fun androidVolumes(): List<Pair<String, File>> {
+        val volumes = mutableListOf<Pair<String, File>>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val manager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+            manager?.storageVolumes.orEmpty().forEach { volume ->
+                val dir = volume.directory?.takeIf { it.isDirectory && it.canRead() } ?: return@forEach
+                volumes += (volume.getDescription(context).ifBlank { dir.name } to dir)
+            }
+        }
+        if (volumes.isEmpty()) {
+            val marker = "/Android/data/"
+            context.getExternalFilesDirs(null).orEmpty().forEach { appDir ->
+                val path = appDir?.absolutePath ?: return@forEach
+                val cut = path.indexOf(marker)
+                if (cut <= 0) return@forEach
+                val dir = File(path.substring(0, cut))
+                if (dir.isDirectory && dir.canRead()) volumes += ("存储卡" to dir)
+            }
+        }
+        return volumes
     }
 
     override fun displayName(path: String): String {
         val storage = Environment.getExternalStorageDirectory()?.absolutePath
-        return if (storage != null && path == storage) FileManagerCopy.INTERNAL_STORAGE else leafName(path)
+        return volumeLabels[path]
+            ?: if (storage != null && path == storage) FileManagerCopy.INTERNAL_STORAGE
+            else leafName(path)
     }
 
     override suspend fun listDirectory(path: String): List<FsEntry> = withContext(Dispatchers.IO) {

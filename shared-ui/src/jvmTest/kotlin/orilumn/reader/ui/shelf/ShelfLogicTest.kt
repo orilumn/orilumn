@@ -70,9 +70,9 @@ class ShelfLogicTest {
 
     @Test
     fun shelfSort_labelAndCycle() {
-        assertEquals("导入", ShelfSort.Added.label())
-        assertEquals("阅读", ShelfSort.Read.label())
-        assertEquals("书名", ShelfSort.Name.label())
+        assertEquals("导入时间", ShelfSort.Added.label())
+        assertEquals("阅读时间", ShelfSort.Read.label())
+        assertEquals("书籍名称", ShelfSort.Name.label())
         assertEquals(ShelfSort.Read, ShelfSort.Added.next())
         assertEquals(ShelfSort.Name, ShelfSort.Read.next())
         assertEquals(ShelfSort.Added, ShelfSort.Name.next())

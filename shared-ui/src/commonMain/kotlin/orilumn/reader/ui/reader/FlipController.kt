@@ -139,9 +139,9 @@ class FlipController(
     /**
      * 卷曲手感：本次拖动的起止点（见 `curl/CurlPull`）。
      *
-     * 参考实现 Moon+ 的折痕**恒垂直于拖动方向**，而拖动方向是「手指相对起手页边的位移」。
-     * 只记手指位置不够：同一点上，横着拖和斜着拖的折痕角度不同。上一页也记
-     * （起手边换成左缘），它的折痕同样该垂直于手指轨迹。
+     * 拖动方向是「手指相对起手页边的位移」：只记手指位置不够，同一点上横着拖和斜着拖的
+     * 折痕角度不同。上一页也记（起手边换成左缘），跟手段与上一页共用同一套按起手半边取号
+     * 的倾斜（见 `curl/followLeanOf`）。
      *
      * 只在拖动中由 [updateCurlPull] 写；松手即清（结算期间折痕听进度）。
      */
@@ -565,8 +565,9 @@ class FlipController(
      *
      * @param downX/downY 按下点（页坐标）：`downY` 是抓点的行（与参考实现 `mDragStartPos` 同口径），
      *   `downX` 决定锚点模式——右半边 `Edge`、左半边 `Crease`（见 [CurlAnchor]），整个手势只判这一次。
-     *   锚点本身与翻页方向无关；翻页方向只给倾斜锁横向符号（见 `curl/CurlPull.direction`），
-     *   分母锁在外向行程的最大值上（见 `curl/CurlPull.spanX`），两种锚点同一套
+     *   锚点本身与翻页方向无关；翻页方向只给**起手那一段**的倾斜锁横向符号（见
+     *   `curl/introLeanOf`），跟手段只看起手半边；分母锁在外向行程的最大值上（见
+     *   `curl/CurlPull.spanX`），两种锚点同一套
      * @param x/y 此刻手指的页坐标
      * @param pageW/pageH 当前页尺寸（px）：折痕斜率按页宽页高换算
      */
@@ -603,8 +604,8 @@ class FlipController(
             press = Offset(downX, downY),
             anchor = if (crease) CurlAnchor.Crease else CurlAnchor.Edge,
             blend = blend,
-            // 横向符号由起手横滑方向锁住（见 `curl/leanOf`）：翻页方向在 `beginDrag` 就定了，
-            // 整个手势不变。右半边翻上一页（手指向右）也靠它。
+            // 翻页方向在这里原样带进 CurlPull：起手那一段的倾斜符号由它决定（见
+            // `curl/introLeanOf`），`beginDrag` 定下后整个手势不变；跟手段不看它。
             direction = direction.value,
             spanX = curlSpanX,
         )

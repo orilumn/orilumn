@@ -339,8 +339,9 @@ class CurlGeometryTest {
     /**
      * 读者口径（2026-11-21）：跟手帧里**左下角一律可以卷到纸卷右侧**，左右半边起手一样。
      *
-     * 手指从下半屏往左上拖，纸角向上转（`lean < 0`），折痕下端因此越过左下角——它落在纸卷
-     * （筒）的右侧，屏幕上就是左下角被卷进去了。上限仍是卷筒退场的一个半径。
+     * 跟手段的倾斜符号只看起手半边（左半边 −1、右半边 +1，见 `followLeanOf`），与翻页方向
+     * 无关：左半边要 `lean < 0`、折痕下端越过左下角，竖向分量得朝下；右半边则朝上。
+     * 上限仍是卷筒退场的一个半径。
      */
     @Test
     fun followMayCurlTheBottomLeftCornerFromEitherHalf() {
@@ -348,7 +349,7 @@ class CurlGeometryTest {
         val h = 2800f
         val exit = w * CURL3D_RADIUS_RATIO
         // 大行程：折痕被手指推到书脊附近，下端才有机会越过左下角（两半屏都要能过去）。
-        val fromLeft = CurlPull(from = Offset(600f, 2400f), to = Offset(200f, 600f), anchor = CurlAnchor.Crease)
+        val fromLeft = CurlPull(from = Offset(600f, 600f), to = Offset(200f, 2400f), anchor = CurlAnchor.Crease)
         val fromRight = CurlPull(from = Offset(w, 2400f), to = Offset(400f, 600f), anchor = CurlAnchor.Edge)
         for ((where, pull) in listOf("左半屏" to fromLeft, "右半屏" to fromRight)) {
             val s = curlFrame(w, h, 0.35f, 1, leanOf(pull, w, h), pull).shape
@@ -620,15 +621,16 @@ class CurlGeometryTest {
     }
 
     /**
-     * 向下拖：**左上角同样可以卷过纸卷**（读者 2026-11-21「上下书脊应该是相同的」），
-     * 与左下角同一条边界——最多让出一个筒径。
+     * 向上拖：**左上角同样可以卷过纸卷**（读者 2026-11-21「上下书脊应该是相同的」），
+     * 与左下角同一条边界——最多让出一个筒径。左半边的跟手倾斜符号是 −1，竖向朝上
+     * 才让折痕上端越过左上角（见 `followLeanOf`）。
      */
     @Test
     fun followMayCurlTheTopLeftCorner() {
         val w = 400f
         val h = 600f
         val exit = w * CURL3D_RADIUS_RATIO
-        val pull = CurlPull(from = Offset(300f, 150f), to = Offset(100f, 500f), anchor = CurlAnchor.Crease)
+        val pull = CurlPull(from = Offset(300f, 450f), to = Offset(100f, 100f), anchor = CurlAnchor.Crease)
         val s = curlFrame(w, h, 0.35f, 1, leanOf(pull, w, h), pull).shape
         assertTrue("左上角应当能卷过纸卷：topX=${s.topX}", s.topX < -1f)
         assertTrue("越过量不超过退场的一个筒径：topX=${s.topX}", s.topX >= -exit - 0.01f)
@@ -1021,21 +1023,15 @@ class CurlGeometryTest {
     /**
      * 四种起手（左右半边 × 两个翻页方向）的倾斜方向：
      *
-     * - **左半边（折痕锚点）**：折痕必须**垂直于手指轨迹**——折痕斜率
-     *   `(bottomX − topX) / h` 与拖动方向 `(u_x, u_y)` 互为负倒数。每个方向走自然的那一手：
-     *   下一页向左拖、上一页向右拖。
-     * - **右半边（页边锚点）**：倾斜以**翻下一页**为准，两个方向同号。读者 2026-11-26：
-     *   「右侧翻上页时，在同一个位置，与右侧翻下页的动作方向完全不同，以翻下页的动作方向
-     *   为准」。所以翻上一页（手指向右）的倾斜不再按手指轨迹取反，斜率等于翻下一页在
-     *   镜像位置的那一手。
+     * 跟手段的横向符号只看**起手半边**（`followLeanOf`：折痕锚点 −1、页边锚点 +1），与翻页
+     * 方向无关；斜率大小是竖向/横向行程 `u_y/|u_x|`。所以同一个竖向动作在左右两半互为镜像，
+     * 在同一半边的两个翻页方向上同值。
      *
      * 竖向只取 80px——拖得更陡时倾斜会被 [verticalLeanCap] 或书脊侧的端点上限收小
      * （那是另外两道约束），这里只锁「方向对不对」。
      *
      * 拖动向量从**按下点**量起（[CurlPull.press]），两种锚点同一口径；页边锚点的 `from`
-     * 是页右缘的材料点，只用来反解折痕。早先两种锚点都用 `u_y/|u_x|`，左半边起手翻上一页
-     * （起手 `u_x > 0`）时折痕被镜像成与手指平行——读者 2026-11-26 报的「屏幕左侧起手，
-     * 折痕方向没有与手指运行方向垂直，而是相反的」。
+     * 是页右缘的材料点，只用来反解折痕。
      */
     @Test
     fun theTiltFollowsTheDragFromEveryStart() {
@@ -1060,8 +1056,9 @@ class CurlGeometryTest {
                 val where = (if (crease) "左半边（折痕锚点）" else "右半边（页边锚点）") +
                     (if (direction > 0) "\u00b7下一页" else "\u00b7上一页")
                 val u = pull.unit()!!
-                // 左半边：垂直于手指轨迹；右半边：两个方向都跟翻下一页同向。
-                val want = if (crease) -u.y / u.x else dy / span
+                // 跟手段：折痕锚点 −1、页边锚点 +1，与翻页方向无关（见 `followLeanOf`）。
+                val side = if (crease) -1f else 1f
+                val want = side * u.y / kotlin.math.abs(u.x)
                 val s = curlFrame(w, h, 0.45f, direction, leanOf(pull, w, h), pull).shape
                 val got = (s.bottomX - s.topX) / h
                 assertEquals("$where\u00b7倾斜方向（lean=${s.lean}）", want, got, 0.02f)
@@ -1072,12 +1069,11 @@ class CurlGeometryTest {
     /**
      * 手指滑过按下点、回到另一侧之后再上下移动，折痕**不许镜像**。
      *
-     * 读者原话：「屏幕左侧左滑，手指滑回到右侧，这时上下移动，手势还是反向的」。起手在左半边
-     * ⇒ 折痕锚点，方向向量的起点就是按下点；手指从左边扫回右边时横向分量换号，早先
-     * `u_y/u_x` 也跟着换号，整根折痕当场镜像。现在横向符号取**起手那一刻**的
-     * [CurlPull.direction]，整个手势不变，所以按下点两侧一路扫过去，同一个竖向动作只有一个
-     * 转向；按下点正上方横向分量虽然为 0，竖直行程还在，折痕照旧朝手指动的方向转，且与两侧
-     * 连续（不许塌回竖直再弹出去）——倾斜上限按竖向行程算（见 [verticalLeanCap]）。
+     * 读者原话：「屏幕左侧左滑，手指滑回到右侧，这时上下移动，手势还是反向的」。跟手段的
+     * 横向符号只看起手半边（左半边 −1，见 `followLeanOf`），既不看横移方向、也不看翻页方向，
+     * 所以按下点两侧一路扫过去，同一个竖向动作只有一个转向：手指朝上 ⇒ 折痕上端在左，
+     * 朝下 ⇒ 上端在右。按下点正上方横向分量为 0 时竖直行程还在，倾斜由竖向行程上限
+     * （[verticalLeanCap]）兜住，不许塌回竖直再弹出去。
      */
     @Test
     fun crossingBackOverThePressPointDoesNotMirrorTheTilt() {
@@ -1098,26 +1094,16 @@ class CurlGeometryTest {
                 val down = up.copy(to = Offset(press + dx, mid + 240f))
                 val sUp = curlFrame(w, h, 0.35f, direction, leanOf(up, w, h), up).shape
                 val sDown = curlFrame(w, h, 0.35f, direction, leanOf(down, w, h), down).shape
-                // 手指向上：下一页（direction=+1）折痕上端在右，上一页（-1）在左。
-                if (direction > 0) {
-                    assertTrue(
-                        "dir=$direction dx=$dx 手指向上：折痕上端应当落在下端右边（lean=${sUp.lean}）",
-                        sUp.topX > sUp.bottomX,
-                    )
-                    assertTrue(
-                        "dir=$direction dx=$dx 手指向下：折痕上端应当落在下端左边（lean=${sDown.lean}）",
-                        sDown.topX < sDown.bottomX,
-                    )
-                } else {
-                    assertTrue(
-                        "dir=$direction dx=$dx 手指向上：折痕上端应当落在下端左边（lean=${sUp.lean}）",
-                        sUp.topX < sUp.bottomX,
-                    )
-                    assertTrue(
-                        "dir=$direction dx=$dx 手指向下：折痕上端应当落在下端右边（lean=${sDown.lean}）",
-                        sDown.topX > sDown.bottomX,
-                    )
-                }
+                // 跟手段只看半边：左半边 −1。手指向上 ⇒ 折痕上端落在下端左边，向下则相反，
+                // 与滑到按下点哪一侧、翻页方向都无关（镜像就会在这里翻号）。
+                assertTrue(
+                    "dir=$direction dx=$dx 手指向上：折痕上端应当落在下端左边（lean=${sUp.lean}）",
+                    sUp.topX < sUp.bottomX,
+                )
+                assertTrue(
+                    "dir=$direction dx=$dx 手指向下：折痕上端应当落在下端右边（lean=${sDown.lean}）",
+                    sDown.topX > sDown.bottomX,
+                )
             }
         }
         for (direction in listOf(1, -1)) {
@@ -1127,11 +1113,12 @@ class CurlGeometryTest {
                 anchor = CurlAnchor.Crease,
                 direction = direction,
             )
-            // 正上方：横向分量为 0，竖直行程 240px 还在 ⇒ 折痕仍朝手指动的方向转，且与两侧连续。
+            // 正上方：横向分量为 0，竖直行程 240px 还在 ⇒ 折痕仍朝手指动的方向转（左半边
+            // 横向符号恒为 −1，手指朝上 ⇒ `lean > 0`），与翻页方向无关，且与两侧连续。
             val lean = leanOf(at, w, h)
             assertTrue(
                 "dir=$direction 按下点正上方：折痕仍朝手指方向转（lean=$lean）",
-                if (direction > 0) lean < -0.1f else lean > 0.1f,
+                lean > 0.1f,
             )
             for (dx in listOf(-10f, 10f)) {
                 val side = leanOf(at.copy(to = Offset(press + dx, mid - 240f)), w, h)
@@ -1201,48 +1188,43 @@ class CurlGeometryTest {
     }
 
     /**
-     * 同一侧起手，两个翻页方向的倾斜关系由锚点决定：
+     * 同一侧起手，两个翻页方向的倾斜关系：
      *
-     * - **左半边（折痕锚点）互为镜像**：按下点相同、手指朝各自方向移同样远、竖移相同
-     *   ⇒ 倾斜大小相同、符号相反（读者 2026-11-26：「从左侧起步的两个动作，翻上页、下页，
-     *   除了用的截图不同，动画动作应该是完全相同的」）。
-     * - **右半边（页边锚点）同向**：纸始终是被页右缘往左拉，两个翻页方向在屏幕上的倾斜
-     *   符号相同（读者 2026-11-26：「右侧翻上页时，在同一个位置，与右侧翻下页的动作方向
-     *   完全不同，以翻下页的动作方向为准」）。
+     * - **同一半边，两个翻页方向同值**：跟手段的横向符号只看起手半边（`followLeanOf`：
+     *   折痕锚点 −1、页边锚点 +1），与翻页方向无关；同一竖移两个方向算出同一个倾角。
+     * - **左右两半互为镜像**：同一竖移，左半边 −1、右半边 +1，大小相同、符号相反。
      */
     @Test
     fun theTwoDirectionsOnEachHalf() {
         val w = 1840f
         val h = 2800f
-        for (crease in listOf(false, true)) {
+        fun leanAt(crease: Boolean, direction: Int, dy: Float): Float {
             val press = Offset(if (crease) 700f else 1400f, 1600f)
-            for (dy in listOf(-80f, 80f)) {
-                fun lean(direction: Int) = leanOf(
-                    CurlPull(
-                        from = if (crease) press else Offset(w, press.y),
-                        to = Offset(press.x + direction * -400f, press.y + dy),
-                        press = press,
-                        anchor = if (crease) CurlAnchor.Crease else CurlAnchor.Edge,
-                        direction = direction,
-                        spanX = 400f,
-                    ),
-                    w,
-                    h,
-                )
-                val next = lean(1)
-                val prev = lean(-1)
-                assertTrue("这一手应当有倾斜（next=$next prev=$prev）", kotlin.math.abs(next) > 0.1f)
-                assertEquals(
-                    if (crease) {
-                        "左半边 dy=$dy 两个方向必须镜像"
-                    } else {
-                        "右半边 dy=$dy 两个方向必须同向（以翻下页为准）"
-                    },
-                    if (crease) -next else next,
-                    prev,
-                    1e-3f,
-                )
-            }
+            return leanOf(
+                CurlPull(
+                    from = if (crease) press else Offset(w, press.y),
+                    to = Offset(press.x + direction * -400f, press.y + dy),
+                    press = press,
+                    anchor = if (crease) CurlAnchor.Crease else CurlAnchor.Edge,
+                    direction = direction,
+                    spanX = 400f,
+                ),
+                w,
+                h,
+            )
+        }
+        for (dy in listOf(-80f, 80f)) {
+            val leftNext = leanAt(crease = true, direction = 1, dy = dy)
+            val leftPrev = leanAt(crease = true, direction = -1, dy = dy)
+            val rightNext = leanAt(crease = false, direction = 1, dy = dy)
+            val rightPrev = leanAt(crease = false, direction = -1, dy = dy)
+            assertTrue(
+                "这一手应当有倾斜（左 $leftNext / 右 $rightNext）",
+                kotlin.math.abs(leftNext) > 0.1f && kotlin.math.abs(rightNext) > 0.1f,
+            )
+            assertEquals("左半边 dy=$dy 两个翻页方向必须同值", leftNext, leftPrev, 1e-3f)
+            assertEquals("右半边 dy=$dy 两个翻页方向必须同值", rightNext, rightPrev, 1e-3f)
+            assertEquals("左右两半同一动作必须互为镜像", -leftNext, rightNext, 1e-3f)
         }
     }
 

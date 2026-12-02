@@ -92,6 +92,7 @@ class FileTransferServerTest {
             val (code, body) = get(port, "/")
             assertEquals(200, code)
             assertTrue(body.contains("书名.epub"))
+            assertTrue(body.contains("const EXTS=[\"epub\"];"))
 
             val (dataCode, data) = get(port, "/download/a1")
             assertEquals(200, dataCode)

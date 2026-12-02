@@ -1085,7 +1085,7 @@ fun LanTransferScreen(
     val server = remember(kind, host) {
         FileTransferServer(
             uploadDirPath = host.transferTempDir(),
-            title = "导入/导出书籍",
+            title = FileManagerCopy.REMOTE_MANAGE,
             acceptExtensions = kind.extensions,
             uploadEnabled = true,
             listDownloads = {
@@ -1136,7 +1136,7 @@ fun LanTransferScreen(
         ) {
             BackChip { onClose(null) }
             Text(
-                text = "导入/导出书籍",
+                text = FileManagerCopy.REMOTE_MANAGE,
                 color = p.barFg,
                 fontSize = 15.sp,
                 maxLines = 1,
@@ -1146,7 +1146,19 @@ fun LanTransferScreen(
         }
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
+                FileManagerCopy.WIFI_REMOTE_HINT,
+                color = p.panelFg,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
                 FileManagerCopy.WIFI_HINT,
+                color = p.panelFg,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                FileManagerCopy.WIFI_ADDRESS_HINT,
                 color = p.panelFg,
                 fontSize = 14.sp,
             )

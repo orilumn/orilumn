@@ -332,6 +332,7 @@ class FileTransferServer(
             const initialTags=$initialTags;
             const GRID_ICON='$gridIcon';
             const LIST_ICON='$listIcon';
+            const EXTS=${json.encodeToString(acceptExtensions.map { it.lowercase() }.sorted())};
             let view='grid', library=initial, tags=initialTags, staged=[], inspect=[];
             let sort='added';
             let tagFilter=new Set([0,...tags.map(t=>String(t.id))]);
@@ -339,6 +340,12 @@ class FileTransferServer(
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
+            // 页面上只显示书名，去掉 .epub 这类本类型扩展名；下载文件名仍用原名。
+            function bookName(s){
+              const text=String(s??''); const lower=text.toLowerCase();
+              for(const ext of EXTS){ if(lower.endsWith('.'+ext)) return text.slice(0,text.length-ext.length-1); }
+              return text;
+            }
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
             function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
             function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'书籍名称'}
@@ -374,7 +381,7 @@ class FileTransferServer(
                 const href='/download/'+encodeURIComponent(item.id);
                 const dl=' download="'+esc(item.name)+'"';
                 const coverTag='<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
-                const nameTag='<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(item.name)+'</a>';
+                const nameTag='<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>';
                 return '<div class="'+(view==='grid'?'card':'item')+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
             }
@@ -425,7 +432,7 @@ class FileTransferServer(
               summary.innerHTML=esc(summaryText)+'<b>'+esc(warnText)+'</b>';
               confirmList.innerHTML=inspect.map(i=>{
                 const tag=i.freshness==='fresh'?'<span class="ok">新书</span>':(i.freshness==='newer'?'<span class="warn">比书库新</span>':'<span class="warn">已在书库</span>');
-                return '<div class="row"><div><div>'+esc(i.name)+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';
+                return '<div class="row"><div><div>'+esc(bookName(i.name))+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';
               }).join('');
               document.getElementById('newImport').disabled=fresh.length===0;
               panel.style.display='flex';

@@ -53,8 +53,11 @@ object FileManagerCopy {
     fun checkingLibrary(done: Int, total: Int) = "正在检查书库（$done/$total）"
 
     // ---- Wi-Fi ----
+    const val REMOTE_MANAGE = "远程管理"
     const val WIFI_STARTING = "正在启动服务…"
-    const val WIFI_HINT = "请确保网络畅通，并在保持本窗口打开的情况下，在局域网内任何计算机的浏览器中访问以下地址："
+    const val WIFI_REMOTE_HINT = "通过局域网内任何计算机的浏览器远程管理本地书库，目前支持书籍导入和导出。"
+    const val WIFI_HINT = "请确保网络畅通，并在浏览器会话活动期间，保持本窗口打开。"
+    const val WIFI_ADDRESS_HINT = "请在浏览器地址栏中输入以下地址，并在必要时刷新浏览器页面"
     const val WIFI_START_FAILED = "服务启动失败。请确认设备已连接网络，然后重新进入此页。"
 
     // ---- 带数量的文案 ----

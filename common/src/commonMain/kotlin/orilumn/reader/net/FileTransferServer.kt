@@ -372,8 +372,9 @@ class FileTransferServer(
               books.innerHTML=items.map(item=>{
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
                 const href='/download/'+encodeURIComponent(item.id);
-                const coverTag='<a class="cover" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
-                const nameTag='<a class="name" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+esc(item.name)+'</a>';
+                const dl=' download="'+esc(item.name)+'"';
+                const coverTag='<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
+                const nameTag='<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(item.name)+'</a>';
                 return '<div class="'+(view==='grid'?'card':'item')+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
             }

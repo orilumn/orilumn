@@ -77,9 +77,16 @@ fun countSelectedFiles(
     selected: Set<String>,
     entries: List<FsEntry>,
     cache: Map<String, List<String>>,
-): Int = selected.sumOf { path ->
-    val entry = entries.firstOrNull { it.path == path }
-    if (entry != null && entry.isDirectory) cache[path]?.size ?: 0 else 1
+): Int {
+    if (selected.isEmpty()) return 0
+    // 先建一次「本页哪些路径是目录」的集合：原先对每个选中项都 `entries.firstOrNull`，
+    // 全选时是 O(选中数 × 条目数)，大目录里点一下要扫几十万次。
+    val directories = entries.asSequence()
+        .filter { it.isDirectory }
+        .mapTo(HashSet()) { it.path }
+    return selected.sumOf { path ->
+        if (path in directories) cache[path]?.size ?: 0 else 1
+    }
 }
 
 /**

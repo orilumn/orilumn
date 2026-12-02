@@ -332,7 +332,7 @@ class FileManagerLogicTest {
             FileManagerCopy.importDuplicateSummary(5, 3),
         )
         assertEquals(
-            "选中的3本书全部与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。",
+            "已选中3本书，其中3本与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。",
             FileManagerCopy.importDuplicateSummary(3, 3),
         )
     }

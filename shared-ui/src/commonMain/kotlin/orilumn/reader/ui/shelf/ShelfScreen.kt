@@ -102,6 +102,7 @@ import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FileManagerScreen
+import orilumn.reader.ui.filemanager.LanTransferScreen
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.reader.BackChip
 import orilumn.reader.ui.panel.BottomBarToolItem
@@ -160,6 +161,7 @@ fun ShelfScreen(
     val shelfPanelBg = shelfPanelPalette.bg
     var settingsOpen by remember { mutableStateOf(false) }
     var fileManagerRequest by remember { mutableStateOf<FileManagerRequest?>(null) }
+    var lanTransferOpen by remember { mutableStateOf(false) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
     val shelfInteractive = !settingsOpen
     var viewName by rememberSaveable { mutableStateOf(initialView.name) }
@@ -678,6 +680,20 @@ fun ShelfScreen(
                                 enabled = shelfInteractive && selected.isNotEmpty(),
                                 onClick = { deleteConfirm = true },
                             )
+                            if (fileManagerHost != null) {
+                                BottomBarToolItem(
+                                    icon = ShelfIcons.Export, label = "导出",
+                                    enabled = shelfInteractive && selected.isNotEmpty(),
+                                    onClick = {
+                                        val ids = selected.map { it.toString() }
+                                        if (ids.isNotEmpty()) {
+                                            openFileManager(
+                                                FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, ids),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
                         } else {
                             BottomBarToolItem(
                                 icon = if (view == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
@@ -703,13 +719,8 @@ fun ShelfScreen(
                             )
                             if (fileManagerHost != null) {
                                 BottomBarToolItem(
-                                    icon = ShelfIcons.Export, label = "导出",
-                                    enabled = shelfInteractive,
-                                    onClick = {
-                                        openFileManager(
-                                            FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book),
-                                        )
-                                    },
+                                    icon = ShelfIcons.Lan, label = "网络", enabled = shelfInteractive,
+                                    onClick = { lanTransferOpen = true },
                                 )
                             }
                             BottomBarToolItem(
@@ -1103,6 +1114,19 @@ fun ShelfScreen(
                 host = fmHost,
                 onClose = { result ->
                     fileManagerRequest = null
+                    if (result != null) {
+                        scope.launch { snackbarHostState.showSnackbar(result) }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (fmHost != null && lanTransferOpen) {
+            LanTransferScreen(
+                kind = FileManagerKind.Book,
+                host = fmHost,
+                onClose = { result ->
+                    lanTransferOpen = false
                     if (result != null) {
                         scope.launch { snackbarHostState.showSnackbar(result) }
                     }

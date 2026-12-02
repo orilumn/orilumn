@@ -92,9 +92,6 @@ import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.appPalette
 
 
-private const val TAB_LOCAL = 0
-private const val TAB_WIFI = 1
-
 /** 导入前确认对话框的状态：本轮要导入的文件 + 与书库的对照结果。 */
 private data class ImportPromptState(
     val files: List<String>,
@@ -105,7 +102,7 @@ private data class ImportPromptState(
  * 应用内文件管理器（用户层·共享 UI）。
  *
  * 一次调用只做一件事：[request] 锁定的方向与类型在页面内不可切换；本页只负责
- * 目录浏览、导入多选、上次目录与 Wi-Fi 分页，导入/导出与持久化交给 [FileManagerHost]。
+ * 目录浏览、导入多选与上次目录，导入/导出与持久化交给 [FileManagerHost]。
  * 导入只显示本次类型相关的文件与含相关内容的目录；导出只显示目录和可导出文件，目录直接作目标。
  * 调用方须先确认宿主权限已经取得，未取得时不得进入本页面。
  */
@@ -122,7 +119,6 @@ fun FileManagerScreen(
     val panel = readerPanelPalette(p.dark)
     val scope = rememberCoroutineScope()
     val blocker = remember { MutableInteractionSource() }
-    var tab by remember { mutableStateOf(TAB_LOCAL) }
     var stack by remember { mutableStateOf<List<String>>(emptyList()) }
     var entries by remember { mutableStateOf<List<FsEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -158,8 +154,8 @@ fun FileManagerScreen(
         initialized = true
     }
 
-    LaunchedEffect(request, stack, tab, initialized) {
-        if (!initialized || tab != TAB_LOCAL) return@LaunchedEffect
+    LaunchedEffect(request, stack, initialized) {
+        if (!initialized) return@LaunchedEffect
         loading = true
         val listed = sortFsEntries(
             if (stack.isEmpty()) host.roots() else host.listDirectory(stack.last()),
@@ -367,50 +363,38 @@ fun FileManagerScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 8.dp),
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PageTab(FileManagerCopy.TAB_LOCAL, tab == TAB_LOCAL, panel) { tab = TAB_LOCAL }
-                Text("|", color = panel.muted2, fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 6.dp))
-                PageTab(FileManagerCopy.TAB_WIFI, tab == TAB_WIFI, panel) { tab = TAB_WIFI }
-            }
         }
-        if (tab == TAB_LOCAL) {
-            LocalPage(
-                request = request,
-                host = host,
-                p = p,
-                panel = panel,
-                stack = stack,
-                entries = entries,
-                loading = loading,
-                selectStates = selectStates,
-                selectedCount = countSelectedFiles(selected, entries, folderFiles),
-                tickableFolders = tickableFolders,
-                exportSourceCount = exportSourceIds.size,
-                exportSourcesReady = exportSourcesReady,
-                busy = busy,
-                progressText = progressText,
-                message = message,
-                canGoUp = run {
-                    val current = stack.lastOrNull()
-                    stack.size > 1 || roots.size > 1 || (current != null && parentDirectoryPath(current)?.let { isUnderAnyRoot(it, roots) } == true)
-                },
-                iconView = iconView,
-                onToggleView = { iconView = !iconView },
-                onUp = ::goUp,
-                onOpen = ::navigateTo,
-                onToggle = ::toggle,
-                onSelectAll = ::selectAllCurrent,
-                onInvert = ::invertCurrent,
-                onAction = {
-                    if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
-                },
-            )
-        } else {
-            WifiPage(request = request, host = host, p = p)
-        }
+        LocalPage(
+            request = request,
+            host = host,
+            p = p,
+            panel = panel,
+            stack = stack,
+            entries = entries,
+            loading = loading,
+            selectStates = selectStates,
+            selectedCount = countSelectedFiles(selected, entries, folderFiles),
+            tickableFolders = tickableFolders,
+            exportSourceCount = exportSourceIds.size,
+            exportSourcesReady = exportSourcesReady,
+            busy = busy,
+            progressText = progressText,
+            message = message,
+            canGoUp = run {
+                val current = stack.lastOrNull()
+                stack.size > 1 || roots.size > 1 || (current != null && parentDirectoryPath(current)?.let { isUnderAnyRoot(it, roots) } == true)
+            },
+            iconView = iconView,
+            onToggleView = { iconView = !iconView },
+            onUp = ::goUp,
+            onOpen = ::navigateTo,
+            onToggle = ::toggle,
+            onSelectAll = ::selectAllCurrent,
+            onInvert = ::invertCurrent,
+            onAction = {
+                if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
+            },
+        )
         Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).background(p.barBg))
     }
 
@@ -1081,49 +1065,52 @@ private fun tenfold(bytes: Long, unit: Long): String {
 }
 
 /**
- * 局域网传输页：本机起服务，电脑浏览器上传/下载；方向与类型严格继承本次调用。
+ * 独立局域网传输页：本机起服务，浏览器导入/导出书库。
  * 页面离开即停服并清理暂存目录。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppPalette) {
-    val scope = rememberCoroutineScope()
+fun LanTransferScreen(
+    kind: FileManagerKind,
+    host: FileManagerHost,
+    onClose: (resultMessage: String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = appPalette()
+    val blocker = remember { MutableInteractionSource() }
     var address by remember { mutableStateOf<String?>(null) }
     var startFailed by remember { mutableStateOf(false) }
     var receiptCount by remember { mutableStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
-    val server = remember(request, host) {
+    val server = remember(kind, host) {
         FileTransferServer(
             uploadDirPath = host.transferTempDir(),
-            title = request.browserTitle,
-            acceptExtensions = request.kind.extensions,
+            title = "导入/导出书籍",
+            acceptExtensions = kind.extensions,
             uploadEnabled = true,
             listDownloads = {
-                if (request.mode == FileManagerMode.Export) {
-                    host.libraryItems(request.kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
-                } else {
-                    emptyList()
-                }
+                host.libraryItems(kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
             },
-            readDownload = { id -> host.sourcePath(FileManagerRequest(FileManagerMode.Export, request.kind), id) },
+            readDownload = { id -> host.sourcePath(FileManagerRequest(FileManagerMode.Export, kind), id) },
             listLibrary = {
-                val items = host.libraryItems(request.kind)
+                val items = host.libraryItems(kind)
                 items.map { TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover, it.tagIds, it.addedAt, it.readTime) }
             },
             listTags = {
-                host.libraryTags(request.kind).map { (id, name) -> TransferTag(id, name) }
+                host.libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
             },
-            readCover = { id -> host.coverForSource(FileManagerRequest(FileManagerMode.Export, request.kind), id) },
+            readCover = { id -> host.coverForSource(FileManagerRequest(FileManagerMode.Export, kind), id) },
             inspectUploads = { paths ->
-                val inspection = host.inspectImport(request.kind, paths)
+                val inspection = host.inspectImport(kind, paths)
                 (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
                     .map { (c, freshness) ->
                         TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
                     }
             },
             importUploads = { paths, replacePaths ->
-                val outcome = host.importPaths(request.kind, paths, replacePaths.toSet())
+                val outcome = host.importPaths(kind, paths, replacePaths.toSet())
                 if (outcome.imported > 0) receiptCount += outcome.imported
-                note = importSummary(outcome, request.kind)
+                note = importSummary(outcome, kind)
                 TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)
             },
             discardUploads = { paths -> paths.forEach { runCatching { host.deleteTempUpload(it) } } },
@@ -1134,50 +1121,69 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
         if (a == null) startFailed = true else address = a
         onDispose { server.stop() }
     }
+    BackHandler(enabled = true) { onClose(null) }
 
-    val p2 = p
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text(
-            FileManagerCopy.WIFI_HINT,
-            color = p2.panelFg,
-            fontSize = 14.sp,
-        )
-        Spacer(Modifier.height(10.dp))
-        when {
-            startFailed -> Text(
-                FileManagerCopy.WIFI_START_FAILED,
-                color = Color(0xFFC0392B),
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(p.panelBg)
+            .clickable(interactionSource = blocker, indication = null) {},
+    ) {
+        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars).background(p.barBg))
+        Row(
+            modifier = Modifier.fillMaxWidth().background(p.barBg).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BackChip { onClose(null) }
+            Text(
+                text = "导入/导出书籍",
+                color = p.barFg,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+            )
+        }
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text(
+                FileManagerCopy.WIFI_HINT,
+                color = p.panelFg,
                 fontSize = 14.sp,
             )
-            address == null -> Text(FileManagerCopy.WIFI_STARTING, color = p2.panelMuted, fontSize = 14.sp)
-            else -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(p2.placeholderBg, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Text("http://$address", color = p2.panelFg, fontSize = 16.sp)
-                }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    if (request.mode == FileManagerMode.Import) {
-                        FileManagerCopy.wifiImportHint(request.kind.extensions)
-                    } else {
-                        FileManagerCopy.wifiExportHint()
-                    },
-                    color = p2.panelMuted,
-                    fontSize = 12.sp,
+            Spacer(Modifier.height(10.dp))
+            when {
+                startFailed -> Text(
+                    FileManagerCopy.WIFI_START_FAILED,
+                    color = Color(0xFFC0392B),
+                    fontSize = 14.sp,
                 )
-                if (request.mode == FileManagerMode.Import && receiptCount > 0) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(FileManagerCopy.wifiImported(receiptCount), color = p2.accent, fontSize = 12.sp)
-                }
-                note?.let {
-                    Spacer(Modifier.height(6.dp))
-                    Text(it, color = Color(0xFFC0392B), fontSize = 12.sp)
+                address == null -> Text(FileManagerCopy.WIFI_STARTING, color = p.panelMuted, fontSize = 14.sp)
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(p.placeholderBg, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text("http://$address", color = p.panelFg, fontSize = 16.sp)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        FileManagerCopy.WIFI_LAN_HINT,
+                        color = p.panelMuted,
+                        fontSize = 12.sp,
+                    )
+                    if (receiptCount > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(FileManagerCopy.wifiImported(receiptCount), color = p.accent, fontSize = 12.sp)
+                    }
+                    note?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, color = Color(0xFFC0392B), fontSize = 12.sp)
+                    }
                 }
             }
         }
+        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).background(p.barBg))
     }
 }

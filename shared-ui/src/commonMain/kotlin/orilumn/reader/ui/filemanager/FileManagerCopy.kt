@@ -83,6 +83,8 @@ object FileManagerCopy {
 
     fun wifiExportHint() = "请等待浏览器中下载结束，才能关闭本窗口。"
 
+    const val WIFI_LAN_HINT = "请等待浏览器显示“导入完成”，或在下载结束后，才能关闭本窗口。"
+
     fun wifiImported(count: Int) = "已导入 $count 个文件"
 
     // ---- 动作按钮 ----

@@ -40,6 +40,16 @@ class FileTransferServerTest {
         }
     }
 
+    private fun contentDisposition(port: Int, path: String): String {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        return try {
+            c.responseCode
+            c.getHeaderField("Content-Disposition").orEmpty()
+        } finally {
+            c.disconnect()
+        }
+    }
+
     @Test
     fun `导入页只接受锁定类型的上传并先暂存`() {
         val dir = tempDir()
@@ -88,6 +98,10 @@ class FileTransferServerTest {
             assertEquals(listOf<Byte>(7, 8, 9), data.toByteArray().map { it.toInt().toByte() })
 
             assertEquals(404, get(port, "/download/nope").first)
+
+            val disposition = contentDisposition(port, "/download/a1")
+            assertTrue(disposition, disposition.contains("filename*=UTF-8''%E4%B9%A6%E5%90%8D.epub"))
+            assertTrue(disposition, disposition.contains("filename=\"download.epub\""))
         } finally {
             server.stop()
         }

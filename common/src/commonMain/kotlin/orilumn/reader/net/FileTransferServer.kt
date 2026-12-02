@@ -199,7 +199,7 @@ class FileTransferServer(
                 }
                 val encoded = encodeFileName(meta.fileName)
                 val ext = meta.fileName.substringAfterLast('.', "epub").filter { it.isLetterOrDigit() }.ifBlank { "epub" }
-                val fallback = "download.$ext"
+                val fallback = asciiFallbackName(meta.fileName, ext)
                 call.response.header(
                     "Content-Disposition",
                     "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
@@ -469,10 +469,23 @@ class FileTransferServer(
             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .replace("\"", "&quot;")
 
+        /**
+         * RFC 5987 的 percent-encoding：只有 ASCII 字母、数字和 `-_.` 原样保留，其余字节一律 `%XX`。
+         * 不能按 `Char.isLetterOrDigit()` 判断：它把 0x80–0xFF 的拉丁字母也算作字母，
+         * 中文名的 UTF-8 字节（如 `E4`）会原样混进响应头，浏览器解析不了 `filename*`，
+         * 只好退回 `filename="download.epub"`。
+         */
         private fun encodeFileName(name: String): String = name.encodeToByteArray().joinToString("") { b ->
             val v = b.toInt() and 0xFF
-            if (v.toChar().isLetterOrDigit() || v.toChar() in "-_.") v.toChar().toString()
+            val c = v.toChar()
+            if (v < 0x80 && (c.isLetterOrDigit() || c in "-_.")) c.toString()
             else "%" + v.toString(16).uppercase().padStart(2, '0')
+        }
+
+        /** 只认 `filename=` 的老客户端用它：书名本身是 ASCII 就照用，否则退回 `download.<扩展名>`。 */
+        private fun asciiFallbackName(name: String, ext: String): String {
+            val ascii = name.filter { it.code in 0x20..0x7E && it != '"' && it != '\\' }
+            return if (ascii.substringBeforeLast('.', "").isNotBlank()) ascii else "download.$ext"
         }
     }
 }

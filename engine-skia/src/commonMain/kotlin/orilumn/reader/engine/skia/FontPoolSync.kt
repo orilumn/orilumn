@@ -100,7 +100,15 @@ object FontPoolSync {
                 Logger.w(logTag, "skia fonts skip unreadable id=${f.id} family=${f.familyName}")
                 return@mapNotNull null
             }
-            SkiaFontPool.EmbeddedFont.forFace(f.familyName, f.displayName, bytes)
+            // 字重/斜体必须一起交给池：装池时要按这个口径改写字形二进制（见 embeddedFontProvider），
+            // 否则 UI 纠正过的字重到 Skia 又变回文件原值，选面与渲染各说各话。
+            SkiaFontPool.EmbeddedFont.forFace(
+                f.familyName,
+                f.displayName,
+                bytes,
+                weight = f.cssWeight,
+                italic = SubfamilyMetric.italic(f.subfamily),
+            )
         }
         return Assembled(embedded + bookEntries + listOfNotNull(systemSerif), failed)
     }

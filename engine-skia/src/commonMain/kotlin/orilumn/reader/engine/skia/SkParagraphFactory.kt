@@ -1,5 +1,6 @@
 package orilumn.reader.engine.skia
 
+import orilumn.reader.data.font.FontParser
 import orilumn.reader.engine.css.TextAlign
 import orilumn.reader.engine.html.CODE_TAGS
 import org.jetbrains.skia.Data
@@ -191,7 +192,11 @@ object SkParagraphFactory {
         val provider = TypefaceFontProvider()
         val loader = systemFonts()
         for (f in fonts) {
-            runCatching { checkNotNull(loader.makeFromData(Data.makeFromBytes(f.bytes), f.faceIndex)) }
+            // Skia 注册面时只认字体二进制自己的 `FontStyle`（`registerTypeface` 没有字重参数）：
+            // 项目侧纠正过的字重必须写进这份内存副本，否则 UI 显示 400、级联请求 400，Skia 仍按
+            // 文件原值（如 200）归档，读者选字重就没反应。只改副本，不动磁盘文件。
+            val bytes = f.weight?.let { FontParser.patchWeightClass(f.bytes, it, f.faceIndex) } ?: f.bytes
+            runCatching { checkNotNull(loader.makeFromData(Data.makeFromBytes(bytes), f.faceIndex)) }
                 .onSuccess { tf ->
                     provider.registerTypeface(tf, f.familyName)
                     for (a in f.aliases) {

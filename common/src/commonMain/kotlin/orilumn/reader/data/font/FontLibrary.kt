@@ -84,8 +84,15 @@ class FontLibrary(
                 }
             }
         }
-        return db.allFonts()
+        return normalizedFonts()
     }
+
+    /**
+     * 全量行 + 同族字重纠正（见 [FontWeightNormalizer]）：UI 展示与装池选择必须拿到同一份
+     * 口径，否则「面板显示 400、实际装的是 500 那档」会再次出现。只返回副本，不写库。
+     */
+    private suspend fun normalizedFonts(): List<FontFace> =
+        FontWeightNormalizer.normalize(db.allFonts())
 
     /** 按 id 取字节（key = [FontFace.id]）；缺文件只报空不断行，残留行由管理页显式删除，阅读侧永不写库。
      *  DB 层异常直接抛（SQLDelight 缺行回 null 已在内层处理；外层再包会把 DB 故障伪装成
@@ -108,17 +115,17 @@ class FontLibrary(
     suspend fun importBytes(bytes: ByteArray?, name: String): List<FontFace> = withContext(Dispatchers.IO) {
         if (bytes == null || bytes.isEmpty()) {
             Logger.w(logTag, "import failed: cannot read $name")
-            return@withContext db.allFonts()
+            return@withContext normalizedFonts()
         }
         val res = runCatching { FontParser().parse(bytes) }.getOrNull()
         if (res == null || !res.valid) {
             Logger.w(logTag, "import rejected: not a parseable font $name")
-            return@withContext db.allFonts()
+            return@withContext normalizedFonts()
         }
         val lang = FontClassifier.classify(res)
         if (!FontClassifier.isUsable(lang)) {
             Logger.w(logTag, "import rejected: unusable lang=$lang $name")
-            return@withContext db.allFonts()
+            return@withContext normalizedFonts()
         }
         val ext = name.substringAfterLast('.', "").lowercase().takeIf { it in FONT_EXTS } ?: "ttf"
         val family = pickCnFamilyName(res.familyName)
@@ -130,7 +137,7 @@ class FontLibrary(
         val fileBase = if (res.weightClass > 0) "$safe-w${res.weightClass}$widthSuffix" else "$safe$widthSuffix"
         val dispName = "$fileBase.$ext"
         val path = resolveFontTarget(dispName, bytes)
-            ?: run { Logger.w(logTag, "import rejected: cannot write fonts $name"); return@withContext db.allFonts() }
+            ?: run { Logger.w(logTag, "import rejected: cannot write fonts $name"); return@withContext normalizedFonts() }
         db.upsertFonts(
             listOf(
                 FontFace(
@@ -146,7 +153,7 @@ class FontLibrary(
             ),
         )
         Logger.i(logTag, "imported family=$family subfamily=${if (sub.isEmpty()) "(none)" else sub} weight=${res.weightClass} width=${res.widthClass} lang=$lang -> $dispName")
-        return@withContext db.allFonts()
+        return@withContext normalizedFonts()
     }
 
     /** 经已落盘文件导入（WiFi 上传落盘 / 桌面文件选择后都走这里）。 */
@@ -187,7 +194,7 @@ class FontLibrary(
         localizedNames: Map<String, String> = emptyMap(),
     ): List<FontFace> = withContext(Dispatchers.IO) {
         db.syncSystemFonts(faces, localizedNames)
-        db.allFonts()
+        normalizedFonts()
     }
 
     /** 统一列表（全量，含隐藏；展示层按 hidden 分区/标态）。 */
@@ -222,7 +229,7 @@ class FontLibrary(
      * 孤儿文件自愈（有字节无记录：重解析 + upsert，同名快路不重写；`.tmp` 残留与非字体跳过）。
      */
     suspend fun reconcileOrphanFiles(): List<FontFace> = withContext(Dispatchers.IO) {
-        val files = runCatching { fs.list(fontsDir) }.getOrNull() ?: return@withContext db.allFonts()
+        val files = runCatching { fs.list(fontsDir) }.getOrNull() ?: return@withContext normalizedFonts()
         val faces = db.allFonts()
         val known = faces.mapNotNull { it.path }.toSet()
         var healed = 0
@@ -251,7 +258,7 @@ class FontLibrary(
             healed++
         }
         if (healed > 0) Logger.i(logTag, "reconciled $healed orphan font file(s)")
-        return@withContext db.allFonts()
+        return@withContext normalizedFonts()
     }
 
     /**

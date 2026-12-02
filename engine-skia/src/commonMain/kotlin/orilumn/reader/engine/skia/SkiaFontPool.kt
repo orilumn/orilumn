@@ -105,10 +105,12 @@ object SkiaFontPool {
      * @return 集合是否发生变化（宿主据此决定是否重排）。
      */
     fun setEmbedded(fonts: List<EmbeddedFont>): Boolean {
-        // 签名含字节量：同名重导新文件也视为变化（只比名会漏）；用 byteSize 而非 bytes.size，
-        // 因为集合建好后字节会从 JVM 堆释放（见 [releaseBytesLocked]）。
-        val sig = fonts.map { Triple(it.familyName, it.aliases.sorted(), it.byteSize) }
-        val cur = this.fonts.map { Triple(it.familyName, it.aliases.sorted(), it.byteSize) }
+        // 签名含字节量与字形口径：同名重导新文件也视为变化（只比名会漏）；用 byteSize 而非
+        // bytes.size，因为集合建好后字节会从 JVM 堆释放（见 [releaseBytesLocked]）。
+        // 字重/斜体/面序号必须入签名：装池会按它们改写注册用的字形二进制（见
+        // `embeddedFontProvider`），只比族名+长度会漏掉「同一文件、纠正后字重变了」。
+        val sig = fonts.map { it.signature() }
+        val cur = this.fonts.map { it.signature() }
         if (sig == cur) return false
         synchronized(this) {
             this.fonts = fonts.toList()
@@ -118,6 +120,19 @@ object SkiaFontPool {
         }
         return true
     }
+
+    /** 池内容签名：进注册表的每一项（族名、别名、面序号、字形口径、字节量）。 */
+    private data class FontSignature(
+        val familyName: String,
+        val aliases: List<String>,
+        val faceIndex: Int,
+        val weight: Int?,
+        val italic: Boolean?,
+        val byteSize: Int,
+    )
+
+    private fun EmbeddedFont.signature(): FontSignature =
+        FontSignature(familyName, aliases.sorted(), faceIndex, weight, italic, byteSize)
 
     private fun build(): FontCollection {
         val list = fonts

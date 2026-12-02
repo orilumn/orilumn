@@ -41,34 +41,33 @@ class FileTransferServerTest {
     }
 
     @Test
-    fun `导入页只接受锁定类型的上传`() {
-        val uploads = mutableListOf<String>()
+    fun `导入页只接受锁定类型的上传并先暂存`() {
         val dir = tempDir()
         val server = FileTransferServer(
             dir, "导入书籍", setOf("epub"), uploadEnabled = true,
-            onUpload = { name, _ -> uploads += name },
+            listLibrary = { listOf(TransferItem("b1", "书库里的书", 1, "作者", false)) },
         )
         val port = server.bindAndStart("127.0.0.1", 0)
         try {
             val (code, body) = get(port, "/")
             assertEquals(200, code)
             assertTrue(body.contains("导入书籍"))
-            assertTrue(body.contains("accept=\".epub\""))
+            assertTrue(body.contains("书库里的书"))
 
-            val bad = post(port, "/upload?name=a.pdf", byteArrayOf(1, 2, 3))
+            val bad = post(port, "/api/upload?name=a.pdf", byteArrayOf(1, 2, 3))
             assertEquals(400, bad.first)
 
             val name = URLEncoder.encode("book.epub", "UTF-8")
-            val ok = post(port, "/upload?name=$name", byteArrayOf(1, 2, 3, 4))
+            val ok = post(port, "/api/upload?name=$name", byteArrayOf(1, 2, 3, 4))
             assertEquals(200, ok.first)
-            assertTrue(uploads.single().endsWith(".epub"))
+            assertTrue(ok.second.contains("book.epub"))
         } finally {
             server.stop()
         }
     }
 
     @Test
-    fun `导出页只列出源条目并按 id 下载`() {
+    fun `导出页显示书库列表并按 id 下载`() {
         val file = "书名.epub"
         val source = Files.createTempFile("transfer_source", ".epub").toFile()
         source.writeBytes(byteArrayOf(7, 8, 9))
@@ -76,13 +75,13 @@ class FileTransferServerTest {
             tempDir(), "导出书籍", setOf("epub"), uploadEnabled = false,
             listDownloads = { listOf(TransferFile("a1", file, 3)) },
             readDownload = { id -> if (id == "a1") source.absolutePath else null },
+            listLibrary = { listOf(TransferItem("a1", file, 3, "作者", false)) },
         )
         val port = server.bindAndStart("127.0.0.1", 0)
         try {
             val (code, body) = get(port, "/")
             assertEquals(200, code)
             assertTrue(body.contains("书名.epub"))
-            assertTrue(body.contains("download/a1"))
 
             val (dataCode, data) = get(port, "/download/a1")
             assertEquals(200, dataCode)

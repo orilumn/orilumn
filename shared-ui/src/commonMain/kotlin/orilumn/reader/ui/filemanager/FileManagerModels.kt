@@ -42,6 +42,8 @@ data class TransferSource(
     val id: String,
     val fileName: String,
     val sizeBytes: Long? = null,
+    val detail: String? = null,
+    val hasCover: Boolean = false,
 )
 
 /** 本地导入汇总；重复项默认跳过，不自动覆盖。 */
@@ -131,6 +133,9 @@ interface FileManagerHost {
     /** 图标模式下文件的封面；null 表示没有封面或解码失败，UI 回退到文件图标。 */
     suspend fun coverForPath(path: String): ImageBitmap? = null
 
+    /** 书库/导出条目的封面字节（浏览器端使用）；默认无封面。 */
+    suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? = null
+
     /** 该路径是否为可访问目录（用于恢复上次目录，空目录也算可用）。 */
     suspend fun isAccessibleDirectory(path: String): Boolean
 
@@ -142,6 +147,9 @@ interface FileManagerHost {
 
     /** Wi-Fi 上传暂存目录，由壳保证存在。 */
     fun transferTempDir(): String
+
+    /** 删除浏览器上传后取消导入的暂存文件；只应删除暂存目录内文件。 */
+    fun deleteTempUpload(path: String) {}
 
     /** 按路径导入一批文件（所选目录由调用方递归展开后再传进来）。
      *
@@ -180,6 +188,11 @@ interface FileManagerHost {
 
     /** 导出/Wi-Fi 下载用的源条目清单。 */
     suspend fun sources(request: FileManagerRequest): List<TransferSource>
+
+    /** 浏览器局域网页显示的书库列表（导入页看书库、导出页可复用 sources）。 */
+    suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> = sources(
+        FileManagerRequest(FileManagerMode.Export, kind, sourceIds = emptyList())
+    )
 
     /**
      * 源条目的真实文件路径（Wi-Fi 下载与本地导出共用，便于流式读写）。

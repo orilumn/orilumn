@@ -75,6 +75,9 @@ import androidx.compose.ui.backhandler.BackHandler
 import kotlinx.coroutines.launch
 import orilumn.reader.net.FileTransferServer
 import orilumn.reader.net.TransferFile
+import orilumn.reader.net.TransferInspectItem
+import orilumn.reader.net.TransferImportResult
+import orilumn.reader.net.TransferItem
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.panel.PanelHLine
@@ -1068,16 +1071,6 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
             title = request.title,
             acceptExtensions = request.kind.extensions,
             uploadEnabled = request.mode == FileManagerMode.Import,
-            onUpload = { _, path ->
-                scope.launch {
-                    val outcome = host.importPaths(request.kind, listOf(path))
-                    if (outcome.imported > 0) {
-                        receiptCount++
-                    } else {
-                        note = importSummary(outcome, request.kind)
-                    }
-                }
-            },
             listDownloads = {
                 if (request.mode == FileManagerMode.Export) {
                     host.sources(request).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
@@ -1086,6 +1079,26 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
                 }
             },
             readDownload = { id -> host.sourcePath(request, id) },
+            listLibrary = {
+                val items = if (request.mode == FileManagerMode.Export) host.sources(request)
+                else host.libraryItems(request.kind)
+                items.map { TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover) }
+            },
+            readCover = { id -> host.coverForSource(request, id) },
+            inspectUploads = { paths ->
+                val inspection = host.inspectImport(request.kind, paths)
+                (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
+                    .map { (c, freshness) ->
+                        TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
+                    }
+            },
+            importUploads = { paths, replacePaths ->
+                val outcome = host.importPaths(request.kind, paths, replacePaths.toSet())
+                if (outcome.imported > 0) receiptCount += outcome.imported
+                note = importSummary(outcome, request.kind)
+                TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)
+            },
+            discardUploads = { paths -> paths.forEach { runCatching { host.deleteTempUpload(it) } } },
         )
     }
     DisposableEffect(server) {

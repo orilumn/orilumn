@@ -259,6 +259,8 @@ class AndroidFileManagerHost(
                             id = raw,
                             fileName = sanitizeExportFileName(book.title, FileManagerKind.Book),
                             sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
+                            detail = book.author?.takeIf { it.isNotBlank() },
+                            hasCover = !book.coverPath.isNullOrBlank(),
                         )
                     }
                 }
@@ -272,10 +274,45 @@ class AndroidFileManagerHost(
                                 id = face.id.toString(),
                                 fileName = File(path).name,
                                 sizeBytes = File(path).takeIf { it.isFile }?.length(),
+                                detail = face.familyName,
                             )
                         }
                 }
             }
+        }
+
+    override suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> =
+        withContext(Dispatchers.IO) {
+            when (kind) {
+                FileManagerKind.Book -> repository.allBooks().map { book ->
+                    TransferSource(
+                        id = book.id.toString(),
+                        fileName = book.title.ifBlank { sanitizeExportFileName(book.title, FileManagerKind.Book) },
+                        sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
+                        detail = book.author?.takeIf { it.isNotBlank() },
+                        hasCover = !book.coverPath.isNullOrBlank(),
+                    )
+                }
+                FileManagerKind.Font -> fontRepository.list()
+                    .filter { it.source == FontFace.SOURCE_IMPORTED }
+                    .mapNotNull { face ->
+                        val path = face.path ?: return@mapNotNull null
+                        TransferSource(
+                            id = face.id.toString(),
+                            fileName = face.displayName,
+                            sizeBytes = File(path).takeIf { it.isFile }?.length(),
+                            detail = face.familyName,
+                        )
+                    }
+            }
+        }
+
+    override suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (request.kind != FileManagerKind.Book) return@withContext null
+            val id = sourceId.toLongOrNull() ?: return@withContext null
+            val cover = repository.getBook(id)?.coverPath ?: return@withContext null
+            runCatching { File(cover).takeIf { it.isFile }?.readBytes() }.getOrNull()
         }
 
     override suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String? =
@@ -352,6 +389,8 @@ class AndroidFileManagerHost(
     override fun needsAllFilesAccess(): Boolean = !context.hasAllFilesAccess()
 
     override fun requestAllFilesAccess(onResult: (Boolean) -> Unit) = requestAccess(onResult)
+
+    override fun deleteTempUpload(path: String) { deleteTemp(path) }
 
     /** 上传落到暂存目录的文件，导入后即清理；用户自己目录里的文件不动。 */
     private fun deleteTemp(path: String) {

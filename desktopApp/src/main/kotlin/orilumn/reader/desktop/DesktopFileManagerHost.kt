@@ -254,6 +254,8 @@ class DesktopFileManagerHost(
                             id = raw,
                             fileName = sanitizeExportFileName(book.title, FileManagerKind.Book),
                             sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
+                            detail = book.author?.takeIf { it.isNotBlank() },
+                            hasCover = !book.coverRef.isNullOrBlank(),
                         )
                     }
                 }
@@ -271,10 +273,45 @@ class DesktopFileManagerHost(
                                 id = face.id.toString(),
                                 fileName = File(path).name,
                                 sizeBytes = File(path).takeIf { it.isFile }?.length(),
+                                detail = face.familyName,
                             )
                         }
                 }
             }
+        }
+
+    override suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> =
+        withContext(Dispatchers.IO) {
+            when (kind) {
+                FileManagerKind.Book -> store.allBooks().map { book ->
+                    TransferSource(
+                        id = book.id.toString(),
+                        fileName = book.title.ifBlank { sanitizeExportFileName(book.title, FileManagerKind.Book) },
+                        sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
+                        detail = book.author?.takeIf { it.isNotBlank() },
+                        hasCover = !book.coverRef.isNullOrBlank(),
+                    )
+                }
+                FileManagerKind.Font -> store.fontLibrary().list()
+                    .filter { it.source == FontFace.SOURCE_IMPORTED }
+                    .mapNotNull { face ->
+                        val path = face.path ?: return@mapNotNull null
+                        TransferSource(
+                            id = face.id.toString(),
+                            fileName = face.displayName,
+                            sizeBytes = File(path).takeIf { it.isFile }?.length(),
+                            detail = face.familyName,
+                        )
+                    }
+            }
+        }
+
+    override suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (request.kind != FileManagerKind.Book) return@withContext null
+            val id = sourceId.toLongOrNull() ?: return@withContext null
+            val cover = store.allBooks().firstOrNull { it.id == id }?.coverRef ?: return@withContext null
+            runCatching { File(cover).takeIf { it.isFile }?.readBytes() }.getOrNull()
         }
 
     override suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String? =
@@ -346,6 +383,8 @@ class DesktopFileManagerHost(
         }
         FileExportOutcome(written = written, failed = failed, overwritten = overwritten)
     }
+
+    override fun deleteTempUpload(path: String) { deleteTemp(path) }
 
     private fun deleteTemp(path: String) {
         if (path.startsWith(transferTempDir())) runCatching { File(path).delete() }

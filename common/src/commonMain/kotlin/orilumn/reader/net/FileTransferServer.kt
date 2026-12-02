@@ -9,7 +9,9 @@ import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondBytesWriter
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
@@ -20,6 +22,9 @@ import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
@@ -34,9 +39,9 @@ data class TransferFile(
 /**
  * 通用局域网文件传输服务（common/net）：本地页的局域网分页使用。
  *
- * 与旧 `FontUploadServer` 的区别是**作用域由调用方锁定**：
- * - 导入页只接受本类型扩展名的上传（书籍 `.epub` / 字体 `.ttf` 等）；
- * - 导出页只列出调用方给的源条目，按 id 下载，不接受任意路径。
+ * 与旧版简单上传/下载页不同，这里把浏览器端做成书库视图：
+ * - 导入页显示服务端书库，浏览器上传后先落暂存、检查重复，再由用户确认导入；
+ * - 导出页显示本次可导出的书库条目，浏览器点击下载。
  *
  * 页面进出即启停（`start`/`stop`），首版不做后台常驻。
  */
@@ -45,12 +50,25 @@ class FileTransferServer(
     private val title: String,
     private val acceptExtensions: Set<String>,
     private val uploadEnabled: Boolean,
+    /** 旧的直接导入回调，保留兼容；新浏览器导入走 inspect/importUploads。 */
     private val onUpload: (name: String, absolutePath: String) -> Unit = { _, _ -> },
     private val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
     /** 按源 id 给真实文件路径；服务按块读盘直写响应，不把整本书读进内存。 */
     private val readDownload: suspend (String) -> String? = { null },
+    /** 浏览器端书库/导出列表。 */
+    private val listLibrary: suspend () -> List<TransferItem> = { emptyList() },
+    /** 书库封面；返回 null 表示无封面。 */
+    private val readCover: suspend (String) -> ByteArray? = { null },
+    /** 导入前检查暂存文件与书库的关系。 */
+    private val inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
+    /** 用户确认后执行导入。 */
+    private val importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
+        { _, _ -> TransferImportResult() },
+    /** 取消暂存文件。 */
+    private val discardUploads: suspend (List<String>) -> Unit = {},
 ) {
     private val tag = "Orilumn.Wifi"
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
     /** 生产入口：绑定 0.0.0.0 的 [PORT] 起连续端口，返回电脑侧可开的 `"ip:port"`。 */
@@ -100,30 +118,70 @@ class FileTransferServer(
     private fun Application.module() {
         routing {
             get("/") {
-                call.respondText(importPage(), ContentType.Text.Html)
+                call.respondText(page(), ContentType.Text.Html)
             }
-            post("/upload") {
+            get("/api/library") {
+                val items = runCatching { listLibrary() }.getOrDefault(emptyList())
+                call.respondText(json.encodeToString(items), ContentType.Application.Json)
+            }
+            get("/api/cover/{id}") {
+                val id = call.parameters["id"] ?: ""
+                val bytes = runCatching { readCover(id) }.getOrNull()
+                if (bytes == null || bytes.isEmpty()) {
+                    call.respondText("not found", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                call.respondBytes(bytes, ContentType.Image.JPEG)
+            }
+            post("/api/upload") {
                 if (!uploadEnabled) {
-                    call.respondText("当前任务仅支持下载，不支持上传", status = HttpStatusCode.Forbidden)
+                    call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
                 val raw = call.request.queryParameters["name"] ?: ""
                 val sanitized = FontUploadServer.sanitizeFileName(raw)
                 val ext = sanitized.substringAfterLast('.', "").lowercase()
                 if (ext !in acceptExtensions) {
-                    call.respondText("不支持的文件格式：.$ext", status = HttpStatusCode.BadRequest)
+                    call.respondText("{\"error\":\"不支持的文件格式：.$ext\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
                     return@post
                 }
                 val target = uniqueTarget(sanitized)
                 val size = runCatching { streamToFile(call.receiveChannel(), target.toString()) }.getOrDefault(-1)
                 if (size <= 0) {
                     runCatching { FileSystem.SYSTEM.delete(target) }
-                    call.respondText("文件上传失败，请重试", status = HttpStatusCode.BadRequest)
+                    call.respondText("{\"error\":\"文件上传失败，请重试\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
                     return@post
                 }
                 Logger.i(tag, "received ${target.name} (${size}B)")
-                runCatching { onUpload(target.name, target.toString()) }
-                call.respondText(mimePage(target.name), ContentType.Text.Html)
+                val staged = TransferStagedItem(path = target.toString(), name = target.name, sizeBytes = size)
+                call.respondText(json.encodeToString(staged), ContentType.Application.Json)
+            }
+            post("/api/inspect") {
+                if (!uploadEnabled) {
+                    call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                    return@post
+                }
+                val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
+                    .getOrDefault(TransferImportRequest())
+                val items = runCatching { inspectUploads(req.paths) }.getOrDefault(emptyList())
+                call.respondText(json.encodeToString(TransferInspectResult(items)), ContentType.Application.Json)
+            }
+            post("/api/import") {
+                if (!uploadEnabled) {
+                    call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                    return@post
+                }
+                val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
+                    .getOrDefault(TransferImportRequest())
+                val result = runCatching { importUploads(req.paths, req.replacePaths) }
+                    .getOrElse { TransferImportResult(failed = req.paths.size, note = it.message) }
+                call.respondText(json.encodeToString(result), ContentType.Application.Json)
+            }
+            post("/api/discard") {
+                val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
+                    .getOrDefault(TransferImportRequest())
+                runCatching { discardUploads(req.paths) }
+                call.respondText("{}", ContentType.Application.Json)
             }
             get("/download/{id}") {
                 val id = call.parameters["id"] ?: ""
@@ -191,64 +249,142 @@ class FileTransferServer(
         return size
     }
 
-    private suspend fun importPage(): String {
+    private suspend fun page(): String {
         val accept = acceptExtensions.joinToString(",") { ".$it" }
-        val total = listDownloads()
-        val downloadSection = if (!uploadEnabled && total.isNotEmpty()) {
-            val rows = total.joinToString("") { f ->
-                "<div class='item'><a href=\"download/${escape(f.id)}\">${escape(f.fileName)}</a></div>"
-            }
-            "<h2>可下载文件</h2><div class='list'>$rows</div>"
+        val items = runCatching { listLibrary() }.getOrDefault(emptyList())
+        val initial = json.encodeToString(items).replace("</", "<\\/")
+        val mode = if (uploadEnabled) "import" else "export"
+        val hint = if (uploadEnabled) {
+            "选择文件后先上传并检查与书库的重复情况，确认后再导入。请等待浏览器显示导入完成后，才能关闭本窗口。"
         } else {
-            ""
+            "请等待浏览器中下载结束，才能关闭本窗口。"
         }
         return """
             <!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>$title</title><style>
-            body{font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 20px;color:#222}
-            h1{font-size:20px}h2{font-size:17px;margin-top:28px}
-            .drop{background:#2b2b2b;color:#fff;border:none;border-radius:10px;padding:16px 20px;text-align:center;font-size:16px;cursor:pointer}
-            .drop:hover{background:#414141}
-            .list{margin-top:12px}.item{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid #eee}
-            .item a{color:#1a5fb4;text-decoration:none}.ok{color:#1a7f37}.err{color:#c0392b}
-            </style></head><body>
-            <h1>$title</h1>
+            <title>${escape(title)}</title><style>
+            :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;}
+            body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
+            .wrap{max-width:1100px;margin:0 auto;padding:24px}
+            h1{font-size:24px;margin:0 0 8px}.hint{color:var(--muted);margin:0 0 16px}
+            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0 16px}
+            button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
+            button.primary{background:#2b2b2b;color:#fff;border-color:#2b2b2b} button:disabled{opacity:.5;cursor:default}
+            .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+            .list .item{display:flex;gap:12px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-bottom:8px}
+            .card{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
+            .cover{width:100%;aspect-ratio:3/4;background:#e6e0d6;display:flex;align-items:center;justify-content:center;color:#777;font-size:13px}
+            .cover img{width:100%;height:100%;object-fit:cover;display:block}
+            .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
+            .list .cover{width:56px;min-width:56px;aspect-ratio:3/4;border-radius:4px;overflow:hidden}
+            .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+            .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px}
+            .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
+            .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+            .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
+            input[type=file]{display:none}
+            </style></head><body><div class="wrap">
+            <h1>${escape(title)}</h1>
+            <p class="hint">$hint</p>
+            <div class="bar">
+              ${if (uploadEnabled) """<button class="primary" id="pick">选择文件并导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
+              <button id="gridBtn">网格</button><button id="listBtn">列表</button>
+              <span class="muted" id="count"></span><span id="msg" class="muted"></span>
+            </div>
+            <div id="books" class="grid"></div>
+            </div>
+            <div class="panel" id="panel"><div class="dialog">
+              <h2 style="margin:0 0 8px;font-size:18px">导入确认</h2>
+              <div id="summary" class="muted"></div>
+              <div id="confirmList"></div>
+              <div class="actions">
+                <button id="cancelImport">取消</button>
+                <button id="allImport">全部导入</button>
+                <button class="primary" id="newImport">增量导入</button>
+              </div>
+            </div></div>
+            <script>
+            const MODE='$mode';
+            const initial=$initial;
+            let view='grid', library=initial, staged=[], inspect=[];
+            const books=document.getElementById('books'), count=document.getElementById('count'), msg=document.getElementById('msg');
+            const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
+            function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
+            function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
+            function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
+            function render(){
+              count.textContent='共 '+library.length+' 项';
+              books.className=view==='grid'?'grid':'list';
+              books.innerHTML=library.map(item=>{
+                const link=MODE==='export'?'<div class="status"><a class="btn" href="/download/'+encodeURIComponent(item.id)+'">下载</a></div>':'';
+                const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
+                return '<div class="'+(view==='grid'?'card':'item')+'">'
+                  +'<div class="cover">'+coverHtml(item)+'</div>'
+                  +'<div class="meta"><div class="name">'+esc(item.name)+'</div>'+detail+link+'</div></div>';
+              }).join('') || '<div class="muted">暂无内容</div>';
+            }
+            async function refresh(){try{const r=await fetch('/api/library'); if(r.ok){library=await r.json(); render();}}catch(e){}}
+            document.getElementById('gridBtn').onclick=()=>{view='grid';render()};
+            document.getElementById('listBtn').onclick=()=>{view='list';render()};
+            render();
             ${if (uploadEnabled) """
-                <p>请选择要上传的文件（$accept），可多选；上传完成后将自动导入。</p>
-                <div class="drop" id="drop">点击选择文件</div>
-                <input type="file" id="file" multiple accept="$accept" style="display:none">
-                <div class="list" id="list"></div>
-                <script>
-                const drop=document.getElementById('drop'),file=document.getElementById('file'),list=document.getElementById('list');
-                drop.onclick=()=>file.click();
-                file.onchange=async()=>{
-                  const files=[...file.files];file.value='';
-                  if(!files.length)return;
-                  const labels=files.map(f=>{
-                    const row=document.createElement('div');row.className='item';
-                    row.innerHTML='<span>'+f.name+'</span><span class="ok">排队…</span>';list.appendChild(row);
-                    return [f,row.lastChild];
-                  });
-                  let i=0;
-                  const worker=async()=>{
-                    while(i<labels.length){
-                      const [f,label]=labels[i++];label.textContent='上传中…';
-                      try{
-                        const r=await fetch('upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});
-                        if(!r.ok) throw new Error('HTTP '+r.status);
-                        label.className='ok';label.textContent='成功';
-                      }catch(e){label.className='err';label.textContent='失败';}
-                    }
-                  };
-                  await Promise.all(labels.slice(0,4).map(worker));
-                };
-                </script>
-            """ else "<p>请在电脑浏览器中点击下方文件进行下载。</p>$downloadSection"}
-            </body></html>
+            const pick=document.getElementById('pick'), file=document.getElementById('file');
+            pick.onclick=()=>file.click();
+            file.onchange=async()=>{
+              const files=[...file.files]; file.value=''; if(!files.length) return;
+              setMsg('正在上传并检查…'); staged=[]; inspect=[];
+              for(const f of files){
+                try{
+                  const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});
+                  const data=await r.json();
+                  if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                  staged.push(data);
+                }catch(e){ setMsg('上传失败：'+f.name+' '+e.message,'bad'); }
+              }
+              if(!staged.length){ setMsg('没有可导入的文件','bad'); return; }
+              const ir=await fetch('/api/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+              const idata=await ir.json(); inspect=idata.items||[];
+              const dups=inspect.filter(i=>i.freshness!=='fresh');
+              if(!dups.length){ await doImport(staged.map(s=>s.path),[]); return; }
+              showConfirm();
+            };
+            function showConfirm(){
+              const dups=inspect.filter(i=>i.freshness!=='fresh'); const fresh=inspect.filter(i=>i.freshness==='fresh');
+              summary.textContent=dups.length===inspect.length
+                ? (inspect.length+'本书均与书库已有书籍重复。重复导入会覆盖书库里已有的同名书。')
+                : ('选中 '+inspect.length+' 本，其中 '+dups.length+' 本与书库重复。重复导入会覆盖书库里已有的同名书。');
+              confirmList.innerHTML=inspect.map(i=>{
+                const tag=i.freshness==='fresh'?'<span class="ok">新书</span>':(i.freshness==='newer'?'<span class="warn">比书库新</span>':'<span class="warn">已在书库</span>');
+                return '<div class="row"><div><div>'+esc(i.name)+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';
+              }).join('');
+              document.getElementById('newImport').disabled=fresh.length===0;
+              panel.style.display='flex';
+            }
+            async function doImport(paths,replacePaths){
+              panel.style.display='none'; setMsg('正在导入…');
+              try{
+                const r=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths,replacePaths})});
+                const data=await r.json();
+                if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                const parts=[];
+                if(data.imported>0) parts.push('成功导入 '+data.imported+' 本');
+                if(data.duplicates>0) parts.push('跳过重复 '+data.duplicates+' 本');
+                if(data.failed>0) parts.push('失败 '+data.failed+' 本');
+                setMsg(parts.join('，')||data.note||'没有可导入的文件', data.failed>0?'bad':'ok');
+                staged=[]; inspect=[]; await refresh();
+              }catch(e){ setMsg('导入失败：'+e.message,'bad'); }
+            }
+            document.getElementById('cancelImport').onclick=async()=>{
+              panel.style.display='none';
+              await fetch('/api/discard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+              staged=[]; inspect=[]; setMsg('已取消导入');
+            };
+            document.getElementById('allImport').onclick=()=>doImport(staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
+            document.getElementById('newImport').onclick=()=>doImport(inspect.filter(i=>i.freshness==='fresh').map(i=>i.path), []);
+            """ else ""}
+            </script></body></html>
         """.trimIndent()
     }
-
     private fun mimePage(name: String): String = "<!DOCTYPE html><html lang=\"zh\"><meta charset=\"utf-8\"><body>" +
         "<p style='color:#1a7f37'>${escape(name)} 已上传，正在导入</p>" +
         "<p><a href='/'>继续上传文件</a></p></body></html>"

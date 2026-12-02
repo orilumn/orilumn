@@ -23,8 +23,19 @@ object SubfamilyMetric {
         // 字体文件自报的 OS/2 字重优先（标准字段，覆盖所有 OpenType）；名字只是展示文案。
         // 0 = 旧字体库行 / 无 OS/2，才退回按名字猜。1000（Alibaba Black）夹到 CSS 上限 900。
         if (declaredWeight != null && declaredWeight in 1..1000) return declaredWeight.coerceIn(100, 900)
+        return nameWeight(subfamily) ?: 400
+    }
+
+    /**
+     * 名字里**明说**的字重（`Regular`/`Bold`/`W3`/`509R`…）；认不出返回 null。
+     *
+     * 与 [weight] 的区别只在「没配 OS/2 时」：展示口径仍把认不出的名字当 400，但
+     * [FontWeightNormalizer] 做同族矛盾纠正时必须能分辨「名字说的是 Regular」与
+     * 「名字根本没提字重」（`Soft`、厂商私有后缀），后者绝不能拿来纠正数值。
+     */
+    fun nameWeight(subfamily: String?): Int? {
         val s = (subfamily ?: "").trim().lowercase()
-        if (s.isEmpty()) return 400
+        if (s.isEmpty()) return null
         return when {
             s.contains("thin") || s.contains("纤细") -> 100
             s.contains("extralight") || s.contains("ultralight") || s.contains("特细") || s.contains("超细") || s.contains("极细") -> 200
@@ -43,9 +54,9 @@ object SubfamilyMetric {
                 // W0 钳到 100）；多位数字沿旧口径（509R→509 这类厂商内码）。
                 // 注意 Alibaba 的 55 Regular… 走上面的关键词分支，进不到这里。
                 val single = SingleDigitWeight.matchEntire(s)?.groupValues?.get(1)?.toIntOrNull()
-                if (single != null) return (single * 100).coerceIn(100, 900)
+                if (single != null) (single * 100).coerceIn(100, 900)
                 // Numeric style code embedded in the name, e.g. "509R" → 509. Only plausible weights.
-                s.filter { it.isDigit() }.toIntOrNull()?.takeIf { it in 1..1000 } ?: 400
+                else s.filter { it.isDigit() }.toIntOrNull()?.takeIf { it in 1..1000 }
             }
         }
     }

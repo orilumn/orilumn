@@ -5,7 +5,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -321,6 +323,34 @@ class FontParserTest {
         )
         assertEquals("粗体", FontParser.localizedName(table, listOf(17, 2)))
         assertNull(FontParser.localizedName(byteArrayOf(1, 2, 3), listOf(17, 2)))
+    }
+
+    @Test
+    fun `patchWeightClass rewrites a copy and leaves the original bytes alone`() {
+        val font = sfntFont(
+            cmapTable(fmt4(arrayOf(intArrayOf(0x0020, 0x007A))), 3, 1),
+            nameTable("TestFam"),
+            os2Table(weight = 200, width = 5),
+        )
+        assertEquals(200, parser.parse(font).weightClass)
+
+        val patched = FontParser.patchWeightClass(font, 400)
+        assertNotNull(patched)
+        assertEquals(400, parser.parse(patched!!).weightClass)
+        // 原始字节不被就地改写（磁盘文件/其他读者不受影响）。
+        assertEquals(200, parser.parse(font).weightClass)
+
+        // 已一致时返回同一数组，不白复制大字体。
+        assertSame(font, FontParser.patchWeightClass(font, 200))
+    }
+
+    @Test
+    fun `patchWeightClass returns null when OS2 is absent`() {
+        val font = sfntFont(
+            cmapTable(fmt4(arrayOf(intArrayOf(0x0020, 0x007A))), 3, 1),
+            nameTable("TestFam"),
+        )
+        assertNull(FontParser.patchWeightClass(font, 400))
     }
 
     // ── Synthetic font construction ------------------------------------------------------------------

@@ -264,11 +264,15 @@ class FontParser {
         }
 
         /** sfnt 表目录基址：TTC 集合取第一个 font 的 offset table（既有 parse 只解析首面），否则 0。 */
-        private fun fontBase(bytes: ByteArray): Int {
+        private fun fontBase(bytes: ByteArray): Int = faceBase(bytes, 0)
+
+        /** 指定面的 sfnt 表目录基址（TTC 第 [faceIndex] 个 offset table；非集合恒 0）。 */
+        private fun faceBase(bytes: ByteArray, faceIndex: Int): Int {
             if (isTag(bytes, 0, "ttcf")) {
                 val numFonts = i32(bytes, 8) and 0xffff
                 require(numFonts >= 1) { "TTC 无字体" }
-                return i32(bytes, 12)
+                require(faceIndex in 0 until numFonts) { "TTC 面序号越界" }
+                return i32(bytes, 12 + faceIndex * 4)
             }
             return 0
         }
@@ -406,6 +410,26 @@ class FontParser {
         /** 整字体按分级取指定 nameID（族名传 [16,1]，字重传 [17,2]）。 */
         private fun readPriorityName(bytes: ByteArray, info: TableInfo, nameIds: List<Int>): String? =
             pickByPriority(collectAll(bytes, info, nameIds), nameIds, latinFallback = true)
+
+        /**
+         * 返回把 OS/2 `usWeightClass` 改写为 [weight] 的**内存副本**；无 OS/2 / 结构不可读返回 null。
+         *
+         * 只给装池用（不动磁盘文件）：Skia 注册面时只认字体二进制自己的 `FontStyle`，
+         * 项目侧纠正过的字重若不带进字节，渲染就会和 UI/选面口径错位。
+         * 已经等于 [weight] 时原样返回同一数组（大字体不白复制）。
+         */
+        fun patchWeightClass(bytes: ByteArray, weight: Int, faceIndex: Int = 0): ByteArray? = runCatching {
+            if (weight !in 1..1000 || bytes.size < 16) return@runCatching null
+            val base = faceBase(bytes, faceIndex)
+            val numTables = u16(bytes, base + 4)
+            val os2 = findTable(bytes, base, numTables, "OS/2") ?: return@runCatching null
+            if (os2.offset < 0 || os2.offset + 6 > bytes.size) return@runCatching null
+            if (u16(bytes, os2.offset + 4) == weight) return@runCatching bytes
+            bytes.copyOf().also {
+                it[os2.offset + 4] = ((weight ushr 8) and 0xff).toByte()
+                it[os2.offset + 5] = (weight and 0xff).toByte()
+            }
+        }.getOrNull()
 
         /**
          * 裸 name 表按分级取指定 nameID（Skija `getTableData("name")` 逐 style 取表用；

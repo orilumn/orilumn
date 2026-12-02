@@ -197,9 +197,12 @@ class FileTransferServer(
                     call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
                     return@get
                 }
+                val encoded = encodeFileName(meta.fileName)
+                val fallback = meta.fileName.map { if (it.code in 0x20..0x7e && it != '"' && it != '\\') it else '_' }.joinToString("")
+                    .ifBlank { "download.epub" }
                 call.response.header(
                     "Content-Disposition",
-                    "attachment; filename*=UTF-8''${encodeFileName(meta.fileName)}",
+                    "attachment; filename=\"$fallback\"; filename*=UTF-8''$encoded",
                 )
                 // 流式直出：按块读盘写响应，大文件不占整份内存。
                 call.respondBytesWriter(

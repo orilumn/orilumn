@@ -290,7 +290,7 @@ class DesktopFileManagerHost(
                     store.allBooks().map { book ->
                         TransferSource(
                             id = book.id.toString(),
-                            fileName = book.title.ifBlank { sanitizeExportFileName(book.title, FileManagerKind.Book) },
+                            fileName = sanitizeExportFileName(book.title, FileManagerKind.Book),
                             sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
                             detail = book.author?.takeIf { it.isNotBlank() },
                             hasCover = !book.coverRef.isNullOrBlank(),

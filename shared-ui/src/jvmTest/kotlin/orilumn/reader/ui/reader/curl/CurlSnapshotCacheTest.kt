@@ -119,7 +119,7 @@ class CurlSnapshotCacheTest {
         assertNotNull(bake.textureOf(images, 120f, 160f, 0xFFFFFFFF.toInt(), 0f, 0f))
         assertEquals(0, cache.size)
 
-        // 显式给半分辨率（大页面口径）才进共享缓存。
+        // 显式给降采样（巨屏口径）才进共享缓存：整页原样的快照不走缓存。
         val first = bake.textureOf(images, 120f, 160f, 0xFFFFFFFF.toInt(), 0f, 0f, scale = 0.5f)
         assertEquals(1, cache.size)
         val again = bake.textureOf(images, 120f, 160f, 0xFFFFFFFF.toInt(), 0f, 0f, scale = 0.5f)

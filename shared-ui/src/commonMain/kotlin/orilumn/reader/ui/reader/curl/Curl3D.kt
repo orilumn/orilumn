@@ -159,12 +159,12 @@ internal fun DrawScope.drawCurl3DFrame(
     // **跟手时这条总闸不许看进度**：折痕由手指反解（[CurlShape.anchored]），进度只是累计
     // 位移，手指滑回起手点会先把它压到 0 以下，而折角还有半个页宽（见 [noLiftYet]）。
     // **一帧就把两张快照都烤好**：点按翻页没有预烤时机，若等到第一次卷曲再烤背面，
-    // 动画中途会突然卡一下。两张总计约 200ms，一次性付在起手那一帧。
+    // 动画中途会突然卡一下。两张合计约 600ms（每张约 300ms），一次性付在起手那一帧。
     val frontSheet = front.bake.textureOf(front, w, h, paperArgb, frontTex.x, frontTex.y)
     val backSheet = back.bake.textureOf(back, w, h, paperArgb, backTex.x, backTex.y)
 
-    // 两端的退化帧也贴**半分辨率快照**：静止页由页槽按全分辨率画，这里只补动画首尾
-    // 那一帧（动画一起手/一落定就换回页槽），不值当为它再传一次全分辨率整页。
+    // 两端的退化帧也贴**整页快照**：静止页由页槽自己画，这里只补动画首尾
+    // 那一帧（动画一起手/一落定就换回页槽），不必为它再画一遍页槽。
     if (shape.noLiftYet()) {
         drawBakedPage(front, frontSheet, paper, pageSize)
         return true
@@ -282,7 +282,7 @@ internal fun DrawScope.drawCurl3DFrame(
         val pageTexture = sheet?.texture
         val pageImage = pageTexture?.image
         // 烤图恒为整页，偏移 (0,0)；材料矩形按**页坐标**算（不能拿图像素尺寸：
-        // 半分辨率快照的像素只有半页，会把材料裁掉四分之三）。
+        // 降采样的快照像素比页坐标少，会把材料裁掉一块）。
         val texLeft = 0f
         val texTop = 0f
         val texWidth = w
@@ -1172,7 +1172,7 @@ private fun CurlMesh.maxOffsetAlong(nx: Float, ny: Float, origin: Offset): Float
 }
 
 /**
- * 画一整页：贴那张**半分辨率整页快照**，按页坐标铺满。
+ * 画一整页：贴那张**整页快照**，按页坐标铺满。
  *
  * 快照本身不透明（纸色 + 页栅格 + 覆盖层已经合成好，见 [CurlPageBake]），所以这里
  * 不再垫纸色：多垫一层，纸色的抗锯齿边会压在快照边上，反而多出一条接缝。

@@ -89,17 +89,34 @@ class FlipController(
      */
     private val settleScale: (pageWidthPx: Float) -> Float = { 1f },
     /**
-     * 两页的**半分辨率快照是否已经就绪**（桌面卷曲层：两条页槽都发布了当前内容）。
+     * 本次翻页**是否要走整页快照**（= 起表前要先烤两张整页图，见 [snapshotReady]）。
      *
-     * 点按翻页没有预烤时机：目标页第一次进卷曲层时，要先由页槽画一帧把纹理交出来，
-     * 再烤两张半分辨率快照（5K 下约 200ms）。若动画立刻起跑，这 200ms 会在第一帧里
+     * 只有大页面（5K 全屏，见 `curl/bakeScaleFor`）为 true；平板与小窗一帧内就位，
+     * 一次都不等（既有手感不变）。
+     */
+    private val snapshotNeeded: () -> Boolean = { false },
+    /**
+     * 两页的**整页快照是否已经就绪**（桌面翻页层：两条页槽都发布了当前内容）。
+     *
+     * 点按翻页没有预烤时机：目标页第一次进翻页层时，要先由页槽画一帧把纹理交出来，
+     * 再烤两张整页快照（5K 下每张约 300ms）。若动画立刻起跑，这段烤图会在第一帧里
      * 跳掉一大截进度（实测 1200ms 动画第一帧就吃掉 450ms）。所以在**起表之前**等这两件事
      * 做完，页面保持静止（进度 0），随后整段动画都是 60fps。
      *
      * 只对「点按/键盘 + 正文页」这条路等（`fromProgress == null` 且两端都不是封面）；
      * 跟手松手时快照早已在拖动中烤好，封面路径也不走这条判据。
+     *
+     * 与 [snapshotBaked] 分两步：这一步等页槽把目标页画出来（跨章要现排，可能几百毫秒），
+     * 下一步只等烤图（5K 两张约 600ms），各限各的时，跨章也不会把等待叠成一整段。
      */
     private val snapshotReady: () -> Boolean = { true },
+    /**
+     * 两页整页快照是否都**烤出来**了（未就绪时由宿主主动烤，见 `CurlPageBake.textureOf`）。
+     *
+     * 快照没烤就让动画起表，头一帧要吃掉一次两张合计约 600ms 的烤图（眼睛看到的是开头顿一下），
+     * 所以页槽就绪后再等它一小会儿。
+     */
+    private val snapshotBaked: () -> Boolean = { true },
 ) {
     /**
      * 渲染用的位移进度（0..1）+ 方向（+1 下一页 / -1 上一页）。
@@ -859,20 +876,24 @@ class FlipController(
     }
 
     /**
-     * 等两页快照就绪（见构造参数 [snapshotReady]）：先等页槽发布目标页内容
-     * （最多 [SNAPSHOT_WAIT_MS]），再等两帧让卷曲层把两张半分辨率快照烤出来。
-     * 超时按就绪处理，不能让一次异常把翻页卡死。
+     * 等两页快照就绪（见构造参数 [snapshotNeeded] / [snapshotReady] / [snapshotBaked]）：
+     * 先等页槽发布目标页内容（最多 [SNAPSHOT_WAIT_MS]），再等两张整页快照烤出来
+     * （最多 [SNAPSHOT_BAKE_WAIT_MS]）。超时按就绪处理，不能让一次异常把翻页卡死。
+     *
+     * 两步分开限时：跨章时目标页要现排（几百毫秒），烤图是它之后的一段（5K 两张约 600ms）；
+     * 合成一个超时的话，跨章永远等不齐烤图，动画第一帧就吃掉一次烤图。
      */
     private suspend fun awaitSnapshots() {
-        // 不需要等（平板、小窗、非卷曲）时一次就过，连两帧都不加。
-        if (snapshotReady()) return
+        // 不需要快照（平板、小窗）时一次就过，连两帧都不加。
+        if (!snapshotNeeded()) return
         val mark = kotlin.time.TimeSource.Monotonic.markNow()
         withTimeoutOrNull(SNAPSHOT_WAIT_MS) {
             while (!snapshotReady()) withFrameNanos { }
         }
-        // 烤图发生在卷曲层的下两次绘制里；这两帧页槽已被盖住，用户在屏幕上看不出差别。
-        withFrameNanos { }
-        withFrameNanos { }
+        // 页槽已就绪、烤图还没好：再等一两帧（页槽被盖住，用户看到的仍是静止页）。
+        withTimeoutOrNull(SNAPSHOT_BAKE_WAIT_MS) {
+            while (!snapshotBaked()) withFrameNanos { }
+        }
         Logger.d("Orilumn.TAP", "snap-wait ${mark.elapsedNow().inWholeMilliseconds}ms")
     }
 
@@ -1068,8 +1089,12 @@ fun rememberFlipController(
     log: (String) -> Unit = {},
     /** 平台结算时长倍率（按宽度算，见 [FlipController] 构造参数）。 */
     settleScale: (pageWidthPx: Float) -> Float = { 1f },
+    /** 本次翻页是否要走整页快照（见 [FlipController] 构造参数）。 */
+    snapshotNeeded: () -> Boolean = { false },
     /** 两页快照是否就绪（见 [FlipController] 构造参数）。 */
     snapshotReady: () -> Boolean = { true },
+    /** 两页整页快照是否都烤出来了（见 [FlipController] 构造参数）。 */
+    snapshotBaked: () -> Boolean = { true },
 ): FlipController {
     val flipAwaitRef = rememberUpdatedState(flipAwait)
     val forceRef = rememberUpdatedState(forceOpenPos)
@@ -1082,7 +1107,9 @@ fun rememberFlipController(
             scope = scope,
             log = { m -> logRef.value(m) },
             settleScale = settleScale,
+            snapshotNeeded = snapshotNeeded,
             snapshotReady = snapshotReady,
+            snapshotBaked = snapshotBaked,
         ).also { c ->
             // 经 State 中转，controller 记住的恒是最新闭包（封面显隐状态在其内部）。
             c.onCoverCommit = { leaving -> coverCommitRef.value?.invoke(leaving) }
@@ -1091,3 +1118,6 @@ fun rememberFlipController(
 }
 /** 等两页快照的上限：正常一帧就发布（秒级内），给足余量但绝不无限等。 */
 private const val SNAPSHOT_WAIT_MS = 500L
+
+/** 页槽就绪后再等烤图的上限：烤图在 [snapshotBaked] 里同步做，这里只防异常卡死。 */
+private const val SNAPSHOT_BAKE_WAIT_MS = 400L

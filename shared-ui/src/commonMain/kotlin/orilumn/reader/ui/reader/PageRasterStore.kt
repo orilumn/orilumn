@@ -94,6 +94,14 @@ class PageRasterStore<T : Any>(
     private val onEvict: (T) -> Unit = {},
     private val encode: (SkiaImage) -> T?,
     drawer: LineWindowDrawer = LineWindowDrawer(),
+    /**
+     * 按**一页的字节数**给出池容量下限（null = 固定用 [maxBytes]，Android 现状）。
+     *
+     * 只在未命中、即将真正栅格化时调用一次（那时才知道这一页多大），返回 null 表示不调整。
+     * 桌面按「页数 × 单页字节」给：5K 一页 48MB，写死字节数等于按某一种屏幕估，
+     * 只有按页数算才能在窗口与全屏下都成立（见 `ReaderPageRenderer.jvm.kt`）。
+     */
+    private val capacityFor: ((pageBytes: Long) -> Long?)? = null,
 ) {
     private val drawer = drawer
     private val renderLock = SyncLock()
@@ -136,6 +144,9 @@ class PageRasterStore<T : Any>(
                 cache.clear() // 视口/缩放变了：旧尺寸页整池回收
             }
             val s = surface ?: return@withLock null
+            // 容量按这一页的真实大小对齐（桌面：页数 × 单页字节）。放在 put 之前，
+            // 否则刚栅好的这一页可能就是被自己挤掉的那一张。
+            capacityFor?.invoke(sw.toLong() * sh * 4)?.let { cache.ensureCapacity(it) }
             val t0 = System.nanoTime()
             // 缩放代理：surface 小于内容区时，把画布矩阵整体缩放，
             // drawPageContent 仍按内容区坐标画（几何/顺序单源，两端一致），

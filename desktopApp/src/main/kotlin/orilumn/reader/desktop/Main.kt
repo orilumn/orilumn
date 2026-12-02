@@ -506,6 +506,8 @@ private fun DesktopRoot(
 
     LaunchedEffect(Unit) {
         store.load()
+        // 存量书缩略图后台补齐：自动续读/启动参数开书都会跳过书架，不能只靠书架触发。
+        runCatching { shelfHost.ensureCoverThumbnails(store.allBooks()) }
         // 启动一次性系统字体检测（方案 §2.2）：只比族名指纹，变才进共享池 45 档扫；
         // 面板打开时同键提档到 5（见 ReaderView 的可见性驱动）。开书路径零字体任务。
         runCatching { DesktopFontScan.scanner(store.fontLibrary()).detectOnStart() }

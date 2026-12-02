@@ -169,6 +169,8 @@ fun ShelfScreen(
     // 拖动时先改本地预览，松手/步进才落盘；宿主改了档位（例如外部恢复设置）时同步过来。
     var coverSize by remember(shelfCoverSize) { mutableStateOf(shelfCoverSize) }
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
+    // 离屏条目会被 Lazy 列表丢弃；位图留在书架层，滚回来不再先闪占位符。
+    val coverCache = remember { ShelfCoverCache() }
     var editMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<Long>()) }
     // 分类筛选：多选，空集 = 未选中（显示空列表）；首次按有没有分类决定默认全选还是只选未分类。
@@ -242,6 +244,8 @@ fun ShelfScreen(
     val sort = ShelfSort.valueOf(sortName)
     val allBooks by remember(sort) { repository.books(sort) }
         .collectAsState(initial = emptyList())
+    // 存量书没有书架缩略图时由宿主在后台静默补，列表照常先显示原图/占位。
+    LaunchedEffect(allBooks, host) { host.ensureCoverThumbnails(allBooks) }
     val tags by remember(repository) { repository.tags() }
         .collectAsState(initial = emptyList())
     val tagLinks by remember(repository) { repository.bookTagLinks() }
@@ -775,6 +779,7 @@ fun ShelfScreen(
                                     editMode = editMode,
                                     enabled = shelfInteractive,
                                     coverWidth = coverWidth,
+                                    coverCache = coverCache,
                                     loadCover = host::loadCover,
                                     onClick = {
                                         if (editMode) {
@@ -803,6 +808,7 @@ fun ShelfScreen(
                                     selected = sel,
                                     editMode = editMode,
                                     enabled = shelfInteractive,
+                                    coverCache = coverCache,
                                     loadCover = host::loadCover,
                                     onClick = {
                                         if (editMode) {
@@ -1157,13 +1163,36 @@ fun ShelfScreen(
 private fun CoverThumb(
     book: ShelfBook,
     contentScale: ContentScale,
-    loadCover: suspend (coverRef: String?) -> ImageBitmap?,
+    targetWidth: Dp,
+    coverCache: ShelfCoverCache,
+    loadCover: suspend (coverRef: String?, targetWidthPx: Int) -> ImageBitmap?,
     modifier: Modifier = Modifier,
 ) {
     val p = appPalette()
+    val targetWidthPx = with(LocalDensity.current) {
+        targetWidth.roundToPx().coerceAtLeast(1)
+    }
+    // 按 64px 一档采样：拖动封面尺寸滑块时不会每变 1px 就重新解码一张。
+    val decodeWidthPx = ((targetWidthPx + 63) / 64) * 64
     val key = book.coverRef
-    val bmp by produceState<ImageBitmap?>(null, book, loadCover) {
-        value = if (key == null) null else loadCover(key)
+    val bmp by produceState<ImageBitmap?>(
+        initialValue = key?.let(coverCache::peek),
+        key,
+        decodeWidthPx,
+        loadCover,
+    ) {
+        if (key == null) {
+            value = null
+            return@produceState
+        }
+        val cached = coverCache.get(key)
+        value = if (cached != null && cached.width >= decodeWidthPx) {
+            cached
+        } else {
+            val loaded = loadCover(key, decodeWidthPx)
+            if (loaded != null) coverCache.put(key, loaded)
+            loaded ?: cached
+        }
     }
     val b = bmp
     if (b != null) {
@@ -1197,7 +1226,8 @@ private fun BookCoverGridItem(
     editMode: Boolean,
     enabled: Boolean = true,
     coverWidth: Dp,
-    loadCover: suspend (coverRef: String?) -> ImageBitmap?,
+    coverCache: ShelfCoverCache,
+    loadCover: suspend (coverRef: String?, targetWidthPx: Int) -> ImageBitmap?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -1218,6 +1248,8 @@ private fun BookCoverGridItem(
                 CoverThumb(
                     book = book,
                     contentScale = ContentScale.Crop,
+                    targetWidth = coverWidth,
+                    coverCache = coverCache,
                     loadCover = loadCover,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1265,7 +1297,8 @@ private fun CoverListRow(
     selected: Boolean,
     editMode: Boolean,
     enabled: Boolean = true,
-    loadCover: suspend (coverRef: String?) -> ImageBitmap?,
+    coverCache: ShelfCoverCache,
+    loadCover: suspend (coverRef: String?, targetWidthPx: Int) -> ImageBitmap?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -1282,6 +1315,8 @@ private fun CoverListRow(
         CoverThumb(
             book = book,
             contentScale = ContentScale.Crop,
+            targetWidth = 52.dp,
+            coverCache = coverCache,
             loadCover = loadCover,
             modifier = Modifier
                 .size(52.dp, 78.dp)

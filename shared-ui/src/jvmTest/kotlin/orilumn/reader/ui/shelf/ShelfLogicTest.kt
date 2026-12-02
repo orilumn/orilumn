@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -38,6 +40,32 @@ class ShelfLogicTest {
         // 同一档位按设备类别放大；换算只吃档位与类别，与窗口宽度无关。
         assertEquals(168f, shelfCoverWidth(ShelfScreenClass.Tablet, 50).value)
         assertEquals(204f, shelfCoverWidth(ShelfScreenClass.Desktop, 50).value)
+    }
+
+    @Test
+    fun shelfCoverCache_keepsRecentCoversAndEvictsLeastRecentlyUsed() {
+        // 两张 4×4 ARGB 位图的预算：塞第三张时淘汰最久未用的那张。
+        val cache = ShelfCoverCache(maxBytes = 4L * 4 * 4 * 2, maxEntries = 2)
+        val a = ImageBitmap(4, 4)
+        val b = ImageBitmap(4, 4)
+        val c = ImageBitmap(4, 4)
+        cache.put("a", a)
+        cache.put("b", b)
+        assertSame(a, cache.get("a"))
+        cache.put("c", c)
+        assertSame(a, cache.get("a"))
+        assertNull(cache.get("b"))
+        assertSame(c, cache.peek("c"))
+    }
+
+    @Test
+    fun shelfCoverThumbMaxSidePx_fitsEachDevicesLargestCover() {
+        // 滑块最大档的封面宽 × 2:3 高 × 该设备常见最高密度。
+        assertEquals(756, shelfCoverThumbMaxSidePx(ShelfScreenClass.Phone, 3f))
+        assertEquals(810, shelfCoverThumbMaxSidePx(ShelfScreenClass.Tablet, 2.5f))
+        assertEquals(792, shelfCoverThumbMaxSidePx(ShelfScreenClass.Desktop, 2f))
+        // 密度取不到时夹紧到最小 0.5，保证不会算出 0 或负数。
+        assertEquals(126, shelfCoverThumbMaxSidePx(ShelfScreenClass.Phone, 0f))
     }
 
     @Test
@@ -190,6 +218,6 @@ private class FakeHost(
         return ok
     }
 
-    override suspend fun loadCover(coverRef: String?): ImageBitmap? = null
+    override suspend fun loadCover(coverRef: String?, targetWidthPx: Int): ImageBitmap? = null
     override fun openBook(book: ShelfBook) {}
 }

@@ -87,4 +87,12 @@ class ImageCodecTest {
         val reprobed = ImageCodec.probeBounds(encoded) ?: error("reprobe failed")
         assertEquals(48 to 32, reprobed)
     }
+
+    @Test
+    fun encodeJpegRoundTrips() {
+        val decoded = ImageCodec.decode(pngBytes(48, 32)) ?: error("decode failed")
+        val encoded = ImageCodec.encodeJpeg(decoded.image) ?: error("encode failed")
+        assertTrue(encoded.isNotEmpty())
+        assertEquals(48 to 32, ImageCodec.probeBounds(encoded))
+    }
 }

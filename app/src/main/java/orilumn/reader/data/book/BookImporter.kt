@@ -14,11 +14,14 @@ import orilumn.reader.engine.ImportStructures
 import orilumn.reader.engine.skia.ImageCodec
 import orilumn.reader.io.Logger
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -35,10 +38,21 @@ import kotlinx.coroutines.withContext
 class BookImporter(
     private val context: Context,
     private val repository: BookRepository,
+    /** 书架缩略图长边上限（px）；由平台壳按设备形态与显示密度提供。 */
+    private val coverThumbMaxSidePx: () -> Int,
 ) {
 
     /** 导入后结构预建 scope（fire-and-forget：导入返回不等待，全书级联在后台一次算完）。 */
     private val buildScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 存量书缩略图补齐 scope（静默后台，逐本顺序做，不跟导入/阅读抢线程）。 */
+    private val coverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 正在生成缩略图的原图引用，避免书架反复组合时重复解码同一张。 */
+    private val thumbInFlight = ConcurrentHashMap.newKeySet<String>()
+
+    /** 一次只做一张：书架首屏多张封面同时缺缩略图时，不把 CPU/内存一起打满。 */
+    private val thumbMutex = Mutex()
 
     /**
      * Import pre-check: only parses the selected book's metadata (title/author), **copies no files, stores nothing**.
@@ -106,7 +120,7 @@ class BookImporter(
             val coverPath = parsed.cover?.let { href ->
                 val coverBytes = readEpubEntry(bytes, context.cacheDir.absolutePath, href)
                     ?: return@let null
-                saveCover(coverBytes, id)
+                saveCover(coverBytes, id, href.substringAfterLast('.', "jpg"))
             }
             if (coverPath != null) {
                 repository.getBook(id)?.let { repository.updateBook(it.copy(coverPath = coverPath)) }
@@ -140,24 +154,102 @@ class BookImporter(
         }.getOrNull()
     }
 
-    /** Decode the cover bytes → downscale to max side ~720px → store `filesDir/covers/cover_{bookId}.png`, returning the absolute path; null on failure. */
-    private fun saveCover(bytes: ByteArray, bookId: Long): String? {
+    /**
+     * 原图原字节存 `filesDir/covers/cover_{bookId}.{ext}`（阅读封面继续用原图），
+     * 另按当前设备最大书架尺寸生成 `covers/thumbs/cover_{bookId}.jpg` 供书架显示；null 表示原图写入失败。
+     */
+    private fun saveCover(bytes: ByteArray, bookId: Long, ext: String): String? {
         return runCatching {
-            // First read only the dimensions (skia header decode) to compute the downsampling ratio,
-            // avoiding blowing up memory by fully decoding a large image.
-            val bounds = ImageCodec.probeBounds(bytes) ?: return@runCatching null
-            val max = maxOf(bounds.first, bounds.second)
-            val decoded = if (max <= 720) {
-                ImageCodec.decode(bytes) ?: return@runCatching null
-            } else {
-                val ratio = 720f / max
-                val tw = (bounds.first * ratio).roundToInt().coerceAtLeast(1)
-                ImageCodec.decodeScaled(bytes, tw) ?: return@runCatching null
-            }
-            val outBytes = ImageCodec.encodePng(decoded.image) ?: return@runCatching null
+            // 与旧管线一致：确认字节确实能当图片解码，坏封面仍按“无封面”处理。
+            ImageCodec.probeBounds(bytes) ?: return@runCatching null
             val dir = File(context.filesDir, "covers").apply { mkdirs() }
-            File(dir, "cover_$bookId.png").apply { writeBytes(outBytes) }.absolutePath
+            val safeExt = ext.lowercase().filter { it.isLetterOrDigit() }.take(8).ifEmpty { "jpg" }
+            val original = File(dir, "cover_$bookId.$safeExt")
+            original.writeBytes(bytes)
+            // 缩略图失败不影响导入，书架会回退到原图并在之后静默补。
+            runCatching { writeCoverThumb(bytes, original.absolutePath) }
+            original.absolutePath
         }.getOrNull()
+    }
+
+    /** 书架每拿到一批书目就调用：只补缺失的缩略图，逐本顺序做，失败静默跳过。 */
+    fun backfillCoverThumbnails(books: List<String?>) {
+        if (books.isEmpty()) return
+        coverScope.launch {
+            for (coverRef in books) {
+                if (coverRef.isNullOrBlank()) continue
+                runCatching { ensureCoverThumbnail(coverRef) }
+            }
+        }
+    }
+
+    /** 书架读取封面时发现缩略图缺失，顺手排一张后台补，不阻塞当前这一帧。 */
+    fun scheduleCoverThumbnail(coverRef: String?) {
+        val ref = coverRef ?: return
+        coverScope.launch { runCatching { ensureCoverThumbnail(ref) } }
+    }
+
+    private suspend fun ensureCoverThumbnail(coverRef: String) {
+        val thumbPath = thumbPathFor(coverRef) ?: return
+        if (File(thumbPath).isFile) return
+        if (!thumbInFlight.add(coverRef)) return
+        try {
+            thumbMutex.withLock {
+                if (File(thumbPath).isFile) return@withLock
+                val bytes = File(coverRef).takeIf { it.isFile }?.readBytes() ?: return@withLock
+                writeCoverThumb(bytes, coverRef)
+            }
+        } finally {
+            thumbInFlight.remove(coverRef)
+        }
+    }
+
+    /** 按当前设备滑块最大档的像素尺寸缩到长边上限，再用高质量 JPEG 落盘；原图不动。 */
+    private fun writeCoverThumb(bytes: ByteArray, coverRef: String): String? {
+        val thumbPath = thumbPathFor(coverRef) ?: return null
+        val thumb = File(thumbPath)
+        if (thumb.isFile) return thumbPath
+        val bounds = ImageCodec.probeBounds(bytes) ?: return null
+        val maxSide = coverThumbMaxSidePx().coerceAtLeast(1)
+        val targetWidth = if (bounds.first >= bounds.second) {
+            maxSide
+        } else {
+            (maxSide.toFloat() * bounds.first / bounds.second).roundToInt().coerceAtLeast(1)
+        }
+        val decoded = ImageCodec.decodeScaled(bytes, targetWidth) ?: return null
+        val jpeg = ImageCodec.encodeJpeg(decoded.image) ?: return null
+        writeAtomic(thumb, jpeg)
+        return thumbPath
+    }
+
+    /** 先写同目录临时文件再改名，后台任务被中断时不会留下半张缩略图。 */
+    private fun writeAtomic(target: File, bytes: ByteArray) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    companion object {
+        /** 原图 → 同目录 `thumbs/<同名>.jpg`；路径为空或无上级目录时返回 null。 */
+        fun thumbPathFor(coverRef: String?): String? {
+            if (coverRef.isNullOrBlank()) return null
+            val original = File(coverRef)
+            val name = original.nameWithoutExtension
+            val parent = original.parentFile ?: return null
+            if (name.isBlank()) return null
+            return File(File(parent, "thumbs"), "$name.jpg").absolutePath
+        }
+
+        /** 删封面时把原图与缩略图一起删（缩略图缺失不影响原图清理）。 */
+        fun deleteCover(coverRef: String?) {
+            if (coverRef.isNullOrBlank()) return
+            runCatching { File(coverRef).delete() }
+            thumbPathFor(coverRef)?.let { runCatching { File(it).delete() } }
+        }
     }
 }
 

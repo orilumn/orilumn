@@ -6,9 +6,12 @@ import orilumn.reader.data.epub.readEpubEntry
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.engine.ChapterStructureStore
 import orilumn.reader.engine.ImportStructures
+import orilumn.reader.engine.skia.ImageCodec
 import orilumn.reader.ui.shelf.ScannedShelfBook
 import orilumn.reader.ui.shelf.ShelfBook
 import orilumn.reader.ui.shelf.ShelfHost
+import orilumn.reader.ui.shelf.ShelfScreenClass
+import orilumn.reader.ui.shelf.shelfCoverThumbMaxSidePx
 import io.github.vinceglb.filekit.PlatformFile
 import io.github.vinceglb.filekit.readBytes
 import okio.Path.Companion.toPath
@@ -16,19 +19,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import kotlin.math.roundToInt
 
 /**
  * S32 桌面书架宿主：shared-ui [ShelfHost] 的 JVM 实现。
  *
  * - 导入：FileKit 原生对话框给 `PlatformFile.readBytes()` → 共享 `parseEpubBytes`
  *   解析门控 → 拷贝进 `books/` 私有库；
- * - 封面：`parsed.cover` 原字节存 `covers/`，读取时 Skia 解码成 [ImageBitmap]
- *  （图片解码走 Skia，与正文绘制同栈；目标结构附录 A 口径）；
+ * - 封面：`parsed.cover` 原字节存 `covers/`（阅读封面用），另生成
+ *   `covers/thumbs/` 供书架显示（Skia 解码/缩放/JPEG，与正文绘制同栈）；
  * - 打开：空实现，窗口导航由 `Main` 经 `App.onOpenBook` 负责（与 S31 Android 壳同口径）。
  */
 class DesktopShelfHost(
@@ -37,6 +44,12 @@ class DesktopShelfHost(
 
     /** 导入后结构预建 scope（fire-and-forget，与平板 BookImporter 同式）。 */
     private val buildScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** 正在生成缩略图的原图引用，避免书架反复组合时重复解码同一张。 */
+    private val thumbInFlight = ConcurrentHashMap.newKeySet<String>()
+
+    /** 一次只做一张：书架首屏多张封面同时缺缩略图时，不把 CPU/内存一起打满。 */
+    private val thumbMutex = Mutex()
 
     override suspend fun scan(file: PlatformFile): ScannedShelfBook? = withContext(Dispatchers.IO) {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
@@ -111,7 +124,7 @@ class DesktopShelfHost(
                 orilumn.reader.io.Logger.w("Orilumn.Import", "structure prebuild FAIL book=${entry.id} ${it.message}")
             }
         }
-        // 封面：解码门控（确认字节可解）后原样缓存，失败不影响导入。
+        // 封面：解码门控（确认字节可解）后原图原样缓存（阅读封面用），再补一张书架缩略图。
         scanned.coverHref?.let { href ->
             val coverBytes = readInTmp(bytes, href)
             if (coverBytes != null && canDecode(coverBytes)) {
@@ -121,24 +134,81 @@ class DesktopShelfHost(
                     .also { it.parentFile.mkdirs() }
                 if (runCatching { coverFile.writeBytes(coverBytes) }.isSuccess) {
                     store.updateCover(entry.id, coverFile.absolutePath)
+                    runCatching { writeCoverThumb(coverBytes, coverFile.absolutePath) }
                 }
             }
         }
         return true
     }
 
-    override suspend fun loadCover(coverRef: String?): ImageBitmap? {
+    override suspend fun loadCover(coverRef: String?, targetWidthPx: Int): ImageBitmap? {
         if (coverRef == null) return null
         return withContext(Dispatchers.IO) {
-            // Q1-6：与正文图同一解码口径（共享接缝），失败回 null。
+            // 书架优先读缩略图；存量书还没有缩略图时先显示原图，并在后台静默补一张。
+            val thumb = DesktopPaths.coverThumb(coverRef)?.takeIf { it.isFile }
+            if (thumb == null) scheduleCoverThumbnail(coverRef)
             runCatching {
-                val bytes = File(coverRef).takeIf { it.isFile }?.readBytes() ?: return@runCatching null
-                orilumn.reader.ui.imageBitmapOf(bytes)
+                val file = thumb ?: File(coverRef)
+                val bytes = file.takeIf { it.isFile }?.readBytes() ?: return@runCatching null
+                orilumn.reader.ui.sampledImageBitmapOf(bytes, targetWidthPx)
             }.getOrNull()
         }
     }
 
+    override fun ensureCoverThumbnails(books: List<ShelfBook>) {
+        val covers = books.mapNotNull { it.coverRef }
+        if (covers.isEmpty()) return
+        buildScope.launch {
+            for (coverRef in covers) runCatching { ensureCoverThumbnail(coverRef) }
+        }
+    }
+
     override fun openBook(book: ShelfBook) = Unit
+
+    /** 书架读取封面时发现缩略图缺失，顺手排一张后台补，不阻塞当前这一帧。 */
+    private fun scheduleCoverThumbnail(coverRef: String?) {
+        val ref = coverRef ?: return
+        if (DesktopPaths.coverThumb(ref)?.isFile == true) return
+        buildScope.launch { runCatching { ensureCoverThumbnail(ref) } }
+    }
+
+    private suspend fun ensureCoverThumbnail(coverRef: String) {
+        val thumb = DesktopPaths.coverThumb(coverRef) ?: return
+        if (thumb.isFile) return
+        if (!thumbInFlight.add(coverRef)) return
+        try {
+            thumbMutex.withLock {
+                if (thumb.isFile) return@withLock
+                val bytes = File(coverRef).takeIf { it.isFile }?.readBytes() ?: return@withLock
+                writeCoverThumb(bytes, coverRef)
+            }
+        } finally {
+            thumbInFlight.remove(coverRef)
+        }
+    }
+
+    /** 按桌面滑块最大档的像素尺寸缩到长边上限，再用高质量 JPEG 落盘；原图不动。 */
+    private fun writeCoverThumb(bytes: ByteArray, coverRef: String): String? {
+        val thumb = DesktopPaths.coverThumb(coverRef) ?: return null
+        if (thumb.isFile) return thumb.absolutePath
+        val bounds = ImageCodec.probeBounds(bytes) ?: return null
+        val maxSide = shelfCoverThumbMaxSidePx(ShelfScreenClass.Desktop, density = 2f)
+        val targetWidth = if (bounds.first >= bounds.second) {
+            maxSide
+        } else {
+            (maxSide.toFloat() * bounds.first / bounds.second).roundToInt().coerceAtLeast(1)
+        }
+        val decoded = ImageCodec.decodeScaled(bytes, targetWidth) ?: return null
+        val jpeg = ImageCodec.encodeJpeg(decoded.image) ?: return null
+        thumb.parentFile?.mkdirs()
+        val tmp = File(thumb.parentFile, "${thumb.name}.${System.nanoTime()}.tmp")
+        tmp.writeBytes(jpeg)
+        if (!tmp.renameTo(thumb)) {
+            tmp.copyTo(thumb, overwrite = true)
+            tmp.delete()
+        }
+        return thumb.absolutePath
+    }
 
     private data class Scanned(val title: String, val author: String?, val coverHref: String?, val spineHrefs: List<String>)
 

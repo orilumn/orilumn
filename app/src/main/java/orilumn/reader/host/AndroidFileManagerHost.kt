@@ -186,7 +186,7 @@ class AndroidFileManagerHost(
                             if (replace) {
                                 matches.forEach { old ->
                                     runCatching { File(old.filePath).delete() }
-                                    old.coverPath?.let { runCatching { File(it).delete() } }
+                                    BookImporter.deleteCover(old.coverPath)
                                     repository.removeBook(old)
                                     existing.remove(old)
                                 }
@@ -325,8 +325,15 @@ class AndroidFileManagerHost(
         withContext(Dispatchers.IO) {
             if (request.kind != FileManagerKind.Book) return@withContext null
             val id = sourceId.toLongOrNull() ?: return@withContext null
-            val cover = repository.getBook(id)?.coverPath ?: return@withContext null
-            runCatching { File(cover).takeIf { it.isFile }?.readBytes() }.getOrNull()
+            val original = repository.getBook(id)?.coverPath ?: return@withContext null
+            // 远程管理页与书架一致：优先缩略图，尚未补齐时回退原图。
+            val thumb = BookImporter.thumbPathFor(original)
+            val cover = sequenceOf(thumb, original)
+                .filterNotNull()
+                .map(::File)
+                .firstOrNull { it.isFile }
+                ?: return@withContext null
+            runCatching { cover.readBytes() }.getOrNull()
         }
 
     override suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String? =

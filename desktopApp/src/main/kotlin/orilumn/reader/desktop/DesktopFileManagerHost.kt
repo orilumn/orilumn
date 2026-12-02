@@ -324,8 +324,13 @@ class DesktopFileManagerHost(
         withContext(Dispatchers.IO) {
             if (request.kind != FileManagerKind.Book) return@withContext null
             val id = sourceId.toLongOrNull() ?: return@withContext null
-            val cover = store.allBooks().firstOrNull { it.id == id }?.coverRef ?: return@withContext null
-            runCatching { File(cover).takeIf { it.isFile }?.readBytes() }.getOrNull()
+            val original = store.allBooks().firstOrNull { it.id == id }?.coverRef ?: return@withContext null
+            // 远程管理页与书架一致：优先缩略图，尚未补齐时回退原图。
+            val cover = sequenceOf(DesktopPaths.coverThumb(original), File(original))
+                .filterNotNull()
+                .firstOrNull { it.isFile }
+                ?: return@withContext null
+            runCatching { cover.readBytes() }.getOrNull()
         }
 
     override suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String? =

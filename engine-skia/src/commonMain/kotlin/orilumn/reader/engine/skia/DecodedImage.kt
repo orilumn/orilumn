@@ -75,4 +75,13 @@ object ImageCodec {
     /** 编码为 PNG（标量通道；封面落盘、测试产数用）。 */
     fun encodePng(image: Image): ByteArray? =
         runCatching { image.encodeToData(EncodedImageFormat.PNG, 90)?.bytes }.getOrNull()
+
+    /**
+     * 编码为 JPEG（照片类图片，如书架封面缩略图）。
+     *
+     * 体积约为同尺寸无损 PNG 的四分之一（实测 36 张真实封面、长边 792：PNG 平均 519KB，
+     * JPEG q92 平均 117KB），书架只显示缩略图、原图仍留给阅读封面，所以这层有损不影响阅读。
+     */
+    fun encodeJpeg(image: Image, quality: Int = 92): ByteArray? =
+        runCatching { image.encodeToData(EncodedImageFormat.JPEG, quality)?.bytes }.getOrNull()
 }

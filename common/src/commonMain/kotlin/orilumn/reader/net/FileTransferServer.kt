@@ -32,18 +32,16 @@ data class TransferFile(
 )
 
 /**
- * 通用局域网文件传输服务（common/net）：本地页的 Wi-Fi 分页使用。
+ * 通用局域网文件传输服务（common/net）：本地页的局域网分页使用。
  *
  * 与旧 `FontUploadServer` 的区别是**作用域由调用方锁定**：
  * - 导入页只接受本类型扩展名的上传（书籍 `.epub` / 字体 `.ttf` 等）；
  * - 导出页只列出调用方给的源条目，按 id 下载，不接受任意路径。
  *
- * token 走查询参数 `?t=`，页面里的上传/下载链接都自带 token；无 token 一律 403。
  * 页面进出即启停（`start`/`stop`），首版不做后台常驻。
  */
 class FileTransferServer(
     private val uploadDirPath: String,
-    private val token: String,
     private val title: String,
     private val acceptExtensions: Set<String>,
     private val uploadEnabled: Boolean,
@@ -102,17 +100,9 @@ class FileTransferServer(
     private fun Application.module() {
         routing {
             get("/") {
-                if (!authorized(call.request.queryParameters["t"])) {
-                    call.respondText("访问被拒绝：令牌缺失或无效", status = HttpStatusCode.Forbidden)
-                    return@get
-                }
                 call.respondText(importPage(), ContentType.Text.Html)
             }
             post("/upload") {
-                if (!authorized(call.request.queryParameters["t"])) {
-                    call.respondText("访问被拒绝：令牌缺失或无效", status = HttpStatusCode.Forbidden)
-                    return@post
-                }
                 if (!uploadEnabled) {
                     call.respondText("当前任务仅支持下载，不支持上传", status = HttpStatusCode.Forbidden)
                     return@post
@@ -136,10 +126,6 @@ class FileTransferServer(
                 call.respondText(mimePage(target.name), ContentType.Text.Html)
             }
             get("/download/{id}") {
-                if (!authorized(call.request.queryParameters["t"])) {
-                    call.respondText("访问被拒绝：令牌缺失或无效", status = HttpStatusCode.Forbidden)
-                    return@get
-                }
                 val id = call.parameters["id"] ?: ""
                 val meta = listDownloads().firstOrNull { it.id == id }
                 val path = meta?.let { readDownload(it.id) }
@@ -173,7 +159,6 @@ class FileTransferServer(
         }
     }
 
-    private fun authorized(value: String?): Boolean = value != null && value == token
 
     private fun uniqueTarget(sanitized: String): okio.Path {
         val fs = FileSystem.SYSTEM
@@ -211,7 +196,7 @@ class FileTransferServer(
         val total = listDownloads()
         val downloadSection = if (!uploadEnabled && total.isNotEmpty()) {
             val rows = total.joinToString("") { f ->
-                "<div class='item'><a href=\"download/${escape(f.id)}?t=${escape(token)}\">${escape(f.fileName)}</a></div>"
+                "<div class='item'><a href=\"download/${escape(f.id)}\">${escape(f.fileName)}</a></div>"
             }
             "<h2>可下载文件</h2><div class='list'>$rows</div>"
         } else {
@@ -235,7 +220,7 @@ class FileTransferServer(
                 <input type="file" id="file" multiple accept="$accept" style="display:none">
                 <div class="list" id="list"></div>
                 <script>
-                const token='${escape(token)}',drop=document.getElementById('drop'),file=document.getElementById('file'),list=document.getElementById('list');
+                const drop=document.getElementById('drop'),file=document.getElementById('file'),list=document.getElementById('list');
                 drop.onclick=()=>file.click();
                 file.onchange=async()=>{
                   const files=[...file.files];file.value='';
@@ -250,7 +235,7 @@ class FileTransferServer(
                     while(i<labels.length){
                       const [f,label]=labels[i++];label.textContent='上传中…';
                       try{
-                        const r=await fetch('upload?t='+encodeURIComponent(token)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});
+                        const r=await fetch('upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});
                         if(!r.ok) throw new Error('HTTP '+r.status);
                         label.className='ok';label.textContent='成功';
                       }catch(e){label.className='err';label.textContent='失败';}
@@ -266,7 +251,7 @@ class FileTransferServer(
 
     private fun mimePage(name: String): String = "<!DOCTYPE html><html lang=\"zh\"><meta charset=\"utf-8\"><body>" +
         "<p style='color:#1a7f37'>${escape(name)} 已上传，正在导入</p>" +
-        "<p><a href='?t=${escape(token)}'>继续上传文件</a></p></body></html>"
+        "<p><a href='/'>继续上传文件</a></p></body></html>"
 
     companion object {
         /** Wi-Fi 文件传输端口起点（避开字体上传页的 8080）。 */

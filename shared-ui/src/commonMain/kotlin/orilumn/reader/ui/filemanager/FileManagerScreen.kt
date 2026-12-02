@@ -86,7 +86,7 @@ import orilumn.reader.ui.shelf.ShelfIcons
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.appPalette
-import kotlin.random.Random
+
 
 private const val TAB_LOCAL = 0
 private const val TAB_WIFI = 1
@@ -1052,13 +1052,12 @@ private fun tenfold(bytes: Long, unit: Long): String {
 }
 
 /**
- * Wi-Fi 分页：本机起服务，电脑浏览器上传/下载；方向与类型严格继承本次调用。
+ * 局域网传输页：本机起服务，电脑浏览器上传/下载；方向与类型严格继承本次调用。
  * 页面离开即停服并清理暂存目录。
  */
 @Composable
 private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppPalette) {
     val scope = rememberCoroutineScope()
-    val token = remember { Random.nextLong().toULong().toString(16) }
     var address by remember { mutableStateOf<String?>(null) }
     var startFailed by remember { mutableStateOf(false) }
     var receiptCount by remember { mutableStateOf(0) }
@@ -1066,7 +1065,6 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
     val server = remember(request, host) {
         FileTransferServer(
             uploadDirPath = host.transferTempDir(),
-            token = token,
             title = request.title,
             acceptExtensions = request.kind.extensions,
             uploadEnabled = request.mode == FileManagerMode.Import,
@@ -1118,7 +1116,7 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
                         .background(p2.placeholderBg, RoundedCornerShape(8.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Text("http://$address/?t=$token", color = p2.panelFg, fontSize = 16.sp)
+                    Text("http://$address", color = p2.panelFg, fontSize = 16.sp)
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(

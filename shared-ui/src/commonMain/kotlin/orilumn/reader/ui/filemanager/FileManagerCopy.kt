@@ -9,7 +9,7 @@ package orilumn.reader.ui.filemanager
 object FileManagerCopy {
     // ---- 通用 ----
     const val TAB_LOCAL = "本地"
-    const val TAB_WIFI = "Wi-Fi"
+    const val TAB_WIFI = "局域网"
     const val CLOSE_MANAGER = "关闭文件管理器"
     const val CANCEL = "取消"
     const val CONFIRM_OVERWRITE = "覆盖"
@@ -58,8 +58,8 @@ object FileManagerCopy {
 
     // ---- Wi-Fi ----
     const val WIFI_STARTING = "正在启动服务…"
-    const val WIFI_HINT = "请确保电脑与本设备处于同一 Wi-Fi，然后在电脑浏览器中访问以下地址："
-    const val WIFI_START_FAILED = "服务启动失败。请确认设备已连接 Wi-Fi，然后重新进入此页。"
+    const val WIFI_HINT = "请确保网络畅通，并在保持本窗口打开的情况下，在局域网内任何计算机的浏览器中访问以下地址："
+    const val WIFI_START_FAILED = "服务启动失败。请确认设备已连接网络，然后重新进入此页。"
 
     // ---- 带数量的文案 ----
     /** 右上角选中数：与书架编辑栏同一说法，不区分书/字体。 */
@@ -83,9 +83,9 @@ object FileManagerCopy {
     fun exportFailed(count: Int) = "导出失败 $count 个"
 
     fun wifiImportHint(extensions: Set<String>) =
-        "仅支持 ${extensions.joinToString("、") { ".$it" }} 格式，可多选；上传完成后将自动导入。"
+        "请等待浏览器中显示导入完成后，才能关闭本窗口。"
 
-    fun wifiExportHint() = "此处仅列出本次可导出的文件，点击即可下载。"
+    fun wifiExportHint() = "请等待浏览器中下载结束，才能关闭本窗口。"
 
     fun wifiImported(count: Int) = "已导入 $count 个文件"
 

@@ -26,6 +26,7 @@ internal actual fun DrawScope.drawRasterCached(
     texture: RasterTexture,
     topLeft: Offset,
     alpha: Float,
+    dstScale: Float,
 ) {
     val skia = (cache.handle as? Image)
         ?.takeIf { cache.source === texture.image && cache.generation == texture.generation }
@@ -34,13 +35,13 @@ internal actual fun DrawScope.drawRasterCached(
             cache.generation = texture.generation
             cache.handle = it
         }
-    val w = skia.width.toFloat()
-    val h = skia.height.toFloat()
+    val w = skia.width * dstScale
+    val h = skia.height * dstScale
     val paint = Paint()
     if (alpha < 1f) paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
     drawContext.canvas.nativeCanvas.drawImageRect(
         skia,
-        Rect.makeWH(w, h),
+        Rect.makeWH(skia.width.toFloat(), skia.height.toFloat()),
         Rect.makeXYWH(topLeft.x, topLeft.y, w, h),
         SamplingMode.LINEAR,
         paint,

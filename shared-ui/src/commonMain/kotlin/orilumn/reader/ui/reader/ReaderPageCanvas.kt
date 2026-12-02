@@ -6,6 +6,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.TextMeasurer
 import kotlin.math.roundToInt
 /**
@@ -84,12 +86,25 @@ internal fun ReaderPageCanvas(
      * （见 `PageOverlayLayer`），光看实例判不出「像素换了」，下游贴图缓存必须按代数判废。
      */
     onImages: ((page: RasterTexture?, overlay: RasterTexture?) -> Unit)? = null,
+    /**
+     * 只生产纹理、不画到屏幕（翻页时目标槽专用）。
+     *
+     * 卷曲层的目标槽永远被当前槽或卷曲层盖住，但它必须**画一次**才能把页栅格与覆盖层
+     * 发布给卷曲层。真画到屏幕等于把一张整页图传上 GPU（5K 下约 50ms + 覆盖层 50ms），
+     * 白付。这里把画布换成一个 1×1 的离屏位图：渲染器照样返回整页位图、覆盖层照样生成，
+     * 只是落笔被裁到 1 像素。
+     */
+    publishOnly: Boolean = false,
 ) {
     val localRenderer = rememberReaderPageRenderer()
     val renderer = renderer ?: localRenderer
     // 覆盖层贴图的画柄缓存：翻页动画一帧重画一次，桌面每帧重建纹理的代价见 [RasterDrawCache]。
     // 放在 key(contentRevision) 之外，图换了由缓存自己按实例判废。
     val overlayRaster = remember { RasterDrawCache() }
+    // 只发布不显示时的落笔目标（1×1 离屏位图，见 [publishOnly]）。
+    val publishOnlyCanvas = remember(publishOnly) {
+        if (publishOnly) Canvas(ImageBitmap(1, 1)) else null
+    }
     // 修订号版本化：只包画布发射器（渲染器实例保留在 key 之外，Android 离屏
     // surface 不重建、其页缓存另经 contentRevision 显式失效，见各 actual）。
     key(contentRevision) {
@@ -140,7 +155,7 @@ internal fun ReaderPageCanvas(
             null
         } else {
             renderer.drawLines(
-                canvas = drawContext.canvas,
+                canvas = publishOnlyCanvas ?: drawContext.canvas,
                 contentLeft = contentLeft,
                 lines = inked,
                 contentRectLeft = contentRectLeft,
@@ -174,7 +189,7 @@ internal fun ReaderPageCanvas(
         } else {
             null
         }
-        if (overlayTexture != null) {
+        if (overlayTexture != null && publishOnlyCanvas == null) {
             drawRasterCached(overlayRaster, overlayTexture, Offset.Zero)
         }
         onImages?.invoke(pageImage?.let { RasterTexture(it) }, overlayTexture)

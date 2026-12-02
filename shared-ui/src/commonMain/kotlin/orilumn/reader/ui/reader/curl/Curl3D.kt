@@ -158,28 +158,34 @@ internal fun DrawScope.drawCurl3DFrame(
     //
     // **跟手时这条总闸不许看进度**：折痕由手指反解（[CurlShape.anchored]），进度只是累计
     // 位移，手指滑回起手点会先把它压到 0 以下，而折角还有半个页宽（见 [noLiftYet]）。
+    // **一帧就把两张快照都烤好**：点按翻页没有预烤时机，若等到第一次卷曲再烤背面，
+    // 动画中途会突然卡一下。两张总计约 200ms，一次性付在起手那一帧。
+    val frontSheet = front.bake.textureOf(front, w, h, paperArgb, frontTex.x, frontTex.y)
+    val backSheet = back.bake.textureOf(back, w, h, paperArgb, backTex.x, backTex.y)
+
+    // 两端的退化帧也贴**半分辨率快照**：静止页由页槽按全分辨率画，这里只补动画首尾
+    // 那一帧（动画一起手/一落定就换回页槽），不值当为它再传一次全分辨率整页。
     if (shape.noLiftYet()) {
-        drawPage(front, paper, frontTex.x, frontTex.y, pageSize)
+        drawBakedPage(front, frontSheet, paper, pageSize)
         return true
     }
     // 已经翻完：只剩目标页。
     if (shape.fullyTurned()) {
-        drawPage(back, paper, backTex.x, backTex.y, pageSize)
+        drawBakedPage(back, backSheet, paper, pageSize)
         return true
     }
 
     // ① 底图：**只给露出页那条 1px 收边垫底**。被翻走的那一张现在由 ⑥ 的三角带整页画出
     //    （见 [buildCurlMesh]：平铺半页与卷筒是同一条带子，折痕是内部扫线）；这里再整页铺
     //    一遍只是为了让露出页收进来的那 1px 有东西垫着，不然会露出背景。
-    drawPage(front, paper, frontTex.x, frontTex.y, pageSize)
+    drawBakedPage(front, frontSheet, paper, pageSize)
     val corners = revealCorners(shape)
     if (corners.size < 3) return true
     drawRevealPage(
         corners = insetFoldEdge(corners, shape, REVEAL_FOLD_INSET),
         images = back,
+        sheet = backSheet,
         paper = paper,
-        texLeft = backTex.x,
-        texTop = backTex.y,
     )
 
     // ③ 网格几何
@@ -188,16 +194,9 @@ internal fun DrawScope.drawCurl3DFrame(
     // 整页图（见 [CurlPageBake]）。分两遍画不行：覆盖层是透明底的，网格那条路径会把它的
     // 透明像素抬成白色，卷起来的纸整个刷白、只剩旁注 —— 读者报的「反面没有文字，只有批注」。
     //
-    // 贴图先取（下面 ⑥ 才用它画）：网格贴的就是这张整页图，整张纸因此只有一种材料，
+    // 网格贴的就是上面那张整页图，整张纸因此只有一种材料，
     // 不需要为「版心 | 页边距」那条边补扫线。
-    val sheet = front.bake.textureOf(
-        images = front,
-        pageW = w,
-        pageH = h,
-        paperArgb = paperArgb,
-        texLeft = frontTex.x,
-        texTop = frontTex.y,
-    )
+    val sheet = frontSheet
     val radius = curlRadius(shape, radiusRatio)
     val mesh = buildCurlMesh(
         shape = shape,
@@ -282,11 +281,12 @@ internal fun DrawScope.drawCurl3DFrame(
     clipRect(0f, 0f, w, h) {
         val pageTexture = sheet?.texture
         val pageImage = pageTexture?.image
-        // 烤图恒为整页，偏移 (0,0)；仍按 [sheet] 取一遍，将来换回版心贴图也不会错位。
-        val texLeft = sheet?.texLeft ?: 0f
-        val texTop = sheet?.texTop ?: 0f
-        val texWidth = pageImage?.width?.toFloat() ?: 0f
-        val texHeight = pageImage?.height?.toFloat() ?: 0f
+        // 烤图恒为整页，偏移 (0,0)；材料矩形按**页坐标**算（不能拿图像素尺寸：
+        // 半分辨率快照的像素只有半页，会把材料裁掉四分之三）。
+        val texLeft = 0f
+        val texTop = 0f
+        val texWidth = w
+        val texHeight = h
 
         val lastRow = mesh.bands.last().lastRow
         val sheetOutline = polygonPath(mesh.bandOutline(0, lastRow))
@@ -294,7 +294,7 @@ internal fun DrawScope.drawCurl3DFrame(
         // 纹理裁在**几何**里（见 [textureStrip]），不画布裁切：折痕一斜，按材料形状裁出来的
         // 路径就不是矩形，抗锯齿裁切会让 Skia 为它开一张全页大小的图层（平板上一帧多三十来毫秒）。
         val strip = pageImage?.let {
-            mesh.textureStrip(0, lastRow, texLeft, texTop, texWidth, texHeight)
+            mesh.textureStrip(0, lastRow, texLeft, texTop, texWidth, texHeight, sheet!!.uvScale)
         }
         // 纸色垫底**只在没有纹理时**：整页图是不透明的，贴图自己就是整张纸。
         //
@@ -1171,20 +1171,29 @@ private fun CurlMesh.maxOffsetAlong(nx: Float, ny: Float, origin: Offset): Float
     return m
 }
 
-/** 画一整页：纸色打底 + 页栅格（版心）+ 覆盖层（整页）。 */
-private fun DrawScope.drawPage(
+/**
+ * 画一整页：贴那张**半分辨率整页快照**，按页坐标铺满。
+ *
+ * 快照本身不透明（纸色 + 页栅格 + 覆盖层已经合成好，见 [CurlPageBake]），所以这里
+ * 不再垫纸色：多垫一层，纸色的抗锯齿边会压在快照边上，反而多出一条接缝。
+ */
+private fun DrawScope.drawBakedPage(
     images: CurlPageImages,
+    sheet: CurlMeshTexture?,
     paper: Color,
-    texLeft: Float,
-    texTop: Float,
     pageSize: Size,
-    alpha: Float = 1f,
 ) {
-    drawRect(paper, size = pageSize, alpha = alpha)
-    images.page?.let { drawRasterCached(images.pageRaster, it, Offset(texLeft, texTop), alpha) }
-    images.overlay?.let {
-        drawRasterCached(images.overlayRaster, it, Offset.Zero, alpha)
+    val texture = sheet?.texture
+    if (texture == null) {
+        drawRect(paper, size = pageSize)
+        return
     }
+    drawRasterCached(
+        cache = images.pageRaster,
+        texture = texture,
+        topLeft = Offset.Zero,
+        dstScale = 1f / sheet.uvScale,
+    )
 }
 
 /**
@@ -1198,7 +1207,7 @@ private const val REVEAL_FOLD_INSET: Float = 1f
 /**
  * 露出页贴着折痕的那条边**往露出侧收** [REVEAL_FOLD_INSET] 像素。
  *
- * 露出页是**垫在纸底下**的一张纸：折痕这一列本来就归翻走的那一页（`drawPage(front)` 已经
+ * 露出页是**垫在纸底下**的一张纸：折痕这一列本来就归翻走的那一页（`drawBakedPage(front)` 已经
  * 整页铺过一遍，网格第一行再盖一次）。露出页却也从折痕起笔，它自己的抗锯齿边于是有半列
  * 压在折痕上，把「新页那半列颜色」混进正面内容里 —— 深色页面上看是一条白缝、浅色页面上
  * 看是一条灰缝，与折痕平行、一直在（读者原话「纸正面与卷筒左侧的接缝」）。纸色、页图、
@@ -1239,80 +1248,45 @@ private fun insetFoldEdge(corners: List<Offset>, shape: CurlShape, inset: Float)
 }
 
 /**
- * 露出页：按折痕那一侧的四边形**填纸色 + 页图 shader**，不走画布裁切。
+ * 露出页：按折痕那一侧的四边形填**同一张整页快照**，不走画布裁切。
  *
- * 与 [drawPage] 的唯一区别是「形状」：这里只填折痕外侧那一块，不是整页。
- *
- * ## 为什么不用 `clipPath { drawPage(...) }`
+ * ## 为什么不用 `clipPath` 裁整页图
  *
  * 折痕竖直时这块四边形正好是矩形（轴对齐裁切，Skia 走裁剪矩形快路，几乎不要钱）；
- * 折痕一斜它就是个梯形，**非矩形抗锯齿裁切会让 Skia 为它开一张全页大小的图层**
- *（页宽 × 页高 × 4 字节，平板上二十多兆），一帧多出三十来毫秒。
- * 读者手指横划时倾斜总不为零（`curlLean`），实测帧率从 60fps 掉到 20fps；
- * 脚本的直线滑动倾斜恒 0，所以一直是 60fps——「手拖才卡、脚本不卡」的真身就在这里。
+ * 折痕一斜它就是个梯形，**非矩形抗锯齿裁切会让 Skia 为它开一张全页大小的图层**，
+ * 一帧多出三十来毫秒（早先手拖时 60fps 掉到 20fps 的真身）。
  *
- * 换成「形状当路径、页图当 shader」后填的还是同一块面积，但只有一次路径填充、没有图层。
+ * 现在贴的是**不透明整页快照**（见 [CurlPageBake]），所以只要「形状当路径、快照当 shader」：
+ * 一次路径填充、没有图层，也不用像旧版那样为版心之外分段补纸色。
  *
- * ## 纸色打底只补版心之外，折痕那条边再往里收一像素
+ * ## 折痕那条边再往里收一像素
  *
- * 这块四边形的**最后一条边就是折痕**（`revealCorners` 的末点接首点）。整块先铺一层纸色时，
- * 纸色自己的抗锯齿边正好压在折痕上，叠上网格第一行（也是半覆盖）就多出一条比两侧都亮的
- * 接缝线（读者原话「卷筒与纸正面交界处有一条多余的接缝线」的正面对应那条）。
- * 所以纸色只铺在页栅格之外的四条边（各裁一个轴对齐矩形），版心那一块由页图自己铺满。
- * 这里能用轴对齐裁切，是因为露出页是**平的**、屏幕坐标就是材料坐标；网格那几段在屏幕上
- * 卷了起来，同样的裁法在那里不成立（见 `drawBand`）。
- *
- * 但只收纸色不够：页图 shader 与覆盖层也是从折痕起笔，它们自己的抗锯齿边同样有半列压在
- * 折痕上（露出页在折痕附近是纸色时最明显 —— 半列纸色混进正面内容，深色页面上是白缝、
- * 浅色页面上是灰缝）。所以**整个多边形**都往里收（见 [insetFoldEdge]）。
+ * 这块四边形的**最后一条边就是折痕**（`revealCorners` 的末点接首点）。露出页从折痕起笔时，
+ * 它自己的抗锯齿边有半列压在折痕上，叠上网格第一行（也是半覆盖）就多出一条比两侧都亮的
+ * 接缝线（读者原话「卷筒与纸正面交界处有一条多余的接缝线」）。所以**整个多边形**都往里收
+ * （见 [insetFoldEdge]），收进来的那半像素交给正面纸自己填。
  */
 private fun DrawScope.drawRevealPage(
     corners: List<Offset>,
     images: CurlPageImages,
+    sheet: CurlMeshTexture?,
     paper: Color,
-    texLeft: Float,
-    texTop: Float,
 ) {
-    val path = polygonPath(corners)
-    val pageTexture = images.page
-    val pageImage = pageTexture?.image
-    if (pageImage == null) {
-        drawPath(path, paper)
-    } else {
-        // 纸色打底：版心之外是纸 —— 底下那张正面页的字不能从新页的页边距里透出来。
-        // 但纸色**只垫在页栅格之外**（理由见上面的 KDoc）：版心那一块页图自己会铺满。
-        // 四条边分开裁，裁的都是轴对齐矩形，Skia 走裁剪矩形快路，不开图层。
-        val texRight = texLeft + pageImage.width
-        val texBottom = texTop + pageImage.height
-        val pageW = size.width
-        val pageH = size.height
-        if (texTop > 0f) clipRect(0f, 0f, pageW, texTop) { drawPath(path, paper) }
-        if (texBottom < pageH) clipRect(0f, texBottom, pageW, pageH) { drawPath(path, paper) }
-        if (texLeft > 0f) clipRect(0f, texTop, texLeft, texBottom) { drawPath(path, paper) }
-        if (texRight < pageW) clipRect(texRight, texTop, pageW, texBottom) { drawPath(path, paper) }
+    val texture = sheet?.texture
+    if (texture == null) {
+        drawPath(polygonPath(corners), paper)
+        return
     }
-    if (pageImage != null) {
-        // 页栅格只有版心那么大：把梯形裁到材料矩形再填 shader，页边距里就不会出现
-        // 「版心最边一列被拉成一条横线」（`Clamp` 越界采样）。
-        val texPts = clipPolygonToRect(
-            pts = corners,
-            left = texLeft,
-            top = texTop,
-            right = texLeft + pageImage.width,
-            bottom = texTop + pageImage.height,
-        )
-        if (texPts.size >= 3) {
-            // 路径按**页栅格自己的坐标**画（平移到 (texLeft, texTop) 的画布），
-            // shader 的原点才对得上图 (0,0)。
-            val local = List(texPts.size) { Offset(texPts[it].x - texLeft, texPts[it].y - texTop) }
-            withTransform({ translate(texLeft, texTop) }) {
-                drawIntoCanvas { it.drawPath(polygonPath(local), images.textures.pagePaint(pageTexture!!)) }
-            }
-        }
+    // 快照按 [CurlMeshTexture.uvScale] 采样：shader 的坐标是图像素，而路径在页坐标。
+    // 把画布放大 1/uvScale、路径点乘 uvScale ⇒ 屏幕位置仍是页坐标，采样坐标正好是图像素。
+    val k = sheet.uvScale
+    if (k == 1f) {
+        drawIntoCanvas { it.drawPath(polygonPath(corners), images.textures.pagePaint(texture)) }
+        return
     }
-    // 覆盖层是整页图（旁注 + 页码），贴 (0,0)，不用平移也不用裁。
-    images.overlay?.let { overlay ->
-        drawIntoCanvas { it.drawPath(path, images.textures.overlayPaint(overlay)) }
+    val local = List(corners.size) { Offset(corners[it].x * k, corners[it].y * k) }
+    withTransform({ scale(1f / k, 1f / k, pivot = Offset.Zero) }) {
+        drawIntoCanvas { it.drawPath(polygonPath(local), images.textures.pagePaint(texture)) }
     }
 }
 

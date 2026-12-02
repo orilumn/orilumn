@@ -12,12 +12,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.CoroutineScope
 import orilumn.reader.io.Logger
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import orilumn.reader.ui.reader.curl.CURL_TAIL_FADE_SPAN
 import orilumn.reader.ui.reader.curl.CurlAnchor
 import orilumn.reader.ui.reader.curl.CurlPull
@@ -77,12 +79,27 @@ class FlipController(
      */
     private val allowAnimation: Boolean = true,
     /**
-     * 平台结算时长倍率（见 [FlipSession.settleDurationMs] 的 `scale`）：桌面传 2。
+     * 平台结算时长倍率（见 [FlipSession.settleDurationMs] 的 `scale`），按**页/窗口宽度**算。
      *
      * 桌面没有「手指先拖半页」那一段垫底，一按就从 0 走满整页，300ms 在宽屏上就是瞬切；
-     * 平板有跟手段，同一口径手感正好，故只有桌面放大。
+     * 平板有跟手段，同一口径手感正好，故只有桌面放大。宽屏（5K 全屏）还要再按窗口宽度
+     * 放大一档：同样的 600ms 铺满 5K，观感比小窗快得多。
+     *
+     * 传函数而不是常量：宽度在组合里才知道（`pxWidth`），且窗口可缩放。
      */
-    private val settleScale: Float = 1f,
+    private val settleScale: (pageWidthPx: Float) -> Float = { 1f },
+    /**
+     * 两页的**半分辨率快照是否已经就绪**（桌面卷曲层：两条页槽都发布了当前内容）。
+     *
+     * 点按翻页没有预烤时机：目标页第一次进卷曲层时，要先由页槽画一帧把纹理交出来，
+     * 再烤两张半分辨率快照（5K 下约 200ms）。若动画立刻起跑，这 200ms 会在第一帧里
+     * 跳掉一大截进度（实测 1200ms 动画第一帧就吃掉 450ms）。所以在**起表之前**等这两件事
+     * 做完，页面保持静止（进度 0），随后整段动画都是 60fps。
+     *
+     * 只对「点按/键盘 + 正文页」这条路等（`fromProgress == null` 且两端都不是封面）；
+     * 跟手松手时快照早已在拖动中烤好，封面路径也不走这条判据。
+     */
+    private val snapshotReady: () -> Boolean = { true },
 ) {
     /**
      * 渲染用的位移进度（0..1）+ 方向（+1 下一页 / -1 上一页）。
@@ -93,6 +110,14 @@ class FlipController(
      */
     val progress: MutableFloatState = mutableFloatStateOf(0f)
     val direction: MutableIntState = mutableIntStateOf(0)
+
+    /**
+     * 当前页/窗口宽度（px，渲染层在 `BoxWithConstraints` 里写入）。
+     *
+     * 只服务程序化翻页的**结算时长**：点按/键盘这条路径拿不到手势里的 `pageW`，
+     * 而时长倍率要按宽度算（见构造参数 [settleScale]）。宽度在组合里才知道，故经状态回传。
+     */
+    val pageWidthPx: MutableFloatState = mutableFloatStateOf(0f)
 
     /**
      * 卷曲手感：本次拖动的起止点（见 `curl/CurlPull`）。
@@ -834,6 +859,24 @@ class FlipController(
     }
 
     /**
+     * 等两页快照就绪（见构造参数 [snapshotReady]）：先等页槽发布目标页内容
+     * （最多 [SNAPSHOT_WAIT_MS]），再等两帧让卷曲层把两张半分辨率快照烤出来。
+     * 超时按就绪处理，不能让一次异常把翻页卡死。
+     */
+    private suspend fun awaitSnapshots() {
+        // 不需要等（平板、小窗、非卷曲）时一次就过，连两帧都不加。
+        if (snapshotReady()) return
+        val mark = kotlin.time.TimeSource.Monotonic.markNow()
+        withTimeoutOrNull(SNAPSHOT_WAIT_MS) {
+            while (!snapshotReady()) withFrameNanos { }
+        }
+        // 烤图发生在卷曲层的下两次绘制里；这两帧页槽已被盖住，用户在屏幕上看不出差别。
+        withFrameNanos { }
+        withFrameNanos { }
+        Logger.d("Orilumn.TAP", "snap-wait ${mark.elapsedNow().inWholeMilliseconds}ms")
+    }
+
+    /**
      * 点按/方向键的**进入封面**起手（正文首页后退）：目标=封面，无需落位。
      *
      * 封面不是引擎页，[flipAwait] 不该被调用（那会把书首往回翻）；目标已解码即就绪，
@@ -882,7 +925,9 @@ class FlipController(
         // （纸边在手指上、折痕更快），清锚点与结算第一帧之间只要差一帧就是一次可见的跳变。
         progress.value = from
         session.beginSettle(decision)
-        val duration = session.settleDurationMs(decision, from, velocityX, pageW, settleScale)
+        // 程序化翻页（点按/键盘）没有手势的 pageW，用渲染层回传的窗口宽度算倍率。
+        val widthForScale = if (pageW > 0f) pageW else pageWidthPx.floatValue
+        val duration = session.settleDurationMs(decision, from, velocityX, pageW, settleScale(widthForScale))
         // 离手速度衔接：起手斜率取手指速度，页面不在松手那一下刹停（详见
         // FlipSession.settleInitialSlope 的 KDoc）。slope==0（点按/慢拖/拿不到速度）
         // 时保持既有缓动，点按翻页的手感零变化。
@@ -914,7 +959,10 @@ class FlipController(
         // （[settleFoldProgress]）——否则「扶正 + 扫折痕」两个方向互相拉扯，纸边会先外翻再收回。
         curlLeanFade.value = if (handoff) 1f else Float.NaN
         settleJob?.cancel()
+        val waitSnapshot = fromProgress == null && commit &&
+            !fromIsCover.value && !targetIsCover.value
         settleJob = scope.launch {
+            if (waitSnapshot) awaitSnapshots()
             val anim = androidx.compose.animation.core.Animatable(from)
             anim.animateTo(
                 targetValue = target,
@@ -1018,8 +1066,10 @@ fun rememberFlipController(
     onCoverCommit: ((leavingCover: Boolean) -> Unit)? = null,
     scope: CoroutineScope,
     log: (String) -> Unit = {},
-    /** 平台结算时长倍率（桌面 2，见 [FlipController] 构造参数）。常量，不随组合变化。 */
-    settleScale: Float = 1f,
+    /** 平台结算时长倍率（按宽度算，见 [FlipController] 构造参数）。 */
+    settleScale: (pageWidthPx: Float) -> Float = { 1f },
+    /** 两页快照是否就绪（见 [FlipController] 构造参数）。 */
+    snapshotReady: () -> Boolean = { true },
 ): FlipController {
     val flipAwaitRef = rememberUpdatedState(flipAwait)
     val forceRef = rememberUpdatedState(forceOpenPos)
@@ -1032,9 +1082,12 @@ fun rememberFlipController(
             scope = scope,
             log = { m -> logRef.value(m) },
             settleScale = settleScale,
+            snapshotReady = snapshotReady,
         ).also { c ->
             // 经 State 中转，controller 记住的恒是最新闭包（封面显隐状态在其内部）。
             c.onCoverCommit = { leaving -> coverCommitRef.value?.invoke(leaving) }
         }
     }
 }
+/** 等两页快照的上限：正常一帧就发布（秒级内），给足余量但绝不无限等。 */
+private const val SNAPSHOT_WAIT_MS = 500L

@@ -253,12 +253,7 @@ class FileTransferServer(
         val accept = acceptExtensions.joinToString(",") { ".$it" }
         val items = runCatching { listLibrary() }.getOrDefault(emptyList())
         val initial = json.encodeToString(items).replace("</", "<\\/")
-        val mode = if (uploadEnabled) "import" else "export"
-        val hint = if (uploadEnabled) {
-            "选择文件后先上传并检查与书库的重复情况，确认后再导入。请等待浏览器显示导入完成后，才能关闭本窗口。"
-        } else {
-            "请等待浏览器中下载结束，才能关闭本窗口。"
-        }
+        val canUpload = uploadEnabled
         return """
             <!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -266,7 +261,8 @@ class FileTransferServer(
             :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;}
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
             .wrap{max-width:1100px;margin:0 auto;padding:24px}
-            h1{font-size:24px;margin:0 0 8px}.hint{color:var(--muted);margin:0 0 16px}
+            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px}
+            h1{font-size:24px;margin:0}
             .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0 16px}
             button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
             button.primary{background:#2b2b2b;color:#fff;border-color:#2b2b2b} button:disabled{opacity:.5;cursor:default}
@@ -284,11 +280,9 @@ class FileTransferServer(
             .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
             input[type=file]{display:none}
             </style></head><body><div class="wrap">
-            <h1>${escape(title)}</h1>
-            <p class="hint">$hint</p>
+            <div class="head"><h1>${escape(title)}</h1><button id="viewBtn">列表</button></div>
             <div class="bar">
-              ${if (uploadEnabled) """<button class="primary" id="pick">选择文件并导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
-              <button id="gridBtn">网格</button><button id="listBtn">列表</button>
+              ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
               <span class="muted" id="count"></span><span id="msg" class="muted"></span>
             </div>
             <div id="books" class="grid"></div>
@@ -304,30 +298,30 @@ class FileTransferServer(
               </div>
             </div></div>
             <script>
-            const MODE='$mode';
             const initial=$initial;
             let view='grid', library=initial, staged=[], inspect=[];
             const books=document.getElementById('books'), count=document.getElementById('count'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
+            const viewBtn=document.getElementById('viewBtn');
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
             function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
             function render(){
               count.textContent='共 '+library.length+' 项';
               books.className=view==='grid'?'grid':'list';
+              viewBtn.textContent=view==='grid'?'列表':'网格';
               books.innerHTML=library.map(item=>{
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
-                const href=MODE==='export'?'/download/'+encodeURIComponent(item.id):'';
-                const coverTag=href?'<a class="cover" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>':'<div class="cover">'+coverHtml(item)+'</div>';
-                const nameTag=href?'<a class="name" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+esc(item.name)+'</a>':'<div class="name">'+esc(item.name)+'</div>';
+                const href='/download/'+encodeURIComponent(item.id);
+                const coverTag='<a class="cover" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
+                const nameTag='<a class="name" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+esc(item.name)+'</a>';
                 return '<div class="'+(view==='grid'?'card':'item')+'">'
                   +coverTag
                   +'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
             }
             async function refresh(){try{const r=await fetch('/api/library'); if(r.ok){library=await r.json(); render();}}catch(e){}}
-            document.getElementById('gridBtn').onclick=()=>{view='grid';render()};
-            document.getElementById('listBtn').onclick=()=>{view='list';render()};
+            viewBtn.onclick=()=>{view=view==='grid'?'list':'grid';render()};
             render();
             ${if (uploadEnabled) """
             const pick=document.getElementById('pick'), file=document.getElementById('file');

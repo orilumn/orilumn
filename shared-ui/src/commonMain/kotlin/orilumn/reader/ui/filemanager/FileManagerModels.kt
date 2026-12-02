@@ -25,6 +25,9 @@ data class FileManagerRequest(
 ) {
     /** 顶栏标题，例如「导入书籍」「导出字体」。 */
     val title: String get() = (if (mode == FileManagerMode.Import) "导入" else "导出") + kind.label
+
+    /** 浏览器局域网页标题：导入/导出合并为同一远程书库页。 */
+    val browserTitle: String get() = "远程书库"
 }
 
 /** 文件系统条目：路径是平台宿主给的字符串，UI 不感知 File/Uri/盘符。 */

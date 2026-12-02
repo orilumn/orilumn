@@ -1093,9 +1093,9 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
     val server = remember(request, host) {
         FileTransferServer(
             uploadDirPath = host.transferTempDir(),
-            title = request.title,
+            title = request.browserTitle,
             acceptExtensions = request.kind.extensions,
-            uploadEnabled = request.mode == FileManagerMode.Import,
+            uploadEnabled = true,
             listDownloads = {
                 if (request.mode == FileManagerMode.Export) {
                     host.libraryItems(request.kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }

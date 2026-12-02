@@ -47,6 +47,9 @@ data class TransferSource(
     val sizeBytes: Long? = null,
     val detail: String? = null,
     val hasCover: Boolean = false,
+    val tagIds: List<Long> = emptyList(),
+    val addedAt: Long = 0L,
+    val readTime: Long? = null,
 )
 
 /** 本地导入汇总；重复项默认跳过，不自动覆盖。 */
@@ -196,6 +199,9 @@ interface FileManagerHost {
     suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> = sources(
         FileManagerRequest(FileManagerMode.Export, kind, sourceIds = emptyList())
     )
+
+    /** 浏览器局域网页显示的分类。 */
+    suspend fun libraryTags(kind: FileManagerKind): List<Pair<Long, String>> = emptyList()
 
     /**
      * 源条目的真实文件路径（Wi-Fi 下载与本地导出共用，便于流式读写）。

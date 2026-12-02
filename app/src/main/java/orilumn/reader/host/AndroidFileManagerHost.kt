@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.flow.first
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.epub.EpubFingerprint
@@ -284,14 +285,21 @@ class AndroidFileManagerHost(
     override suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> =
         withContext(Dispatchers.IO) {
             when (kind) {
-                FileManagerKind.Book -> repository.allBooks().map { book ->
-                    TransferSource(
-                        id = book.id.toString(),
-                        fileName = book.title.ifBlank { sanitizeExportFileName(book.title, FileManagerKind.Book) },
-                        sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
-                        detail = book.author?.takeIf { it.isNotBlank() },
-                        hasCover = !book.coverPath.isNullOrBlank(),
-                    )
+                FileManagerKind.Book -> {
+                    val links = repository.bookTagLinks().first()
+                    val tagIdsByBook = links.groupBy({ it.bookId }, { it.tagId })
+                    repository.allBooks().map { book ->
+                        TransferSource(
+                            id = book.id.toString(),
+                            fileName = book.title.ifBlank { sanitizeExportFileName(book.title, FileManagerKind.Book) },
+                            sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
+                            detail = book.author?.takeIf { it.isNotBlank() },
+                            hasCover = !book.coverPath.isNullOrBlank(),
+                            tagIds = tagIdsByBook[book.id].orEmpty(),
+                            addedAt = book.addedAt,
+                            readTime = book.readTime,
+                        )
+                    }
                 }
                 FileManagerKind.Font -> fontRepository.list()
                     .filter { it.source == FontFace.SOURCE_IMPORTED }
@@ -305,6 +313,12 @@ class AndroidFileManagerHost(
                         )
                     }
             }
+        }
+
+    override suspend fun libraryTags(kind: FileManagerKind): List<Pair<Long, String>> =
+        withContext(Dispatchers.IO) {
+            if (kind != FileManagerKind.Book) return@withContext emptyList()
+            repository.bookTags().first().map { it.id to it.name }
         }
 
     override suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? =

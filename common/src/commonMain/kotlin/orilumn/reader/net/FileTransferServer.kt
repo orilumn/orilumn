@@ -57,6 +57,8 @@ class FileTransferServer(
     private val readDownload: suspend (String) -> String? = { null },
     /** 浏览器端书库/导出列表。 */
     private val listLibrary: suspend () -> List<TransferItem> = { emptyList() },
+    /** 书库分类。 */
+    private val listTags: suspend () -> List<TransferTag> = { emptyList() },
     /** 书库封面；返回 null 表示无封面。 */
     private val readCover: suspend (String) -> ByteArray? = { null },
     /** 导入前检查暂存文件与书库的关系。 */
@@ -123,6 +125,10 @@ class FileTransferServer(
             get("/api/library") {
                 val items = runCatching { listLibrary() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(items), ContentType.Application.Json)
+            }
+            get("/api/tags") {
+                val tags = runCatching { listTags() }.getOrDefault(emptyList())
+                call.respondText(json.encodeToString(tags), ContentType.Application.Json)
             }
             get("/api/cover/{id}") {
                 val id = call.parameters["id"] ?: ""
@@ -252,20 +258,35 @@ class FileTransferServer(
     private suspend fun page(): String {
         val accept = acceptExtensions.joinToString(",") { ".$it" }
         val items = runCatching { listLibrary() }.getOrDefault(emptyList())
+        val tags = runCatching { listTags() }.getOrDefault(emptyList())
         val initial = json.encodeToString(items).replace("</", "<\\/")
+        val initialTags = json.encodeToString(tags).replace("</", "<\\/")
         val canUpload = uploadEnabled
+        val gridIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 11V3h8v8zm0 10v-8h8v8zm10-10V3h8v8zm0 10v-8h8v8z"/></svg>"""
+        val listIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z"/></svg>"""
         return """
             <!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>${escape(title)}</title><style>
-            :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;}
+            :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;--panel:#fff;}
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
             .wrap{max-width:1100px;margin:0 auto;padding:24px}
             .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px}
             h1{font-size:24px;margin:0}
             .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0 16px}
+            .spacer{flex:1}
             button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
             button.primary{background:#2b2b2b;color:#fff;border-color:#2b2b2b} button:disabled{opacity:.5;cursor:default}
+            .iconBtn{width:40px;height:40px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+            .menuWrap{position:relative}
+            .menu{position:absolute;right:0;top:44px;min-width:220px;max-height:360px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:8px;z-index:20;display:none}
+            .menu.open{display:block}
+            .menuRow{display:flex;gap:8px;padding:4px 0}
+            .menuRow button{flex:1;padding:6px 8px}
+            .menuItem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px;border-radius:6px;cursor:pointer;font-size:14px}
+            .menuItem:hover{background:#f2eee7}
+            .mark{width:18px;height:18px;border:1px solid #bbb;border-radius:3px;display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:#fff}
+            .mark.on{background:#222;border-color:#222}
             .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
             .list .item{display:flex;gap:12px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-bottom:8px}
             .card{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
@@ -274,16 +295,22 @@ class FileTransferServer(
             .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
             .list .cover{width:56px;min-width:56px;aspect-ratio:3/4;border-radius:4px;overflow:hidden}
             .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
-            .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px}
+            .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px;z-index:30}
             .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
             .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
             .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
             input[type=file]{display:none}
             </style></head><body><div class="wrap">
-            <div class="head"><h1>${escape(title)}</h1><button id="viewBtn">列表</button></div>
+            <div class="head"><h1>${escape(title)}</h1><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
-              <span class="muted" id="count"></span><span id="msg" class="muted"></span>
+              <span id="msg" class="muted"></span>
+              <span class="spacer"></span>
+              <div class="menuWrap">
+                <button id="tagBtn">分类显示 ▼</button>
+                <div id="tagMenu" class="menu"></div>
+              </div>
+              <button id="sortBtn">导入 ▼</button>
             </div>
             <div id="books" class="grid"></div>
             </div>
@@ -299,31 +326,74 @@ class FileTransferServer(
             </div></div>
             <script>
             const initial=$initial;
-            let view='grid', library=initial, staged=[], inspect=[];
-            const books=document.getElementById('books'), count=document.getElementById('count'), msg=document.getElementById('msg');
+            const initialTags=$initialTags;
+            const GRID_ICON='$gridIcon';
+            const LIST_ICON='$listIcon';
+            let view='grid', library=initial, tags=initialTags, staged=[], inspect=[];
+            let sort='added';
+            let tagFilter=new Set([0,...tags.map(t=>String(t.id))]);
+            const books=document.getElementById('books'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
-            const viewBtn=document.getElementById('viewBtn');
+            const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
             function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
+            function sortLabel(){return sort==='added'?'导入':sort==='read'?'阅读':'书名'}
+            function filtered(){
+              let items=library.filter(item=>{
+                const ids=(item.tagIds||[]).map(String);
+                return (tagFilter.has('0') && ids.length===0) || ids.some(id=>tagFilter.has(id));
+              });
+              items=[...items].sort((a,b)=>{
+                if(sort==='name') return String(a.name||'').localeCompare(String(b.name||''),'zh-Hans-CN-u-co-pinyin');
+                if(sort==='read') return (Number(b.readTime||0)-Number(a.readTime||0)) || (Number(b.addedAt||0)-Number(a.addedAt||0));
+                return (Number(b.addedAt||0)-Number(a.addedAt||0));
+              });
+              return items;
+            }
+            function renderTagMenu(){
+              const allIds=new Set(['0',...tags.map(t=>String(t.id))]);
+              tagMenu.innerHTML='<div class="menuRow"><button id="tagAll">全选</button><button id="tagInv">反选</button></div>'
+                +'<div class="menuItem" data-id="0"><span>未分类</span><span class="mark '+(tagFilter.has('0')?'on':'')+'">'+(tagFilter.has('0')?'✓':'')+'</span></div>'
+                +tags.map(t=>'<div class="menuItem" data-id="'+esc(t.id)+'"><span>'+esc(t.name)+'</span><span class="mark '+(tagFilter.has(String(t.id))?'on':'')+'">'+(tagFilter.has(String(t.id))?'✓':'')+'</span></div>').join('');
+              tagMenu.querySelector('#tagAll').onclick=(e)=>{e.stopPropagation(); tagFilter=new Set(allIds); renderTagMenu(); render();};
+              tagMenu.querySelector('#tagInv').onclick=(e)=>{e.stopPropagation(); const next=new Set(); allIds.forEach(id=>{if(!tagFilter.has(id)) next.add(id)}); tagFilter=next; renderTagMenu(); render();};
+              tagMenu.querySelectorAll('.menuItem').forEach(el=>el.onclick=(e)=>{e.stopPropagation(); const id=String(el.dataset.id); if(tagFilter.has(id)) tagFilter.delete(id); else tagFilter.add(id); renderTagMenu(); render();});
+            }
             function render(){
-              count.textContent='共 '+library.length+' 项';
+              const items=filtered();
               books.className=view==='grid'?'grid':'list';
-              viewBtn.textContent=view==='grid'?'列表':'网格';
-              books.innerHTML=library.map(item=>{
+              viewBtn.innerHTML=view==='grid'?GRID_ICON:LIST_ICON;
+              viewBtn.title=view==='grid'?'网格':'列表';
+              sortBtn.textContent=sortLabel()+' ▼';
+              books.innerHTML=items.map(item=>{
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
                 const href='/download/'+encodeURIComponent(item.id);
                 const coverTag='<a class="cover" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
                 const nameTag='<a class="name" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+esc(item.name)+'</a>';
-                return '<div class="'+(view==='grid'?'card':'item')+'">'
-                  +coverTag
-                  +'<div class="meta">'+nameTag+detail+'</div></div>';
+                return '<div class="'+(view==='grid'?'card':'item')+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
             }
-            async function refresh(){try{const r=await fetch('/api/library'); if(r.ok){library=await r.json(); render();}}catch(e){}}
+            async function refresh(){
+              try{
+                const [lr,tr]=await Promise.all([fetch('/api/library'), fetch('/api/tags')]);
+                if(lr.ok){library=await lr.json();}
+                if(tr.ok){
+                  tags=await tr.json();
+                  const valid=new Set(['0',...tags.map(t=>String(t.id))]);
+                  tagFilter=new Set([...tagFilter].filter(id=>valid.has(id)));
+                  if(tagFilter.size===0) tagFilter=valid;
+                }
+                renderTagMenu(); render();
+              }catch(e){}
+            }
             viewBtn.onclick=()=>{view=view==='grid'?'list':'grid';render()};
-            render();
-            ${if (uploadEnabled) """
+            tagBtn.onclick=(e)=>{e.stopPropagation(); tagMenu.classList.toggle('open');};
+            sortBtn.onclick=()=>{sort=sort==='added'?'read':sort==='read'?'name':'added'; render();};
+            document.addEventListener('click',()=>tagMenu.classList.remove('open'));
+            tagMenu.onclick=(e)=>e.stopPropagation();
+            renderTagMenu(); render();
+            ${if (canUpload) """
             const pick=document.getElementById('pick'), file=document.getElementById('file');
             pick.onclick=()=>file.click();
             file.onchange=async()=>{

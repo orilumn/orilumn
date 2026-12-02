@@ -78,6 +78,7 @@ import orilumn.reader.net.TransferFile
 import orilumn.reader.net.TransferInspectItem
 import orilumn.reader.net.TransferImportResult
 import orilumn.reader.net.TransferItem
+import orilumn.reader.net.TransferTag
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.panel.PanelHLine
@@ -1106,7 +1107,10 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
             readDownload = { id -> host.sourcePath(FileManagerRequest(FileManagerMode.Export, request.kind), id) },
             listLibrary = {
                 val items = host.libraryItems(request.kind)
-                items.map { TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover) }
+                items.map { TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover, it.tagIds, it.addedAt, it.readTime) }
+            },
+            listTags = {
+                host.libraryTags(request.kind).map { (id, name) -> TransferTag(id, name) }
             },
             readCover = { id -> host.coverForSource(FileManagerRequest(FileManagerMode.Export, request.kind), id) },
             inspectUploads = { paths ->

@@ -10,6 +10,16 @@ data class TransferItem(
     val sizeBytes: Long? = null,
     val detail: String? = null,
     val hasCover: Boolean = false,
+    val tagIds: List<Long> = emptyList(),
+    val addedAt: Long = 0L,
+    val readTime: Long? = null,
+)
+
+/** 浏览器端书架分类。 */
+@Serializable
+data class TransferTag(
+    val id: Long,
+    val name: String,
 )
 
 /** 导入前检查：一本暂存文件与书库的对照结果。 */

@@ -1,6 +1,7 @@
 package orilumn.reader.desktop
 
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.flow.first
 import orilumn.reader.data.epub.EpubFingerprint
 import orilumn.reader.data.epub.readEpubFingerprint
 import orilumn.reader.ui.filemanager.ImportLibraryBook
@@ -283,14 +284,21 @@ class DesktopFileManagerHost(
     override suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> =
         withContext(Dispatchers.IO) {
             when (kind) {
-                FileManagerKind.Book -> store.allBooks().map { book ->
-                    TransferSource(
-                        id = book.id.toString(),
-                        fileName = book.title.ifBlank { sanitizeExportFileName(book.title, FileManagerKind.Book) },
-                        sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
-                        detail = book.author?.takeIf { it.isNotBlank() },
-                        hasCover = !book.coverRef.isNullOrBlank(),
-                    )
+                FileManagerKind.Book -> {
+                    val links = store.bookTagLinks().first()
+                    val tagIdsByBook = links.groupBy({ it.bookId }, { it.tagId })
+                    store.allBooks().map { book ->
+                        TransferSource(
+                            id = book.id.toString(),
+                            fileName = book.title.ifBlank { sanitizeExportFileName(book.title, FileManagerKind.Book) },
+                            sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
+                            detail = book.author?.takeIf { it.isNotBlank() },
+                            hasCover = !book.coverRef.isNullOrBlank(),
+                            tagIds = tagIdsByBook[book.id].orEmpty(),
+                            addedAt = book.addedAt,
+                            readTime = book.readTime,
+                        )
+                    }
                 }
                 FileManagerKind.Font -> store.fontLibrary().list()
                     .filter { it.source == FontFace.SOURCE_IMPORTED }
@@ -304,6 +312,12 @@ class DesktopFileManagerHost(
                         )
                     }
             }
+        }
+
+    override suspend fun libraryTags(kind: FileManagerKind): List<Pair<Long, String>> =
+        withContext(Dispatchers.IO) {
+            if (kind != FileManagerKind.Book) return@withContext emptyList()
+            store.tags().first().map { it.id to it.name }
         }
 
     override suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? =

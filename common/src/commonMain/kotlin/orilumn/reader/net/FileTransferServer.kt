@@ -198,11 +198,11 @@ class FileTransferServer(
                     return@get
                 }
                 val encoded = encodeFileName(meta.fileName)
-                val fallback = meta.fileName.map { if (it.code in 0x20..0x7e && it != '"' && it != '\\') it else '_' }.joinToString("")
-                    .ifBlank { "download.epub" }
+                val ext = meta.fileName.substringAfterLast('.', "epub").filter { it.isLetterOrDigit() }.ifBlank { "epub" }
+                val fallback = "download.$ext"
                 call.response.header(
                     "Content-Disposition",
-                    "attachment; filename=\"$fallback\"; filename*=UTF-8''$encoded",
+                    "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
                 )
                 // 流式直出：按块读盘写响应，大文件不占整份内存。
                 call.respondBytesWriter(

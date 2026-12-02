@@ -12,8 +12,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +33,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -78,7 +77,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
@@ -98,7 +96,16 @@ import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.filemanager.FileManagerCopy
+import orilumn.reader.ui.filemanager.FileManagerHost
+import orilumn.reader.ui.filemanager.FileManagerKind
+import orilumn.reader.ui.filemanager.FileManagerMode
+import orilumn.reader.ui.filemanager.FileManagerRequest
+import orilumn.reader.ui.filemanager.FileManagerScreen
+import orilumn.reader.ui.filemanager.LanTransferScreen
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.reader.BackChip
+import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_RADIUS_DP
@@ -109,6 +116,7 @@ import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.reader.SwipeAction
 import orilumn.reader.ui.reader.SwipeActionTone
 import orilumn.reader.ui.reader.SwipeRevealRow
+import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.appPalette
 
@@ -143,6 +151,8 @@ fun ShelfScreen(
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
+    /** 应用内文件管理器宿主；为空时导入仍退回系统文件选择器。 */
+    fileManagerHost: FileManagerHost? = null,
 ) {
     val p = appPalette()
     // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
@@ -150,6 +160,8 @@ fun ShelfScreen(
     val tagInputBg = LightFieldBg
     val shelfPanelBg = shelfPanelPalette.bg
     var settingsOpen by remember { mutableStateOf(false) }
+    var fileManagerRequest by remember { mutableStateOf<FileManagerRequest?>(null) }
+    var lanTransferOpen by remember { mutableStateOf(false) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
     val shelfInteractive = !settingsOpen
     var viewName by rememberSaveable { mutableStateOf(initialView.name) }
@@ -207,6 +219,24 @@ fun ShelfScreen(
 
     val scope = rememberCoroutineScope()
     val importer = remember(repository, host) { ShelfImporter(repository, host) }
+
+    /** 打开文件管理器前先取得存储权限；未取得时不进入页面，只给一句提示。 */
+    fun openFileManager(request: FileManagerRequest) {
+        val managerHost = fileManagerHost ?: return
+        if (!managerHost.needsAllFilesAccess()) {
+            fileManagerRequest = request
+            return
+        }
+        managerHost.requestAllFilesAccess { granted ->
+            if (granted) {
+                fileManagerRequest = request
+            } else {
+                scope.launch {
+                    snackbarHostState.showSnackbar(FileManagerCopy.ACCESS_DENIED)
+                }
+            }
+        }
+    }
 
     val view = ShelfView.valueOf(viewName)
     val sort = ShelfSort.valueOf(sortName)
@@ -543,33 +573,20 @@ fun ShelfScreen(
                         horizontalArrangement = Arrangement.Start,
                     ) {
                         if (editMode) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = AppIcons.ArrowBack,
-                                    contentDescription = "返回",
-                                    tint = p.barFg,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = shelfInteractive) {
-                                            editMode = false
-                                            selected = emptySet()
-                                        }
-                                        .padding(8.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "返回书架",
-                                    fontSize = 16.sp,
-                                    color = p.barFg,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = shelfInteractive) {
-                                            editMode = false
-                                            selected = emptySet()
-                                        }
-                                        .padding(vertical = 6.dp),
-                                )
+                            BackChip {
+                                if (shelfInteractive) {
+                                    editMode = false
+                                    selected = emptySet()
+                                }
                             }
+                            Text(
+                                text = "编辑书架",
+                                color = p.barFg,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp),
+                            )
                         } else {
                             Text(
                                 text = "书架",
@@ -638,7 +655,7 @@ fun ShelfScreen(
                 Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
                     Row(modifier = Modifier.fillMaxWidth().height(56.dp)) {
                         if (editMode) {
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.SelectAll,
                                 label = "全选",
                                 enabled = shelfInteractive,
@@ -648,22 +665,37 @@ fun ShelfScreen(
                                     }
                                 },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.Invert,
                                 label = "反选",
                                 enabled = shelfInteractive,
                                 onClick = { books.forEach { b -> selected = if (b.id in selected) selected - b.id else selected + b.id } },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.Group, label = "分类", enabled = shelfInteractive,
                                 onClick = { openTagManageDialog() },
                             )
-                            ToolItem(
-                                icon = ShelfIcons.Delete, label = "删除", enabled = shelfInteractive,
+                            BottomBarToolItem(
+                                icon = ShelfIcons.Delete, label = "删除",
+                                enabled = shelfInteractive && selected.isNotEmpty(),
                                 onClick = { deleteConfirm = true },
                             )
+                            if (fileManagerHost != null) {
+                                BottomBarToolItem(
+                                    icon = ShelfIcons.Export, label = "导出",
+                                    enabled = shelfInteractive && selected.isNotEmpty(),
+                                    onClick = {
+                                        val ids = selected.map { it.toString() }
+                                        if (ids.isNotEmpty()) {
+                                            openFileManager(
+                                                FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, ids),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
                         } else {
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = if (view == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
                                 label = if (view == ShelfView.Grid) "网格" else "列表",
                                 enabled = shelfInteractive,
@@ -673,17 +705,31 @@ fun ShelfScreen(
                                     onPersistView(next)
                                 },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = ShelfIcons.Import, label = "导入", enabled = shelfInteractive,
-                                onClick = { picker.launch() },
+                                onClick = {
+                                    if (fileManagerHost != null) {
+                                        openFileManager(
+                                            FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book),
+                                        )
+                                    } else {
+                                        picker.launch()
+                                    }
+                                },
                             )
-                            ToolItem(
+                            if (fileManagerHost != null) {
+                                BottomBarToolItem(
+                                    icon = ShelfIcons.Lan, label = "网络", enabled = shelfInteractive,
+                                    onClick = { lanTransferOpen = true },
+                                )
+                            }
+                            BottomBarToolItem(
                                 icon = ShelfIcons.EditMode, label = "编辑", enabled = shelfInteractive, onClick = {
                                     editMode = !editMode
                                     if (!editMode) selected = emptySet()
                                 },
                             )
-                            ToolItem(
+                            BottomBarToolItem(
                                 icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
                                 onClick = { settingsOpen = true },
                             )
@@ -755,6 +801,7 @@ fun ShelfScreen(
                                 CoverListRow(
                                     book = book,
                                     selected = sel,
+                                    editMode = editMode,
                                     enabled = shelfInteractive,
                                     loadCover = host::loadCover,
                                     onClick = {
@@ -832,6 +879,7 @@ fun ShelfScreen(
                         Surface(
                             color = shelfPanelBg,
                             shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.widthIn(max = AppDialogMaxWidth),
                         ) {
                             Column(modifier = Modifier.padding(vertical = 12.dp)) {
                                 // 就地编辑的那一行：新增和左滑改名都会把输入框放进这一行。
@@ -1057,6 +1105,35 @@ fun ShelfScreen(
 
             }
         }
+        // 应用内文件管理器：整屏覆盖书架，关闭后回到原状态；导入/导出结果走书架 Snackbar。
+        val fmHost = fileManagerHost
+        val fmRequest = fileManagerRequest
+        if (fmHost != null && fmRequest != null) {
+            FileManagerScreen(
+                request = fmRequest,
+                host = fmHost,
+                onClose = { result ->
+                    fileManagerRequest = null
+                    if (result != null) {
+                        scope.launch { snackbarHostState.showSnackbar(result) }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (fmHost != null && lanTransferOpen) {
+            LanTransferScreen(
+                kind = FileManagerKind.Book,
+                host = fmHost,
+                onClose = { result ->
+                    lanTransferOpen = false
+                    if (result != null) {
+                        scope.launch { snackbarHostState.showSnackbar(result) }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         // 抽屉与遮罩从系统状态栏下方起算：状态栏继续显示书架顶栏配色，面板不与之重叠。
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
@@ -1070,49 +1147,6 @@ fun ShelfScreen(
                     onCoverSizeCommit = { onShelfCoverSizeChange(it) },
                     onDismiss = { settingsOpen = false },
                 )
-            }
-        }
-    }
-}
-
-/**
- * 底部工具栏按钮：上图标下文字，各占一行等分；「图标+文字」作为一个圆角按钮，按压整体高亮。
- * 对齐阅读面 .tool（上图标下文字、:active 高亮）的外观与交互。
- */
-@Composable
-private fun RowScope.ToolItem(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val p = appPalette()
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    Column(
-        modifier = Modifier
-            .weight(1f)
-            .fillMaxHeight(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (pressed) p.pressed else Color.Transparent)
-                .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = p.barFg,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(text = label, fontSize = 12.sp, color = p.barFg, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -1201,13 +1235,11 @@ private fun BookCoverGridItem(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (selected) {
-                            Text(
-                                text = "✓",
-                                // 勾的字形视觉重心偏低，缩小并上移一点才真正落在圆圈中心。
-                                modifier = Modifier.offset(y = (-1).dp),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                            Icon(
+                                AppIcons.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
                             )
                         }
                     }
@@ -1225,12 +1257,13 @@ private fun BookCoverGridItem(
     }
 }
 
-/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑模式右侧显示选中/未选中标记。 */
+/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑模式右侧显示选中标记。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun CoverListRow(
     book: ShelfBook,
     selected: Boolean,
+    editMode: Boolean,
     enabled: Boolean = true,
     loadCover: suspend (coverRef: String?) -> ImageBitmap?,
     onClick: () -> Unit,
@@ -1271,12 +1304,23 @@ private fun CoverListRow(
                 )
             }
         }
-        if (selected) {
-            Text(
-                text = "✓",
-                fontSize = 22.sp,
-                color = p.accent,
-            )
+        if (editMode) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Color(0xFFFF7043) else Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        AppIcons.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
     }
 }

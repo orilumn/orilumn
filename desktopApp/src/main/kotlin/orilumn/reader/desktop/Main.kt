@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +39,8 @@ import androidx.compose.ui.graphics.toArgb
 import java.awt.Dimension
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.File
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowDecoration
@@ -214,6 +217,26 @@ internal fun persistWindowGeometry(
 }
 
 /**
+ * 落盘前的防污染判定（平台层·桌面壳）。
+ *
+ * 正常情况下恢复尺寸亲眼落到了窗口上（入参 `restoreVerified` 为 true），量到什么记什么。
+ * 走到 2 秒兜底时它是 false：此时量到的尺寸若正好是钳制下限、而存档里还有更大的尺寸，
+ * 多半是「恢复还没生效，窗口还停在最小尺寸」而不是读者真把窗口拖到了下限。
+ * 这一笔一旦落盘就是永久的——下限同时是默认值与读取下限，下次启动分不清是脏值还是
+ * 读者要的小窗，只能一直小下去。故宁可不记，保住读者上次的窗口大小。
+ */
+internal fun mayPersistGeometry(
+    size: DpSize,
+    stored: RestoredWindowGeometry,
+    restoreVerified: Boolean,
+): Boolean {
+    if (restoreVerified) return true
+    val atFloor = size.width.value <= MinContentW && size.height.value <= MinContentH
+    val storedLarger = stored.widthPx > MinContentW || stored.heightPx > MinContentH
+    return !(atFloor && storedLarger)
+}
+
+/**
  * 「启动时继续阅读」要打开的那一本（平台层·桌面壳）：读过、且文件还在的书里，
  * 取最近一次打开的那本；一本都没有（全没读过 / 文件都被删了）返回 null，调用方留在书架。
  *
@@ -267,7 +290,7 @@ fun main(args: Array<String>) {
         // 缩放光标、拖动、全屏、透明底子一样样自己补，每一样都要跟平台惯例对齐，代价远大于收益。
         // prefs 存的就是窗口尺寸与左上角。
         val restoredGeometry = remember { restoreWindowGeometry(store) }
-        // TEMP-DBG（窗口尺寸排查，用完删除）
+        // 启动摘要（平台层·桌面壳）：读者反馈「窗口大小没记住」时，先看这一行读回的是什么。
         orilumn.reader.io.Logger.d(
             "Orilumn.WIN",
             "restore w=${restoredGeometry.widthPx} h=${restoredGeometry.heightPx}" +
@@ -282,24 +305,29 @@ fun main(args: Array<String>) {
         // 窗口级状态 + 全屏命令（平台层·桌面壳）：快捷键挂在 Window 参数上、拿不到窗口对象，
         // 故用这个 holder 把内容里的窗口挂上来（见 DesktopWindowChrome 的 KDoc）。
         val chrome = remember { DesktopWindowChrome() }
-        // 恢复是否已经落到真实窗口上（平台层·桌面壳）。
-        // 窗口刚创建时停在最小尺寸（240×300），防抖若抢在恢复生效前跑一次，就会把这个尺寸
-        // 当成读者调的窗口大小存回去 —— 下次启动还是小窗，再也回不到读者原来的尺寸。
+        // 恢复是否允许落盘（平台层·桌面壳）。
+        // 窗口刚创建时还没拿到存档尺寸（CMP 要等内容首帧之后才按 WindowState 设窗口），
+        // 防抖若抢在这之前跑一次，就会把当时的尺寸当成读者调的窗口大小存回去 ——
+        // 下次启动还是那个尺寸，再也回不到读者原来的窗口。
         // 故：浮动窗口要先看到真实尺寸等于存档尺寸才允许落盘；最大化 / 全屏本身不记尺寸，
         // 直接放行。另设 2 秒兜底，防止系统把存档尺寸钳掉（换小屏）后一直不落盘。
-        val geometryApplied = remember {
+        val persistAllowed = remember {
+            mutableStateOf(restoredGeometry.placement != WindowPlacement.Floating)
+        }
+        // 存档尺寸是否**亲眼看到**落到了窗口上。2 秒兜底放行时它仍是 false —— 这时落盘要
+        // 另做防污染判定，否则「恢复没生效 + 量到最小尺寸」会把存档永久写死（见 [mayPersistGeometry]）。
+        val restoreVerified = remember {
             mutableStateOf(restoredGeometry.placement != WindowPlacement.Floating)
         }
         LaunchedEffect(Unit) {
             delay(2000)
-            // TEMP-DBG（窗口尺寸排查，用完删除）
-            if (!geometryApplied.value) {
+            if (!persistAllowed.value) {
                 orilumn.reader.io.Logger.w(
                     "Orilumn.WIN",
-                    "restore fallback：2s 到仍未匹配，放行落盘",
+                    "restore fallback：2s 到窗口仍不是存档尺寸（多半被窗口管理器钳制），放行落盘",
                 )
             }
-            geometryApplied.value = true
+            persistAllowed.value = true
         }
         // 移动/调整/最大/还原后 500ms 落盘（IO 线程，不挡 UI；下次启动即原地恢复）。
         // 全屏期间不落盘：那时 windowState.size 已是整屏尺寸，落盘会把用户原来的窗口大小冲掉。
@@ -309,18 +337,17 @@ fun main(args: Array<String>) {
             }
                 .debounce(500)
                 .collect {
-                    // 恢复还没落到真实窗口上（窗口仍在最小尺寸）时先不记：见上方 [geometryApplied]。
-                    if (!geometryApplied.value) return@collect
+                    // 恢复还没落到真实窗口上时先不记：见上方 [persistAllowed]。
+                    if (!persistAllowed.value) return@collect
                     // 状态在 UI 线程上取快照，再交给 IO 落盘（不要在 IO 线程读 Compose 状态）。
                     val fullscreen = chrome.fullscreen
                     val placement = windowState.placement
                     val size = windowState.size
                     val pos = windowState.position
-                    // TEMP-DBG（窗口尺寸排查，用完删除）
-                    orilumn.reader.io.Logger.d(
-                        "Orilumn.WIN",
-                        "persist-debounce size=$size pos=$pos placement=$placement fullscreen=$fullscreen",
-                    )
+                    // 兜底放行时再拦一道：不拿「最小尺寸」覆盖更大的存档（见 [mayPersistGeometry]）。
+                    if (!mayPersistGeometry(size, restoredGeometry, restoreVerified.value)) {
+                        return@collect
+                    }
                     withContext(Dispatchers.IO) {
                         persistWindowGeometry(store, fullscreen, placement, size, pos)
                     }
@@ -332,20 +359,17 @@ fun main(args: Array<String>) {
         val appIcon = painterResource("icon.png")
         Window(
             onCloseRequest = {
-                // TEMP-DBG（窗口尺寸排查，用完删除）
-                orilumn.reader.io.Logger.d(
-                    "Orilumn.WIN",
-                    "persist-close size=${windowState.size} pos=${windowState.position}" +
-                        " placement=${windowState.placement} fullscreen=${chrome.fullscreen}",
-                )
                 // 关窗前同步落盘一次：刚拖过窗口、还没等满 500ms 防抖就关掉，几何也不丢。
-                persistWindowGeometry(
-                    store,
-                    chrome.fullscreen,
-                    windowState.placement,
-                    windowState.size,
-                    windowState.position,
-                )
+                // 走与防抖同一套判据：恢复没落定时不拿最小尺寸覆盖存档。
+                if (mayPersistGeometry(windowState.size, restoredGeometry, restoreVerified.value)) {
+                    persistWindowGeometry(
+                        store,
+                        chrome.fullscreen,
+                        windowState.placement,
+                        windowState.size,
+                        windowState.position,
+                    )
+                }
                 exitApplication()
             },
             state = windowState,
@@ -367,63 +391,61 @@ fun main(args: Array<String>) {
             },
         ) {
             SideEffect { chrome.attach(window, windowState) }
+            val awtWin = window as? java.awt.Window
             // 最小窗口尺寸兜底：防止拖到比版心下限还小导致 contentH ≤ 0。
             // 取值见 [MinContentW]/[MinContentH]（与上方读存档的钳制下限同源）。
-            val awtWin = window as? java.awt.Window
-            SideEffect {
-                val w = awtWin ?: return@SideEffect
-                // 不乘 density：`WindowState` 的 dp 数值与 AWT 窗口坐标是同一套（dp 即窗口点），
-                // 屏幕缩放系数只影响内容渲染（Retina 上 LocalDensity = 2）。乘了 roundToPx 会让
-                // 最小窗口在 Retina 上翻倍成 480×600，读者拖小到下限后这个值又被当成「上次的尺寸」
-                // 存回去 —— 此后每次启动都是那个翻倍的小窗口。
-                if (w.minimumSize.width != MinContentW || w.minimumSize.height != MinContentH) {
-                    w.minimumSize = Dimension(MinContentW, MinContentH)
+            //
+            // **等窗口打开之后再设**，不要在这一帧就设：JDK 的 `Window.setMinimumSize` 在当前
+            // 尺寸小于下限时会顺手 `setSize` 把窗口撑到下限。窗口刚创建时是 0×0，若首帧就设下限，
+            // 等于先把窗口设成 240×300，CMP 随后再按存档设一遍 —— 同一次启动设两遍尺寸。
+            // 第二遍若被 AWT 的尺寸读回事件抢掉（CMP 会把 `componentResized` 原样写回 WindowState，
+            // 连它的「已应用尺寸」一起改），窗口就永久停在下限；而下限同时是默认值与读取下限，
+            // 存档被写成 240×300 之后分不清是脏值还是读者真要的小窗，再也回不来。
+            // 窗口打开时 CMP 已把存档尺寸设好，这时加下限只是加约束，不会再改尺寸。
+            DisposableEffect(awtWin) {
+                val w = awtWin ?: return@DisposableEffect onDispose {}
+                fun applyMinimumSize() {
+                    // 不乘 density：`WindowState` 的 dp 数值与 AWT 窗口坐标是同一套（dp 即窗口点），
+                    // 屏幕缩放系数只影响内容渲染（Retina 上 LocalDensity = 2）。乘了 roundToPx 会让
+                    // 最小窗口在 Retina 上翻倍成 480×600，读者拖小到下限后这个值又被当成「上次的尺寸」
+                    // 存回去 —— 此后每次启动都是那个翻倍的小窗口。
+                    if (w.minimumSize.width != MinContentW || w.minimumSize.height != MinContentH) {
+                        w.minimumSize = Dimension(MinContentW, MinContentH)
+                    }
                 }
+                if (w.isShowing) applyMinimumSize()
+                val listener = object : WindowAdapter() {
+                    override fun windowOpened(e: WindowEvent) {
+                        // 启动摘要：窗口第一次露出来时多大。读者反馈「窗口变小了」时，
+                        // 这一行直接说明「露脸那一刻就已经是存档尺寸」还是「先小后大」。
+                        orilumn.reader.io.Logger.d(
+                            "Orilumn.WIN",
+                            "opened ${w.width}x${w.height}" +
+                                "（存档 ${restoredGeometry.widthPx}x${restoredGeometry.heightPx}）",
+                        )
+                        applyMinimumSize()
+                    }
+                }
+                w.addWindowListener(listener)
+                onDispose { w.removeWindowListener(listener) }
             }
-            // TEMP-DBG（窗口尺寸排查，用完删除）：谁在改窗口 —— 每次 AWT 层的缩放/移动都打一条栈。
-            val winTraceTarget = remember { arrayOfNulls<java.awt.Window>(1) }
-            SideEffect {
-                val w = awtWin ?: return@SideEffect
-                if (winTraceTarget[0] === w) return@SideEffect
-                winTraceTarget[0] = w
-                fun frames(): String = Throwable().stackTrace.drop(2).take(16).joinToString(" <- ") {
-                    "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
+            // 恢复是否已落到真实窗口上：窗口真实尺寸与存档一致才允许落盘（见 [persistAllowed]）。
+            // 用窗口监听而不是 `windowState.size` 做 key —— 尺寸对上时状态值可能本来就是这个数，
+            // 不产生重组，靠 key 变化会漏判。
+            DisposableEffect(awtWin) {
+                val w = awtWin ?: return@DisposableEffect onDispose {}
+                fun verifyRestored() {
+                    if (w.width == restoredGeometry.widthPx && w.height == restoredGeometry.heightPx) {
+                        restoreVerified.value = true
+                        persistAllowed.value = true
+                    }
                 }
-                w.addComponentListener(
-                    object : ComponentAdapter() {
-                        override fun componentResized(e: ComponentEvent?) {
-                            orilumn.reader.io.Logger.d(
-                                "Orilumn.WIN",
-                                "RESIZE ${w.width}x${w.height}@${w.x},${w.y} stack=${frames()}",
-                            )
-                        }
-
-                        override fun componentMoved(e: ComponentEvent?) {
-                            orilumn.reader.io.Logger.d(
-                                "Orilumn.WIN",
-                                "MOVE ${w.width}x${w.height}@${w.x},${w.y} stack=${frames()}",
-                            )
-                        }
-                    },
-                )
-            }
-            // 恢复已落到真实窗口上：尺寸对上了才允许落盘（见 [geometryApplied]）。
-            // 以 `windowState.size` 为 key，窗口尺寸变化时重新检查。
-            LaunchedEffect(windowState.size, windowState.position) {
-                val w = awtWin ?: return@LaunchedEffect
-                // TEMP-DBG（窗口尺寸排查，用完删除）
-                orilumn.reader.io.Logger.d(
-                    "Orilumn.WIN",
-                    "awt=${w.width}x${w.height} at=${w.x},${w.y}" +
-                        " content=${(w as? javax.swing.JFrame)?.contentPane?.width}x" +
-                        "${(w as? javax.swing.JFrame)?.contentPane?.height}" +
-                        " insets=${w.insets} state=${windowState.size} pos=${windowState.position}" +
-                        " applied=${geometryApplied.value}",
-                )
-                if (geometryApplied.value) return@LaunchedEffect
-                if (w.width == restoredGeometry.widthPx && w.height == restoredGeometry.heightPx) {
-                    geometryApplied.value = true
+                val listener = object : ComponentAdapter() {
+                    override fun componentResized(e: ComponentEvent?) = verifyRestored()
                 }
+                w.addComponentListener(listener)
+                verifyRestored()
+                onDispose { w.removeComponentListener(listener) }
             }
             OrilumnAppTheme(colorTheme) {
                 // 新露出来的那条区域交给 X11 立刻填成窗口底色（而不是默认的黑）：窗口被拉大
@@ -472,6 +494,7 @@ private fun DesktopRoot(
     val scope = rememberCoroutineScope()
     // 书架宿主单实例：启动开书（下方 LaunchedEffect）与书架界面走同一个（导入进度一致）。
     val shelfHost = remember(store) { DesktopShelfHost(store) }
+    val fileManagerHost = remember(store, shelfHost) { DesktopFileManagerHost(store, shelfHost) }
 
     var settings by remember { mutableStateOf(settingsStore.load()) }
     var customs by remember { mutableStateOf(emptyList<ThemePreset>()) }
@@ -582,6 +605,7 @@ private fun DesktopRoot(
                 onShelfCoverSizeChange = { size ->
                     persistSettings(settings.copy(shelfCoverSize = size))
                 },
+                fileManagerHost = fileManagerHost,
                 modifier = Modifier.fillMaxSize(),
             )
         } else if (readerSettingsBook != openBook!!.id) {
@@ -605,6 +629,7 @@ private fun DesktopRoot(
                         }
                     },
                     onSettingsChange = { persistSettings(it) },
+                    fileManagerHost = fileManagerHost,
                     onSaveTheme = { preset ->
                         scope.launch {
                             store.saveTheme(preset)

@@ -1,7 +1,7 @@
 # Orilumn 依赖版本目录
 [versions]
-agp = "9.0.1"
-kotlin = "2.4.10"
+agp = "9.4.1"
+kotlin = "2.4.21"
 serialization = "1.11.0"
 coreKtx = "1.18.0"
 lifecycleRuntimeKtx = "2.10.0"
@@ -14,16 +14,16 @@ junit = "4.13.2"
 robolectric = "4.15.1"
 ksoup = "0.2.6"
 okio = "3.18.2"
-# Skiko（JetBrains）：与 CMP 1.11.1 同一 Skia 列车（0.144.x/m144）；
-# CMP 1.12 要求 compileSdk 37（本机无 SDK37，AGP 9.0.1 最高推荐 36），故列车定在 1.11 系；
+# Skiko（JetBrains）：与 CMP 1.12.2 同一 Skia 列车（0.150.2/m150）；
+# 不独立选版，版本目录只保留一个与 CMP 对齐的显式值；
 # skiko-android（S8）只发 compose-dev，不在 MavenCentral
-skiko = "0.144.6"
+skiko = "0.150.2"
 # Compose Multiplatform（JetBrains）：shared-ui 模块的 CMP 依赖绑定
-composeMultiplatform = "1.11.1"
+composeMultiplatform = "1.12.2"
 coroutines = "1.11.0"
 # FileKit（vinceglb）：老坐标 filekit-compose 止于 0.8.8；新坐标 filekit-dialogs-compose，
-# 0.15.0 对 Kotlin 2.4.10 + CMP 1.12 系（0.16.0 要 Kotlin 2.4.20/compileSdk37，别贪）
-mpfilepicker = "0.15.0"
+# 0.17.1 对 Kotlin 2.4.21 + CMP 1.12.2，提供目录浏览所需的 list()/walk()
+mpfilepicker = "0.17.1"
 # SQLDelight（Cash App）：2.4.0（AGP variant 新解析，Gradle≥8.2.1）
 sqldelight = "2.4.0"
 # Ktor：3.6.0（新 Auth 要 Kotlin context-parameters，不用即不触发）

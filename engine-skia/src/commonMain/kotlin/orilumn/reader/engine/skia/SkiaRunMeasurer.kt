@@ -636,7 +636,7 @@ class SkiaRunMeasurer(
      * ## 为什么必须有它（这是「之前用 skia 是好的」那句话的直接兑现）
      *
      * 旧实现走 `SkParagraphFactory.defaultCollection()` = `FontCollection().setDefaultFontManager(systemFonts())`，
-     * SkParagraph 内部靠 `FontCollection` 的**系统级回退链**（`defaultFallback(character, style, family)`）
+     * SkParagraph 内部靠 `FontCollection` 的**系统级回退链**（`defaultFallback(character, families, style, locale)`）
      * 逐码本找面。那条链**不靠族名枚举**，它直接问宿主「哪个字体覆盖这个码本」。
      *
      * 枚举表（[installedTypefaces]）是**按族名**建的（平板 63 族），
@@ -667,7 +667,9 @@ class SkiaRunMeasurer(
     private fun systemFallbackTypeface(key: SystemFallbackKey, cp: Int, style: FontStyle, familyHint: String?): Typeface? {
         systemFallbackCache[key]?.let { return it }
         val tf = runCatching {
-            systemFallbackCollection().defaultFallback(cp, style, familyHint)
+            // Skiko 0.150 起签名是 (unicode, familyNames, style, locale)：
+            // 旧版的单个 familyHint 放进数组，locale 不参与本项目口径，传 null。
+            systemFallbackCollection().defaultFallback(cp, familyHint?.let { arrayOf(it) }, style, null)
         }.getOrNull()?.takeIf { candidate ->
             // 再验一次覆盖：`defaultFallback` 可能给出一张并不含该码本的面（宿主链自身的兜底）。
             SkParagraphFactory

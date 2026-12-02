@@ -1,0 +1,498 @@
+package orilumn.reader.net
+
+import orilumn.reader.io.Logger
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.Application
+import io.ktor.server.cio.CIO
+import io.ktor.server.cio.CIOApplicationEngine
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
+import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondBytesWriter
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import okio.buffer
+
+/** Wi-Fi 页可下载的一条源文件（书或字体），id 只在本服务内解释。 */
+data class TransferFile(
+    val id: String,
+    val fileName: String,
+    val sizeBytes: Long? = null,
+)
+
+/**
+ * 通用局域网文件传输服务（common/net）：本地页的局域网分页使用。
+ *
+ * 与旧版简单上传/下载页不同，这里把浏览器端做成书库视图：
+ * - 导入页显示服务端书库，浏览器上传后先落暂存、检查重复，再由用户确认导入；
+ * - 导出页显示本次可导出的书库条目，浏览器点击下载。
+ *
+ * 页面进出即启停（`start`/`stop`），首版不做后台常驻。
+ */
+class FileTransferServer(
+    private val uploadDirPath: String,
+    private val title: String,
+    private val acceptExtensions: Set<String>,
+    private val uploadEnabled: Boolean,
+    /** 旧的直接导入回调，保留兼容；新浏览器导入走 inspect/importUploads。 */
+    private val onUpload: (name: String, absolutePath: String) -> Unit = { _, _ -> },
+    private val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
+    /** 按源 id 给真实文件路径；服务按块读盘直写响应，不把整本书读进内存。 */
+    private val readDownload: suspend (String) -> String? = { null },
+    /** 浏览器端书库/导出列表。 */
+    private val listLibrary: suspend () -> List<TransferItem> = { emptyList() },
+    /** 书库分类。 */
+    private val listTags: suspend () -> List<TransferTag> = { emptyList() },
+    /** 书库封面；返回 null 表示无封面。 */
+    private val readCover: suspend (String) -> ByteArray? = { null },
+    /** 导入前检查暂存文件与书库的关系。 */
+    private val inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
+    /** 用户确认后执行导入。 */
+    private val importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
+        { _, _ -> TransferImportResult() },
+    /** 取消暂存文件。 */
+    private val discardUploads: suspend (List<String>) -> Unit = {},
+) {
+    private val tag = "Orilumn.Wifi"
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+
+    /** 生产入口：绑定 0.0.0.0 的 [PORT] 起连续端口，返回电脑侧可开的 `"ip:port"`。 */
+    fun start(): String? {
+        val ip = lanIpv4()
+        if (ip == null) {
+            Logger.w(tag, "no lan ipv4")
+            return null
+        }
+        for (candidate in PORT..PORT + 9) {
+            val bound = runCatching { bindAndStart("0.0.0.0", candidate) }.getOrNull() ?: continue
+            return "$ip:$bound"
+        }
+        Logger.w(tag, "bind port range $PORT..${PORT + 9} failed")
+        return null
+    }
+
+    /** 绑定并启动（单测用 `bindAndStart("127.0.0.1", 0)` 避开局域网依赖）。 */
+    fun bindAndStart(host: String, port: Int): Int {
+        runCatching { server?.stop(0, 500) }
+        server = null
+        val eng = embeddedServer(CIO, port = port, host = host) { module() }
+        eng.start(wait = false)
+        server = eng
+        FileSystem.SYSTEM.createDirectories(uploadDirPath.toPath())
+        if (port != 0) return port
+        return runBlocking {
+            repeat(100) {
+                val actual = eng.engine.resolvedConnectors().firstOrNull()?.port ?: 0
+                if (actual != 0) return@runBlocking actual
+                delay(20)
+            }
+            port
+        }
+    }
+
+    /** 停服并清空暂存目录。 */
+    fun stop() {
+        runCatching { server?.stop(0, 500) }
+        server = null
+        runCatching {
+            val fs = FileSystem.SYSTEM
+            fs.listOrNull(uploadDirPath.toPath())?.forEach { runCatching { fs.delete(it) } }
+        }
+    }
+
+    private fun Application.module() {
+        routing {
+            get("/") {
+                call.respondText(page(), ContentType.Text.Html)
+            }
+            get("/api/library") {
+                val items = runCatching { listLibrary() }.getOrDefault(emptyList())
+                call.respondText(json.encodeToString(items), ContentType.Application.Json)
+            }
+            get("/api/tags") {
+                val tags = runCatching { listTags() }.getOrDefault(emptyList())
+                call.respondText(json.encodeToString(tags), ContentType.Application.Json)
+            }
+            get("/api/cover/{id}") {
+                val id = call.parameters["id"] ?: ""
+                val bytes = runCatching { readCover(id) }.getOrNull()
+                if (bytes == null || bytes.isEmpty()) {
+                    call.respondText("not found", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                call.respondBytes(bytes, ContentType.Image.JPEG)
+            }
+            post("/api/upload") {
+                if (!uploadEnabled) {
+                    call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                    return@post
+                }
+                val raw = call.request.queryParameters["name"] ?: ""
+                val sanitized = FontUploadServer.sanitizeFileName(raw)
+                val ext = sanitized.substringAfterLast('.', "").lowercase()
+                if (ext !in acceptExtensions) {
+                    call.respondText("{\"error\":\"不支持的文件格式：.$ext\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                    return@post
+                }
+                val target = uniqueTarget(sanitized)
+                val size = runCatching { streamToFile(call.receiveChannel(), target.toString()) }.getOrDefault(-1)
+                if (size <= 0) {
+                    runCatching { FileSystem.SYSTEM.delete(target) }
+                    call.respondText("{\"error\":\"文件上传失败，请重试\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                    return@post
+                }
+                Logger.i(tag, "received ${target.name} (${size}B)")
+                val staged = TransferStagedItem(path = target.toString(), name = target.name, sizeBytes = size)
+                call.respondText(json.encodeToString(staged), ContentType.Application.Json)
+            }
+            post("/api/inspect") {
+                if (!uploadEnabled) {
+                    call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                    return@post
+                }
+                val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
+                    .getOrDefault(TransferImportRequest())
+                val items = runCatching { inspectUploads(req.paths) }.getOrDefault(emptyList())
+                call.respondText(json.encodeToString(TransferInspectResult(items)), ContentType.Application.Json)
+            }
+            post("/api/import") {
+                if (!uploadEnabled) {
+                    call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                    return@post
+                }
+                val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
+                    .getOrDefault(TransferImportRequest())
+                val result = runCatching { importUploads(req.paths, req.replacePaths) }
+                    .getOrElse { TransferImportResult(failed = req.paths.size, note = it.message) }
+                call.respondText(json.encodeToString(result), ContentType.Application.Json)
+            }
+            post("/api/discard") {
+                val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
+                    .getOrDefault(TransferImportRequest())
+                runCatching { discardUploads(req.paths) }
+                call.respondText("{}", ContentType.Application.Json)
+            }
+            get("/download/{id}") {
+                val id = call.parameters["id"] ?: ""
+                val meta = listDownloads().firstOrNull { it.id == id }
+                val path = meta?.let { readDownload(it.id) }
+                if (meta == null || path == null) {
+                    call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                val encoded = encodeFileName(meta.fileName)
+                val ext = meta.fileName.substringAfterLast('.', "epub").filter { it.isLetterOrDigit() }.ifBlank { "epub" }
+                val fallback = asciiFallbackName(meta.fileName, ext)
+                call.response.header(
+                    "Content-Disposition",
+                    "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
+                )
+                // 流式直出：按块读盘写响应，大文件不占整份内存。
+                call.respondBytesWriter(
+                    contentType = ContentType.Application.OctetStream,
+                    status = HttpStatusCode.OK,
+                    contentLength = meta.sizeBytes,
+                ) {
+                    val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
+                    try {
+                        val buf = ByteArray(STREAM_BUF)
+                        while (true) {
+                            val n = source.read(buf)
+                            if (n < 0) break
+                            if (n > 0) writeFully(buf, 0, n)
+                        }
+                    } finally {
+                        runCatching { source.close() }
+                    }
+                }
+            }
+        }
+    }
+
+
+    private fun uniqueTarget(sanitized: String): okio.Path {
+        val fs = FileSystem.SYSTEM
+        val base = sanitized.ifBlank { "upload.${acceptExtensions.firstOrNull() ?: "bin"}" }
+        val dir = uploadDirPath.toPath()
+        fs.createDirectories(dir)
+        var candidate = dir / base
+        var n = 1
+        while (fs.exists(candidate)) {
+            val stem = base.substringBeforeLast('.', base)
+            val ext = base.substringAfterLast('.', "")
+            candidate = dir / "$stem-$n.$ext"
+            n++
+        }
+        return candidate
+    }
+
+    private suspend fun streamToFile(channel: ByteReadChannel, absolutePath: String): Long {
+        var size = 0L
+        val buf = ByteArray(STREAM_BUF)
+        FileSystem.SYSTEM.sink(absolutePath.toPath()).buffer().use { sink ->
+            while (true) {
+                val n = channel.readAvailable(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                sink.write(buf, 0, n)
+                size += n
+            }
+        }
+        return size
+    }
+
+    private suspend fun page(): String {
+        val accept = acceptExtensions.joinToString(",") { ".$it" }
+        val items = runCatching { listLibrary() }.getOrDefault(emptyList())
+        val tags = runCatching { listTags() }.getOrDefault(emptyList())
+        val initial = json.encodeToString(items).replace("</", "<\\/")
+        val initialTags = json.encodeToString(tags).replace("</", "<\\/")
+        val canUpload = uploadEnabled
+        val gridIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 11V3h8v8zm0 10v-8h8v8zm10-10V3h8v8zm0 10v-8h8v8z"/></svg>"""
+        val listIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z"/></svg>"""
+        return """
+            <!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>${escape(title)}</title><style>
+            :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;--panel:#fff;}
+            body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
+            .wrap{max-width:1100px;margin:0 auto;padding:24px}
+            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px}
+            h1{font-size:24px;margin:0}
+            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0 16px}
+            .spacer{flex:1}
+            button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
+            button.primary{background:#2b2b2b;color:#fff;border-color:#2b2b2b} button:disabled{opacity:.5;cursor:default}
+            .iconBtn{width:40px;height:40px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+            .menuWrap{position:relative}
+            .menu{position:absolute;right:0;top:44px;min-width:220px;max-height:360px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:8px;z-index:20;display:none}
+            .menu.open{display:block}
+            .menuRow{display:flex;gap:8px;padding:4px 0}
+            .menuRow button{flex:1;padding:6px 8px}
+            .menuItem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px;border-radius:6px;cursor:pointer;font-size:14px}
+            .menuItem:hover{background:#f2eee7}
+            .mark{width:18px;height:18px;border:1px solid #bbb;border-radius:3px;display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:#fff}
+            .mark.on{background:#222;border-color:#222}
+            .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+            .list .item{display:flex;gap:12px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-bottom:8px}
+            .card{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
+            .cover{width:100%;aspect-ratio:3/4;background:#e6e0d6;display:flex;align-items:center;justify-content:center;color:#777;font-size:13px}
+            .cover img{width:100%;height:100%;object-fit:cover;display:block}
+            .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
+            .list .cover{width:56px;min-width:56px;aspect-ratio:3/4;border-radius:4px;overflow:hidden}
+            .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+            .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px;z-index:30}
+            .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
+            .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+            .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
+            input[type=file]{display:none}
+            </style></head><body><div class="wrap">
+            <div class="head"><h1>${escape(title)}</h1><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
+            <div class="bar">
+              ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
+              <span id="msg" class="muted"></span>
+              <span class="spacer"></span>
+              <div class="menuWrap">
+                <button id="tagBtn">分类显示 ▼</button>
+                <div id="tagMenu" class="menu"></div>
+              </div>
+              <button id="sortBtn">导入时间 ▼</button>
+            </div>
+            <div id="books" class="grid"></div>
+            </div>
+            <div class="panel" id="panel"><div class="dialog">
+              <h2 style="margin:0 0 8px;font-size:18px">导入确认</h2>
+              <div id="summary" class="muted"></div>
+              <div id="confirmList"></div>
+              <div class="actions">
+                <button id="cancelImport">取消</button>
+                <button id="allImport">全部导入</button>
+                <button class="primary" id="newImport">增量导入</button>
+              </div>
+            </div></div>
+            <script>
+            const initial=$initial;
+            const initialTags=$initialTags;
+            const GRID_ICON='$gridIcon';
+            const LIST_ICON='$listIcon';
+            const EXTS=${json.encodeToString(acceptExtensions.map { it.lowercase() }.sorted())};
+            let view='grid', library=initial, tags=initialTags, staged=[], inspect=[];
+            let sort='added';
+            let tagFilter=new Set([0,...tags.map(t=>String(t.id))]);
+            const books=document.getElementById('books'), msg=document.getElementById('msg');
+            const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
+            const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
+            function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
+            // 页面上只显示书名，去掉 .epub 这类本类型扩展名；下载文件名仍用原名。
+            function bookName(s){
+              const text=String(s??''); const lower=text.toLowerCase();
+              for(const ext of EXTS){ if(lower.endsWith('.'+ext)) return text.slice(0,text.length-ext.length-1); }
+              return text;
+            }
+            function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
+            function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
+            function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'书籍名称'}
+            function filtered(){
+              let items=library.filter(item=>{
+                const ids=(item.tagIds||[]).map(String);
+                return (tagFilter.has('0') && ids.length===0) || ids.some(id=>tagFilter.has(id));
+              });
+              items=[...items].sort((a,b)=>{
+                if(sort==='name') return String(a.name||'').localeCompare(String(b.name||''),'zh-Hans-CN-u-co-pinyin');
+                if(sort==='read') return (Number(b.readTime||0)-Number(a.readTime||0)) || (Number(b.addedAt||0)-Number(a.addedAt||0));
+                return (Number(b.addedAt||0)-Number(a.addedAt||0));
+              });
+              return items;
+            }
+            function renderTagMenu(){
+              const allIds=new Set(['0',...tags.map(t=>String(t.id))]);
+              tagMenu.innerHTML='<div class="menuRow"><button id="tagAll">全选</button><button id="tagInv">反选</button></div>'
+                +'<div class="menuItem" data-id="0"><span>未分类</span><span class="mark '+(tagFilter.has('0')?'on':'')+'">'+(tagFilter.has('0')?'✓':'')+'</span></div>'
+                +tags.map(t=>'<div class="menuItem" data-id="'+esc(t.id)+'"><span>'+esc(t.name)+'</span><span class="mark '+(tagFilter.has(String(t.id))?'on':'')+'">'+(tagFilter.has(String(t.id))?'✓':'')+'</span></div>').join('');
+              tagMenu.querySelector('#tagAll').onclick=(e)=>{e.stopPropagation(); tagFilter=new Set(allIds); renderTagMenu(); render();};
+              tagMenu.querySelector('#tagInv').onclick=(e)=>{e.stopPropagation(); const next=new Set(); allIds.forEach(id=>{if(!tagFilter.has(id)) next.add(id)}); tagFilter=next; renderTagMenu(); render();};
+              tagMenu.querySelectorAll('.menuItem').forEach(el=>el.onclick=(e)=>{e.stopPropagation(); const id=String(el.dataset.id); if(tagFilter.has(id)) tagFilter.delete(id); else tagFilter.add(id); renderTagMenu(); render();});
+            }
+            function render(){
+              const items=filtered();
+              books.className=view==='grid'?'grid':'list';
+              viewBtn.innerHTML=view==='grid'?GRID_ICON:LIST_ICON;
+              viewBtn.title=view==='grid'?'网格':'列表';
+              sortBtn.textContent=sortLabel()+' ▼';
+              books.innerHTML=items.map(item=>{
+                const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
+                const href='/download/'+encodeURIComponent(item.id);
+                const dl=' download="'+esc(item.name)+'"';
+                const coverTag='<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
+                const nameTag='<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>';
+                return '<div class="'+(view==='grid'?'card':'item')+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
+              }).join('') || '<div class="muted">暂无内容</div>';
+            }
+            async function refresh(){
+              try{
+                const [lr,tr]=await Promise.all([fetch('/api/library'), fetch('/api/tags')]);
+                if(lr.ok){library=await lr.json();}
+                if(tr.ok){
+                  tags=await tr.json();
+                  const valid=new Set(['0',...tags.map(t=>String(t.id))]);
+                  tagFilter=new Set([...tagFilter].filter(id=>valid.has(id)));
+                  if(tagFilter.size===0) tagFilter=valid;
+                }
+                renderTagMenu(); render();
+              }catch(e){}
+            }
+            viewBtn.onclick=()=>{view=view==='grid'?'list':'grid';render()};
+            tagBtn.onclick=(e)=>{e.stopPropagation(); tagMenu.classList.toggle('open');};
+            sortBtn.onclick=()=>{sort=sort==='added'?'read':sort==='read'?'name':'added'; render();};
+            document.addEventListener('click',()=>tagMenu.classList.remove('open'));
+            tagMenu.onclick=(e)=>e.stopPropagation();
+            renderTagMenu(); render();
+            ${if (canUpload) """
+            const pick=document.getElementById('pick'), file=document.getElementById('file');
+            pick.onclick=()=>file.click();
+            file.onchange=async()=>{
+              const files=[...file.files]; file.value=''; if(!files.length) return;
+              setMsg('正在上传并检查…'); staged=[]; inspect=[];
+              for(const f of files){
+                try{
+                  const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});
+                  const data=await r.json();
+                  if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                  staged.push(data);
+                }catch(e){ setMsg('上传失败：'+f.name+' '+e.message,'bad'); }
+              }
+              if(!staged.length){ setMsg('没有可导入的文件','bad'); return; }
+              const ir=await fetch('/api/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+              const idata=await ir.json(); inspect=idata.items||[];
+              const dups=inspect.filter(i=>i.freshness!=='fresh');
+              if(!dups.length){ await doImport(staged.map(s=>s.path),[]); return; }
+              showConfirm();
+            };
+            function showConfirm(){
+              const dups=inspect.filter(i=>i.freshness!=='fresh'); const fresh=inspect.filter(i=>i.freshness==='fresh');
+              const summaryText='已选中'+inspect.length+'本书，其中'+dups.length+'本与书库中现有书籍重复；';
+              const warnText='重复导入会丢失已有的笔记、书签和修订。';
+              summary.innerHTML=esc(summaryText)+'<b>'+esc(warnText)+'</b>';
+              confirmList.innerHTML=inspect.map(i=>{
+                const tag=i.freshness==='fresh'?'<span class="ok">新书</span>':(i.freshness==='newer'?'<span class="warn">比书库新</span>':'<span class="warn">已在书库</span>');
+                return '<div class="row"><div><div>'+esc(bookName(i.name))+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';
+              }).join('');
+              document.getElementById('newImport').disabled=fresh.length===0;
+              panel.style.display='flex';
+            }
+            async function doImport(paths,replacePaths){
+              panel.style.display='none'; setMsg('正在导入…');
+              try{
+                const r=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths,replacePaths})});
+                const data=await r.json();
+                if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                const parts=[];
+                if(data.imported>0) parts.push('成功导入 '+data.imported+' 本');
+                if(data.duplicates>0) parts.push('跳过重复 '+data.duplicates+' 本');
+                if(data.failed>0) parts.push('失败 '+data.failed+' 本');
+                setMsg(parts.join('，')||data.note||'没有可导入的文件', data.failed>0?'bad':'ok');
+                staged=[]; inspect=[]; await refresh();
+              }catch(e){ setMsg('导入失败：'+e.message,'bad'); }
+            }
+            document.getElementById('cancelImport').onclick=async()=>{
+              panel.style.display='none';
+              await fetch('/api/discard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+              staged=[]; inspect=[]; setMsg('已取消导入');
+            };
+            document.getElementById('allImport').onclick=()=>doImport(staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
+            document.getElementById('newImport').onclick=()=>doImport(inspect.filter(i=>i.freshness==='fresh').map(i=>i.path), []);
+            """ else ""}
+            </script></body></html>
+        """.trimIndent()
+    }
+    private fun mimePage(name: String): String = "<!DOCTYPE html><html lang=\"zh\"><meta charset=\"utf-8\"><body>" +
+        "<p style='color:#1a7f37'>${escape(name)} 已上传，正在导入</p>" +
+        "<p><a href='/'>继续上传文件</a></p></body></html>"
+
+    companion object {
+        /** Wi-Fi 文件传输端口起点（避开字体上传页的 8080）。 */
+        const val PORT = 8090
+
+        private const val STREAM_BUF = 1024 * 1024
+
+        private fun escape(text: String): String = text
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("\"", "&quot;")
+
+        /**
+         * RFC 5987 的 percent-encoding：只有 ASCII 字母、数字和 `-_.` 原样保留，其余字节一律 `%XX`。
+         * 不能按 `Char.isLetterOrDigit()` 判断：它把 0x80–0xFF 的拉丁字母也算作字母，
+         * 中文名的 UTF-8 字节（如 `E4`）会原样混进响应头，浏览器解析不了 `filename*`，
+         * 只好退回 `filename="download.epub"`。
+         */
+        private fun encodeFileName(name: String): String = name.encodeToByteArray().joinToString("") { b ->
+            val v = b.toInt() and 0xFF
+            val c = v.toChar()
+            if (v < 0x80 && (c.isLetterOrDigit() || c in "-_.")) c.toString()
+            else "%" + v.toString(16).uppercase().padStart(2, '0')
+        }
+
+        /** 只认 `filename=` 的老客户端用它：书名本身是 ASCII 就照用，否则退回 `download.<扩展名>`。 */
+        private fun asciiFallbackName(name: String, ext: String): String {
+            val ascii = name.filter { it.code in 0x20..0x7E && it != '"' && it != '\\' }
+            return if (ascii.substringBeforeLast('.', "").isNotBlank()) ascii else "download.$ext"
+        }
+    }
+}

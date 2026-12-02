@@ -32,6 +32,9 @@ interface EpubResourceReader : AutoCloseable {
      */
     fun identity(): String? = null
 
+    /** 条目在包里的时间戳（毫秒）；实现对目录/流式来源可回 null。用于没有 `dcterms:modified` 的旧书版本比较。 */
+    fun lastModifiedAtMillis(path: String): Long? = null
+
     /** Unified path normalization: backslashes to forward slashes, strip leading/trailing slashes, lowercase. */
     fun normalizePath(p: String): String = p.replace('\\', '/').trim('/').lowercase()
 
@@ -107,8 +110,33 @@ class ZipEpubResourceReader(path: String) : EpubResourceReader {
         return "$filePath|$size|${meta.lastModifiedAtMillis ?: 0L}"
     }
 
+    /**
+     * 先按调用方给的路径原样直读：`container.xml` 和它指出的 OPF 路径通常与包内条目大小写完全一致，
+     * 直接命中就不必扫全包目录建索引。导入前要逐本取指纹，扫目录（每本几百上千个条目）才是大头。
+     */
     override fun readBytes(path: String): ByteArray? {
+        readDirect(path)?.let { return it }
         val entry = normalized[normalizePath(path)] ?: return null
         return zip.source(entry).buffer().use { it.readByteArray() }
+    }
+
+    /** 按原样读条目；不存在或读不出来（含目录条目）回 null，不碰 [normalized]。 */
+    private fun readDirect(path: String): ByteArray? {
+        val entry = directEntryPath(path) ?: return null
+        return runCatching { zip.source(entry).buffer().use { it.readByteArray() } }.getOrNull()
+    }
+
+    private fun directEntryPath(path: String): Path? {
+        val trimmed = path.replace('\\', '/').trim('/')
+        return if (trimmed.isEmpty()) null else "/$trimmed".toPath()
+    }
+
+    override fun lastModifiedAtMillis(path: String): Long? {
+        directEntryPath(path)?.let { direct ->
+            runCatching { zip.metadataOrNull(direct) }.getOrNull()
+                ?.let { return it.lastModifiedAtMillis }
+        }
+        val entry = normalized[normalizePath(path)] ?: return null
+        return runCatching { zip.metadataOrNull(entry)?.lastModifiedAtMillis }.getOrNull()
     }
 }

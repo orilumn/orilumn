@@ -2091,8 +2091,9 @@ private fun SetSwitch(
     }
 }
 
+/** 面板统一开关外观；文件管理器等用户层页面复用同一视觉，不另画一套。 */
 @Composable
-private fun UiSwitch(checked: Boolean, p: Palette) {
+internal fun UiSwitch(checked: Boolean, p: Palette) {
     val thumbX by animateDpAsState(if (checked) 18.dp else 0.dp, tween(180), label = "thumb")
     Row(
         modifier = Modifier

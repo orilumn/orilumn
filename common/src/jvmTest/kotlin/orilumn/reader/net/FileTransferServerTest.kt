@@ -1,0 +1,110 @@
+package orilumn.reader.net
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.file.Files
+
+class FileTransferServerTest {
+
+    private fun tempDir(): String = Files.createTempDirectory("file_transfer_test").toFile().absolutePath
+
+    private fun get(port: Int, path: String): Pair<Int, String> {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        return try {
+            val code = c.responseCode
+            val body = (if (code < 400) c.inputStream else c.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            code to body
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun post(port: Int, path: String, bytes: ByteArray): Pair<Int, String> {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.setRequestProperty("Content-Length", bytes.size.toString())
+        c.outputStream.use { it.write(bytes) }
+        return try {
+            val code = c.responseCode
+            val body = (if (code < 400) c.inputStream else c.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            code to body
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun contentDisposition(port: Int, path: String): String {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        return try {
+            c.responseCode
+            c.getHeaderField("Content-Disposition").orEmpty()
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    @Test
+    fun `导入页只接受锁定类型的上传并先暂存`() {
+        val dir = tempDir()
+        val server = FileTransferServer(
+            dir, "导入书籍", setOf("epub"), uploadEnabled = true,
+            listLibrary = { listOf(TransferItem("b1", "书库里的书", 1, "作者", false)) },
+        )
+        val port = server.bindAndStart("127.0.0.1", 0)
+        try {
+            val (code, body) = get(port, "/")
+            assertEquals(200, code)
+            assertTrue(body.contains("导入书籍"))
+            assertTrue(body.contains("书库里的书"))
+
+            val bad = post(port, "/api/upload?name=a.pdf", byteArrayOf(1, 2, 3))
+            assertEquals(400, bad.first)
+
+            val name = URLEncoder.encode("book.epub", "UTF-8")
+            val ok = post(port, "/api/upload?name=$name", byteArrayOf(1, 2, 3, 4))
+            assertEquals(200, ok.first)
+            assertTrue(ok.second.contains("book.epub"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `导出页显示书库列表并按 id 下载`() {
+        val file = "书名.epub"
+        val source = Files.createTempFile("transfer_source", ".epub").toFile()
+        source.writeBytes(byteArrayOf(7, 8, 9))
+        val server = FileTransferServer(
+            tempDir(), "导出书籍", setOf("epub"), uploadEnabled = false,
+            listDownloads = { listOf(TransferFile("a1", file, 3)) },
+            readDownload = { id -> if (id == "a1") source.absolutePath else null },
+            listLibrary = { listOf(TransferItem("a1", file, 3, "作者", false)) },
+        )
+        val port = server.bindAndStart("127.0.0.1", 0)
+        try {
+            val (code, body) = get(port, "/")
+            assertEquals(200, code)
+            assertTrue(body.contains("书名.epub"))
+            assertTrue(body.contains("const EXTS=[\"epub\"];"))
+
+            val (dataCode, data) = get(port, "/download/a1")
+            assertEquals(200, dataCode)
+            assertEquals(listOf<Byte>(7, 8, 9), data.toByteArray().map { it.toInt().toByte() })
+
+            assertEquals(404, get(port, "/download/nope").first)
+
+            val disposition = contentDisposition(port, "/download/a1")
+            assertTrue(disposition, disposition.contains("filename*=UTF-8''%E4%B9%A6%E5%90%8D.epub"))
+            assertTrue(disposition, disposition.contains("filename=\"download.epub\""))
+        } finally {
+            server.stop()
+        }
+    }
+}

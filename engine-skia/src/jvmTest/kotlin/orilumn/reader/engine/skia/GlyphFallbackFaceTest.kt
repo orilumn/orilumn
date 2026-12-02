@@ -239,7 +239,7 @@ class GlyphFallbackFaceTest {
         val tf = runCatching {
             org.jetbrains.skia.paragraph.FontCollection()
                 .setDefaultFontManager(SkParagraphFactory.defaultFontMgr())
-                .defaultFallback(cp, FontStyle.NORMAL, null)
+                .defaultFallback(cp, null, FontStyle.NORMAL, null)
         }.getOrNull() ?: return false
         return runCatching { Font(tf, fs).getUTF32Glyph(cp).toInt() }.getOrDefault(0) != 0
     }

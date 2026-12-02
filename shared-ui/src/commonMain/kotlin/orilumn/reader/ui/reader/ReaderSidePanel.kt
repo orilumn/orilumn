@@ -91,9 +91,9 @@ fun ReaderSidePanel(
     )
 }
 
-/** 顶条分段控件的一页：选中金字加粗，未选中灰字；不加额外外观常量。 */
+/** 顶条分段控件的一页：选中金字加粗，未选中灰字；文件管理器等用户层页面复用同一视觉。 */
 @Composable
-private fun PageTab(label: String, selected: Boolean, p: Palette, onClick: () -> Unit) {
+internal fun PageTab(label: String, selected: Boolean, p: Palette, onClick: () -> Unit) {
     Text(
         text = label,
         color = if (selected) PanelGold else p.muted2,

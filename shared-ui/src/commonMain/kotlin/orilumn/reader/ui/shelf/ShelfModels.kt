@@ -150,11 +150,11 @@ fun shelfCoverWidth(screenClass: ShelfScreenClass, size: Int): Dp {
     return width.dp
 }
 
-/** 排序的展示文案（导入/阅读/书名，统一两字）。 */
+/** 排序的展示文案。 */
 fun ShelfSort.label(): String = when (this) {
-    ShelfSort.Added -> "导入"
-    ShelfSort.Read -> "阅读"
-    ShelfSort.Name -> "书名"
+    ShelfSort.Added -> "导入时间"
+    ShelfSort.Read -> "阅读时间"
+    ShelfSort.Name -> "书籍名称"
 }
 
 /** 排序循环切换：导入 → 阅读 → 书名 → 导入。 */

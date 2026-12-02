@@ -51,6 +51,13 @@ jobs:
           java-version: '17'
           cache: gradle
 
+      # compileSdk 37：runner 镜像不保证预装，显式安装 Platform 37。
+      # SDK 包名从 API 37 起带小版本号（platforms;android-37.0，目录仍是 android-37.0）。
+      - name: Install Android SDK 37
+        uses: android-actions/setup-android@v3
+      - name: Install Android Platform 37
+        run: sdkmanager --install "platforms;android-37.0"
+
       - name: Grant gradlew execute permission
         run: chmod +x gradlew
 

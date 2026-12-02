@@ -3,6 +3,18 @@ package orilumn.reader.data.epub
 import kotlinx.serialization.Serializable
 
 /**
+ * 导入查重需要的元数据（不含书脊、目录、封面等排版才要的东西）。
+ *
+ * @property title 书名，缺失时为 null（由调用方决定怎么兜底）。
+ * @property versionAtMillis 内容版本时间，口径同 [EpubBook.modifiedAt]。
+ */
+data class EpubMetadata(
+    val title: String?,
+    val author: String?,
+    val versionAtMillis: Long?,
+)
+
+/**
  * The parsed e-book model, the core data structure of the reader.
  *
  * @property spine the list of reading-order chapters (book body).
@@ -27,6 +39,11 @@ data class EpubBook(
      * 中 `Algorithm=http://www.idpf.org/2008/embedding` 的条目）。
      */
     val obfuscatedFonts: Set<String> = emptySet(),
+    /**
+     * 这份 EPUB 的**内容版本时间**（毫秒）：优先 OPF 的 `dcterms:modified`，缺失时取 OPF 条目的
+     * zip 时间。只用于导入前判断所选文件与书库副本谁更新，不参与排版或开书缓存键。
+     */
+    val modifiedAt: Long? = null,
 ) {
     /** An empty book body is treated as invalid. */
     val isEmpty: Boolean get() = spine.isEmpty()

@@ -1,0 +1,413 @@
+package orilumn.reader.desktop
+
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.flow.first
+import orilumn.reader.data.epub.EpubFingerprint
+import orilumn.reader.data.epub.readEpubFingerprint
+import orilumn.reader.ui.filemanager.ImportLibraryBook
+import orilumn.reader.ui.filemanager.inspectBookImports
+import java.util.concurrent.ConcurrentHashMap
+import orilumn.reader.data.font.FontFace
+import orilumn.reader.io.Logger
+import orilumn.reader.ui.filemanager.CoverLoader
+import orilumn.reader.ui.filemanager.FileExportOutcome
+import orilumn.reader.ui.filemanager.FileImportOutcome
+import orilumn.reader.ui.filemanager.FileManagerHost
+import orilumn.reader.ui.filemanager.FileManagerKind
+import orilumn.reader.ui.filemanager.FileManagerMode
+import orilumn.reader.ui.filemanager.FileManagerRequest
+import orilumn.reader.ui.filemanager.FsEntry
+import orilumn.reader.ui.filemanager.ImportCandidate
+import orilumn.reader.ui.filemanager.ImportFreshness
+import orilumn.reader.ui.filemanager.ImportInspection
+import orilumn.reader.ui.filemanager.TransferSource
+import orilumn.reader.ui.filemanager.classifyImportVersion
+import orilumn.reader.ui.filemanager.duplicateExportNames
+import orilumn.reader.ui.filemanager.leafName
+import orilumn.reader.ui.filemanager.sanitizeExportFileName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okio.Path.Companion.toPath
+import java.io.File
+import java.nio.file.Files
+
+/**
+ * 桌面文件管理器宿主（平台壳）：Windows 盘符 / macOS、Linux 根与用户主目录，
+ * 以及各平台已挂载的卷（U 盘、外置盘、网盘、网络挂载）。
+ *
+ * 数据走既有 `DesktopShelfStore` + `FontLibrary`；上次目录存在 `~/.orilumn/prefs.properties`，
+ * 不污染阅读设置与分页参数。
+ */
+class DesktopFileManagerHost(
+    private val store: DesktopShelfStore,
+    private val shelfHost: DesktopShelfHost,
+) : FileManagerHost {
+
+    /** 图标模式的封面：缩略图 + 限流 + 失败也记账，见 [CoverLoader]。 */
+    private val coverLoader = CoverLoader()
+
+    override suspend fun roots(): List<FsEntry> = withContext(Dispatchers.IO) {
+        val os = System.getProperty("os.name").orEmpty()
+        val isWindows = os.startsWith("Windows", ignoreCase = true)
+        val isMac = os.contains("Mac", ignoreCase = true)
+        // macOS 上 Time Machine 备份卷带 nobrowse 标记，Finder 也不显示，位置列表同样跳过。
+        val nobrowseMounts = if (isMac) nobrowseMounts() else emptySet()
+        val roots = buildList {
+            if (isWindows) {
+                // Windows 盘符天然包括 U 盘与映射的网络驱动器。
+                File.listRoots().orEmpty().forEach { add(FsEntry(it.path, it.absolutePath, true)) }
+            } else {
+                add(FsEntry("/", "/", true))
+                // 其他挂载卷：macOS 的 /Volumes（U 盘、外置盘、网络挂载、网盘）；
+                // Linux 的 /media、/mnt 与 /run/media/<用户>，覆盖插入的 U 盘和挂载的网络盘。
+                val parents = if (isMac) {
+                    listOf(File("/Volumes"))
+                } else {
+                    listOf(File("/media"), File("/mnt")) +
+                        (File("/run/media").listFiles().orEmpty().filter { it.isDirectory })
+                }
+                parents.forEach { parent ->
+                    parent.listFiles().orEmpty().forEach { volume ->
+                        if (volume.name.startsWith(".") || volume.name.startsWith("com.apple.")) return@forEach
+                        if (volume.absolutePath in nobrowseMounts) return@forEach
+                        if (!volume.isDirectory || !volume.canRead()) return@forEach
+                        // /Volumes 里可能有指向 / 的旧式别名，避免和系统磁盘重复。
+                        if (runCatching { Files.isSymbolicLink(volume.toPath()) }.getOrDefault(false)) return@forEach
+                        add(FsEntry(volume.name, volume.absolutePath, true))
+                    }
+                }
+            }
+            File(System.getProperty("user.home")).takeIf { it.isDirectory }?.let {
+                add(FsEntry(it.name.ifBlank { "用户目录" }, it.absolutePath, true))
+            }
+        }
+        roots.distinctBy { it.path }
+    }
+
+    /** `mount` 输出里带 nobrowse 标记的挂载点：Time Machine 备份卷这类 Finder 也不列的位置。 */
+    private fun nobrowseMounts(): Set<String> = runCatching {
+        val process = ProcessBuilder("mount").redirectErrorStream(true).start()
+        val lines = process.inputStream.bufferedReader().use { it.readLines() }
+        process.waitFor()
+        lines.mapNotNull { line ->
+            if (!line.contains("nobrowse")) return@mapNotNull null
+            val start = line.indexOf(" on ")
+            if (start < 0) return@mapNotNull null
+            val rest = line.substring(start + 4)
+            val end = rest.indexOf(" (")
+            if (end < 0) null else unescapeMountPath(rest.substring(0, end))
+        }.toSet()
+    }.getOrDefault(emptySet())
+
+    /** mount 输出把空格等字符写成八进制转义，比较前还原成真实路径。 */
+    private fun unescapeMountPath(path: String): String = buildString {
+        var i = 0
+        while (i < path.length) {
+            if (path[i] == '\\' && i + 3 < path.length &&
+                path[i + 1] in '0'..'7' && path[i + 2] in '0'..'7' && path[i + 3] in '0'..'7'
+            ) {
+                append((((path[i + 1] - '0') shl 6) or ((path[i + 2] - '0') shl 3) or (path[i + 3] - '0')).toChar())
+                i += 4
+            } else {
+                append(path[i])
+                i++
+            }
+        }
+    }
+
+    // 桌面根目录就是整个磁盘（非 Windows 是「/」加用户目录），列目录时预扫子树会把首屏卡死，
+    // 因此导入模式不按内容过滤目录：目录一律显示，只有没有子目录的目录才给勾选框。
+    override val importFiltersDirectories: Boolean get() = false
+
+    override suspend fun listDirectory(path: String): List<FsEntry> = withContext(Dispatchers.IO) {
+        val dir = File(path)
+        if (!dir.isDirectory) return@withContext emptyList()
+        dir.listFiles().orEmpty().mapNotNull { file ->
+            runCatching {
+                FsEntry(
+                    name = file.name,
+                    path = file.absolutePath,
+                    isDirectory = file.isDirectory,
+                    sizeBytes = if (file.isFile) file.length() else null,
+                    isHidden = file.isHidden || file.name.startsWith("."),
+                )
+            }.getOrNull()
+        }
+    }
+
+    override suspend fun coverForPath(path: String): ImageBitmap? =
+        withContext(Dispatchers.IO) { coverLoader.load(path) }
+
+    override suspend fun isAccessibleDirectory(path: String): Boolean = withContext(Dispatchers.IO) {
+        File(path).let { it.isDirectory && it.canRead() }
+    }
+
+    override fun loadLastDirectory(mode: FileManagerMode): String? =
+        store.loadPref(keyOf(mode), "").takeIf { it.isNotBlank() }
+
+    override fun saveLastDirectory(mode: FileManagerMode, path: String) {
+        store.savePref(keyOf(mode), path)
+    }
+
+    override fun transferTempDir(): String =
+        File(DesktopPaths.cacheDir, "file_transfer").apply { mkdirs() }.absolutePath
+
+    override suspend fun importPaths(
+        kind: FileManagerKind,
+        paths: List<String>,
+        replacePaths: Set<String>,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): FileImportOutcome = withContext(Dispatchers.IO) {
+        var imported = 0
+        var failed = 0
+        var duplicates = 0
+        when (kind) {
+            FileManagerKind.Book -> {
+                val existing = store.allBooks().toMutableList()
+                paths.forEachIndexed { index, path ->
+                    onProgress(index + 1, paths.size)
+                    val scanned = shelfHost.scanPath(path)
+                    val matches = scanned?.let { book ->
+                        existing.filter { it.sameBookAs(book.title, book.author) }
+                    }.orEmpty()
+                    val replace = path in replacePaths && matches.isNotEmpty()
+                    if (matches.isNotEmpty() && !replace) {
+                        duplicates++
+                    } else if (shelfHost.importPath(path)) {
+                        val oldIds = if (replace) matches.map { it.id }.toSet() else emptySet()
+                        if (replace) {
+                            // 桌面删书同时清掉书文件、封面和按书缓存目录，不需要再手动删文件。
+                            // 先导入后删：新文件打不开时书库旧版本仍在。
+                            matches.forEach { old ->
+                                store.delete(old.id)
+                                existing.remove(old)
+                            }
+                        }
+                        imported++
+                        // 同批里再出现同一本时按重复处理：把刚导入的记录也加入清单。
+                        scanned?.let { book ->
+                            store.allBooks()
+                                .filter { it.id !in oldIds && it.sameBookAs(book.title, book.author) }
+                                .maxByOrNull { it.id }
+                                ?.let(existing::add)
+                        }
+                    } else {
+                        failed++
+                    }
+                    deleteTemp(path)
+                }
+            }
+            FileManagerKind.Font -> {
+                paths.forEachIndexed { index, path ->
+                    onProgress(index + 1, paths.size)
+                    runCatching { store.fontLibrary().importFile(path.toPath()) }
+                        .onSuccess { faces -> if (faces.isEmpty()) failed++ else imported++ }
+                        .onFailure { failed++ }
+                    deleteTemp(path)
+                }
+            }
+        }
+        FileImportOutcome(imported = imported, failed = failed, duplicates = duplicates)
+    }
+
+    private fun cachedFingerprint(path: String): EpubFingerprint? {
+        val file = File(path)
+        if (!file.isFile) return null
+        val identity = "${file.absolutePath}|${file.length()}|${file.lastModified()}"
+        fingerprintCache[identity]?.let { return it }
+        val fp = runCatching { readEpubFingerprint(path) }.getOrNull() ?: return null
+        if (fingerprintCache.size >= 512) fingerprintCache.clear()
+        fingerprintCache[identity] = fp
+        return fp
+    }
+
+    override suspend fun inspectImport(
+        kind: FileManagerKind,
+        paths: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): ImportInspection = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
+        if (kind != FileManagerKind.Book) {
+            return@withContext ImportInspection(fresh = paths.map { ImportCandidate(it, leafName(it)) })
+        }
+        val books = store.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath) }
+        inspectBookImports(
+            paths = paths,
+            books = books,
+            onProgress = onProgress,
+            readFingerprint = { path -> cachedFingerprint(path) },
+            readLibraryVersion = { book -> cachedFingerprint(book.filePath)?.versionAtMillis },
+        ).also {
+            Logger.i(
+                "Orilumn.Import",
+                "对照书库 ${paths.size} 本耗时 ${System.currentTimeMillis() - startedAt}ms",
+            )
+        }
+    }
+
+    override suspend fun sources(request: FileManagerRequest): List<TransferSource> =
+        withContext(Dispatchers.IO) {
+            when (request.kind) {
+                FileManagerKind.Book -> request.sourceIds.mapNotNull { raw ->
+                    val id = raw.toLongOrNull() ?: return@mapNotNull null
+                    store.allBooks().firstOrNull { it.id == id }?.let { book ->
+                        TransferSource(
+                            id = raw,
+                            fileName = sanitizeExportFileName(book.title, FileManagerKind.Book),
+                            sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
+                            detail = book.author?.takeIf { it.isNotBlank() },
+                            hasCover = !book.coverRef.isNullOrBlank(),
+                        )
+                    }
+                }
+                FileManagerKind.Font -> {
+                    val wanted = request.sourceIds.toSet()
+                    store.fontLibrary().list()
+                        .filter { face ->
+                            face.source == FontFace.SOURCE_IMPORTED &&
+                                face.id.toString() in wanted &&
+                                face.path != null
+                        }
+                        .mapNotNull { face ->
+                            val path = face.path ?: return@mapNotNull null
+                            TransferSource(
+                                id = face.id.toString(),
+                                fileName = File(path).name,
+                                sizeBytes = File(path).takeIf { it.isFile }?.length(),
+                                detail = face.familyName,
+                            )
+                        }
+                }
+            }
+        }
+
+    override suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> =
+        withContext(Dispatchers.IO) {
+            when (kind) {
+                FileManagerKind.Book -> {
+                    val links = store.bookTagLinks().first()
+                    val tagIdsByBook = links.groupBy({ it.bookId }, { it.tagId })
+                    store.allBooks().map { book ->
+                        TransferSource(
+                            id = book.id.toString(),
+                            fileName = sanitizeExportFileName(book.title, FileManagerKind.Book),
+                            sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
+                            detail = book.author?.takeIf { it.isNotBlank() },
+                            hasCover = !book.coverRef.isNullOrBlank(),
+                            tagIds = tagIdsByBook[book.id].orEmpty(),
+                            addedAt = book.addedAt,
+                            readTime = book.readTime,
+                        )
+                    }
+                }
+                FileManagerKind.Font -> store.fontLibrary().list()
+                    .filter { it.source == FontFace.SOURCE_IMPORTED }
+                    .mapNotNull { face ->
+                        val path = face.path ?: return@mapNotNull null
+                        TransferSource(
+                            id = face.id.toString(),
+                            fileName = face.displayName,
+                            sizeBytes = File(path).takeIf { it.isFile }?.length(),
+                            detail = face.familyName,
+                        )
+                    }
+            }
+        }
+
+    override suspend fun libraryTags(kind: FileManagerKind): List<Pair<Long, String>> =
+        withContext(Dispatchers.IO) {
+            if (kind != FileManagerKind.Book) return@withContext emptyList()
+            store.tags().first().map { it.id to it.name }
+        }
+
+    override suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (request.kind != FileManagerKind.Book) return@withContext null
+            val id = sourceId.toLongOrNull() ?: return@withContext null
+            val cover = store.allBooks().firstOrNull { it.id == id }?.coverRef ?: return@withContext null
+            runCatching { File(cover).takeIf { it.isFile }?.readBytes() }.getOrNull()
+        }
+
+    override suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String? =
+        withContext(Dispatchers.IO) {
+            when (request.kind) {
+                FileManagerKind.Book -> {
+                    val id = sourceId.toLongOrNull() ?: return@withContext null
+                    store.allBooks().firstOrNull { it.id == id }?.filePath?.takeIf { File(it).isFile }
+                }
+                FileManagerKind.Font -> {
+                    val id = sourceId.toLongOrNull() ?: return@withContext null
+                    store.fontLibrary().list()
+                        .firstOrNull { it.id == id && it.source == FontFace.SOURCE_IMPORTED }
+                        ?.path
+                        ?.takeIf { File(it).isFile }
+                }
+            }
+        }
+
+    override suspend fun exportSources(
+        request: FileManagerRequest,
+        destinationDirs: List<String>,
+        overwrite: Boolean,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): FileExportOutcome = withContext(Dispatchers.IO) {
+        val items = sources(request)
+        if (items.isEmpty()) return@withContext FileExportOutcome(note = "没有找到要导出的内容")
+        // 同一批里文件名可能重名：这些目标也要先问一次，读者确认后才让后一个覆盖前一个。
+        val duplicateNames = duplicateExportNames(items.map { it.fileName })
+        val total = items.size * destinationDirs.size
+        var done = 0
+        var written = 0
+        var overwritten = 0
+        var failed = 0
+        val conflicts = linkedSetOf<String>()
+
+        if (!overwrite) {
+            for (dir in destinationDirs) {
+                for (src in items) {
+                    val target = File(dir, src.fileName)
+                    val duplicated = src.fileName.lowercase() in duplicateNames
+                    if (!duplicated && !target.exists()) continue
+                    conflicts += target.absolutePath
+                }
+            }
+            if (conflicts.isNotEmpty()) {
+                return@withContext FileExportOutcome(conflicts = conflicts.toList())
+            }
+        }
+
+        for (dir in destinationDirs) {
+            for (src in items) {
+                val target = File(dir, src.fileName)
+                val existed = target.exists()
+                val source = sourcePath(request, src.id)
+                // 目标目录就是库目录时，源文件与目标可能是同一个文件：copyTo 会先删目标，
+                // 等于删掉源文件本身。确认覆盖后按「已在目标位置」处理，不重复写盘。
+                val same = source != null && runCatching {
+                    File(source).canonicalFile == target.canonicalFile
+                }.getOrDefault(false)
+                val ok = source != null && (same || runCatching {
+                    target.parentFile?.mkdirs()
+                    File(source).copyTo(target, overwrite = true)
+                }.isSuccess)
+                done++
+                onProgress(done, total)
+                if (!ok) failed++ else if (existed) overwritten++ else written++
+            }
+        }
+        FileExportOutcome(written = written, failed = failed, overwritten = overwritten)
+    }
+
+    override fun deleteTempUpload(path: String) { deleteTemp(path) }
+
+    private fun deleteTemp(path: String) {
+        if (path.startsWith(transferTempDir())) runCatching { File(path).delete() }
+    }
+
+    private fun keyOf(mode: FileManagerMode): String =
+        if (mode == FileManagerMode.Import) "file_manager_import_dir" else "file_manager_export_dir"
+
+    private companion object {
+        val fingerprintCache = ConcurrentHashMap<String, EpubFingerprint>()
+    }
+}

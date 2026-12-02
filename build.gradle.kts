@@ -54,6 +54,20 @@ plugins {
 //    光靠注释提醒不够，所以下面还有一个 `unregisteredEngineCode` 守卫任务直接 fail 构建。
 val layoutGeometryModules = listOf("common", "engine-skia")
 
+// 除源码外还要指纹「会改变排版结果/绘制结果的依赖版本」：Skia 引擎、Compose 运行时、
+// 编译器与构建工具。只指纹源码时，Skia 从 m144 换到 m150 这类升级不会改变 LAYOUT_VERSION，
+// 旧分页磁盘表会被误判有效，读者看到的是上一版引擎排出来的页且日志毫无异常。
+// 这里只放**稳定、与路径无关**的版本串，按 key 排序后喂进同一个 SHA-256。
+val layoutGeometryDependencyVersions = listOf(
+    "agp=${libs.versions.agp.get()}",
+    "composeBom=${libs.versions.composeBom.get()}",
+    "composeMultiplatform=${libs.versions.composeMultiplatform.get()}",
+    "filekit=${libs.versions.mpfilepicker.get()}",
+    "gradle=${gradle.gradleVersion}",
+    "kotlin=${libs.versions.kotlin.get()}",
+    "skiko=${libs.versions.skiko.get()}",
+).sorted()
+
 // 参与指纹的源集目录（每个引擎模块 src 下以 Main 结尾的目录），配置期枚举一次以确定「有哪些目录」。
 val layoutGeometrySourceDirs: List<java.io.File> = layoutGeometryModules.flatMap { module ->
     val srcDir = java.io.File(rootDir, "$module/src")
@@ -70,7 +84,7 @@ val layoutGeometryFiles = rootProject.files(
     layoutGeometrySourceDirs.map { dir -> rootProject.fileTree(dir) },
 )
 
-val generateLayoutGeometryStamp by tasks.registering {
+val generateLayoutGeometryStamp = tasks.register("generateLayoutGeometryStamp") {
     description = "按引擎源码内容算出 PaginationCacheCodec.LAYOUT_VERSION（不靠人手动 bump）"
     group = "orilumn"
     val outFile = rootProject.layout.buildDirectory
@@ -78,6 +92,7 @@ val generateLayoutGeometryStamp by tasks.registering {
     inputs.files(layoutGeometryFiles)
         .withPropertyName("geometrySources")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("geometryDependencyVersions", layoutGeometryDependencyVersions)
     outputs.file(outFile).withPropertyName("stampFile")
     doLast {
         val root = rootProject.projectDir
@@ -93,6 +108,10 @@ val generateLayoutGeometryStamp by tasks.registering {
             md.update(f.length().toString().toByteArray())
             md.update(0)
             md.update(f.readBytes())
+            md.update(0)
+        }
+        for (dependency in layoutGeometryDependencyVersions) {
+            md.update(dependency.toByteArray())
             md.update(0)
         }
         val digest = md.digest()
@@ -114,9 +133,9 @@ val generateLayoutGeometryStamp by tasks.registering {
                 |/**
                 | * **行几何源码指纹** —— [PaginationCacheCodec.LAYOUT_VERSION] 的唯一来源。
                 | *
-                | * 引擎源码内容一变（已登记引擎模块的任一主源集文件），本值就变
+                | * 引擎源码或关键依赖版本一变（已登记模块的任一主源集文件，或构建/绘制依赖版本），本值就变
                 | * ⇒ 旧分页磁盘表在唯一的 [PaginationCacheCodec.decode] 关卡被拒 ⇒ 自动重排。
-                | * 反之源码没变则值不变 ⇒ 缓存跨构建存活（不是「每次构建都作废」）。
+                | * 反之源码与版本都没变则值不变 ⇒ 缓存跨构建存活（不是「每次构建都作废」）。
                 | *
                 | * 人**不需要**（也不应该）手动 bump 它：靠记忆的纪律必然会漏，
                 | * 而漏一次的后果是「修复上线后读者看到的还是旧版面」，且日志毫无异常。
@@ -150,7 +169,7 @@ val generateLayoutGeometryStamp by tasks.registering {
 // 判据不靠人自觉，靠**包路径**：布局引擎的代码一律在 `orilumn/reader/engine` 包根下
 // （架构约束里的排版层 / 渲染层都在这个包根下）。所以扫描所有模块的主源集，
 // 凡是**未登记模块**里出现该包路径的 .kt ⇒ 直接 fail 构建。
-val unregisteredEngineCode by tasks.registering {
+val unregisteredEngineCode = tasks.register("unregisteredEngineCode") {
     description = "守卫：未登记的模块里不得出现 orilumn.reader.engine 包下的排版/渲染代码"
     group = "orilumn"
     val registered = layoutGeometryModules.toSet()

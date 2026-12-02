@@ -2,9 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 通过 SAF 访问用户选择的 EPUB，无需存储读写权限 -->
-    <!-- <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" /> -->
-
     <!-- 亮度调节：写系统亮度(Settings.System.SCREEN_BRIGHTNESS)控制物理背光，可越过系统当前值调亮；
          vivo 安装时会一次性出现在权限列表供勾选，属特殊权限，运行期若未授予则回退窗口级亮度。 -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
@@ -12,8 +9,22 @@
     <!-- WIFI 字体导入：在本机起 HTTP 服务器，供局域网电脑浏览器上传；监听 socket 需要 INTERNET。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 应用内文件管理器：按真实路径浏览/导入/导出，入口先获取系统文件管理权限，未获取不打开管理器。
+         Android 11 起申请该系统权限；Android 10 及以下用传统存储读写权限。
+         Google Play 属受限权限，发版说明需写明核心功能依赖。 -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
     <application
         android:allowBackup="true"
+        android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"

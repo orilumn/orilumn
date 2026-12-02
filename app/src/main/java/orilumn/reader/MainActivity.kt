@@ -17,7 +17,9 @@ import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.font.FontRepository
 import orilumn.reader.data.settings.ReaderSettingsStore
 import orilumn.reader.host.AndroidDb
+import orilumn.reader.host.AndroidFileManagerHost
 import orilumn.reader.host.AndroidFontScan
+import orilumn.reader.host.FileAccessRequester
 import orilumn.reader.host.AndroidShelfHost
 import orilumn.reader.host.AndroidShelfRepository
 import orilumn.reader.io.AppRoot
@@ -62,12 +64,16 @@ class MainActivity : ComponentActivity() {
 
     private val repository by lazy { AndroidDb.repository(this) }
     private val importer by lazy { BookImporter(this, repository) }
+    private val fontRepository by lazy { FontRepository(this, AndroidDb.library(this)) }
 
     /** Reading config; autoContinue decides whether to auto-enter the last read book on shelf launch. */
     private val settingsStore by lazy { ReaderSettingsStore(File(filesDir, "settings").absolutePath) }
 
     /** Records the primary key of the last opened book for cold-start "open and continue reading" navigation. */
     private val prefs by lazy { getSharedPreferences("reader_prefs", MODE_PRIVATE) }
+
+    /** 文件管理器入口的存储权限申请（必须在 onCreate 内、STARTED 之前注册）。 */
+    private lateinit var fileAccessRequester: FileAccessRequester
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,6 +102,10 @@ class MainActivity : ComponentActivity() {
 
         val shelfRepository = AndroidShelfRepository(repository)
         val shelfHost = AndroidShelfHost(this, repository, importer)
+        fileAccessRequester = FileAccessRequester(this)
+        val fileManagerHost = AndroidFileManagerHost(this, repository, importer, fontRepository, prefs) { onResult ->
+            fileAccessRequester.request(onResult)
+        }
         val initialSort = runCatching {
             ShelfSort.valueOf(loadPref(prefs, KEY_SORT_NAME, ShelfSort.Added.name))
         }.getOrDefault(ShelfSort.Added)
@@ -141,9 +151,16 @@ class MainActivity : ComponentActivity() {
                     onShelfCoverSizeChange = { size ->
                         settingsStore.save(settingsStore.load().copy(shelfCoverSize = size))
                     },
+                    fileManagerHost = fileManagerHost,
                 )
             }
         }
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (::fileAccessRequester.isInitialized) fileAccessRequester.onActivityResult(requestCode)
     }
 
     private fun openReader(bookId: Long, filePath: String) {

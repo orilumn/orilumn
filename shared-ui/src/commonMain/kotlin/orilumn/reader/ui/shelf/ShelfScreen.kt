@@ -502,6 +502,10 @@ fun ShelfScreen(
                 if ((tagFilterIds intersect deleted).isNotEmpty()) {
                     setTagFilterIds(tagFilterIds - deleted)
                 }
+                // 打标签是一次完整的操作，保存后不再保留这批书的选中：
+                // 否则刚打上分类的书会被当前筛选挡住、却仍留在选中集合里，
+                // 下次选别的书时这批「看不见的选中」会让分类冒出灰勾。
+                selected = emptySet()
                 cancelTagChanges()
             }.onFailure { error ->
                 savingTagChanges = false

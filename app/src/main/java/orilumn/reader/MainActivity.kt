@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.font.FontRepository
 import orilumn.reader.data.settings.ReaderSettingsStore
+import orilumn.reader.host.androidShelfCoverThumbMaxSidePx
 import orilumn.reader.host.AndroidDb
 import orilumn.reader.host.AndroidFileManagerHost
 import orilumn.reader.host.AndroidFontScan
@@ -63,7 +64,9 @@ import java.io.File
 class MainActivity : ComponentActivity() {
 
     private val repository by lazy { AndroidDb.repository(this) }
-    private val importer by lazy { BookImporter(this, repository) }
+    private val importer by lazy {
+        BookImporter(this, repository) { androidShelfCoverThumbMaxSidePx(this) }
+    }
     private val fontRepository by lazy { FontRepository(this, AndroidDb.library(this)) }
 
     /** Reading config; autoContinue decides whether to auto-enter the last read book on shelf launch. */
@@ -93,6 +96,10 @@ class MainActivity : ComponentActivity() {
             // P1 字体发现·层次二（方案 §2.2）：app 启动一次性系统字体指纹检测（廉价族名枚举）。
             // 指纹变才进共享池 45 档扫；不变什么都不做。进程级单例，与 ReaderActivity 同源。
             runCatching { AndroidFontScan.scanner(this@MainActivity).detectOnStart() }
+            // 存量书缩略图后台补齐：自动续读会直接进阅读页、不经过书架，不能只靠书架触发。
+            runCatching {
+                importer.backfillCoverThumbnails(repository.allBooks().map { it.coverPath })
+            }
         }
 
         if (savedInstanceState == null) maybeContinueLastBook()

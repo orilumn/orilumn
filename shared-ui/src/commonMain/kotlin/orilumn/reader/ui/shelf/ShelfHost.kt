@@ -30,8 +30,19 @@ interface ShelfHost {
      */
     suspend fun import(file: PlatformFile, overwrite: Boolean): Boolean
 
-    /** 读取封面：按 [ShelfBook.coverRef] 解码成位图；null 表示无封面或解码失败（UI 回退占位符）。 */
-    suspend fun loadCover(coverRef: String?): ImageBitmap?
+    /**
+     * 读取封面：按 [ShelfBook.coverRef] 解码成位图；null 表示无封面或解码失败（UI 回退占位符）。
+     *
+     * [targetWidthPx] 是当前显示宽度，宿主按它采样解码，避免把整张缩略图/原图解成远大于
+     * 书架格子的位图。
+     */
+    suspend fun loadCover(coverRef: String?, targetWidthPx: Int): ImageBitmap?
+
+    /**
+     * 静默补齐存量书的书架缩略图：不阻塞列表、不提示，已有缩略图/无封面直接跳过。
+     * 书架每次拿到新的书目列表时调用，宿主自行去重并放到后台做。
+     */
+    fun ensureCoverThumbnails(books: List<ShelfBook>) = Unit
 
     /** 打开一本书进入阅读面（宿主负责导航）。 */
     fun openBook(book: ShelfBook)

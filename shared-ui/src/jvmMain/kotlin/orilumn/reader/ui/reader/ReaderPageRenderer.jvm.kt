@@ -61,8 +61,23 @@ actual fun skiaImageToImageBitmap(image: SkiaImage): ImageBitmap? = runCatching 
     }
 }.getOrNull()
 
-/** 页位图缓存预算（字节）：约 8 页（桌面窗口更大，单页动辄 8MB+）。 */
+/**
+ * 页位图缓存预算的**字节下限**（真正的上限按 [PAGE_CACHE_PAGES] 算，见下）。
+ *
+ * 留着它是为了小窗口：窗口 610×953 时一页约 9MB，7 页 63MB 与这个下限基本重合；
+ * 更小的窗口不该把池压到连两页都放不下。
+ */
 private const val PAGE_CACHE_BYTES = 64L * 1024 * 1024
+
+/**
+ * 池里常驻几页：**与平板同口径**。
+ *
+ * 平板上限是 100MB、单页约 14.6MB（内容区 1590×2400）≈ 6.9 页，故取 7。
+ * 桌面不按字节估，是因为同一份代码要同时服务 10MB 页和 48MB 页：写死 64MB 时
+ * 5K 全屏只装得下 1.3 页（日志 `pool=1/48MB`），预栅格刚补进来的目标页会被当前页
+ * 自己挤掉 ⇒ 每次翻页必然重栅格，动画里插进 20–55ms 的同步开销。
+ */
+private const val PAGE_CACHE_PAGES = 7
 
 private class JvmReaderPageRenderer : ReaderPageRenderer {
     // 命中判据 / 池容量 / 淘汰 / 离屏 surface 生命周期全在 store 里（可脱离 GUI 直测，见
@@ -73,6 +88,8 @@ private class JvmReaderPageRenderer : ReaderPageRenderer {
         onEvict = { runCatching { it.close() } },
         // 恒等：nativeCanvas 就是 skia，零拷贝直接持 Image（动画层要纹理时也正是它）。
         encode = { it },
+        // 按页数对齐平板（见 [PAGE_CACHE_PAGES]）：一页多大由这一页自己报上来。
+        capacityFor = { pageBytes -> maxOf(PAGE_CACHE_BYTES, PAGE_CACHE_PAGES * pageBytes) },
     )
 
     override fun drawLines(

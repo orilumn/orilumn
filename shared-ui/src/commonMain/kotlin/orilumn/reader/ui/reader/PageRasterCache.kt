@@ -64,7 +64,8 @@ data class PageRasterFingerprint(
  * P0b 多页页位图缓存（用户层·跨端共用，按字节 LRU + 显式回收回调）。
  *
  * - 键 = [PageRasterKey.id]；值 = 平台位图 + 其 [PageRasterFingerprint]，命中要求键与指纹都对；
- * - 容量按字节（`sizeOf` 由平台给），超预算淘汰最久未用；
+ * - 容量按字节（`sizeOf` 由平台给），超预算淘汰最久未用；上限可按「一页多大」上调
+ *   （见 [PageRasterCache.ensureCapacity]），这样同一条策略在平板与桌面上都成立；
  * - **淘汰必须回调** [onEvict]：Android 的 `android.graphics.Bitmap` 像素在 native 侧，
  *   只靠 GC 回收会一路涨到 OOM（这正是 P0a 旧代码每次替换都 `recycle()` 的原因）。
  *   桌面侧 skia `Image` 有 finalizer，回调里 `close()` 只是更干净。
@@ -78,11 +79,22 @@ data class PageRasterFingerprint(
  * 平台主线程——淘汰可能发生在后台线程，`recycle()` 正在绘制的那张会崩（Android actual 已推迟）。
  */
 class PageRasterCache<T : Any>(
-    private val maxBytes: Long,
+    initialMaxBytes: Long,
     private val sizeOf: (T) -> Long,
     private val onEvict: (T) -> Unit = {},
 ) {
     private class Entry<T : Any>(val value: T, val fingerprint: PageRasterFingerprint, val bytes: Long)
+
+    /**
+     * 容量上限（字节）。**可涨不可跌**，见 [ensureCapacity]。
+     *
+     * 为什么不是 `val`：上限必须能按「一页多大」算，而页大小要到第一次栅格才知道
+     * （视口/缩放/设备密度都会变）。桌面 5K 一页就是 48MB，写死一个字节数只能按
+     * 某一种屏幕估；按页数算才是唯一在两种屏幕上都能说通的量。
+     * [@Volatile] 给命中路径的免锁快判（只在真的需要涨时才进锁）。
+     */
+    @Volatile
+    private var maxBytes: Long = initialMaxBytes
 
     private val lock = SyncLock()
     private val map = LinkedHashMap<String, Entry<T>>(16, 0.75f, true)
@@ -127,4 +139,18 @@ class PageRasterCache<T : Any>(
 
     /** 当前持有页数 + 字节数（诊断/测试用）。 */
     fun stats(): Pair<Int, Long> = lock.withLock { map.size to bytes }
+
+    /**
+     * 把容量上限抬到至少 [minBytes]（只涨不跌，见 [maxBytes] 的 KDoc）。
+     *
+     * 只在**未命中、即将真正栅格化**时调用（宿主按刚测到的一页字节数报上来）：
+     * 命中路径不该为一页的容量判断进锁。涨容量不淘汰任何已有页 —— 这正是它的用途：
+     * 让「当前页 + 目标页 + 余量」同时留得住，翻页不再把刚栅好的邻页挤掉。
+     */
+    fun ensureCapacity(minBytes: Long) {
+        if (minBytes <= maxBytes) return // 免锁快路径（绝大多数调用落在这里）
+        lock.withLock {
+            if (minBytes > maxBytes) maxBytes = minBytes
+        }
+    }
 }

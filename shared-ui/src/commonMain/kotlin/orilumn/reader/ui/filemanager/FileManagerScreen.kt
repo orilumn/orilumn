@@ -668,9 +668,12 @@ private fun EntryRow(
         value = if (entry.isDirectory) null else host.coverForPath(entry.path)
     }
     // 目录行只负责进入下一级；文件行整行可切换选中。选中标记放右侧，与书架编辑列表一致。
+    // 点按不出 Material ripple：本页选中反馈就是底色与勾选框的变化，ripple 只会压一层
+    // 慢半拍的动画（与面板各行一致，统一 indication = null）。
+    val rowSrc = remember { MutableInteractionSource() }
     val rowClick = when {
-        entry.isDirectory -> Modifier.clickable { onOpen() }
-        selectable -> Modifier.clickable { onToggle() }
+        entry.isDirectory -> Modifier.clickable(interactionSource = rowSrc, indication = null) { onOpen() }
+        selectable -> Modifier.clickable(interactionSource = rowSrc, indication = null) { onToggle() }
         else -> Modifier
     }
     Row(
@@ -751,9 +754,10 @@ private fun EntryGridCell(
         value = if (entry.isDirectory) null else host.coverForPath(entry.path)
     }
     val coverImage = cover
+    val cellSrc = remember { MutableInteractionSource() }
     val cellClick = when {
-        entry.isDirectory -> Modifier.clickable { onOpen() }
-        selectable -> Modifier.clickable { onToggle() }
+        entry.isDirectory -> Modifier.clickable(interactionSource = cellSrc, indication = null) { onOpen() }
+        selectable -> Modifier.clickable(interactionSource = cellSrc, indication = null) { onToggle() }
         else -> Modifier
     }
     val shape = RoundedCornerShape(8.dp)
@@ -849,7 +853,11 @@ private fun SelectionMark(
         modifier = modifier
             .size(40.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(

@@ -57,6 +57,7 @@ import orilumn.reader.data.settings.BookSettingsStore
 import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.data.settings.ReaderSettingsStore
 import orilumn.reader.data.settings.withStyleProbesFrom
+import orilumn.reader.host.androidShelfCoverThumbMaxSidePx
 import orilumn.reader.engine.BookDocumentController
 import orilumn.reader.engine.BookFileResolver
 import orilumn.reader.engine.text.SystemCjkSerif
@@ -255,7 +256,7 @@ class ReaderActivity : ComponentActivity() {
         fileManagerHost = AndroidFileManagerHost(
             this,
             AndroidDb.repository(this),
-            BookImporter(this, AndroidDb.repository(this)),
+            BookImporter(this, AndroidDb.repository(this)) { androidShelfCoverThumbMaxSidePx(this) },
             fontRepository,
             getSharedPreferences("reader_prefs", MODE_PRIVATE),
         ) { onResult ->

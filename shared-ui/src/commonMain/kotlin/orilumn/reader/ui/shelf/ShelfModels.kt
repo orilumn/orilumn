@@ -2,6 +2,7 @@ package orilumn.reader.ui.shelf
 
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 /**
  * 书架条目：shared-ui 面向 UI 的书目模型（宿主数据层映射而来，纯数据；对应 app `data/book/Book` 的 UI 侧形态）。
@@ -148,6 +149,18 @@ fun shelfCoverWidth(screenClass: ShelfScreenClass, size: Int): Dp {
     val clamped = size.coerceIn(0, 100)
     val width = range.minDp + (range.maxDp - range.minDp) * clamped / 100
     return width.dp
+}
+
+/**
+ * 书架缩略图长边上限（px）：该类设备滑块最大档的封面宽 × 2:3 封面高 × 屏幕密度。
+ *
+ * 书架只显示缩略图，阅读封面另用原图；缩略图按这个上限一次做好，之后拖窗口/换列数
+ * 都只是缩放显示，不会再解码原图。Android 传实际密度，桌面按 Retina 的 2 倍取上限。
+ */
+fun shelfCoverThumbMaxSidePx(screenClass: ShelfScreenClass, density: Float): Int {
+    val maxWidthDp = shelfCoverWidth(screenClass, 100).value
+    val maxHeightDp = maxWidthDp * 1.5f
+    return (maxHeightDp * density.coerceIn(0.5f, 4f)).roundToInt().coerceAtLeast(1)
 }
 
 /** 排序的展示文案。 */

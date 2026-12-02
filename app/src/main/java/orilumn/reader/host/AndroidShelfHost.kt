@@ -40,7 +40,11 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
         delegate.allBooks().map { it.toShelf() }
 
     override suspend fun delete(id: Long) {
-        delegate.getBook(id)?.let { delegate.removeBook(it) }
+        delegate.getBook(id)?.let { book ->
+            delegate.removeBook(book)
+            runCatching { File(book.filePath).delete() }
+            BookImporter.deleteCover(book.coverPath)
+        }
     }
 
     override suspend fun touchRead(id: Long) {
@@ -108,7 +112,7 @@ class AndroidShelfHost(
                     .firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
                     ?.let { old ->
                         runCatching { File(old.filePath).delete() }
-                        old.coverPath?.let { runCatching { File(it).delete() } }
+                        BookImporter.deleteCover(old.coverPath)
                         repository.removeBook(old)
                     }
             }
@@ -116,16 +120,24 @@ class AndroidShelfHost(
         return importer.importBytes(bytes).isSuccess
     }
 
-    override suspend fun loadCover(coverRef: String?): ImageBitmap? {
+    override suspend fun loadCover(coverRef: String?, targetWidthPx: Int): ImageBitmap? {
         if (coverRef == null) return null
         return withContext(Dispatchers.IO) {
-            // Q1-6：封面字节直解走共享接缝（旧 PNG 单跳桥随退役管线删除）。
+            // 书架优先读缩略图；存量书还没有缩略图时先显示原图，并在后台静默补一张。
+            val thumb = BookImporter.thumbPathFor(coverRef)?.let { path ->
+                File(path).takeIf { it.isFile }
+            }
+            if (thumb == null) importer.scheduleCoverThumbnail(coverRef)
             runCatching {
-                val bytes = java.io.File(coverRef).takeIf { it.isFile }?.readBytes()
-                    ?: return@runCatching null
-                orilumn.reader.ui.imageBitmapOf(bytes)
+                val file = thumb ?: File(coverRef)
+                val bytes = file.takeIf { it.isFile }?.readBytes() ?: return@runCatching null
+                orilumn.reader.ui.sampledImageBitmapOf(bytes, targetWidthPx)
             }.getOrNull()
         }
+    }
+
+    override fun ensureCoverThumbnails(books: List<ShelfBook>) {
+        importer.backfillCoverThumbnails(books.map { it.coverRef })
     }
 
     /** 打开书籍：默认空实现，实际导航由 `MainActivity` 经 `App.onOpenBook` 注入。 */

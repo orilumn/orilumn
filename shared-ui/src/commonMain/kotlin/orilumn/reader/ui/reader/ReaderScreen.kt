@@ -79,7 +79,9 @@ import orilumn.reader.engine.skia.NoteTextSpec
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.reader.curl.CurlPageImages
+import orilumn.reader.ui.reader.curl.CurlSnapshotCache
 import orilumn.reader.ui.reader.curl.FlipCurlLayer
+import orilumn.reader.ui.reader.curl.usesFlipSnapshot
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -209,13 +211,14 @@ fun ReaderScreen(
      */
     keysEnabled: Boolean = true,
     /**
-     * 结算动画时长倍率：桌面壳传 2，平板/其它默认 1。
+     * 结算动画时长倍率，按页/窗口宽度算：桌面壳传「基准 2 × 宽度倍数」，平板默认 1。
      *
      * 平板是手指拖拽，松手前页面已经跟手走了半页，剩下那半页 300ms 够用；桌面是
      * 滚轮/方向键/触控板，一按就从 0 走满整页，没有跟手段垫底，同一时长在宽屏上
-     * 就是「瞬切」。只放大时长，不动帧率与几何（见 [FlipSession.settleDurationMs]）。
+     * 就是「瞬切」。窗口越大，同样时长铺满屏幕的观感越快，所以在基准上再按宽度放大
+     * （见桌面壳 `FlipSettleScale`）。只放大时长，不动帧率与几何。
      */
-    flipSettleScale: Float = 1f,
+    flipSettleScale: (pageWidthPx: Float) -> Float = { 1f },
     /**
      * 标注数据外部变更号（标注清单删除后 ++）：单独一条 effect 重读当前章标注，
      * 让屏幕上那条装饰同步消失。**不能**并进「进章」effect——同章 `load(ch)` 会早退，
@@ -903,6 +906,15 @@ fun ReaderScreen(
         scope.launch { flipAwait(direction) }
     }
 
+    // 卷曲层「两页快照就绪」：目标页槽真正画过控制器此刻要翻到的那一页，才允许起表
+    // （见 FlipController 的 snapshotReady 参数）。
+    //
+    // 判据要读**实时**的 `targetPos`、而不是组合时的 `targetContent`：点按/键盘起手时
+    // 目标页刚确定，组合与绘制都还没跑到，拿组合值会在「上一翻的目标页 = 这一翻的当前页」
+    // 时误判成就绪。这里用一个稳定容器交给下方（拿到页槽对象后）填闭包；闭包只捕获
+    // 记住的对象，读的都是 State 的当前值，所以不依赖重新组合。
+    val snapshotGate = remember { SnapshotGate() }
+
     // FlipController 的实例化点：必须晚于 flipAwait / markPositionChanged 的声明
     // （Kotlin 局部函数不可前向引用），早于任何手势（组合体内同步完成）。
     // 动画路径落位不就地改封面显隐（封面要画满整段滑动），结算 commit 达成后统一结算。
@@ -920,6 +932,9 @@ fun ReaderScreen(
         scope = scope,
         log = { m -> Logger.d("Orilumn.TAP", m) },
         settleScale = flipSettleScale,
+        snapshotNeeded = { snapshotGate.needed() },
+        snapshotReady = { snapshotGate.ready() },
+        snapshotBaked = { snapshotGate.baked() },
     )
     SideEffect { flipCtl = controller }
     // 手势/渲染层一律经它取会话；理论上组合内已完成赋值（SideEffect 在 apply 变更前跑）。
@@ -3781,6 +3796,8 @@ fun ReaderScreen(
     ) {
         val pxWidth = with(LocalDensity.current) { maxWidth.toPx() }
         val pxHeight = with(LocalDensity.current) { maxHeight.toPx() }
+        // 结算时长按宽度放大（见 FlipController.settleScale）：程序化翻页拿不到手势 pageW。
+        androidx.compose.runtime.SideEffect { ctl.pageWidthPx.floatValue = pxWidth }
         val bookmarkPullMaxPx = pxHeight * BookmarkPullMaxFraction
         val contentLeft = profile.marginLeft.toFloat()
         val contentTop = profile.marginTop.toFloat()
@@ -4283,8 +4300,40 @@ fun ReaderScreen(
             // 覆盖层栅格缓存 + 页槽纹理：两个槽各一份（见 `PageOverlayLayer` / `CurlPageImages`）。
             val fromOverlayLayer = rememberPageOverlayLayer()
             val targetOverlayLayer = rememberPageOverlayLayer()
-            val currentImages = remember { CurlPageImages() }
-            val targetImages = remember { CurlPageImages() }
+            // 两个页槽共用一张快照缓存：上一次翻页的露出页就是下一次翻页的正面。
+            // 压缩丢到后台（5K 一张 JPEG 编码 57～103ms，见 CurlSnapshotCache）。
+            val snapshotScope = rememberCoroutineScope()
+            val snapshotCache = remember { CurlSnapshotCache(scope = snapshotScope) }
+            val currentImages = remember { CurlPageImages(snapshotCache) }
+            val targetImages = remember { CurlPageImages(snapshotCache) }
+            // 起表门控：目标页槽画过控制器**此刻**要翻去的那一页才算就绪（见 [SnapshotGate]）。
+            // 只捕获记住的对象，读 State 当前值 ⇒ 不需要重组也能看到最新结果。
+            // 只有大页（整页快照）才等：平板/小窗一帧内就位，等了只是把翻页推迟两帧。
+            snapshotGate.needed = { slideEnabled && usesFlipSnapshot(pxWidth, pxHeight) }
+            snapshotGate.ready = {
+                val want = ctl.targetPos.value
+                if (!snapshotGate.needed()) {
+                    true
+                } else {
+                    ctl.fromIsCover.value || ctl.targetIsCover.value ||
+                        want == null || targetImages.contentPos == want
+                }
+            }
+            snapshotGate.baked = {
+                if (!snapshotGate.needed() || ctl.fromIsCover.value || ctl.targetIsCover.value) {
+                    true
+                } else {
+                    // 起表前把两页的整页快照都烤出来。目标页在 progress 0 时整张落在屏外，
+                    // 翻页层按可见带裁剪、不会烤它；不补这一下，动画第一帧才烤，开头顿一下。
+                    val from = currentImages.bake.textureOf(
+                        currentImages, pxWidth, pxHeight, profile.bgColor, bodyTex.x, bodyTex.y,
+                    )
+                    val to = targetImages.bake.textureOf(
+                        targetImages, pxWidth, pxHeight, profile.bgColor, bodyTex.x, bodyTex.y,
+                    )
+                    from != null && to != null
+                }
+            }
             val overlayMeasurer = rememberTextMeasurer()
             // 画布本体（当前页 / 目标页同形，只是位移不同）：页栅格 + 覆盖层一次画完，
             // 顺手把两张图发布给卷曲层当纹理（屏幕上的像素与卷曲纹理是同一份）。
@@ -4293,7 +4342,9 @@ fun ReaderScreen(
                 PageOverlayContent,
                 PageOverlayLayer,
                 CurlPageImages,
-            ) -> Unit = { content, overlayContent, overlayLayer, images ->
+                Boolean,
+                ReaderPos?,
+            ) -> Unit = { content, overlayContent, overlayLayer, images, publishOnly, pos ->
                 ReaderPageCanvas(
                     content = content,
                     contentLeft = contentLeft,
@@ -4321,8 +4372,19 @@ fun ReaderScreen(
                     overlayTextMeasurer = overlayMeasurer,
                     onImages = { pageTexture, overlayTexture ->
                         images.page = pageTexture
-                        images.overlay = overlayTexture
+                        if (images.overlay != overlayTexture) {
+                            images.overlay = overlayTexture
+                            // 覆盖层的**内容**签名（见 CurlSnapshotCache）：只在重画时取一次，
+                            // 别每帧序列化一遍。
+                            images.overlayKey = overlayContent.toString()
+                        }
+                        // 这一槽真正画过的内容版本：翻页开始时用来判断能不能藏槽
+                        // （见 FlipCurlLayer 的 slotsCovered），以及起表前等目标页纹理
+                        // （见 SnapshotGate）。
+                        images.contentKey = content?.rasterKey?.id
+                        images.contentPos = pos
                     },
+                    publishOnly = publishOnly,
                 )
             }
             // 点旁注 = 打开这条标注的操作栏与输入框（有文字就带出来，可改可删）。
@@ -4347,6 +4409,11 @@ fun ReaderScreen(
                     }
                     .background(Color(profile.bgColor)),
             ) {
+            // 封面也算一页纸：离开/进入封面时，卷曲层的那一槽换成封面烤图（纹理贴页角）。
+            // 封面纹理还没就绪就退回滑动（宁可换一种翻法，不闪一帧空页）。
+            val coverSession = slideFromCover || slideToCover
+            val curlNow = curlEnabled && (coverSession || !coverVisible) &&
+                (!coverSession || coverImages.page != null)
             // 两页槽（页栅格 + 覆盖层）：滑动与卷曲共用同一批内容，只是搬运方式不同——
             // 滑动整槽平移（槽里的东西天然一起动）；卷曲把槽画出来的两张图当纹理按曲面弯
             // （见 FlipCurlLayer）。旁注与页码的**像素**在覆盖层栅格里，槽里只剩它们的透明热区。
@@ -4354,7 +4421,7 @@ fun ReaderScreen(
                 coverComposable
             } else {
                 {
-                    PageCanvasFun(pageContent, fromOverlay, fromOverlayLayer, currentImages)
+                    PageCanvasFun(pageContent, fromOverlay, fromOverlayLayer, currentImages, false, fromPos)
                     // 旁注和当前页同一个槽 ⇒ 一起滑出去，不会先「原地消失」再动画。
                     NoteBubbleHitAreas(
                         bubbles = noteBubbles,
@@ -4367,7 +4434,11 @@ fun ReaderScreen(
                 slideToCover && coverComposable != null -> coverComposable
                 targetContent != null -> {
                     {
-                        PageCanvasFun(targetContent, targetOverlay, targetOverlayLayer, targetImages)
+                        // 卷曲路径下目标槽永远被盖住：只发布纹理，不画到屏幕。
+                        PageCanvasFun(
+                            targetContent, targetOverlay, targetOverlayLayer, targetImages, curlNow,
+                            ctl.targetPos.value,
+                        )
                         // 旁注和目标页同一个槽 ⇒ 同一个平移量，跟着一起滑进来。
                         NoteBubbleHitAreas(
                             bubbles = targetNoteBubbles,
@@ -4378,11 +4449,30 @@ fun ReaderScreen(
                 }
                 else -> null
             }
-            // 封面也算一页纸：离开/进入封面时，卷曲层的那一槽换成封面烤图（纹理贴页角）。
-            // 封面纹理还没就绪就退回滑动（宁可换一种翻法，不闪一帧空页）。
-            val coverSession = slideFromCover || slideToCover
-            val curlNow = curlEnabled && (coverSession || !coverVisible) &&
-                (!coverSession || coverImages.page != null)
+            // 卷曲层整屏不透明地盖住两个页槽时，槽不必再画（5K 下 4 张全分辨率整页图 ≈ 212MB/帧，
+            // 是动画掉帧的主因）。判据要求「槽发布的那一版就是当前内容」：动画起手时目标槽
+            // 还没画过新页，必须先让它画一帧，否则卷曲层会拿到上一页的旧纹理。
+            val slotsPublished = targetSlot != null && pageContent != null && targetContent != null &&
+                currentImages.contentKey == pageContent.rasterKey?.id &&
+                targetImages.contentKey == targetContent.rasterKey?.id
+            val slotsCovered = curlNow && ctl.slideActive(slideEnabled) && !coverSession &&
+                slotsPublished
+            // 滑动路径同理：5K 全屏下两个槽每帧要过 GPU 的页栅格 + 覆盖层同样约 212MB，
+            // 纯平移一样卡（实测 p50 119～171ms，见 docs §9.5）。大页面改贴两张整页快照，
+            // 与卷曲共用同一套材料。封面会话与卷曲路径不走这里（它们各有自己的搬运方式）。
+            val slideSheets = if (!curlNow && !coverSession && ctl.slideActive(slideEnabled) &&
+                slotsPublished && currentImages.page != null && targetImages.page != null &&
+                usesFlipSnapshot(pxWidth, pxHeight)
+            ) {
+                FlipSlideSheets(
+                    pageHeightPx = pxHeight,
+                    paperArgb = profile.bgColor,
+                    currentTex = bodyTex,
+                    targetTex = bodyTex,
+                )
+            } else {
+                null
+            }
             if (curlNow) {
                 FlipCurlLayer(
                     // 方向/进度/倾斜/是否在结算，全部传闭包：只在 draw 相位读 ⇒ 动画期间不重组阅读面。
@@ -4417,6 +4507,7 @@ fun ReaderScreen(
                     },
                     currentSlot = currentSlot,
                     targetSlot = targetSlot,
+                    slotsCovered = slotsCovered,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -4430,6 +4521,10 @@ fun ReaderScreen(
                     modifier = Modifier.fillMaxSize(),
                     target = targetSlot,
                     current = currentSlot,
+                    currentImages = currentImages,
+                    targetImages = targetImages,
+                    sheets = slideSheets,
+                    active = { ctl.slideActive(slideEnabled) },
                 )
             }
             // 选区覆盖层：轻量即时画，不参与页栅格；翻页动画期间隐藏，避免盖在滑动中的两页上。
@@ -4778,6 +4873,26 @@ fun ReaderScreen(
  */
 private class JobSlot {
     var job: Job? = null
+}
+
+/**
+ * 翻页「目标页槽已画出要翻去的那一页」的判据容器（见 [FlipController.snapshotReady]）。
+ *
+ * 控制器在起表前要等目标页槽把新页的纹理交出来，否则第一帧会拿上一页的纹理去烤快照。
+ * 判据**不能**用组合期算好的内容对象：点按起手那一瞬间组合还没跑，旧组合值恰好
+ * 「两页都对得上」（上一翻的目标页就是现在的当前页），会误判成就绪。所以这里是
+ * 一个稳定的空壳，阅读面拿到页槽后把闭包填进去；闭包只捕获记住的对象，
+ * 每次都读 `targetPos` / 页槽 `contentPos` 的**当前值**。
+ */
+private class SnapshotGate {
+    /** 本次翻页是否需要整页快照（大页面）。未填写时视为不需要。 */
+    var needed: () -> Boolean = { false }
+
+    /** 未填写时视为就绪（非翻页路径、封面路径等不需要等的场景）。 */
+    var ready: () -> Boolean = { true }
+
+    /** 两页整页快照是否都烤出来了（未就绪时主动烤，见 `CurlPageBake.textureOf`）。未填写时视为已就绪。 */
+    var baked: () -> Boolean = { true }
 }
 
 /**

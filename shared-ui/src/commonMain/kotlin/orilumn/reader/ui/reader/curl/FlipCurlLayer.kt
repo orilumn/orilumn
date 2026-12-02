@@ -10,10 +10,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.reader.RasterDrawCache
 import orilumn.reader.ui.reader.RasterTexture
+import orilumn.reader.ui.reader.ReaderPos
 
 /** 3D 卷曲总开关：关掉只用于排查（退回 2D 折页）。 */
 private const val USE_CURL3D: Boolean = true
@@ -29,7 +31,13 @@ private const val USE_CURL3D: Boolean = true
  * 重新画一帧，否则手指按住不动就永远停在「没图」的那一帧上。
  */
 @Stable
-class CurlPageImages {
+class CurlPageImages internal constructor(
+    /**
+     * 跨翻页复用的整页快照缓存（见 [CurlSnapshotCache]）：**两个页槽必须共用同一个**，
+     * 否则「上一次翻页的露出页 = 这一次翻页的正面」这条复用就接不上。
+     */
+    snapshotCache: CurlSnapshotCache? = null,
+) {
     /**
      * 正文/插图/盒背景的页栅格（版心大小）；封面槽放的是烤好的**整页**图（偏移见 `FlipCurlLayer`）。
      * 带上内容代数（[RasterTexture]）：页栅格是每次新分配的快照，代数恒 0。
@@ -45,8 +53,34 @@ class CurlPageImages {
      */
     var overlay: RasterTexture? by mutableStateOf(null)
 
+    /**
+     * 最近一次**画出来**并发布的那一页的身份（`PageContent.rasterKey.id`，见 `ReaderScreen`）。
+     *
+     * 两处用途：判断页槽有没有跟上当前内容（翻页开始时目标槽还没画过新页，这时藏槽会让
+     * 卷曲层拿到上一页的旧纹理）；以及给整页快照做跨翻页复用的键（见 [CurlSnapshotCache]）。
+     */
+    var contentKey: String? by mutableStateOf(null)
+
+    /**
+     * 这一版像素是哪一页（`ReaderPos`），与 [contentKey] 一起在绘制时写入。
+     *
+     * 给「等目标页纹理就绪」用（见 `FlipController.snapshotReady`）：控制器此刻要翻到哪一页
+     * 是**实时状态**（`targetPos`），而页槽只有画过才认账；拿页位比拿内容签名更省，
+     * 也不会在「上一翻的目标页 = 这一翻的当前页」时误判成已就绪。
+     */
+    var contentPos: ReaderPos? by mutableStateOf(null)
+
+    /**
+     * 覆盖层（**那一版像素**）的内容签名（见 `ReaderScreen`）。
+     *
+     * 快照缓存的键要用它，不能用 [RasterTexture.generation]：那只是「这一层重画过几次」，
+     * 同一个槽换页再换回来必然变（一个槽只缓存一页覆盖层）；而同样的旁注 / 页码 / 样式
+     * 画出来是同一份像素，内容签名相同就说明可以复用快照。
+     */
+    var overlayKey: String? by mutableStateOf(null)
+
     /** 网格路径的整页烤图（页栅格 + 覆盖层），只在有覆盖层时用。 */
-    internal val bake: CurlPageBake = CurlPageBake()
+    internal val bake: CurlPageBake = CurlPageBake(snapshotCache)
 
     /** 纹理画笔缓存（`ImageShader` 只跟图的**这一版像素**有关，见 [CurlTextureCache]）。 */
     internal val textures: CurlTextureCache = CurlTextureCache()
@@ -121,6 +155,7 @@ fun FlipCurlLayer(
     target: CurlPageImages?,
     currentSlot: @Composable () -> Unit,
     targetSlot: (@Composable () -> Unit)?,
+    slotsCovered: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     // 本轮翻页是否已经留过「等图」/「开画」的日志（各一条，便于真机对账；开画那条带几何）。
@@ -131,10 +166,18 @@ fun FlipCurlLayer(
 
     Box(modifier) {
         // 目标槽先画（在下），当前槽后画（在上）：与滑动层同序，折页没画出来时看到的就是这一对。
+        //
+        // 卷曲层盖住全屏时（[slotsCovered]）两个槽都不画：`drawWithContent` 里跳过
+        // `drawContent()` 只省**这一帧的绘制**，不拆组合、不重置页槽与纹理状态；
+        // 恢复时（动画结束 / 图还没发布）下一帧照常整页画出来。
         if (targetSlot != null) {
-            Box(Modifier.fillMaxSize()) { targetSlot() }
+            Box(Modifier.fillMaxSize().drawWithContent { if (!slotsCovered) drawContent() }) {
+                targetSlot()
+            }
         }
-        Box(Modifier.fillMaxSize()) { currentSlot() }
+        Box(Modifier.fillMaxSize().drawWithContent { if (!slotsCovered) drawContent() }) {
+            currentSlot()
+        }
 
         Canvas(Modifier.fillMaxSize()) {
             if (!active()) {

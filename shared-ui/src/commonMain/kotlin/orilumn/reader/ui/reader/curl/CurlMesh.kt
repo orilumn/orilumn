@@ -540,6 +540,7 @@ private fun CurlMesh.stripOf(
     spanAt: (Int) -> FloatArray?,
     texLeft: Float,
     texTop: Float,
+    uvScale: Float,
 ): CurlTextureStrip? {
     if (last <= first) return null
     val rows = last - first + 1
@@ -554,8 +555,10 @@ private fun CurlMesh.stripOf(
             val t = ts[k]
             pos[w] = positions[a * 2] + (positions[b * 2] - positions[a * 2]) * t
             pos[w + 1] = positions[a * 2 + 1] + (positions[b * 2 + 1] - positions[a * 2 + 1]) * t
-            uv[w] = texCoords[a * 2] + (texCoords[b * 2] - texCoords[a * 2]) * t - texLeft
-            uv[w + 1] = texCoords[a * 2 + 1] + (texCoords[b * 2 + 1] - texCoords[a * 2 + 1]) * t - texTop
+            // 网格的纹理坐标是页坐标；烤图按 uvScale 采样时换算成图像素。
+            uv[w] = (texCoords[a * 2] + (texCoords[b * 2] - texCoords[a * 2]) * t - texLeft) * uvScale
+            uv[w + 1] =
+                (texCoords[a * 2 + 1] + (texCoords[b * 2 + 1] - texCoords[a * 2 + 1]) * t - texTop) * uvScale
             w += 2
         }
     }
@@ -576,6 +579,7 @@ internal fun CurlMesh.textureStrip(
     texTop: Float,
     texWidth: Float,
     texHeight: Float,
+    uvScale: Float = 1f,
 ): CurlTextureStrip? {
     val right = texLeft + texWidth
     val bottom = texTop + texHeight
@@ -593,7 +597,7 @@ internal fun CurlMesh.textureStrip(
         last = row
     }
     if (first < 0) return null
-    return stripOf(first, last, ::spanAt, texLeft, texTop)
+    return stripOf(first, last, ::spanAt, texLeft, texTop, uvScale)
 }
 
 private fun emptyMesh() = CurlMesh(

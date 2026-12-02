@@ -710,6 +710,12 @@ private const val ViewportHoldCapMs = 3_000L
  * 平板是手指拖拽：松手前页面已经跟手走了半页，剩下的半页 300ms 足够；桌面是滚轮 /
  * 方向键 / 触控板，一按就从 0 走满整页，没有跟手段垫底，同样的 300ms 在宽屏上就是
  * 「瞬切」（读者实测反馈「太快」）。乘 2 = commit 600ms / rollback 500ms，回到旧版
- * CurlView 的基准。只改时长，帧率与几何不动。
+ * CurlView 的基准。
+ *
+ * 再按**窗口宽度**放大：同一段时长铺满 5K（5120px）比铺满 2K（2560px）观感快一倍，
+ * 所以以 2560px 为基准、宽度每翻一倍时长也翻一倍，夹在 1～3 倍（5K 全屏 = 1200ms）。
+ * 只改时长，帧率与几何不动。
  */
-private const val FlipSettleScale = 2f
+private val FlipSettleScale: (pageWidthPx: Float) -> Float = { pageWidthPx ->
+    2f * (pageWidthPx / 2560f).coerceIn(1f, 3f)
+}

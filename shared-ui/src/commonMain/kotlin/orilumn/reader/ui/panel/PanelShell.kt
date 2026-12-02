@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -123,11 +124,14 @@ fun PanelDrawer(
         Box(modifier = Modifier.fillMaxSize()) {
             // 退场动画中（mounted 但 !visible）遮罩立即停止拦截：否则关闭后 300ms 内的点按
             // 被退场中的遮罩吃掉（"关面板后点左侧没反应"），还顺带触发第二次全书重排。
+            //
+            // 透明度直接画进矩形，不用 `Modifier.alpha`：后者会为整块遮罩开一层离屏合成层，
+            // 全屏 5K 下每帧都要重分配并合成一整屏（≈5000×2800 像素），滑入 280ms 里掉帧明显。
+            // `drawBehind` 只重画填充色，且透明度在绘制阶段读取，连重组都省了。
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(maskAlpha)
-                    .background(scrimColor.copy(alpha = UiScrimAlpha))
+                    .drawBehind { drawRect(scrimColor.copy(alpha = UiScrimAlpha * maskAlpha)) }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         enabled = visible,

@@ -2,6 +2,9 @@ package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 
 /**
  * Android actual：直接交回 Compose 的 `drawImage`。
@@ -15,6 +18,22 @@ internal actual fun DrawScope.drawRasterCached(
     texture: RasterTexture,
     topLeft: Offset,
     alpha: Float,
+    dstScale: Float,
 ) {
-    drawImage(texture.image, topLeft = topLeft, alpha = alpha)
+    if (dstScale == 1f) {
+        drawImage(texture.image, topLeft = topLeft, alpha = alpha)
+        return
+    }
+    val image = texture.image
+    drawImage(
+        image = image,
+        srcOffset = IntOffset.Zero,
+        srcSize = IntSize(image.width, image.height),
+        dstOffset = IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()),
+        dstSize = IntSize(
+            (image.width * dstScale).roundToInt(),
+            (image.height * dstScale).roundToInt(),
+        ),
+        alpha = alpha,
+    )
 }

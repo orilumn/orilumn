@@ -56,7 +56,11 @@ internal class RasterDrawCache {
 }
 
 /**
- * 把一整页图贴到 [topLeft]（自然尺寸，不缩放），[alpha] 是整幅浓度（0..1）。
+ * 把一整页图贴到 [topLeft]，[dstScale] 是目标显示尺寸相对图像素尺寸的倍率（1 = 自然尺寸）。
+ * [alpha] 是整幅浓度（0..1）。
+ *
+ * [dstScale] 只给**翻页动画的整页快照**用：图上只有降采样后的像素（1.0 就是原尺寸），
+ * 按 `1 / uvScale` 贴回页坐标；静止页照旧 1 倍。
  *
  * 两端各走各的省法：桌面按 [RasterTexture]（位图实例 + 内容代数）缓存 skia `Image`
  * 后用 `nativeCanvas` 直接画（见 [RasterDrawCache]），Android 交回 Compose 的 `drawImage`
@@ -69,4 +73,5 @@ internal expect fun DrawScope.drawRasterCached(
     texture: RasterTexture,
     topLeft: Offset,
     alpha: Float = 1f,
+    dstScale: Float = 1f,
 )

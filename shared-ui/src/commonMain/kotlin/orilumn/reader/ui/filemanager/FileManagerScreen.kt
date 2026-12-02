@@ -295,16 +295,30 @@ fun FileManagerScreen(
         }
     }
 
+    var exportSourceIds by remember(request) { mutableStateOf(request.sourceIds) }
+    var exportSourcesReady by remember(request) { mutableStateOf(request.mode != FileManagerMode.Export || request.sourceIds.isNotEmpty()) }
+    LaunchedEffect(request, host) {
+        if (request.mode == FileManagerMode.Export && request.sourceIds.isEmpty()) {
+            exportSourceIds = host.libraryItems(request.kind).map { it.id }
+            exportSourcesReady = true
+        }
+    }
+    val exportRequest = remember(request, exportSourceIds) { request.copy(sourceIds = exportSourceIds) }
+
     fun runExport(overwrite: Boolean) {
         if (busy || request.mode != FileManagerMode.Export) return
         val destination = stack.lastOrNull().orEmpty()
         if (destination.isBlank()) return
+        if (exportSourceIds.isEmpty()) {
+            message = FileManagerCopy.NOTHING_EXPORTED
+            return
+        }
         scope.launch {
             busy = true
             message = null
             overwriteConflicts = emptyList()
             progressText = FileManagerCopy.EXPORTING
-            val outcome = host.exportSources(request, listOf(destination), overwrite) { done, total ->
+            val outcome = host.exportSources(exportRequest, listOf(destination), overwrite) { done, total ->
                 progressText = FileManagerCopy.exporting(done, total)
             }
             busy = false
@@ -373,6 +387,8 @@ fun FileManagerScreen(
                 selectStates = selectStates,
                 selectedCount = countSelectedFiles(selected, entries, folderFiles),
                 tickableFolders = tickableFolders,
+                exportSourceCount = exportSourceIds.size,
+                exportSourcesReady = exportSourcesReady,
                 busy = busy,
                 progressText = progressText,
                 message = message,
@@ -466,6 +482,8 @@ private fun LocalPage(
     selectStates: Map<String, SelectState>,
     selectedCount: Int,
     tickableFolders: Set<String>,
+    exportSourceCount: Int,
+    exportSourcesReady: Boolean,
     busy: Boolean,
     progressText: String,
     message: String?,
@@ -529,7 +547,7 @@ private fun LocalPage(
                 text = if (importMode) {
                     FileManagerCopy.selectedCount(selectedCount)
                 } else {
-                    FileManagerCopy.exportingSources(request.sourceIds.size)
+                    FileManagerCopy.exportingSources(exportSourceCount)
                 },
                 color = p.barFg,
                 fontSize = 13.sp,
@@ -639,7 +657,7 @@ private fun LocalPage(
                         // 统计出来的书数为 0 时不该看起来能点。
                         selectedCount > 0
                     } else {
-                        stack.isNotEmpty() && request.sourceIds.isNotEmpty()
+                        exportSourcesReady && stack.isNotEmpty() && exportSourceCount > 0
                     },
                     busy = busy,
                     onClick = onAction,
@@ -918,8 +936,15 @@ private fun ImportConfirmDialog(
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
+                    val summary = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size)
+                    val semi = summary.indexOf('；')
                     Text(
-                        text = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size),
+                        text = if (semi >= 0) buildAnnotatedString {
+                            append(summary.substring(0, semi + 1))
+                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                                append(summary.substring(semi + 1))
+                            }
+                        } else buildAnnotatedString { append(summary) },
                         color = p.panelFg,
                         fontSize = 14.sp,
                     )
@@ -1073,18 +1098,17 @@ private fun WifiPage(request: FileManagerRequest, host: FileManagerHost, p: AppP
             uploadEnabled = request.mode == FileManagerMode.Import,
             listDownloads = {
                 if (request.mode == FileManagerMode.Export) {
-                    host.sources(request).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
+                    host.libraryItems(request.kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
                 } else {
                     emptyList()
                 }
             },
-            readDownload = { id -> host.sourcePath(request, id) },
+            readDownload = { id -> host.sourcePath(FileManagerRequest(FileManagerMode.Export, request.kind), id) },
             listLibrary = {
-                val items = if (request.mode == FileManagerMode.Export) host.sources(request)
-                else host.libraryItems(request.kind)
+                val items = host.libraryItems(request.kind)
                 items.map { TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover) }
             },
-            readCover = { id -> host.coverForSource(request, id) },
+            readCover = { id -> host.coverForSource(FileManagerRequest(FileManagerMode.Export, request.kind), id) },
             inspectUploads = { paths ->
                 val inspection = host.inspectImport(request.kind, paths)
                 (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })

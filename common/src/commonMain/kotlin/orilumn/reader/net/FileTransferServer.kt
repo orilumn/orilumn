@@ -316,11 +316,13 @@ class FileTransferServer(
               count.textContent='共 '+library.length+' 项';
               books.className=view==='grid'?'grid':'list';
               books.innerHTML=library.map(item=>{
-                const link=MODE==='export'?'<div class="status"><a class="btn" href="/download/'+encodeURIComponent(item.id)+'">下载</a></div>':'';
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
+                const href=MODE==='export'?'/download/'+encodeURIComponent(item.id):'';
+                const coverTag=href?'<a class="cover" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>':'<div class="cover">'+coverHtml(item)+'</div>';
+                const nameTag=href?'<a class="name" href="'+href+'" style="display:block;text-decoration:none;color:inherit">'+esc(item.name)+'</a>':'<div class="name">'+esc(item.name)+'</div>';
                 return '<div class="'+(view==='grid'?'card':'item')+'">'
-                  +'<div class="cover">'+coverHtml(item)+'</div>'
-                  +'<div class="meta"><div class="name">'+esc(item.name)+'</div>'+detail+link+'</div></div>';
+                  +coverTag
+                  +'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
             }
             async function refresh(){try{const r=await fetch('/api/library'); if(r.ok){library=await r.json(); render();}}catch(e){}}
@@ -350,9 +352,9 @@ class FileTransferServer(
             };
             function showConfirm(){
               const dups=inspect.filter(i=>i.freshness!=='fresh'); const fresh=inspect.filter(i=>i.freshness==='fresh');
-              summary.textContent=dups.length===inspect.length
-                ? (inspect.length+'本书均与书库已有书籍重复。重复导入会覆盖书库里已有的同名书。')
-                : ('选中 '+inspect.length+' 本，其中 '+dups.length+' 本与书库重复。重复导入会覆盖书库里已有的同名书。');
+              const summaryText='已选中'+inspect.length+'本书，其中'+dups.length+'本与书库中现有书籍重复；';
+              const warnText='重复导入会丢失已有的笔记、书签和修订。';
+              summary.innerHTML=esc(summaryText)+'<b>'+esc(warnText)+'</b>';
               confirmList.innerHTML=inspect.map(i=>{
                 const tag=i.freshness==='fresh'?'<span class="ok">新书</span>':(i.freshness==='newer'?'<span class="warn">比书库新</span>':'<span class="warn">已在书库</span>');
                 return '<div class="row"><div><div>'+esc(i.name)+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';

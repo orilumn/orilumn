@@ -678,22 +678,6 @@ fun ShelfScreen(
                                 enabled = shelfInteractive && selected.isNotEmpty(),
                                 onClick = { deleteConfirm = true },
                             )
-                            if (fileManagerHost != null) {
-                                BottomBarToolItem(
-                                    icon = ShelfIcons.Export, label = "导出",
-                                    enabled = shelfInteractive && selected.isNotEmpty(),
-                                    onClick = {
-                                        val ids = selected.map { it.toString() }
-                                        if (ids.isNotEmpty()) {
-                                            openFileManager(
-                                                FileManagerRequest(
-                                                    FileManagerMode.Export, FileManagerKind.Book, ids,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                )
-                            }
                         } else {
                             BottomBarToolItem(
                                 icon = if (view == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
@@ -717,6 +701,17 @@ fun ShelfScreen(
                                     }
                                 },
                             )
+                            if (fileManagerHost != null) {
+                                BottomBarToolItem(
+                                    icon = ShelfIcons.Export, label = "导出",
+                                    enabled = shelfInteractive,
+                                    onClick = {
+                                        openFileManager(
+                                            FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book),
+                                        )
+                                    },
+                                )
+                            }
                             BottomBarToolItem(
                                 icon = ShelfIcons.EditMode, label = "编辑", enabled = shelfInteractive, onClick = {
                                     editMode = !editMode

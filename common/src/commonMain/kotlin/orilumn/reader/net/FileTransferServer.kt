@@ -310,7 +310,7 @@ class FileTransferServer(
                 <button id="tagBtn">分类显示 ▼</button>
                 <div id="tagMenu" class="menu"></div>
               </div>
-              <button id="sortBtn">导入 ▼</button>
+              <button id="sortBtn">导入时间 ▼</button>
             </div>
             <div id="books" class="grid"></div>
             </div>
@@ -338,7 +338,7 @@ class FileTransferServer(
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
             function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
-            function sortLabel(){return sort==='added'?'导入':sort==='read'?'阅读':'书名'}
+            function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'书籍名称'}
             function filtered(){
               let items=library.filter(item=>{
                 const ids=(item.tagIds||[]).map(String);

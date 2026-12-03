@@ -142,14 +142,19 @@ class FileTransferServer(
 
     private fun Application.module() {
         routing {
+            // 书库会随应用内的导入不断变化：页面与列表接口一律禁用缓存，
+            // 否则浏览器重载时可能拿回旧的 HTML/JSON，刚导入的书一直不出现。
             get("/") {
+                call.response.header("Cache-Control", "no-store")
                 call.respondText(page(), ContentType.Text.Html)
             }
             get("/api/library") {
+                call.response.header("Cache-Control", "no-store")
                 val items = runCatching { listLibrary() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(items), ContentType.Application.Json)
             }
             get("/api/tags") {
+                call.response.header("Cache-Control", "no-store")
                 val tags = runCatching { listTags() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(tags), ContentType.Application.Json)
             }
@@ -369,9 +374,15 @@ class FileTransferServer(
             const GRID_ICON='$gridIcon';
             const LIST_ICON='$listIcon';
             const EXTS=${json.encodeToString(acceptExtensions.map { it.lowercase() }.sorted())};
-            let view='grid', library=initial, tags=initialTags, staged=[], inspect=[];
+            // 标签 id 在 JSON 里是数字，而书 id 与「未分类」占位符都是字符串。
+            // 统一在入口转成字符串：否则 Set 里 0 与 '0'、5 与 '5' 不相等，
+            // 筛选会静默丢书（这条链路已经反复栽过，别再靠调用点各自记得转）。
+            const UNTAGGED='0';
+            function normalizeTags(list){return (list||[]).map(t=>({id:String(t.id),name:String(t.name??'')}))}
+            function normalizeLibrary(list){return (list||[]).map(x=>Object.assign({},x,{tagIds:(x.tagIds||[]).map(String)}))}
+            let view='grid', library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
             let sort='added';
-            let tagFilter=new Set([0,...tags.map(t=>String(t.id))]);
+            let tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);
             const books=document.getElementById('books'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
@@ -472,8 +483,8 @@ class FileTransferServer(
             function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'书籍名称'}
             function filtered(){
               let items=library.filter(item=>{
-                const ids=(item.tagIds||[]).map(String);
-                return (tagFilter.has('0') && ids.length===0) || ids.some(id=>tagFilter.has(id));
+                const ids=item.tagIds||[];
+                return (tagFilter.has(UNTAGGED) && ids.length===0) || ids.some(id=>tagFilter.has(id));
               });
               items=[...items].sort((a,b)=>{
                 if(sort==='name') return String(a.name||'').localeCompare(String(b.name||''),'zh-Hans-CN-u-co-pinyin');
@@ -483,10 +494,10 @@ class FileTransferServer(
               return items;
             }
             function renderTagMenu(){
-              const allIds=new Set(['0',...tags.map(t=>String(t.id))]);
+              const allIds=new Set([UNTAGGED,...tags.map(t=>t.id)]);
               tagMenu.innerHTML='<div class="menuRow"><button id="tagAll">全选</button><button id="tagInv">反选</button></div>'
-                +'<div class="menuItem" data-id="0"><span>未分类</span><span class="mark '+(tagFilter.has('0')?'on':'')+'">'+(tagFilter.has('0')?'✓':'')+'</span></div>'
-                +tags.map(t=>'<div class="menuItem" data-id="'+esc(t.id)+'"><span>'+esc(t.name)+'</span><span class="mark '+(tagFilter.has(String(t.id))?'on':'')+'">'+(tagFilter.has(String(t.id))?'✓':'')+'</span></div>').join('');
+                +'<div class="menuItem" data-id="'+UNTAGGED+'"><span>未分类</span><span class="mark '+(tagFilter.has(UNTAGGED)?'on':'')+'">'+(tagFilter.has(UNTAGGED)?'✓':'')+'</span></div>'
+                +tags.map(t=>'<div class="menuItem" data-id="'+esc(t.id)+'"><span>'+esc(t.name)+'</span><span class="mark '+(tagFilter.has(t.id)?'on':'')+'">'+(tagFilter.has(t.id)?'✓':'')+'</span></div>').join('');
               tagMenu.querySelector('#tagAll').onclick=(e)=>{e.stopPropagation(); tagFilter=new Set(allIds); renderTagMenu(); render();};
               tagMenu.querySelector('#tagInv').onclick=(e)=>{e.stopPropagation(); const next=new Set(); allIds.forEach(id=>{if(!tagFilter.has(id)) next.add(id)}); tagFilter=next; renderTagMenu(); render();};
               tagMenu.querySelectorAll('.menuItem').forEach(el=>el.onclick=(e)=>{e.stopPropagation(); const id=String(el.dataset.id); if(tagFilter.has(id)) tagFilter.delete(id); else tagFilter.add(id); renderTagMenu(); render();});
@@ -509,11 +520,12 @@ class FileTransferServer(
             async function refresh(){
               try{
                 const [lr,tr]=await Promise.all([fetch('/api/library'), fetch('/api/tags')]);
-                if(lr.ok){library=await lr.json();}
+                if(lr.ok){library=normalizeLibrary(await lr.json());}
                 if(tr.ok){
-                  tags=await tr.json();
-                  const valid=new Set(['0',...tags.map(t=>String(t.id))]);
-                  tagFilter=new Set([...tagFilter].filter(id=>valid.has(id)));
+                  tags=normalizeTags(await tr.json());
+                  const valid=new Set([UNTAGGED,...tags.map(t=>t.id)]);
+                  // 再做一次 String() 兜底：即便将来有人在别处塞进数字 id，也不会因此丢书。
+                  tagFilter=new Set([...tagFilter].map(String).filter(id=>valid.has(id)));
                   if(tagFilter.size===0) tagFilter=valid;
                 }
                 renderTagMenu(); render();
@@ -525,6 +537,12 @@ class FileTransferServer(
             document.addEventListener('click',()=>tagMenu.classList.remove('open'));
             tagMenu.onclick=(e)=>e.stopPropagation();
             renderTagMenu(); render();
+            // 内嵌的 initial 只是首帧数据：页面一到就再拉一次实时书库，
+            // 应用内导入的新书在浏览器刷新/切回标签页后立即出现。
+            refresh();
+            window.addEventListener('pageshow',function(e){ if(e.persisted) refresh(); });
+            document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='visible') refresh(); });
+            window.addEventListener('focus',function(){ refresh(); });
             ${if (canUpload) """
             const pick=document.getElementById('pick'), file=document.getElementById('file');
             pick.onclick=()=>file.click();

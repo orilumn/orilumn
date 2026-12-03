@@ -1,6 +1,7 @@
 package orilumn.reader.net
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.HttpURLConnection
@@ -40,6 +41,16 @@ class FileTransferServerTest {
         }
     }
 
+    private fun header(port: Int, path: String, name: String): String {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        return try {
+            c.responseCode
+            c.getHeaderField(name).orEmpty()
+        } finally {
+            c.disconnect()
+        }
+    }
+
     private fun contentDisposition(port: Int, path: String): String {
         val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
         return try {
@@ -63,6 +74,18 @@ class FileTransferServerTest {
             assertEquals(200, code)
             assertTrue(body.contains("导入书籍"))
             assertTrue(body.contains("书库里的书"))
+            // 标签 id 来自 JSON 是数字，书 id 与「未分类」占位符是字符串：
+            // 入口统一转字符串，任何一处写成数字 0 都会静默丢书（接口有书、页面「暂无内容」）。
+            assertTrue(body.contains("const UNTAGGED='0'"))
+            assertTrue(body.contains("tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);"))
+            assertTrue(body.contains("tagFilter.has(UNTAGGED)"))
+            assertTrue(body.contains("library=normalizeLibrary(await lr.json())"))
+            assertFalse("标签集合里不能再出现数字 0", body.contains("new Set([0,"))
+            // 书库随应用内导入变化：页面与列表接口都不能被浏览器缓存。
+            assertEquals("no-store", header(port, "/", "Cache-Control"))
+            assertEquals("no-store", header(port, "/api/library", "Cache-Control"))
+            // 页面加载与切回标签页时都要重新拉一次列表，不能只靠内嵌的首帧数据。
+            assertTrue(body.contains("document.addEventListener('visibilitychange'"))
 
             val bad = post(port, "/api/upload?name=a.pdf", byteArrayOf(1, 2, 3))
             assertEquals(400, bad.first)

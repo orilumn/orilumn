@@ -339,13 +339,23 @@ class FileManagerLogicTest {
 
     @Test
     fun `结果文案`() {
-        assertEquals("成功导入 2 本书籍", importSummary(FileImportOutcome(imported = 2, duplicates = 1)))
+        assertEquals("2 本书导入成功", importSummary(FileImportOutcome(imported = 2, duplicates = 1)))
         assertEquals("没有可导入的文件", importSummary(FileImportOutcome()))
-        assertEquals("成功导出 3 个，导出失败 1 个", exportSummary(FileExportOutcome(written = 3, failed = 1)))
+        assertEquals("3 本书导出成功，1 本书导出失败", exportSummary(FileExportOutcome(written = 3, failed = 1)))
         assertEquals(
-            "成功导入 1 本书籍，3 本书导入失败",
+            "1 本书导入成功，3 本书导入失败",
             importSummary(FileImportOutcome(imported = 1, skipped = 2, failed = 3)),
         )
+        assertEquals(
+            "2 个字体文件导入成功",
+            importSummary(FileImportOutcome(imported = 2), FileManagerKind.Font),
+        )
+        assertEquals(
+            "2 个字体文件导出成功，1 个字体文件导出失败",
+            exportSummary(FileExportOutcome(written = 2, failed = 1), FileManagerKind.Font),
+        )
+        assertEquals("将导出 3 本书", FileManagerCopy.exportingSources(3))
+        assertEquals("将导出 3 个字体文件", FileManagerCopy.exportingSources(3, FileManagerKind.Font))
     }
 
     @Test

@@ -261,10 +261,12 @@ fun importSummary(outcome: FileImportOutcome, kind: FileManagerKind = FileManage
 }
 
 /** 导出结果一句话（Snackbar 用）。 */
-fun exportSummary(outcome: FileExportOutcome): String {
+fun exportSummary(outcome: FileExportOutcome, kind: FileManagerKind = FileManagerKind.Book): String {
     val parts = mutableListOf<String>()
-    if (outcome.written + outcome.overwritten > 0) parts += FileManagerCopy.exported(outcome.written + outcome.overwritten)
-    if (outcome.failed > 0) parts += FileManagerCopy.exportFailed(outcome.failed)
+    if (outcome.written + outcome.overwritten > 0) {
+        parts += FileManagerCopy.exported(outcome.written + outcome.overwritten, kind)
+    }
+    if (outcome.failed > 0) parts += FileManagerCopy.exportFailed(outcome.failed, kind)
     val base = parts.joinToString("，").ifEmpty { FileManagerCopy.NOTHING_EXPORTED }
     return outcome.note?.takeIf { it.isNotBlank() }?.let { "$base（$it）" } ?: base
 }

@@ -320,9 +320,9 @@ fun FileManagerScreen(
                 outcome.hasConflicts -> overwriteConflicts = outcome.conflicts
                 outcome.written + outcome.overwritten > 0 -> {
                     rememberDir(destination)
-                    onClose(exportSummary(outcome))
+                    onClose(exportSummary(outcome, request.kind))
                 }
-                else -> message = exportSummary(outcome)
+                else -> message = exportSummary(outcome, request.kind)
             }
         }
     }
@@ -528,7 +528,7 @@ private fun LocalPage(
                 text = if (importMode) {
                     FileManagerCopy.selectedCount(selectedCount)
                 } else {
-                    FileManagerCopy.exportingSources(exportSourceCount)
+                    FileManagerCopy.exportingSources(exportSourceCount, request.kind)
                 },
                 color = p.barFg,
                 fontSize = 13.sp,

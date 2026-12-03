@@ -62,18 +62,27 @@ object FileManagerCopy {
 
     fun exporting(done: Int, total: Int) = "正在导出（$done/$total）"
 
-    fun exportingSources(count: Int) = "将导出 $count 个文件"
+    fun exportingSources(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        "将导出 ${countWithUnit(count, kind)}"
 
     fun imported(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
-        if (kind == FileManagerKind.Book) "成功导入 ${count} 本书籍" else "成功导入 ${count} 个字体"
+        "${countWithUnit(count, kind)}导入成功"
 
-    fun duplicates(count: Int) = "跳过重复 ${count} 本书"
+    fun duplicates(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        "跳过重复 ${countWithUnit(count, kind)}"
 
-    fun importFailed(count: Int) = "${count} 本书导入失败"
+    fun importFailed(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        "${countWithUnit(count, kind)}导入失败"
 
-    fun exported(count: Int) = "成功导出 $count 个"
+    fun exported(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        "${countWithUnit(count, kind)}导出成功"
 
-    fun exportFailed(count: Int) = "导出失败 $count 个"
+    fun exportFailed(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        "${countWithUnit(count, kind)}导出失败"
+
+    /** 数量统一带单位：书论「本」，字体论「个字体文件」。 */
+    private fun countWithUnit(count: Int, kind: FileManagerKind): String =
+        if (kind == FileManagerKind.Book) "$count 本书" else "$count 个字体文件"
 
     // ---- 动作按钮 ----
     const val IMPORT = "导入"

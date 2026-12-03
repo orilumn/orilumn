@@ -2,6 +2,7 @@ package orilumn.reader.ui.reader
 
 import orilumn.reader.data.font.FontEntry
 import orilumn.reader.data.font.FontFace
+import orilumn.reader.data.font.FontWeightNormalizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -224,6 +225,35 @@ class FontPanelRowsTest {
             members.weightChoices(),
         )
         assertEquals(listOf(400 to "默认"), listOf(imported("G")).weightChoices())
+    }
+
+    @Test
+    fun weightChoicesKeepsSevenWeightsAfterWrongOs2Collision() {
+        // 实机：狮尾加糖宋体 7 个文件，Regular 的 OS/2 误写成 200，与 ExtraLight 撞档。
+        // 纠正后列表必须还是 7 档；旧行为按数值合档只剩 6 档，Regular 还顶着 200 出现。
+        val faces = listOf(
+            "Black" to 900,
+            "Bold" to 700,
+            "ExtraLight" to 200,
+            "Light" to 300,
+            "Medium" to 500,
+            "Regular" to 200,
+            "SemiBold" to 600,
+        ).mapIndexed { i, (sub, weight) ->
+            FontFace(
+                id = i.toLong(),
+                familyName = "獅尾加糖宋體",
+                displayName = "獅尾加糖宋體-$sub",
+                subfamily = sub,
+                weightClass = weight,
+                widthClass = 5,
+                path = "/fonts/$i.ttf",
+                lang = "cjk",
+            )
+        }
+        val choices = FontWeightNormalizer.normalize(faces).map { FontEntry.Imported(it) }.weightChoices()
+        assertEquals(listOf(200, 300, 400, 500, 600, 700, 900), choices.map { it.first })
+        assertEquals("Regular", choices.single { it.first == 400 }.second)
     }
 
     @Test

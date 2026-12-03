@@ -90,7 +90,7 @@ class NetworkServiceService : Service() {
             ReaderSettingsStore(File(context.filesDir, "settings").absolutePath).load().exportRevisedEpub
         }.getOrDefault(true)
         val srv = host.createTransferServer(
-            kind = FileManagerKind.Book,
+            kinds = listOf(FileManagerKind.Book, FileManagerKind.Font),
             applyTextRevisions = applyRevisions,
         )
         when (val result = srv.startOn(port)) {

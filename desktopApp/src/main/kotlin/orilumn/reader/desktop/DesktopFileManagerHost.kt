@@ -9,6 +9,8 @@ import orilumn.reader.ui.filemanager.ImportLibraryBook
 import orilumn.reader.ui.filemanager.inspectBookImports
 import java.util.concurrent.ConcurrentHashMap
 import orilumn.reader.data.font.FontFace
+import orilumn.reader.data.font.preferredFace
+import orilumn.reader.data.font.weightSummary
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.filemanager.CoverLoader
 import orilumn.reader.ui.filemanager.FileExportOutcome
@@ -301,17 +303,27 @@ class DesktopFileManagerHost(
                         )
                     }
                 }
-                FileManagerKind.Font -> store.fontLibrary().list()
-                    .filter { it.source == FontFace.SOURCE_IMPORTED }
-                    .mapNotNull { face ->
-                        val path = face.path ?: return@mapNotNull null
-                        TransferSource(
-                            id = face.id.toString(),
-                            fileName = face.displayName,
-                            sizeBytes = File(path).takeIf { it.isFile }?.length(),
-                            detail = face.familyName,
-                        )
-                    }
+                FileManagerKind.Font -> {
+                    val faces = store.fontLibrary().list()
+                    // 远程管理只列已导入字体：系统字体不在这里展示，也不提供下载/删除。
+                    // 同一族只占一行，字体名与字重分两列。
+                    faces
+                        .filter { it.source == FontFace.SOURCE_IMPORTED }
+                        .groupBy { it.familyName }
+                        .mapNotNull { (family, rows) ->
+                            val face = rows.preferredFace() ?: return@mapNotNull null
+                            val path = face.path ?: rows.firstNotNullOfOrNull { it.path }
+                                ?: return@mapNotNull null
+                            val extension = File(path).extension.lowercase().takeIf { it.isNotBlank() }
+                            TransferSource(
+                                id = face.id.toString(),
+                                // 下载名用族名 + 代表面真实后缀。
+                                fileName = extension?.let { "$family.$it" } ?: family,
+                                sizeBytes = File(path).takeIf { it.isFile }?.length(),
+                                detail = rows.weightSummary().takeIf { it.isNotBlank() },
+                            )
+                        }
+                }
             }
         }
 
@@ -319,6 +331,24 @@ class DesktopFileManagerHost(
         withContext(Dispatchers.IO) {
             if (kind != FileManagerKind.Book) return@withContext emptyList()
             store.tags().first().map { it.id to it.name }
+        }
+
+    override suspend fun deleteLibraryItem(kind: FileManagerKind, id: String): Boolean =
+        withContext(Dispatchers.IO) {
+            when (kind) {
+                FileManagerKind.Book -> {
+                    val bookId = id.toLongOrNull() ?: return@withContext false
+                    store.allBooks().firstOrNull { it.id == bookId } ?: return@withContext false
+                    runCatching { store.delete(bookId) }.isSuccess
+                }
+                FileManagerKind.Font -> {
+                    val fontId = id.toLongOrNull() ?: return@withContext false
+                    val face = store.fontLibrary().list()
+                        .firstOrNull { it.id == fontId && it.source == FontFace.SOURCE_IMPORTED }
+                        ?: return@withContext false
+                    runCatching { store.fontLibrary().deleteFamily(face.familyName) }.isSuccess
+                }
+            }
         }
 
     override suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? =

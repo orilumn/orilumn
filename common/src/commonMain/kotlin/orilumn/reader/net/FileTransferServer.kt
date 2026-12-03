@@ -4,6 +4,7 @@ import orilumn.reader.io.Logger
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
@@ -43,33 +44,69 @@ data class TransferFile(
  * - 导入页显示服务端书库，浏览器上传后先落暂存、检查重复，再由用户确认导入；
  * - 导出页显示本次可导出的书库条目，浏览器点击下载。
  *
+ * 网络服务模式可同时挂书库与字体两类内容，页面顶部提供切换；
+ * 一次性的本地导入/导出仍只挂一个类型（旧构造器）。
+ *
  * 页面进出即启停（`start`/`stop`）；网络服务模式下由前台服务常驻持有，
  * 页面只显示状态，不再负责启停。
  */
 class FileTransferServer(
     private val uploadDirPath: String,
     private val title: String,
-    private val acceptExtensions: Set<String>,
-    private val uploadEnabled: Boolean,
-    /** 旧的直接导入回调，保留兼容；新浏览器导入走 inspect/importUploads。 */
-    private val onUpload: (name: String, absolutePath: String) -> Unit = { _, _ -> },
-    private val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
-    /** 按源 id 给真实文件路径；服务按块读盘直写响应，不把整本书读进内存。 */
-    private val readDownload: suspend (String) -> String? = { null },
-    /** 浏览器端书库/导出列表。 */
-    private val listLibrary: suspend () -> List<TransferItem> = { emptyList() },
-    /** 书库分类。 */
-    private val listTags: suspend () -> List<TransferTag> = { emptyList() },
-    /** 书库封面；返回 null 表示无封面。 */
-    private val readCover: suspend (String) -> ByteArray? = { null },
-    /** 导入前检查暂存文件与书库的关系。 */
-    private val inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
-    /** 用户确认后执行导入。 */
-    private val importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
-        { _, _ -> TransferImportResult() },
-    /** 取消暂存文件。 */
-    private val discardUploads: suspend (List<String>) -> Unit = {},
+    private val scopes: List<TransferScope>,
+    private val defaultScopeId: String = scopes.firstOrNull()?.kind?.id.orEmpty(),
 ) {
+    init {
+        require(scopes.isNotEmpty()) { "at least one transfer scope is required" }
+    }
+
+    /** 兼容旧调用：只挂一类内容的页面（无切换标签）。 */
+    constructor(
+        uploadDirPath: String,
+        title: String,
+        acceptExtensions: Set<String>,
+        uploadEnabled: Boolean,
+        /** 旧的直接导入回调，保留兼容；新浏览器导入走 inspect/importUploads。 */
+        onUpload: (name: String, absolutePath: String) -> Unit = { _, _ -> },
+        listDownloads: suspend () -> List<TransferFile> = { emptyList() },
+        /** 按源 id 给真实文件路径；服务按块读盘直写响应，不把整本书读进内存。 */
+        readDownload: suspend (String) -> String? = { null },
+        /** 浏览器端书库/导出列表。 */
+        listLibrary: suspend () -> List<TransferItem> = { emptyList() },
+        /** 书库分类。 */
+        listTags: suspend () -> List<TransferTag> = { emptyList() },
+        /** 书库封面；返回 null 表示无封面。 */
+        readCover: suspend (String) -> ByteArray? = { null },
+        /** 导入前检查暂存文件与书库的关系。 */
+        inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
+        /** 用户确认后执行导入。 */
+        importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
+            { _, _ -> TransferImportResult() },
+        /** 取消暂存文件。 */
+        discardUploads: suspend (List<String>) -> Unit = {},
+    ) : this(
+        uploadDirPath = uploadDirPath,
+        title = title,
+        scopes = listOf(
+            TransferScope(
+                kind = TransferKind(
+                    id = DEFAULT_KIND_ID,
+                    label = title,
+                    extensions = acceptExtensions,
+                    uploadEnabled = uploadEnabled,
+                ),
+                listLibrary = listLibrary,
+                listTags = listTags,
+                readCover = readCover,
+                listDownloads = listDownloads,
+                readDownload = readDownload,
+                inspectUploads = inspectUploads,
+                importUploads = importUploads,
+                discardUploads = discardUploads,
+            ),
+        ),
+    )
+
     private val tag = "Orilumn.Wifi"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
@@ -140,6 +177,14 @@ class FileTransferServer(
         }
     }
 
+    private fun scopeOf(kindId: String?): TransferScope =
+        scopes.firstOrNull { it.kind.id == kindId }
+            ?: scopes.firstOrNull { it.kind.id == defaultScopeId }
+            ?: scopes.first()
+
+    private fun ApplicationCall.scope(): TransferScope =
+        scopeOf(request.queryParameters["kind"])
+
     private fun Application.module() {
         routing {
             // 书库会随应用内的导入不断变化：页面与列表接口一律禁用缓存，
@@ -150,17 +195,20 @@ class FileTransferServer(
             }
             get("/api/library") {
                 call.response.header("Cache-Control", "no-store")
-                val items = runCatching { listLibrary() }.getOrDefault(emptyList())
+                val scope = call.scope()
+                val items = runCatching { scope.listLibrary() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(items), ContentType.Application.Json)
             }
             get("/api/tags") {
                 call.response.header("Cache-Control", "no-store")
-                val tags = runCatching { listTags() }.getOrDefault(emptyList())
+                val scope = call.scope()
+                val tags = runCatching { scope.listTags() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(tags), ContentType.Application.Json)
             }
             get("/api/cover/{id}") {
+                val scope = call.scope()
                 val id = call.parameters["id"] ?: ""
-                val bytes = runCatching { readCover(id) }.getOrNull()
+                val bytes = runCatching { scope.readCover(id) }.getOrNull()
                 if (bytes == null || bytes.isEmpty()) {
                     call.respondText("not found", status = HttpStatusCode.NotFound)
                     return@get
@@ -168,18 +216,19 @@ class FileTransferServer(
                 call.respondBytes(bytes, ContentType.Image.JPEG)
             }
             post("/api/upload") {
-                if (!uploadEnabled) {
+                val scope = call.scope()
+                if (!scope.kind.uploadEnabled) {
                     call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
                 val raw = call.request.queryParameters["name"] ?: ""
                 val sanitized = FontUploadServer.sanitizeFileName(raw)
                 val ext = sanitized.substringAfterLast('.', "").lowercase()
-                if (ext !in acceptExtensions) {
+                if (ext !in scope.kind.extensions) {
                     call.respondText("{\"error\":\"不支持的文件格式：.$ext\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
                     return@post
                 }
-                val target = uniqueTarget(sanitized)
+                val target = uniqueTarget(sanitized, scope.kind.extensions)
                 val size = runCatching { streamToFile(call.receiveChannel(), target.toString()) }.getOrDefault(-1)
                 if (size <= 0) {
                     runCatching { FileSystem.SYSTEM.delete(target) }
@@ -191,63 +240,102 @@ class FileTransferServer(
                 call.respondText(json.encodeToString(staged), ContentType.Application.Json)
             }
             post("/api/inspect") {
-                if (!uploadEnabled) {
+                val scope = call.scope()
+                if (!scope.kind.uploadEnabled) {
                     call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
                 val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
                     .getOrDefault(TransferImportRequest())
-                val items = runCatching { inspectUploads(req.paths) }.getOrDefault(emptyList())
+                val items = runCatching { scope.inspectUploads(req.paths) }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(TransferInspectResult(items)), ContentType.Application.Json)
             }
             post("/api/import") {
-                if (!uploadEnabled) {
+                val scope = call.scope()
+                if (!scope.kind.uploadEnabled) {
                     call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
                 val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
                     .getOrDefault(TransferImportRequest())
-                val result = runCatching { importUploads(req.paths, req.replacePaths) }
+                val result = runCatching { scope.importUploads(req.paths, req.replacePaths) }
                     .getOrElse { TransferImportResult(failed = req.paths.size, note = it.message) }
                 call.respondText(json.encodeToString(result), ContentType.Application.Json)
             }
             post("/api/discard") {
+                val scope = call.scope()
                 val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
                     .getOrDefault(TransferImportRequest())
-                runCatching { discardUploads(req.paths) }
+                runCatching { scope.discardUploads(req.paths) }
                 call.respondText("{}", ContentType.Application.Json)
             }
-            // 下载中转页：只负责把页面拿到的 Blob 触发成 blob: 下载。
-            // 它由 `sandbox="allow-scripts allow-downloads"` 的 iframe 加载（不透明源），
-            // 浏览器才不会把局域网 HTTP 下载当成「不安全下载」拦掉。
+            post("/api/delete") {
+                val scope = call.scope()
+                if (!scope.kind.deletable) {
+                    call.respondText(
+                        "{\"error\":\"当前列表不支持删除\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.Forbidden,
+                    )
+                    return@post
+                }
+                val req = runCatching { json.decodeFromString<TransferDeleteRequest>(call.receiveText()) }
+                    .getOrDefault(TransferDeleteRequest())
+                val ids = req.ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                if (ids.isEmpty()) {
+                    call.respondText(
+                        "{\"error\":\"缺少要删除的条目\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+                val deleted = ids.count { id -> runCatching { scope.deleteItem(id) }.getOrDefault(false) }
+                if (deleted == 0) {
+                    call.respondText(
+                        "{\"error\":\"条目不存在或不能删除\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.NotFound,
+                    )
+                    return@post
+                }
+                call.respondText(
+                    json.encodeToString(TransferDeleteResult(deleted = deleted)),
+                    ContentType.Application.Json,
+                )
+            }
+            // 下载中转页：由 `sandbox="allow-scripts allow-downloads"` 的 iframe 加载（不透明源），
+            // 收到页面递来的下载地址后直接点一个 `<a download>`，由浏览器自己下载。
+            // 这样既不会把局域网 HTTP 下载当成「不安全下载」拦掉，也不用先把整本书读进内存。
             get("/api/dl-helper") {
                 call.respondText(downloadHelperPage(), ContentType.Text.Html)
             }
             get("/download/{id}") {
+                val scope = call.scope()
                 val id = call.parameters["id"] ?: ""
-                val meta = listDownloads().firstOrNull { it.id == id }
-                val path = meta?.let { readDownload(it.id) }
-                if (meta == null || path == null) {
+                val meta = scope.listDownloads().firstOrNull { it.id == id }
+                if (meta == null) {
                     call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
                     return@get
                 }
                 val encoded = encodeFileName(meta.fileName)
-                val ext = meta.fileName.substringAfterLast('.', "epub").filter { it.isLetterOrDigit() }.ifBlank { "epub" }
+                val ext = meta.fileName.substringAfterLast('.', "bin").filter { it.isLetterOrDigit() }.ifBlank { "bin" }
                 val fallback = asciiFallbackName(meta.fileName, ext)
                 call.response.header(
                     "Content-Disposition",
                     "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
                 )
-                // 流式直出：按块读盘写响应，大文件不占整份内存。
-                // 长度以**真实产物**为准：导出修订版时临时 EPUB 的体积与书库原文件不同。
-                val actualSize = runCatching {
-                    FileSystem.SYSTEM.metadataOrNull(path.toPath())?.size
-                }.getOrNull() ?: meta.sizeBytes
+                // 先把响应头发出去，浏览器立刻弹出保存位置，再去做修订导出等“处理”，
+                // 不用等整份文件（或整批文件）处理完才让读者选目录。
+                // 长度因此未知，按块流式直出即可；大文件不占整份内存。
                 call.respondBytesWriter(
                     contentType = ContentType.Application.OctetStream,
                     status = HttpStatusCode.OK,
-                    contentLength = actualSize,
+                    contentLength = null,
                 ) {
+                    flush()
+                    val path = runCatching { scope.readDownload(meta.id) }.getOrNull()
+                        ?: return@respondBytesWriter
                     val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
                     try {
                         val buf = ByteArray(STREAM_BUF)
@@ -265,9 +353,9 @@ class FileTransferServer(
     }
 
 
-    private fun uniqueTarget(sanitized: String): okio.Path {
+    private fun uniqueTarget(sanitized: String, extensions: Set<String>): okio.Path {
         val fs = FileSystem.SYSTEM
-        val base = sanitized.ifBlank { "upload.${acceptExtensions.firstOrNull() ?: "bin"}" }
+        val base = sanitized.ifBlank { "upload.${extensions.firstOrNull() ?: "bin"}" }
         val dir = uploadDirPath.toPath()
         fs.createDirectories(dir)
         var candidate = dir / base
@@ -297,12 +385,28 @@ class FileTransferServer(
     }
 
     private suspend fun page(): String {
-        val accept = acceptExtensions.joinToString(",") { ".$it" }
-        val items = runCatching { listLibrary() }.getOrDefault(emptyList())
-        val tags = runCatching { listTags() }.getOrDefault(emptyList())
+        val defaultScope = scopes.firstOrNull { it.kind.id == defaultScopeId } ?: scopes.first()
+        val items = runCatching { defaultScope.listLibrary() }.getOrDefault(emptyList())
+        val tags = runCatching { defaultScope.listTags() }.getOrDefault(emptyList())
         val initial = json.encodeToString(items).replace("</", "<\\/")
         val initialTags = json.encodeToString(tags).replace("</", "<\\/")
-        val canUpload = uploadEnabled
+        val kindMetas = scopes.map {
+            TransferKindMeta(
+                id = it.kind.id,
+                label = it.kind.label,
+                extensions = it.kind.extensions.map(String::lowercase).sorted(),
+                upload = it.kind.uploadEnabled,
+                categories = it.kind.categories,
+                itemUnit = it.kind.itemUnit,
+                listOnly = it.kind.listOnly,
+                batchDownload = it.kind.batchDownload,
+                deletable = it.kind.deletable,
+            )
+        }
+        val kindsJson = json.encodeToString(kindMetas).replace("</", "<\\/")
+        val defaultKind = defaultScope.kind.id
+        val canUpload = scopes.any { it.kind.uploadEnabled }
+        val accept = defaultScope.kind.extensions.joinToString(",") { ".$it" }
         val gridIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 11V3h8v8zm0 10v-8h8v8zm10-10V3h8v8zm0 10v-8h8v8z"/></svg>"""
         val listIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z"/></svg>"""
         return """
@@ -312,10 +416,13 @@ class FileTransferServer(
             :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;--panel:#fff;}
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
             .wrap{max-width:1100px;margin:0 auto;padding:14px 24px 24px}
-            .top{position:sticky;top:0;z-index:15;background:var(--bg);padding-top:10px;box-shadow:0 6px 8px -8px rgba(0,0,0,.25)}
-            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px}
+            .top{position:sticky;top:0;z-index:15;background:var(--bg);padding:10px 0 18px}
+            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;flex-wrap:wrap}
             h1{font-size:24px;margin:0}
-            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 16px;padding:10px 0 0}
+            .tabs{display:flex;gap:8px;margin:0;flex-wrap:wrap}
+            .tab{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:6px 16px;border-radius:999px;font-size:14px;cursor:pointer}
+            .tab.on{background:#2b2b2b;color:#fff;border-color:#2b2b2b}
+            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0;padding:0}
             .spacer{flex:1}
             button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
             button.primary{background:#2b2b2b;color:#fff;border-color:#2b2b2b} button:disabled{opacity:.5;cursor:default}
@@ -332,24 +439,43 @@ class FileTransferServer(
             .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
             .list .item{display:flex;gap:12px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-bottom:8px}
             .card{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
+            #books .card,#books .item{cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+            #books .card:hover,#books .item:hover{border-color:#bbb}
+            .card.selected,.list .item.selected{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);position:relative;z-index:1}
+            .list .item.selected{background:#edf4ff}
             .cover{width:100%;aspect-ratio:2/3;background:#e6e0d6;display:flex;align-items:center;justify-content:center;color:#777;font-size:13px}
             .cover img{width:100%;height:100%;object-fit:cover;display:block}
             .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
+            .card .meta .name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+            .card .meta .detail{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
             .list .cover{width:56px;min-width:56px;aspect-ratio:2/3;border-radius:4px;overflow:hidden}
+            .fontItem{align-items:flex-start;gap:14px}
+            .fontItem:hover{border-color:#bbb}
+            .fontItem.selected{background:#edf4ff}
+            .fontItem .fontName{flex:0 0 272px;width:272px;min-width:0;line-height:1.5}
+            .fontItem .fontName .name{display:block;margin:0;color:inherit;text-decoration:none;word-break:break-word;overflow-wrap:anywhere}
+            .fontItem .weights{flex:1 1 0;min-width:0;font-size:12px;color:var(--muted);line-height:1.5;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
+            .danger{border-color:var(--bad);color:var(--bad)}
+            @media(max-width:560px){.fontItem .fontName{flex:0 0 190px;width:190px}}
             .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
-            .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px;z-index:30}
+            .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:10vh 16px 16px;z-index:30}
             .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
             .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
             .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
             input[type=file]{display:none}
             </style></head><body><div class="wrap">
             <div class="top">
-            <div class="head"><h1>${escape(title)}</h1><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
+            <div class="head"><h1>${escape(title)}</h1><div class="tabs" id="kindTabs"></div><span class="spacer"></span></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
+              <button id="downloadSelected" title="下载选中的条目" style="display:none" disabled>下载</button>
+              <button id="deleteSelected" class="danger" title="删除选中的条目" style="display:none" disabled>删除</button>
+              <button id="selectAll" title="全选当前列表">全选</button>
+              <button id="invertSelection" title="反选当前列表">反选</button>
               <span id="msg" class="muted" role="status" aria-live="polite"></span>
               <span class="spacer"></span>
-              <div class="menuWrap">
+              <button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button>
+              <div class="menuWrap" id="tagWrap">
                 <button id="tagBtn">分类显示 ▼</button>
                 <div id="tagMenu" class="menu"></div>
               </div>
@@ -368,121 +494,127 @@ class FileTransferServer(
                 <button class="primary" id="newImport">增量导入</button>
               </div>
             </div></div>
+            <div class="panel" id="confirmPanel"><div class="dialog" style="max-width:420px">
+              <h2 id="confirmTitle" style="margin:0 0 8px;font-size:18px">删除</h2>
+              <div id="confirmText" class="muted"></div>
+              <div class="actions">
+                <button id="confirmCancel">取消</button>
+                <button class="danger" id="confirmOk">删除</button>
+              </div>
+            </div></div>
             <script>
+            const KINDS=$kindsJson;
+            const DEFAULT_KIND='$defaultKind';
             const initial=$initial;
             const initialTags=$initialTags;
             const GRID_ICON='$gridIcon';
             const LIST_ICON='$listIcon';
-            const EXTS=${json.encodeToString(acceptExtensions.map { it.lowercase() }.sorted())};
             // 标签 id 在 JSON 里是数字，而书 id 与「未分类」占位符都是字符串。
             // 统一在入口转成字符串：否则 Set 里 0 与 '0'、5 与 '5' 不相等，
             // 筛选会静默丢书（这条链路已经反复栽过，别再靠调用点各自记得转）。
             const UNTAGGED='0';
             function normalizeTags(list){return (list||[]).map(t=>({id:String(t.id),name:String(t.name??'')}))}
             function normalizeLibrary(list){return (list||[]).map(x=>Object.assign({},x,{tagIds:(x.tagIds||[]).map(String)}))}
-            let view='grid', library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
+            let view='grid', kind=DEFAULT_KIND, library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
             let sort='added';
+            let selectedIds=new Set();
+            let confirmAction=null;
             let tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);
+            const cachedByKind={};
+            cachedByKind[kind]={library:library,tags:tags};
+            let pendingKind=kind;
             const books=document.getElementById('books'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
+            const confirmPanel=document.getElementById('confirmPanel'), confirmText=document.getElementById('confirmText'), confirmTitle=document.getElementById('confirmTitle'), confirmOk=document.getElementById('confirmOk'), confirmCancel=document.getElementById('confirmCancel');
+            const kindTabs=document.getElementById('kindTabs');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
+            const tagWrap=document.getElementById('tagWrap');
+            const pick=document.getElementById('pick'), file=document.getElementById('file');
+            const deleteSelected=document.getElementById('deleteSelected'), downloadSelected=document.getElementById('downloadSelected');
+            const selectAllBtn=document.getElementById('selectAll'), invertBtn=document.getElementById('invertSelection');
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
-            // 页面上只显示书名，去掉 .epub 这类本类型扩展名；下载文件名仍用原名。
+            function currentKind(){return KINDS.find(k=>k.id===kind)||KINDS[0]}
+            function currentExts(){return (currentKind().extensions||[]).map(e=>String(e).toLowerCase())}
+            function itemUnit(k){const d=KINDS.find(x=>x.id===k); return d?d.itemUnit:'个'}
+            // 页面上只显示名称，去掉 .epub 这类本类型扩展名；下载文件名仍用原名。
             function bookName(s){
               const text=String(s??''); const lower=text.toLowerCase();
-              for(const ext of EXTS){ if(lower.endsWith('.'+ext)) return text.slice(0,text.length-ext.length-1); }
+              for(const ext of currentExts()){ if(lower.endsWith('.'+ext)) return text.slice(0,text.length-ext.length-1); }
               return text;
             }
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
             // ---- 下载 ----
-            // Chrome / Edge 会把局域网 HTTP 下载直接标成「不安全下载」并拦掉（下载栏只剩一个未确认文件）。
-            // 这里先在同源页面里把文件取成 Blob，再交给 sandbox iframe 用 blob: 触发下载：
-            // 发起方变成不透明源、地址是 blob:，浏览器就不再按不安全下载处理。
-            // 顺便把取文件的过程显示在顶部，读者能看见进度，而不是点完一片安静。
-            var dlFrame=null, dlReady=false, dlBusy=false, dlTimer=0, dlName='';
-            function canBlobDownload(){
-              return /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent)
-                && typeof fetch==='function' && typeof Blob==='function'
-                && typeof URL.createObjectURL==='function';
+            // 每本书单独下载，不打包成 ZIP（读者拿到后不用再解压）。
+            // 由浏览器自己下载：响应一到就弹保存位置/开始下载，页面不再把整本书读进内存等待。
+            // Chromium 会把局域网 HTTP 下载当成「不安全下载」拦掉，所以交给 sandbox iframe
+            // 以不透明源发起；其他浏览器直接用原生 <a download>。
+            var dlFrame=null, dlHelper=null, dlReady=false, dlBusy=false;
+            function isChromium(){
+              return /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent);
             }
             function ensureHelper(){
-              if(dlFrame) return;
-              dlFrame=document.createElement('iframe');
-              dlFrame.setAttribute('sandbox','allow-scripts allow-downloads');
-              dlFrame.style.display='none';
-              dlFrame.onload=function(){dlReady=true;};
-              dlFrame.src='/api/dl-helper';
-              document.body.appendChild(dlFrame);
+              if(dlHelper) return dlHelper;
+              dlHelper=new Promise(function(resolve){
+                var done=false;
+                function finish(){ if(done) return; done=true; resolve(); }
+                dlFrame=document.createElement('iframe');
+                dlFrame.setAttribute('sandbox','allow-scripts allow-downloads');
+                dlFrame.style.display='none';
+                dlFrame.onload=function(){dlReady=true;finish();};
+                dlFrame.src='/api/dl-helper';
+                document.body.appendChild(dlFrame);
+                // 中转页迟迟不就绪就退回原生下载，不让下载卡在等待里。
+                setTimeout(finish,3000);
+              });
+              return dlHelper;
             }
-            function itemFileName(item){return String(item.name||'download.epub')}
+            function itemFileName(item){return String(item.name||('download.'+(currentExts()[0]||'bin')))}
             function itemLabel(item){return bookName(itemFileName(item))}
-            function startDownload(item){
-              if(dlBusy){setMsg('请等当前下载完成','warn');return;}
-              dlBusy=true; dlName=itemFileName(item);
-              var started=Date.now();
-              setMsg('正在准备《'+itemLabel(item)+'》…（0s）');
-              dlTimer=setInterval(function(){
-                setMsg('正在准备《'+itemLabel(item)+'》…（'+Math.round((Date.now()-started)/1000)+'s）');
-              },500);
-              (async function(){
-                try{
-                  var r=await fetch('/download/'+encodeURIComponent(item.id));
-                  if(!r.ok) throw new Error('HTTP '+r.status);
-                  var total=Number(r.headers.get('content-length')||0);
-                  var chunks=[], received=0;
-                  if(r.body && r.body.getReader){
-                    var reader=r.body.getReader();
-                    for(;;){
-                      var step=await reader.read();
-                      if(step.done) break;
-                      chunks.push(step.value);
-                      received+=step.value.length;
-                      if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                      setMsg('正在下载《'+itemLabel(item)+'》 '+(total?Math.floor(received*100/total)+'% ':'')+(received/1048576).toFixed(1)+'MB');
-                    }
-                  }else{
-                    var b=await r.blob();
-                    chunks.push(b); received=b.size;
-                    if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                  }
-                  if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                  if(!dlReady || !dlFrame || !dlFrame.contentWindow) throw new Error('下载组件未就绪，请重试');
-                  dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:'application/epub+zip'}),name:dlName},'*');
-                  setMsg('正在保存《'+itemLabel(item)+'》…','ok');
-                }catch(e){
-                  if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                  dlBusy=false;
-                  setMsg('下载失败：'+(e&&e.message?e.message:e),'bad');
-                }
-              })();
+            function nativeDownload(url,fileName){
+              var a=document.createElement('a');
+              a.href=url; a.download=fileName;
+              document.body.appendChild(a); a.click(); document.body.removeChild(a);
             }
-            window.addEventListener('message',function(e){
-              var m=e.data||{};
-              if(m.type==='saved'){
-                dlBusy=false;
-                setMsg('已开始保存《'+bookName(dlName)+'》','ok');
-              }else if(m.type==='failed'){
-                dlBusy=false;
-                setMsg('保存失败：'+(m.message||'未知错误'),'bad');
+            async function triggerDownload(url,fileName){
+              if(isChromium()){
+                await ensureHelper();
+                if(dlReady && dlFrame && dlFrame.contentWindow){
+                  dlFrame.contentWindow.postMessage({type:'url',url:url,name:fileName},'*');
+                  return;
+                }
               }
-            });
-            document.addEventListener('click',function(e){
-              if(!canBlobDownload()) return;
-              var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;
-              if(!a) return;
-              var card=a.closest('[data-id]');
-              if(!card) return;
-              var id=String(card.dataset.id);
-              var item=library.find(function(x){return String(x.id)===id});
-              if(!item) return;
-              e.preventDefault();
-              ensureHelper();
-              startDownload(item);
-            });
-            function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
-            function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'书籍名称'}
+              nativeDownload(url,fileName);
+            }
+            async function downloadSelectedItems(){
+              if(dlBusy){ setMsg('请等当前下载完成','warn'); return; }
+              const items=filtered().filter(x=>selectedIds.has(String(x.id)) && x.downloadable!==false);
+              if(!items.length){ setMsg('没有可下载的条目','warn'); return; }
+              const k=kind;
+              dlBusy=true;
+              try{
+                for(let i=0;i<items.length;i++){
+                  const item=items[i];
+                  setMsg('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(item));
+                  await triggerDownload(
+                    '/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(k),
+                    itemFileName(item)
+                  );
+                  if(i<items.length-1) await new Promise(function(r){setTimeout(r,300);});
+                }
+                setMsg('已开始下载 '+items.length+' 本','ok');
+              }finally{
+                dlBusy=false;
+              }
+            }
+            function coverHtml(item){
+              if(item.hasCover) return '<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind)+'" alt="">';
+              return '<div>'+(currentKind().categories?'无封面':'字体')+'</div>';
+            }
+            function sortModes(){return currentKind().categories?['added','read','name']:['added','name']}
+            function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'名称'}
             function filtered(){
               let items=library.filter(item=>{
+                if(!currentKind().categories) return true;
                 const ids=item.tagIds||[];
                 return (tagFilter.has(UNTAGGED) && ids.length===0) || ids.some(id=>tagFilter.has(id));
               });
@@ -494,6 +626,12 @@ class FileTransferServer(
               return items;
             }
             function renderTagMenu(){
+              if(!currentKind().categories){
+                tagWrap.style.display='none';
+                tagMenu.classList.remove('open');
+                return;
+              }
+              tagWrap.style.display='';
               const allIds=new Set([UNTAGGED,...tags.map(t=>t.id)]);
               tagMenu.innerHTML='<div class="menuRow"><button id="tagAll">全选</button><button id="tagInv">反选</button></div>'
                 +'<div class="menuItem" data-id="'+UNTAGGED+'"><span>未分类</span><span class="mark '+(tagFilter.has(UNTAGGED)?'on':'')+'">'+(tagFilter.has(UNTAGGED)?'✓':'')+'</span></div>'
@@ -502,24 +640,154 @@ class FileTransferServer(
               tagMenu.querySelector('#tagInv').onclick=(e)=>{e.stopPropagation(); const next=new Set(); allIds.forEach(id=>{if(!tagFilter.has(id)) next.add(id)}); tagFilter=next; renderTagMenu(); render();};
               tagMenu.querySelectorAll('.menuItem').forEach(el=>el.onclick=(e)=>{e.stopPropagation(); const id=String(el.dataset.id); if(tagFilter.has(id)) tagFilter.delete(id); else tagFilter.add(id); renderTagMenu(); render();});
             }
+            function renderKindTabs(){
+              kindTabs.innerHTML=KINDS.map(k=>'<button class="tab '+(k.id===kind?'on':'')+'" data-id="'+esc(k.id)+'">'+esc(k.label)+'</button>').join('');
+              kindTabs.style.display=KINDS.length>1?'':'none';
+              kindTabs.querySelectorAll('.tab').forEach(el=>el.onclick=()=>switchKind(el.dataset.id));
+            }
+            function syncKindControls(){
+              if(pick) pick.style.display=currentKind().upload?'':'none';
+              if(file) file.accept=currentExts().map(e=>'.'+e).join(',');
+              if(viewBtn) viewBtn.style.display=currentKind().listOnly?'none':'';
+              if(downloadSelected) downloadSelected.style.display=currentKind().batchDownload?'':'none';
+              if(deleteSelected) deleteSelected.style.display=currentKind().deletable?'':'none';
+              updateSelectionButtons();
+              sortBtn.textContent=sortLabel()+' ▼';
+            }
+            function switchKind(next){
+              if(next===kind) return;
+              kind=next;
+              const cached=cachedByKind[kind];
+              library=cached?cached.library:[];
+              tags=cached?cached.tags:[];
+              staged=[]; inspect=[];
+              selectedIds.clear();
+              sort='added';
+              const valid=new Set([UNTAGGED,...tags.map(t=>t.id)]);
+              tagFilter=new Set(valid);
+              renderKindTabs();
+              renderTagMenu();
+              syncKindControls();
+              setMsg('');
+              render();
+              refresh();
+            }
+            function updateSelectionButtons(){
+              const n=selectedIds.size;
+              if(downloadSelected){
+                downloadSelected.disabled=n===0;
+                downloadSelected.textContent=n>0?('下载 ('+n+')'):'下载';
+              }
+              if(deleteSelected){
+                deleteSelected.disabled=n===0;
+                deleteSelected.textContent=n>0?('删除 ('+n+')'):'删除';
+              }
+            }
+            function toggleSelection(id){
+              id=String(id);
+              if(selectedIds.has(id)) selectedIds.delete(id); else selectedIds.add(id);
+              const row=books.querySelector('[data-id="'+id+'"]');
+              if(row) row.classList.toggle('selected',selectedIds.has(id));
+              updateSelectionButtons();
+            }
+            function selectAllItems(){
+              filtered().forEach(item=>selectedIds.add(String(item.id)));
+              render();
+            }
+            function invertItems(){
+              filtered().forEach(item=>{
+                const id=String(item.id);
+                if(selectedIds.has(id)) selectedIds.delete(id); else selectedIds.add(id);
+              });
+              render();
+            }
+            function closeConfirm(){
+              confirmPanel.style.display='none';
+              confirmAction=null;
+            }
+            function askConfirm(title,text,onOk){
+              confirmTitle.textContent=title;
+              confirmText.textContent=text;
+              confirmAction=onOk;
+              confirmPanel.style.display='flex';
+            }
+            function deleteSelectedItems(){
+              const ids=Array.from(selectedIds);
+              if(!ids.length) return;
+              const isBook=!currentKind().listOnly;
+              const title=isBook?'删除书籍':'删除字体';
+              const text=isBook
+                ?('删除选中的 '+ids.length+' 本书？书籍及其阅读记录会一并删除，且无法恢复。')
+                :('删除选中的 '+ids.length+' 个字体？每个字体的全部字重都会被删除。');
+              askConfirm(title,text,function(){
+                setMsg('正在删除…');
+                (async function(){
+                  try{
+                    const r=await fetch('/api/delete?kind='+encodeURIComponent(kind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
+                    const data=await r.json().catch(function(){return {}});
+                    if(!r.ok || !Number(data.deleted)) throw new Error(data.error||('HTTP '+r.status));
+                    selectedIds.clear(); updateSelectionButtons();
+                    setMsg('已删除 '+data.deleted+' '+itemUnit(kind),'ok');
+                    await refresh();
+                  }catch(e){ setMsg('删除失败：'+(e&&e.message?e.message:e),'bad'); }
+                })();
+              });
+            }
+            // 网格卡片：标题最多 3 行，标题 + 作者合计最多 4 行；作者上限随标题行数收缩。
+            function clampGridMeta(){
+              if(currentKind().listOnly || view!=='grid') return;
+              books.querySelectorAll('.card .meta').forEach(function(meta){
+                const name=meta.querySelector('.name');
+                if(!name) return;
+                const style=getComputedStyle(name);
+                const lineHeight=parseFloat(style.lineHeight)||parseFloat(style.fontSize)*1.3||18;
+                const titleLines=Math.min(3,Math.max(1,Math.round(name.getBoundingClientRect().height/lineHeight)));
+                const detail=meta.querySelector('.detail');
+                if(!detail) return;
+                const allowed=Math.max(0,4-titleLines);
+                if(allowed<=0){ detail.style.display='none'; }
+                else{ detail.style.display=''; detail.style.webkitLineClamp=String(Math.min(3,allowed)); }
+              });
+            }
             function render(){
               const items=filtered();
-              books.className=view==='grid'?'grid':'list';
-              viewBtn.innerHTML=view==='grid'?GRID_ICON:LIST_ICON;
-              viewBtn.title=view==='grid'?'网格':'列表';
+              const listOnly=currentKind().listOnly;
+              // 选中集合只对当前可见条目生效：换筛选/分类后不留下看不见的选中项。
+              const visibleIds=new Set(items.map(x=>String(x.id)));
+              for(const id of Array.from(selectedIds)){ if(!visibleIds.has(id)) selectedIds.delete(id); }
+              updateSelectionButtons();
+              books.className=listOnly?'list':(view==='grid'?'grid':'list');
+              if(viewBtn){
+                viewBtn.style.display=listOnly?'none':'';
+                viewBtn.innerHTML=view==='grid'?GRID_ICON:LIST_ICON;
+                viewBtn.title=view==='grid'?'网格':'列表';
+              }
               sortBtn.textContent=sortLabel()+' ▼';
               books.innerHTML=items.map(item=>{
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
-                const href='/download/'+encodeURIComponent(item.id);
-                const dl=' download="'+esc(item.name)+'"';
-                const coverTag='<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
-                const nameTag='<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>';
-                return '<div class="'+(view==='grid'?'card':'item')+'" data-id="'+esc(item.id)+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
+                const selected=selectedIds.has(String(item.id))?' selected':'';
+                // 字体没有封面图：字体名与字重分成两列，字体列固定宽度，字重只在自己的列内折行。
+                if(listOnly){
+                  const weightsHtml=item.detail?'<div class="weights">'+esc(item.detail)+'</div>':'<div class="weights"></div>';
+                  return '<div class="item fontItem'+selected+'" data-id="'+esc(item.id)+'"><div class="fontName"><span class="name">'+esc(bookName(item.name))+'</span></div>'+weightsHtml+'</div>';
+                }
+                return '<div class="'+(view==='grid'?'card':'item')+selected+'" data-id="'+esc(item.id)+'"><div class="cover">'+coverHtml(item)+'</div><div class="meta"><div class="name">'+esc(bookName(item.name))+'</div>'+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
+              books.querySelectorAll('[data-id]').forEach(function(row){
+                const id=String(row.dataset.id);
+                row.classList.toggle('selected',selectedIds.has(id));
+                row.onclick=function(){ toggleSelection(id); };
+              });
+              if(!listOnly && view==='grid') requestAnimationFrame(clampGridMeta);
             }
             async function refresh(){
+              const k=kind;
               try{
-                const [lr,tr]=await Promise.all([fetch('/api/library'), fetch('/api/tags')]);
+                const [lr,tr]=await Promise.all([
+                  fetch('/api/library?kind='+encodeURIComponent(k)),
+                  fetch('/api/tags?kind='+encodeURIComponent(k)),
+                ]);
+                if(k!==kind) return;
                 if(lr.ok){library=normalizeLibrary(await lr.json());}
                 if(tr.ok){
                   tags=normalizeTags(await tr.json());
@@ -528,104 +796,115 @@ class FileTransferServer(
                   tagFilter=new Set([...tagFilter].map(String).filter(id=>valid.has(id)));
                   if(tagFilter.size===0) tagFilter=valid;
                 }
+                cachedByKind[k]={library:library,tags:tags};
+                const validIds=new Set(library.map(x=>String(x.id)));
+                for(const id of Array.from(selectedIds)){ if(!validIds.has(id)) selectedIds.delete(id); }
+                updateSelectionButtons();
                 renderTagMenu(); render();
               }catch(e){}
             }
             viewBtn.onclick=()=>{view=view==='grid'?'list':'grid';render()};
+            if(selectAllBtn) selectAllBtn.onclick=selectAllItems;
+            if(invertBtn) invertBtn.onclick=invertItems;
+            if(downloadSelected) downloadSelected.onclick=downloadSelectedItems;
+            if(deleteSelected) deleteSelected.onclick=deleteSelectedItems;
+            confirmCancel.onclick=closeConfirm;
+            confirmOk.onclick=function(){ const fn=confirmAction; closeConfirm(); if(fn) fn(); };
+            confirmPanel.onclick=function(e){ if(e.target===confirmPanel) closeConfirm(); };
             tagBtn.onclick=(e)=>{e.stopPropagation(); tagMenu.classList.toggle('open');};
-            sortBtn.onclick=()=>{sort=sort==='added'?'read':sort==='read'?'name':'added'; render();};
+            sortBtn.onclick=()=>{const modes=sortModes(); let i=modes.indexOf(sort); if(i<0) i=0; sort=modes[(i+1)%modes.length]; render();};
             document.addEventListener('click',()=>tagMenu.classList.remove('open'));
             tagMenu.onclick=(e)=>e.stopPropagation();
-            renderTagMenu(); render();
+            renderKindTabs(); renderTagMenu(); syncKindControls(); render();
             // 内嵌的 initial 只是首帧数据：页面一到就再拉一次实时书库，
             // 应用内导入的新书在浏览器刷新/切回标签页后立即出现。
             refresh();
             window.addEventListener('pageshow',function(e){ if(e.persisted) refresh(); });
+            window.addEventListener('resize',clampGridMeta);
             document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='visible') refresh(); });
             window.addEventListener('focus',function(){ refresh(); });
             ${if (canUpload) """
-            const pick=document.getElementById('pick'), file=document.getElementById('file');
-            pick.onclick=()=>file.click();
-            file.onchange=async()=>{
-              const files=[...file.files]; file.value=''; if(!files.length) return;
-              setMsg('正在上传并检查…'); staged=[]; inspect=[];
-              for(const f of files){
-                try{
-                  const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});
-                  const data=await r.json();
-                  if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
-                  staged.push(data);
-                }catch(e){ setMsg('上传失败：'+f.name+' '+e.message,'bad'); }
-              }
-              if(!staged.length){ setMsg('没有可导入的文件','bad'); return; }
-              const ir=await fetch('/api/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
-              const idata=await ir.json(); inspect=idata.items||[];
-              const dups=inspect.filter(i=>i.freshness!=='fresh');
-              if(!dups.length){ await doImport(staged.map(s=>s.path),[]); return; }
-              showConfirm();
-            };
-            function showConfirm(){
+            if(pick&&file){
+              pick.onclick=()=>{ if(currentKind().upload) file.click(); };
+              file.onchange=async()=>{
+                const files=[...file.files]; file.value=''; if(!files.length) return;
+                const uploadKind=kind; pendingKind=uploadKind;
+                setMsg('正在上传并检查…'); staged=[]; inspect=[];
+                for(const f of files){
+                  try{
+                    const r=await fetch('/api/upload?kind='+encodeURIComponent(uploadKind)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});
+                    const data=await r.json();
+                    if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                    staged.push(data);
+                  }catch(e){ setMsg('上传失败：'+f.name+' '+e.message,'bad'); }
+                }
+                if(!staged.length){ setMsg('没有可导入的文件','bad'); return; }
+                const ir=await fetch('/api/inspect?kind='+encodeURIComponent(uploadKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+                const idata=await ir.json(); inspect=idata.items||[];
+                const dups=inspect.filter(i=>i.freshness!=='fresh');
+                if(!dups.length){ await doImport(uploadKind, staged.map(s=>s.path), []); return; }
+                showConfirm(uploadKind);
+              };
+            }
+            function showConfirm(confirmKind){
               const dups=inspect.filter(i=>i.freshness!=='fresh'); const fresh=inspect.filter(i=>i.freshness==='fresh');
-              const summaryText='已选中'+inspect.length+'本书，其中'+dups.length+'本与书库中现有书籍重复；';
+              const unit=itemUnit(confirmKind);
+              const summaryText='已选中'+inspect.length+unit+'，其中'+dups.length+unit+'与库中现有内容重复；';
               const warnText='重复导入会丢失已有的笔记、书签和修订。';
               summary.innerHTML=esc(summaryText)+'<b>'+esc(warnText)+'</b>';
               confirmList.innerHTML=inspect.map(i=>{
-                const tag=i.freshness==='fresh'?'<span class="ok">新书</span>':(i.freshness==='newer'?'<span class="warn">比书库新</span>':'<span class="warn">已在书库</span>');
+                const tag=i.freshness==='fresh'?'<span class="ok">全新</span>':(i.freshness==='newer'?'<span class="warn">比库中新</span>':'<span class="warn">已在库中</span>');
                 return '<div class="row"><div><div>'+esc(bookName(i.name))+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';
               }).join('');
               document.getElementById('newImport').disabled=fresh.length===0;
               panel.style.display='flex';
             }
-            async function doImport(paths,replacePaths){
+            async function doImport(importKind, paths, replacePaths){
               panel.style.display='none'; setMsg('正在导入…');
               try{
-                const r=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths,replacePaths})});
+                const r=await fetch('/api/import?kind='+encodeURIComponent(importKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths,replacePaths})});
                 const data=await r.json();
                 if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                const unit=itemUnit(importKind);
                 const parts=[];
-                if(data.imported>0) parts.push('成功导入 '+data.imported+' 本');
-                if(data.duplicates>0) parts.push('跳过重复 '+data.duplicates+' 本');
-                if(data.failed>0) parts.push('失败 '+data.failed+' 本');
+                if(data.imported>0) parts.push('成功导入 '+data.imported+' '+unit);
+                if(data.duplicates>0) parts.push('跳过重复 '+data.duplicates+' '+unit);
+                if(data.failed>0) parts.push('失败 '+data.failed+' '+unit);
                 setMsg(parts.join('，')||data.note||'没有可导入的文件', data.failed>0?'bad':'ok');
-                staged=[]; inspect=[]; await refresh();
+                staged=[]; inspect=[]; if(importKind===kind) await refresh();
               }catch(e){ setMsg('导入失败：'+e.message,'bad'); }
             }
             document.getElementById('cancelImport').onclick=async()=>{
               panel.style.display='none';
-              await fetch('/api/discard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+              await fetch('/api/discard?kind='+encodeURIComponent(pendingKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
               staged=[]; inspect=[]; setMsg('已取消导入');
             };
-            document.getElementById('allImport').onclick=()=>doImport(staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
-            document.getElementById('newImport').onclick=()=>doImport(inspect.filter(i=>i.freshness==='fresh').map(i=>i.path), []);
+            document.getElementById('allImport').onclick=()=>doImport(pendingKind, staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
+            document.getElementById('newImport').onclick=()=>doImport(pendingKind, inspect.filter(i=>i.freshness==='fresh').map(i=>i.path), []);
             """ else ""}
             </script></body></html>
         """.trimIndent()
     }
     /**
-     * 下载中转页：由 sandbox iframe 加载，只做一件事——把页面递过来的 Blob 变成一次 `blob:` 下载。
+     * 下载中转页：由 sandbox iframe 加载，只做一件事——把页面递来的下载地址点成一次原生下载。
      *
      * 为什么不在页面里直接 `a.click()`：Chrome/Edge 对「从不安全来源发起的 HTTP 下载」直接拦，
-     * 而 `blob:` 地址 + 不透明源发起可以避开这条判定；文件仍由页面自己下载，不经过额外服务。
+     * 改由不透明源发起可以避开这条判定；文件仍由浏览器直接下载，不经过额外的缓冲或中转。
      */
     private fun downloadHelperPage(): String = """
         <!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>download</title></head><body>
         <script>
         window.addEventListener('message', function (e) {
           var m = e.data || {};
-          if (m.type !== 'blob') return;
+          if (m.type !== 'url' || !m.url) return;
           try {
-            var url = URL.createObjectURL(m.blob);
             var a = document.createElement('a');
-            a.href = url;
-            a.download = m.name || 'download';
+            a.href = m.url;
+            if (m.name) a.download = m.name;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-            setTimeout(function () { URL.revokeObjectURL(url); }, 120000);
-            parent.postMessage({ type: 'saved' }, '*');
-          } catch (err) {
-            parent.postMessage({ type: 'failed', message: String((err && err.message) || err) }, '*');
-          }
+          } catch (err) {}
         });
         </script></body></html>
     """.trimIndent()
@@ -639,6 +918,9 @@ class FileTransferServer(
         const val PORT = 8090
 
         private const val STREAM_BUF = 1024 * 1024
+
+        /** 旧单类型构造器使用的默认类别 id（页面上不显示切换标签）。 */
+        private const val DEFAULT_KIND_ID = "default"
 
         private fun escape(text: String): String = text
             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

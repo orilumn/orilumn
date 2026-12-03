@@ -42,7 +42,7 @@ data class FsEntry(
     val isHidden: Boolean = false,
 )
 
-/** 可导出/可下载的源条目（书或已导入字体）。 */
+/** 可导出/可下载的源条目（书或字体；系统字体只展示不可下载）。 */
 data class TransferSource(
     val id: String,
     val fileName: String,
@@ -52,6 +52,8 @@ data class TransferSource(
     val tagIds: List<Long> = emptyList(),
     val addedAt: Long = 0L,
     val readTime: Long? = null,
+    /** false = 仅展示（系统字体没有可导出的私有文件）。 */
+    val downloadable: Boolean = true,
 )
 
 /** 本地导入汇总；重复项默认跳过，不自动覆盖。 */
@@ -197,13 +199,22 @@ interface FileManagerHost {
     /** 导出/Wi-Fi 下载用的源条目清单。 */
     suspend fun sources(request: FileManagerRequest): List<TransferSource>
 
-    /** 浏览器局域网页显示的书库列表（导入页看书库、导出页可复用 sources）。 */
+    /**
+     * 浏览器局域网页显示的列表（导入页看书库、导出页可复用 sources）。
+     * 字体页只列已导入字体，系统字体不在远程页面展示。
+     */
     suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> = sources(
         FileManagerRequest(FileManagerMode.Export, kind, sourceIds = emptyList())
     )
 
     /** 浏览器局域网页显示的分类。 */
     suspend fun libraryTags(kind: FileManagerKind): List<Pair<Long, String>> = emptyList()
+
+    /**
+     * 删除浏览器列表里的一条内容（目前只有导入字体支持，按字族整族删除）。
+     * 宿主未实现时返回 false，页面不会显示删除入口。
+     */
+    suspend fun deleteLibraryItem(kind: FileManagerKind, id: String): Boolean = false
 
     /**
      * 源条目的真实文件路径（Wi-Fi 下载与本地导出共用，便于流式读写）。

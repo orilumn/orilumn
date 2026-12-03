@@ -182,6 +182,10 @@ class FileTransferServerTest {
             assertTrue(body.contains("id=\"kindTabs\""))
             // 书库/字体切换放在标题右侧，不再单独占一行。
             assertTrue(body.contains("<h1>远程管理</h1><div class=\"tabs\" id=\"kindTabs\"></div>"))
+            // 网格/列表按钮移到分类显示左侧；顶部不再有分隔线。
+            assertTrue(body.indexOf("id=\"viewBtn\"") > body.indexOf("class=\"bar\""))
+            assertTrue(body.indexOf("id=\"viewBtn\"") < body.indexOf("id=\"tagWrap\""))
+            assertFalse(body.contains("box-shadow:0 6px 8px -8px"))
             // 字体固定列表视图：不显示网格/列表切换；字体名和字重分两列，字体列固定宽度，右侧是删除按钮。
             assertTrue(body.contains("\"listOnly\":true"))
             assertTrue(body.contains("fontItem"))

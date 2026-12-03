@@ -415,7 +415,7 @@ class FileTransferServer(
             :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;--panel:#fff;}
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
             .wrap{max-width:1100px;margin:0 auto;padding:14px 24px 24px}
-            .top{position:sticky;top:0;z-index:15;background:var(--bg);padding:10px 0 18px;box-shadow:0 6px 8px -8px rgba(0,0,0,.25)}
+            .top{position:sticky;top:0;z-index:15;background:var(--bg);padding:10px 0 18px}
             .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;flex-wrap:wrap}
             h1{font-size:24px;margin:0}
             .tabs{display:flex;gap:8px;margin:0;flex-wrap:wrap}
@@ -456,11 +456,12 @@ class FileTransferServer(
             input[type=file]{display:none}
             </style></head><body><div class="wrap">
             <div class="top">
-            <div class="head"><h1>${escape(title)}</h1><div class="tabs" id="kindTabs"></div><span class="spacer"></span><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
+            <div class="head"><h1>${escape(title)}</h1><div class="tabs" id="kindTabs"></div><span class="spacer"></span></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
               <span id="msg" class="muted" role="status" aria-live="polite"></span>
               <span class="spacer"></span>
+              <button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button>
               <div class="menuWrap" id="tagWrap">
                 <button id="tagBtn">分类显示 ▼</button>
                 <div id="tagMenu" class="menu"></div>

@@ -205,9 +205,6 @@ class ReaderActivity : ComponentActivity() {
      */
     private val relayoutAnchor = orilumn.reader.engine.RelayoutAnchor()
 
-    /** WiFi 批量上传防抖刷新（多文件连续到达只刷一次，见 scheduleWifiBatchRefresh）。 */
-    private var wifiBatchJob: Job? = null
-
     /** 当前系统状态栏顶 inset（物理 px，随显隐动画逐帧更新）。 */
     private val statusInsetTopPx = mutableIntStateOf(0)
 
@@ -641,15 +638,6 @@ class ReaderActivity : ComponentActivity() {
                 onFontImport = {
                     openFontManager(FileManagerRequest(FileManagerMode.Import, FileManagerKind.Font))
                 },
-                canFontWifiImport = true,
-                wifiUploadDir = File(cacheDir, "wifi_fonts").absolutePath,
-                onWifiUpload = { path ->
-                    // 批量上传只入库 + 防抖刷一次（旧逻辑每文件都走系统字体重枚举 + 全书重排）。
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        runCatching { fontRepository.importFile(File(path)) }
-                        withContext(Dispatchers.Main) { scheduleWifiBatchRefresh() }
-                    }
-                },
                 showImportedSection = true,
             )
             fontManagerRequest?.let { request ->
@@ -783,21 +771,6 @@ class ReaderActivity : ComponentActivity() {
     private fun loadPanelFonts() {
         lifecycleScope.launch {
             fontEntries = runCatching { fontRepository.entries() }.getOrDefault(emptyList())
-        }
-    }
-
-    /**
-     * WiFi 批量防抖刷新：连续到达的文件只在静默 [WIFI_BATCH_DELAY_MS] 后刷一次。
-     * 系统字体在 WiFi 流程中不变故不重枚举；面板开时跳过重排（deferCanonical 期后台
-     * canonical 被抑制，关面板走 finalizeRelayoutAll 一次），只同步 Skia 池。
-     */
-    private fun scheduleWifiBatchRefresh() {
-        wifiBatchJob?.cancel()
-        wifiBatchJob = lifecycleScope.launch {
-            delay(WIFI_BATCH_DELAY_MS)
-            loadPanelFonts()
-            if (settingsOpen) withContext(Dispatchers.Default) { refreshSkiaFonts() }
-            else refreshFontsAndRelayout()
         }
     }
 
@@ -1410,9 +1383,6 @@ class ReaderActivity : ComponentActivity() {
 
         /** 重排间隔（ms）：近实时，至多每帧一次；拖拽期间只要还有 pending 就一直重排。 */
         private const val RELAYOUT_INTERVAL_MS = 16L
-
-        /** WiFi 批量防抖窗口（ms）：连续上传只在静默该时长后刷新一次。 */
-        private const val WIFI_BATCH_DELAY_MS = 800L
     }
 }
 

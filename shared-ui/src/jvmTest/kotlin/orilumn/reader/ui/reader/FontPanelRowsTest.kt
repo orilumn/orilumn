@@ -44,7 +44,6 @@ class FontPanelRowsTest {
             listOf(system("A")),
             selectedFamily = "",
             canImport = false,
-            canWifiImport = false,
         )
         assertTrue(rows[0] is FontPanelRow.Toggle)
         assertTrue(rows[1] is FontPanelRow.FollowOriginal)
@@ -54,10 +53,10 @@ class FontPanelRowsTest {
     fun hiddenExcludedUnlessIncluded() {
         val all = listOf(imported("B", hidden = true), system("A"), system("H", hidden = true))
         // 关：隐藏字体不列出（无已隐藏区）。
-        var rows = buildFontRows(all, selectedFamily = "", canImport = false, canWifiImport = false, includeHidden = false)
+        var rows = buildFontRows(all, selectedFamily = "", canImport = false, includeHidden = false)
         assertEquals(listOf("A"), rows.filterIsInstance<FontPanelRow.Entry>().map { it.family })
         // 开：隐藏字体与其他行同列。
-        rows = buildFontRows(all, selectedFamily = "", canImport = false, canWifiImport = false, includeHidden = true)
+        rows = buildFontRows(all, selectedFamily = "", canImport = false, includeHidden = true)
         assertEquals(listOf("A", "B", "H"), rows.filterIsInstance<FontPanelRow.Entry>().map { it.family })
         // 隐藏行永不标记选中。
         assertTrue(rows.filterIsInstance<FontPanelRow.Entry>().none { it.members.all { m -> m.hidden } && it.selected })
@@ -76,7 +75,6 @@ class FontPanelRowsTest {
             ),
             selectedFamily = "Hei",
             canImport = false,
-            canWifiImport = false,
         )
         val entries = rows.filterIsInstance<FontPanelRow.Entry>()
             .filter { it.members.any { m -> m.family == "Hei" || m.family == "Heiti SC" } }
@@ -98,7 +96,6 @@ class FontPanelRowsTest {
             ),
             selectedFamily = "Kai",
             canImport = false,
-            canWifiImport = false,
         )
         val entries = rows.filterIsInstance<FontPanelRow.Entry>()
             .filter { it.members.any { m -> m.family == "Kai" || m.family == "Kaiti SC" } }
@@ -118,7 +115,6 @@ class FontPanelRowsTest {
             ),
             selectedFamily = "Source Han Sans SC",
             canImport = false,
-            canWifiImport = false,
         )
         val sans = rows.filterIsInstance<FontPanelRow.Entry>().single {
             it.members.any { m -> m.family.startsWith("Source Han Sans") }
@@ -145,7 +141,6 @@ class FontPanelRowsTest {
             ),
             selectedFamily = "",
             canImport = false,
-            canWifiImport = false,
         )
         val entries = rows.filterIsInstance<FontPanelRow.Entry>()
             .filter { it.family == "Sarasa Term SC" }
@@ -168,7 +163,6 @@ class FontPanelRowsTest {
             ),
             selectedFamily = "Songti SC",
             canImport = false,
-            canWifiImport = false,
         )
         val songti = rows.filterIsInstance<FontPanelRow.Entry>().single { it.family == "Songti SC" }
         assertEquals(3, songti.members.size)

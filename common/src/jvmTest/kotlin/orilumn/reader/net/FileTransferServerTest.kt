@@ -93,6 +93,17 @@ class FileTransferServerTest {
             assertEquals(200, code)
             assertTrue(body.contains("书名.epub"))
             assertTrue(body.contains("const EXTS=[\"epub\"];"))
+            // 页面用沙箱 iframe + blob: 下载避开浏览器的「不安全下载」拦截。
+            assertTrue(body.contains("/api/dl-helper"))
+            assertTrue(body.contains("a[download]"))
+            assertTrue(body.contains("正在下载《"))
+            // 下载入口要从书卡上找到书籍 id，卡片的 data-id 是这条链路的锚点。
+            assertTrue(body.contains("\" data-id=\"'+esc(item.id)+'\""))
+
+            val (helperCode, helper) = get(port, "/api/dl-helper")
+            assertEquals(200, helperCode)
+            assertTrue(helper.contains("URL.createObjectURL"))
+            assertTrue(helper.contains("parent.postMessage"))
 
             val (dataCode, data) = get(port, "/download/a1")
             assertEquals(200, dataCode)

@@ -122,6 +122,11 @@ fun ShelfSettingsPanel(
     }
     var portError by remember { mutableStateOf<String?>(null) }
     var portFocused by remember { mutableStateOf(false) }
+    // 两个开关都关着时端口行不可编辑；任一个打开就恢复。启动失败（如端口被占用）时也放开，
+    // 否则读者会卡在“开不了服务又改不了端口”。
+    val portEnabled = networkState?.let {
+        it.running || it.starting || it.autoStart || it.error != null
+    } == true
     fun commitPort() {
         val host = networkServiceHost ?: return
         val value = portText.trim().toIntOrNull()
@@ -170,7 +175,7 @@ fun ShelfSettingsPanel(
             SettingsPage.Network -> when (idx) {
                 0 -> toggleRunning()
                 1 -> toggleAutoStart()
-                2 -> portFr.requestFocus()
+                2 -> if (portEnabled) portFr.requestFocus()
             }
         }
     }
@@ -338,6 +343,7 @@ fun ShelfSettingsPanel(
                     item {
                         PortRow(
                             portText = portText,
+                            enabled = portEnabled,
                             onPortChange = {
                                 portText = it.filter { ch -> ch.isDigit() }.take(5)
                                 portError = null
@@ -425,6 +431,7 @@ fun ShelfSettingsPanel(
 @Composable
 private fun PortRow(
     portText: String,
+    enabled: Boolean,
     onPortChange: (String) -> Unit,
     onCommit: () -> Unit,
     onFocusChange: (Boolean) -> Unit,
@@ -449,16 +456,27 @@ private fun PortRow(
             Box(
                 modifier = Modifier
                     .width(96.dp)
-                    .background(p.cardBg, RoundedCornerShape(6.dp))
-                    .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
+                    .background(
+                        if (enabled) p.cardBg else p.cardBg.copy(alpha = 0.4f),
+                        RoundedCornerShape(6.dp),
+                    )
+                    .border(
+                        1.dp,
+                        if (enabled) p.borderSoft else p.borderSoft.copy(alpha = 0.4f),
+                        RoundedCornerShape(6.dp),
+                    )
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 BasicTextField(
                     value = portText,
                     onValueChange = onPortChange,
+                    enabled = enabled,
                     singleLine = true,
-                    textStyle = TextStyle(color = p.text, fontSize = 15.sp),
+                    textStyle = TextStyle(
+                        color = if (enabled) p.text else p.muted2,
+                        fontSize = 15.sp,
+                    ),
                     cursorBrush = SolidColor(p.text),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Number,
@@ -474,11 +492,19 @@ private fun PortRow(
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
-                    .clickable(onClick = onRandom)
+                    .border(
+                        1.dp,
+                        if (enabled) p.borderSoft else p.borderSoft.copy(alpha = 0.4f),
+                        RoundedCornerShape(6.dp),
+                    )
+                    .clickable(enabled = enabled, onClick = onRandom)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
             ) {
-                Text("随机", color = p.text, fontSize = 13.sp)
+                Text(
+                    "随机",
+                    color = if (enabled) p.text else p.muted2,
+                    fontSize = 13.sp,
+                )
             }
         }
         PanelHLine(p.borderSoft, modifier = Modifier.padding(start = 16.dp, end = 16.dp))

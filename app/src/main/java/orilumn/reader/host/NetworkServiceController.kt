@@ -47,6 +47,15 @@ class NetworkServiceController private constructor(private val appContext: Conte
     )
     override val state: StateFlow<NetworkServiceState> = _state
 
+    init {
+        // 端口一装好就随机定下来；两个开关都关着时面板里也能看到将来会用的端口。
+        if (_state.value.port !in 1024..65535) {
+            val port = newRandomPort()
+            prefs.edit().putInt(KEY_PORT, port).apply()
+            _state.update { it.copy(port = port) }
+        }
+    }
+
     /** 申请通知权限（Android 13+）由前台 Activity 注入；不给权限服务也能跑，只是通知不显示。 */
     @Volatile
     var requestNotificationPermission: (() -> Unit)? = null

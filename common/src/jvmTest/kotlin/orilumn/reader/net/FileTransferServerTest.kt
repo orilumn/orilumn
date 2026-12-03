@@ -164,13 +164,14 @@ class FileTransferServerTest {
             listLibrary = {
                 listOf(
                     TransferItem("7", "导入字体", 4, "Regular / Bold"),
+                    TransferItem("8", "思源黑体", 5, "常规 / 粗体"),
                 )
             },
             listDownloads = { listOf(TransferFile("7", "导入字体.ttf", 4)) },
             readDownload = { id -> if (id == "7") fontFile.absolutePath else null },
             inspectUploads = { paths -> paths.map { TransferInspectItem(it, "新字体.ttf", null, "fresh") } },
             importUploads = { paths, _ -> TransferImportResult(imported = paths.size) },
-            deleteItem = { id -> id == "7" },
+            deleteItem = { id -> id == "7" || id == "8" },
         )
         val server = FileTransferServer(tempDir(), "远程管理", listOf(bookScope, fontScope))
         val port = server.bindAndStart("127.0.0.1", 0)
@@ -186,12 +187,18 @@ class FileTransferServerTest {
             assertTrue(body.indexOf("id=\"viewBtn\"") > body.indexOf("class=\"bar\""))
             assertTrue(body.indexOf("id=\"viewBtn\"") < body.indexOf("id=\"tagWrap\""))
             assertFalse(body.contains("box-shadow:0 6px 8px -8px"))
-            // 字体固定列表视图：不显示网格/列表切换；字体名和字重分两列，字体列固定宽度，右侧是删除按钮。
+            // 字体固定列表视图：不显示网格/列表切换；字体名和字重分两列，字体列固定宽度。
             assertTrue(body.contains("\"listOnly\":true"))
             assertTrue(body.contains("fontItem"))
             assertTrue(body.contains(".fontItem .fontName{flex:0 0 160px;width:160px;min-width:0;line-height:1.5}"))
             assertTrue(body.contains(".fontItem .weights{flex:1 1 0;min-width:0;"))
-            assertTrue(body.contains("deleteFont"))
+            // 行内不再有删除按钮；删除入口在“导入”右侧，按选中项批量删除。
+            assertTrue(body.indexOf("id=\"deleteSelected\"") > body.indexOf("id=\"pick\""))
+            assertTrue(body.indexOf("id=\"deleteSelected\"") < body.indexOf("id=\"msg\""))
+            assertTrue(body.contains("deleteSelectedFonts"))
+            assertTrue(body.contains("toggleFontSelection"))
+            assertTrue(body.contains("fontItem.selected"))
+            assertFalse(body.contains("deleteFont"))
             assertTrue(body.contains("viewBtn.style.display=currentKind().listOnly?'none':''"))
 
             // 两类内容各自返回自己的列表。
@@ -236,21 +243,25 @@ class FileTransferServerTest {
             assertEquals(200, importCode)
             assertTrue(imported.contains("\"imported\":1"))
 
-            // 删除只对声明可删除的类型开放；字体条目按 id 交给宿主删整族。
+            // 删除只对声明可删除的类型开放；字体按选中的 id 批量交给宿主删整族。
             assertEquals(
                 403,
-                post(port, "/api/delete?kind=book", """{"id":"b1"}""".toByteArray()).first,
+                post(port, "/api/delete?kind=book", """{"ids":["b1"]}""".toByteArray()).first,
+            )
+            assertEquals(
+                400,
+                post(port, "/api/delete?kind=font", """{"ids":[]}""".toByteArray()).first,
             )
             val (deleteCode, deleted) = post(
                 port,
                 "/api/delete?kind=font",
-                """{"id":"7"}""".toByteArray(),
+                """{"ids":["7","8"]}""".toByteArray(),
             )
             assertEquals(200, deleteCode)
-            assertTrue(deleted.contains("\"deleted\":true"))
+            assertTrue(deleted.contains("\"deleted\":2"))
             assertEquals(
                 404,
-                post(port, "/api/delete?kind=font", """{"id":"missing"}""".toByteArray()).first,
+                post(port, "/api/delete?kind=font", """{"ids":["missing"]}""".toByteArray()).first,
             )
         } finally {
             server.stop()

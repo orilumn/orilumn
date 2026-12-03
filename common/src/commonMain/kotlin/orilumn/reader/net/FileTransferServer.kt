@@ -281,8 +281,8 @@ class FileTransferServer(
                 }
                 val req = runCatching { json.decodeFromString<TransferDeleteRequest>(call.receiveText()) }
                     .getOrDefault(TransferDeleteRequest())
-                val id = req.id.trim()
-                if (id.isEmpty()) {
+                val ids = req.ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                if (ids.isEmpty()) {
                     call.respondText(
                         "{\"error\":\"缺少要删除的条目\"}",
                         ContentType.Application.Json,
@@ -290,8 +290,8 @@ class FileTransferServer(
                     )
                     return@post
                 }
-                val deleted = runCatching { scope.deleteItem(id) }.getOrDefault(false)
-                if (!deleted) {
+                val deleted = ids.count { id -> runCatching { scope.deleteItem(id) }.getOrDefault(false) }
+                if (deleted == 0) {
                     call.respondText(
                         "{\"error\":\"条目不存在或不能删除\"}",
                         ContentType.Application.Json,
@@ -300,7 +300,7 @@ class FileTransferServer(
                     return@post
                 }
                 call.respondText(
-                    json.encodeToString(TransferDeleteResult(deleted = true)),
+                    json.encodeToString(TransferDeleteResult(deleted = deleted)),
                     ContentType.Application.Json,
                 )
             }
@@ -442,11 +442,13 @@ class FileTransferServer(
             .cover img{width:100%;height:100%;object-fit:cover;display:block}
             .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
             .list .cover{width:56px;min-width:56px;aspect-ratio:2/3;border-radius:4px;overflow:hidden}
-            .fontItem{align-items:flex-start;gap:14px}
+            .fontItem{align-items:flex-start;gap:14px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+            .fontItem:hover{border-color:#bbb}
+            .fontItem.selected{border-color:var(--accent);background:#edf4ff;box-shadow:0 0 0 1px var(--accent) inset}
             .fontItem .fontName{flex:0 0 160px;width:160px;min-width:0;line-height:1.5}
             .fontItem .fontName .name{display:block;margin:0;color:inherit;text-decoration:none;word-break:break-word;overflow-wrap:anywhere}
             .fontItem .weights{flex:1 1 0;min-width:0;font-size:12px;color:var(--muted);line-height:1.5;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
-            .deleteFont{flex:0 0 auto;width:32px;height:32px;padding:0;line-height:1;border-radius:8px;color:var(--bad)}
+            .danger{border-color:var(--bad);color:var(--bad)}
             @media(max-width:560px){.fontItem .fontName{flex:0 0 112px;width:112px}}
             .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
             .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px;z-index:30}
@@ -459,6 +461,7 @@ class FileTransferServer(
             <div class="head"><h1>${escape(title)}</h1><div class="tabs" id="kindTabs"></div><span class="spacer"></span></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
+              <button id="deleteSelected" class="danger" title="删除选中的字体" style="display:none" disabled>删除</button>
               <span id="msg" class="muted" role="status" aria-live="polite"></span>
               <span class="spacer"></span>
               <button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button>
@@ -496,6 +499,7 @@ class FileTransferServer(
             function normalizeLibrary(list){return (list||[]).map(x=>Object.assign({},x,{tagIds:(x.tagIds||[]).map(String)}))}
             let view='grid', kind=DEFAULT_KIND, library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
             let sort='added';
+            let selectedFonts=new Set();
             let tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);
             const cachedByKind={};
             cachedByKind[kind]={library:library,tags:tags};
@@ -506,6 +510,7 @@ class FileTransferServer(
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
             const tagWrap=document.getElementById('tagWrap');
             const pick=document.getElementById('pick'), file=document.getElementById('file');
+            const deleteSelected=document.getElementById('deleteSelected');
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
             function currentKind(){return KINDS.find(k=>k.id===kind)||KINDS[0]}
             function currentExts(){return (currentKind().extensions||[]).map(e=>String(e).toLowerCase())}
@@ -647,6 +652,8 @@ class FileTransferServer(
               if(pick) pick.style.display=currentKind().upload?'':'none';
               if(file) file.accept=currentExts().map(e=>'.'+e).join(',');
               if(viewBtn) viewBtn.style.display=currentKind().listOnly?'none':'';
+              if(deleteSelected) deleteSelected.style.display=currentKind().deletable?'':'none';
+              updateDeleteBtn();
               sortBtn.textContent=sortLabel()+' ▼';
             }
             function switchKind(next){
@@ -656,6 +663,7 @@ class FileTransferServer(
               library=cached?cached.library:[];
               tags=cached?cached.tags:[];
               staged=[]; inspect=[];
+              selectedFonts.clear();
               sort='added';
               const valid=new Set([UNTAGGED,...tags.map(t=>t.id)]);
               tagFilter=new Set(valid);
@@ -666,17 +674,31 @@ class FileTransferServer(
               render();
               refresh();
             }
-            function deleteLibraryItem(id){
-              const item=library.find(x=>String(x.id)===String(id));
-              const label=item?bookName(item.name):'这个字体';
-              if(!confirm('删除字体“'+label+'”？该字体的全部字重都会被删除。')) return;
+            function updateDeleteBtn(){
+              if(!deleteSelected) return;
+              const n=selectedFonts.size;
+              deleteSelected.disabled=n===0;
+              deleteSelected.textContent=n>0?('删除 ('+n+')'):'删除';
+            }
+            function toggleFontSelection(id){
+              id=String(id);
+              if(selectedFonts.has(id)) selectedFonts.delete(id); else selectedFonts.add(id);
+              const row=books.querySelector('.fontItem[data-id="'+id+'"]');
+              if(row) row.classList.toggle('selected',selectedFonts.has(id));
+              updateDeleteBtn();
+            }
+            function deleteSelectedFonts(){
+              const ids=Array.from(selectedFonts);
+              if(!ids.length) return;
+              if(!confirm('删除选中的 '+ids.length+' 个字体？每个字体的全部字重都会被删除。')) return;
               setMsg('正在删除…');
               (async function(){
                 try{
-                  const r=await fetch('/api/delete?kind='+encodeURIComponent(kind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:String(id)})});
+                  const r=await fetch('/api/delete?kind='+encodeURIComponent(kind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
                   const data=await r.json().catch(function(){return {}});
-                  if(!r.ok || data.deleted!==true) throw new Error(data.error||('HTTP '+r.status));
-                  setMsg('已删除“'+label+'”','ok');
+                  if(!r.ok || !Number(data.deleted)) throw new Error(data.error||('HTTP '+r.status));
+                  selectedFonts.clear(); updateDeleteBtn();
+                  setMsg('已删除 '+data.deleted+' 个字体','ok');
                   await refresh();
                 }catch(e){ setMsg('删除失败：'+(e&&e.message?e.message:e),'bad'); }
               })();
@@ -701,14 +723,9 @@ class FileTransferServer(
                   :'<div class="name">'+esc(bookName(item.name))+'</div>';
                 // 字体没有封面图：字体名与字重分成两列，字体列固定宽度，字重只在自己的列内折行。
                 if(listOnly){
-                  const fontNameTag=downloadable
-                    ?'<a class="name" href="'+href+'"'+dl+'>'+esc(bookName(item.name))+'</a>'
-                    :'<span class="name">'+esc(bookName(item.name))+'</span>';
+                  const selected=selectedFonts.has(String(item.id))?' selected':'';
                   const weightsHtml=item.detail?'<div class="weights">'+esc(item.detail)+'</div>':'<div class="weights"></div>';
-                  const del=(currentKind().deletable && downloadable)
-                    ?'<button class="deleteFont" data-del-id="'+esc(item.id)+'" title="删除字体">✕</button>'
-                    :'';
-                  return '<div class="item fontItem" data-id="'+esc(item.id)+'"><div class="fontName">'+fontNameTag+'</div>'+weightsHtml+del+'</div>';
+                  return '<div class="item fontItem'+selected+'" data-id="'+esc(item.id)+'"><div class="fontName"><span class="name">'+esc(bookName(item.name))+'</span></div>'+weightsHtml+'</div>';
                 }
                 const coverInner=coverHtml(item);
                 const coverTag=downloadable
@@ -716,11 +733,10 @@ class FileTransferServer(
                   :'<div class="cover">'+coverInner+'</div>';
                 return '<div class="'+(view==='grid'?'card':'item')+'" data-id="'+esc(item.id)+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
-              books.querySelectorAll('.deleteFont').forEach(function(btn){
-                btn.onclick=function(e){
-                  e.preventDefault(); e.stopPropagation();
-                  deleteLibraryItem(btn.dataset.delId);
-                };
+              books.querySelectorAll('.fontItem').forEach(function(row){
+                const id=String(row.dataset.id);
+                row.classList.toggle('selected',selectedFonts.has(id));
+                row.onclick=function(){ toggleFontSelection(id); };
               });
             }
             async function refresh(){
@@ -740,10 +756,14 @@ class FileTransferServer(
                   if(tagFilter.size===0) tagFilter=valid;
                 }
                 cachedByKind[k]={library:library,tags:tags};
+                const validIds=new Set(library.map(x=>String(x.id)));
+                for(const id of Array.from(selectedFonts)){ if(!validIds.has(id)) selectedFonts.delete(id); }
+                updateDeleteBtn();
                 renderTagMenu(); render();
               }catch(e){}
             }
             viewBtn.onclick=()=>{view=view==='grid'?'list':'grid';render()};
+            if(deleteSelected) deleteSelected.onclick=deleteSelectedFonts;
             tagBtn.onclick=(e)=>{e.stopPropagation(); tagMenu.classList.toggle('open');};
             sortBtn.onclick=()=>{const modes=sortModes(); let i=modes.indexOf(sort); if(i<0) i=0; sort=modes[(i+1)%modes.length]; render();};
             document.addEventListener('click',()=>tagMenu.classList.remove('open'));

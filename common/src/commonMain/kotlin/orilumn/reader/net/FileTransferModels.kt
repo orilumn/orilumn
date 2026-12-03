@@ -111,15 +111,15 @@ data class TransferImportResult(
     val note: String? = null,
 )
 
-/** 删除一条列表项（目前用于字体列表的整族删除）。 */
+/** 删除列表项（目前用于字体列表的整族批量删除）。 */
 @Serializable
 data class TransferDeleteRequest(
-    val id: String = "",
+    val ids: List<String> = emptyList(),
 )
 
 @Serializable
 data class TransferDeleteResult(
-    val deleted: Boolean = false,
+    val deleted: Int = 0,
 )
 
 @Serializable

@@ -31,7 +31,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -55,7 +54,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
@@ -82,7 +83,9 @@ import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.shelf.ShelfIcons
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
+import orilumn.reader.ui.theme.SelectionGold
 import orilumn.reader.ui.theme.appPalette
+import orilumn.reader.ui.theme.selectionFrame
 
 
 /** 导入前确认对话框的状态：本轮要导入的文件 + 与书库的对照结果。 */
@@ -660,21 +663,35 @@ private fun EntryRow(
     val cover by produceState<ImageBitmap?>(initialValue = null, entry.path) {
         value = if (entry.isDirectory) null else host.coverForPath(entry.path)
     }
-    // 目录行只负责进入下一级；文件行整行可切换选中。选中标记放右侧，与书架编辑列表一致。
-    // 点按不出 Material ripple：本页选中反馈就是底色与勾选框的变化，ripple 只会压一层
-    // 慢半拍的动画（与面板各行一致，统一 indication = null）。
+    // 目录行只负责进入下一级；文件行整行可切换选中。选中反馈是金色描边 + 封面遮罩。
+    // 点按不出 Material ripple：ripple 只会压一层慢半拍的动画（与面板各行一致，
+    // 统一 indication = null）。目录仍保留一个方形勾选框作为选中入口，文件靠整行点按。
     val rowSrc = remember { MutableInteractionSource() }
     val rowClick = when {
         entry.isDirectory -> Modifier.clickable(interactionSource = rowSrc, indication = null) { onOpen() }
         selectable -> Modifier.clickable(interactionSource = rowSrc, indication = null) { onToggle() }
         else -> Modifier
     }
+    // 选中反馈：整行套金色粗框，封面再压一层暗色遮罩；不再用「实心圆 + 打勾」，
+    // 封面本色与选中色接近时也一眼能看出。半选目录遮罩与描边都淡一档。
+    val selectedVisual = showCheckbox && state != SelectState.None
+    val partial = state == SelectState.Partial
+    val rowShape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (state == SelectState.All || state == SelectState.Partial) p.pressed else Color.Transparent)
+            .then(if (selectedVisual) Modifier.background(p.pressed, rowShape) else Modifier)
+            .then(
+                if (selectedVisual) {
+                    Modifier.selectionFrame(
+                        cornerRadius = 10.dp,
+                        color = if (partial) SelectionGold.copy(alpha = 0.55f) else SelectionGold,
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .then(rowClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -702,6 +719,13 @@ private fun EntryRow(
                     modifier = Modifier.size(28.dp),
                 )
             }
+            if (selectedVisual) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(if (partial) PartialSelectScrim else SelectScrim),
+                )
+            }
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -716,8 +740,8 @@ private fun EntryRow(
                 Text(formatSize(entry.sizeBytes), color = p.panelMuted, fontSize = 11.sp)
             }
         }
-        if (showCheckbox) {
-            SelectionMark(state = state, p = p, onClick = onToggle)
+        if (entry.isDirectory && showCheckbox) {
+            FolderSelectToggle(state = state, p = p, onClick = onToggle)
         }
         if (entry.isDirectory) {
             IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
@@ -729,7 +753,8 @@ private fun EntryRow(
 
 /**
  * 图标模式：目录给大图标，文件给书籍封面（字体没有封面就回退文件图标）。
- * 交互规则与列表一致：目录点按进入下一级、只有左上角选框切换选中；文件整格可切换选中。
+ * 交互规则与列表一致：目录点按进入下一级、左上角方形选框切换选中；文件整格切换选中。
+ * 选中态统一为整格暗色遮罩 + 金色粗框，不再依赖封面上的圆形勾选标记。
  */
 @Composable
 private fun EntryGridCell(
@@ -753,9 +778,35 @@ private fun EntryGridCell(
         selectable -> Modifier.clickable(interactionSource = cellSrc, indication = null) { onToggle() }
         else -> Modifier
     }
+    // 选中反馈：整格（封面 + 书名）压一层暗色遮罩，外面再套金色粗框；
+    // 不再用「实心圆 + 打勾」，封面本色与选中色接近时也能一眼看出。
+    // 半选目录（子树里只有部分文件被选中）遮罩与描边都淡一档，与全选区分。
+    val selectedVisual = showCheckbox && state != SelectState.None
+    val partial = state == SelectState.Partial
     val shape = RoundedCornerShape(8.dp)
     Column(
-        modifier = Modifier.fillMaxWidth().then(cellClick).padding(2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selectedVisual) {
+                    Modifier
+                        .selectionFrame(
+                            cornerRadius = 8.dp,
+                            color = if (partial) SelectionGold.copy(alpha = 0.55f) else SelectionGold,
+                        )
+                        .drawWithContent {
+                            drawContent()
+                            drawRoundRect(
+                                color = if (partial) PartialSelectScrim else SelectScrim,
+                                cornerRadius = CornerRadius(8.dp.toPx()),
+                            )
+                        }
+                } else {
+                    Modifier
+                }
+            )
+            .then(cellClick)
+            .padding(2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // 目录保留占位底色：文件夹图标只占格子中间一块，不铺底色时图标与下方名字
@@ -784,9 +835,8 @@ private fun EntryGridCell(
                     modifier = Modifier.size(40.dp),
                 )
             }
-            if (showCheckbox) {
-                // 与书架编辑态同一套选中标记：白底未选、橙红底白勾；不套 Material 默认触控框。
-                SelectionMark(
+            if (entry.isDirectory && showCheckbox) {
+                FolderSelectToggle(
                     state = state,
                     p = p,
                     onClick = onToggle,
@@ -824,28 +874,34 @@ private fun FolderArt(folderIcon: SystemFolderIcon?, size: Dp, p: AppPalette) {
     }
 }
 
+/** 全选遮罩：约 38% 黑，压暗封面与书名，封面本色和选中金色接近时也能分辨。 */
+private val SelectScrim = Color(0x61000000)
+
+/** 半选遮罩：约 24% 黑；配合半透明金色描边，与全选区分。 */
+private val PartialSelectScrim = Color(0x3D000000)
+
 /**
- * 选中标记：与书架编辑模式一致——未选白底圆形、选中橙红底白勾。
- * 目录只选了一部分（子树里只有部分文件被选中）时灰底白勾。
- * 外圈保留 40dp 触控范围，比视觉圆点大，目录行只有这里切换选中。
+ * 目录专用的方形勾选框：目录点按是进入下一级，需要一个单独的选中入口。
+ * 用方形（而不是原来的实心圆 + 打勾）与书籍的「遮罩 + 金框」区分，且不盖在封面判色上。
+ * 外圈保留 40dp 触控范围，视觉方块 22dp。
  */
 @Composable
-private fun SelectionMark(
+private fun FolderSelectToggle(
     state: SelectState,
     p: AppPalette,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val accent = Color(0xFFFF7043)
     val fill = when (state) {
-        SelectState.All -> accent
-        SelectState.Partial -> indeterminateGray(p)
-        SelectState.None -> Color.White
+        SelectState.All -> p.accent
+        SelectState.Partial -> if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
+        SelectState.None -> Color.Transparent
     }
+    val tickShape = RoundedCornerShape(5.dp)
     Box(
         modifier = modifier
             .size(40.dp)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -855,9 +911,10 @@ private fun SelectionMark(
     ) {
         Box(
             modifier = Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(fill),
+                .size(22.dp)
+                .clip(tickShape)
+                .background(fill)
+                .then(if (state == SelectState.None) Modifier.border(1.5.dp, p.panelBorder, tickShape) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             if (state != SelectState.None) {
@@ -871,10 +928,6 @@ private fun SelectionMark(
         }
     }
 }
-
-/** 半选灰：与书架分类弹窗的灰勾同源（深色主题稍暗，浅色主题更浅，避免跟黑勾混）。 */
-private fun indeterminateGray(p: AppPalette): Color =
-    if (p.dark) Color(0xFF8E8E93) else Color(0xFFB8B2A8)
 
 private fun parentDirectoryPath(path: String): String? {
     val trimmed = path.trimEnd('/', '\\')

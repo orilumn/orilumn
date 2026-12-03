@@ -23,11 +23,6 @@ internal object ShelfIcons {
     /** 导入：`add`（与字体面板的「本地导入」共用同一份路径）。 */
     val Import = AppIcons.Add
 
-    /** 局域网：`lan`（项目根目录 SVG 官方路径，缩放到 24 网格）。 */
-    val Lan = pathIcon(
-        "M3 22v-7h3v-4h5v-2H8V2h8v7h-3v2h5v4h3v7h-8v-7h3v-2H8v2h3v7H3Zm7-15h4V4h-4v3ZM5 20h4v-3H5v3Zm10 0h4v-3h-4v3ZM12 7ZM9 17Zm6 0Z",
-    )
-
     /** 导出：`download`（编辑态把选中书写入用户选的目录）。 */
     val Export = AppIcons.Download
 

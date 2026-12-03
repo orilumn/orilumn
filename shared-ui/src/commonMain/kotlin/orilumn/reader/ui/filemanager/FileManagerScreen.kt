@@ -44,7 +44,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,12 +72,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.backhandler.BackHandler
 import kotlinx.coroutines.launch
-import orilumn.reader.net.FileTransferServer
-import orilumn.reader.net.TransferFile
-import orilumn.reader.net.TransferInspectItem
-import orilumn.reader.net.TransferImportResult
-import orilumn.reader.net.TransferItem
-import orilumn.reader.net.TransferTag
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.panel.PanelHLine
@@ -1070,140 +1063,4 @@ private fun formatSize(bytes: Long): String {
 private fun tenfold(bytes: Long, unit: Long): String {
     val tenths = (bytes * 10 + unit / 2) / unit
     return "${tenths / 10}.${tenths % 10}"
-}
-
-/**
- * 独立局域网传输页：本机起服务，浏览器导入/导出书库。
- * 页面离开即停服并清理暂存目录。
- */
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-fun LanTransferScreen(
-    kind: FileManagerKind,
-    host: FileManagerHost,
-    onClose: (resultMessage: String?) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val p = appPalette()
-    val blocker = remember { MutableInteractionSource() }
-    var address by remember { mutableStateOf<String?>(null) }
-    var startFailed by remember { mutableStateOf(false) }
-    var receiptCount by remember { mutableStateOf(0) }
-    var note by remember { mutableStateOf<String?>(null) }
-    val server = remember(kind, host) {
-        FileTransferServer(
-            uploadDirPath = host.transferTempDir(),
-            title = FileManagerCopy.REMOTE_MANAGE,
-            acceptExtensions = kind.extensions,
-            uploadEnabled = true,
-            listDownloads = {
-                host.libraryItems(kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
-            },
-            readDownload = { id -> host.sourcePath(FileManagerRequest(FileManagerMode.Export, kind), id) },
-            listLibrary = {
-                val items = host.libraryItems(kind)
-                items.map { TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover, it.tagIds, it.addedAt, it.readTime) }
-            },
-            listTags = {
-                host.libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
-            },
-            readCover = { id -> host.coverForSource(FileManagerRequest(FileManagerMode.Export, kind), id) },
-            inspectUploads = { paths ->
-                val inspection = host.inspectImport(kind, paths)
-                (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
-                    .map { (c, freshness) ->
-                        TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
-                    }
-            },
-            importUploads = { paths, replacePaths ->
-                val outcome = host.importPaths(kind, paths, replacePaths.toSet())
-                if (outcome.imported > 0) receiptCount += outcome.imported
-                note = importSummary(outcome, kind)
-                TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)
-            },
-            discardUploads = { paths -> paths.forEach { runCatching { host.deleteTempUpload(it) } } },
-        )
-    }
-    DisposableEffect(server) {
-        val a = server.start()
-        if (a == null) startFailed = true else address = a
-        onDispose { server.stop() }
-    }
-    BackHandler(enabled = true) { onClose(null) }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(p.panelBg)
-            .clickable(interactionSource = blocker, indication = null) {},
-    ) {
-        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars).background(p.barBg))
-        Row(
-            modifier = Modifier.fillMaxWidth().background(p.barBg).padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BackChip { onClose(null) }
-            Text(
-                text = FileManagerCopy.REMOTE_MANAGE,
-                color = p.barFg,
-                fontSize = 15.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(start = 8.dp),
-            )
-        }
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text(
-                FileManagerCopy.WIFI_REMOTE_HINT,
-                color = p.panelFg,
-                fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                FileManagerCopy.WIFI_HINT,
-                color = p.panelFg,
-                fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                FileManagerCopy.WIFI_ADDRESS_HINT,
-                color = p.panelFg,
-                fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(10.dp))
-            when {
-                startFailed -> Text(
-                    FileManagerCopy.WIFI_START_FAILED,
-                    color = Color(0xFFC0392B),
-                    fontSize = 14.sp,
-                )
-                address == null -> Text(FileManagerCopy.WIFI_STARTING, color = p.panelMuted, fontSize = 14.sp)
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(p.placeholderBg, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        Text("http://$address", color = p.panelFg, fontSize = 16.sp)
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        FileManagerCopy.WIFI_LAN_HINT,
-                        color = p.panelMuted,
-                        fontSize = 12.sp,
-                    )
-                    if (receiptCount > 0) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(FileManagerCopy.wifiImported(receiptCount), color = p.accent, fontSize = 12.sp)
-                    }
-                    note?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text(it, color = Color(0xFFC0392B), fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).background(p.barBg))
-    }
 }

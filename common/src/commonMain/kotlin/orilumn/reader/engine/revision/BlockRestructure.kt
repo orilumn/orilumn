@@ -69,7 +69,7 @@ object BlockRestructure {
 
         fun copyWith(node: MarkupElement, kids: List<MarkupElement>): MarkupElement {
             if (kids.size == node.children.size && kids.indices.all { kids[it] === node.children[it] }) return node
-            val copy = MarkupElement(node.tag, node.attrs, kids, node.text)
+            val copy = node.copyNode(children = kids)
             nodeMap[node] = copy
             return copy
         }

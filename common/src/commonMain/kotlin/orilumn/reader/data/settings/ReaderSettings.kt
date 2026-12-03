@@ -300,6 +300,14 @@ data class ReaderSettings(
     val shelfCoverSize: Int = 50,
 
     /**
+     * 导出/下载书籍时把读者已保存的正文修订一起写进导出的 EPUB（默认开）。
+     *
+     * 只影响文件产物，与阅读排版无关：原始书库文件永远不改，导出的是一份临时副本。
+     * 纯界面偏好，旧档缺键即默认（开），不需要迁移。
+     */
+    val exportRevisedEpub: Boolean = true,
+
+    /**
      * 持久化结构版本（**只增不改**）：`[fromJson]` 用它识别「这份存档是哪个版本写的」，
      * 从而对**只影响本版本**的字段做一次性迁移。纯全局（[BookSettings] 无此字段，
      * 故不参与 [applyOverlay] 的分层逻辑）。
@@ -452,6 +460,8 @@ data class ReaderSettings(
         noteTextSameColor = false,
         // 书架封面档位：只影响书架网格，与阅读排版无关；-1 是非法档位，仅作中性值。
         shelfCoverSize = -1,
+        // 导出时是否写入修订：只影响导出文件，与阅读排版无关。
+        exportRevisedEpub = false,
         // 开书探针的只读读数：只给面板显示，永不参与渲染。
         probeIndent = null,
         probeLineSpacing = null,
@@ -711,6 +721,7 @@ data class ReaderSettings(
                     noteBorder = SettingsJson.optBoolean(o, "noteBorder", d.noteBorder),
                     noteBackground = SettingsJson.optBoolean(o, "noteBackground", d.noteBackground),
                     noteTextSameColor = SettingsJson.optBoolean(o, "noteTextSameColor", d.noteTextSameColor),
+                    exportRevisedEpub = SettingsJson.optBoolean(o, "exportRevisedEpub", d.exportRevisedEpub),
                     cjkLatinSpacing = migrateCjkLatinSpacing(
                         SettingsJson.optDouble(o, "cjkLatinSpacing", d.cjkLatinSpacing),
                         SettingsJson.optInt(o, "schemaVersion", 0),

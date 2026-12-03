@@ -18,7 +18,36 @@ class MarkupElement(
     val attrs: Map<String, String> = emptyMap(),
     val children: List<MarkupElement> = emptyList(),
     val text: String = "",
+    /**
+     * 原始 XHTML 标签名 / 属性（导出用；排版一律看 [tag] / [attrs]）。
+     *
+     * 解析层会剥掉不认识的标签壳、只留白名单属性；正常渲染不受影响，但导出修订版 EPUB
+     * 需要把读者没改到的结构原样写回去（`svg` / `epub:type` / 自定义属性等）。
+     * 只有解析器建出来的、**没换过标签和属性**的节点带这两项；重放新建或改写的节点为 null。
+     */
+    val sourceTag: String? = null,
+    val sourceAttrs: Map<String, String>? = null,
 ) {
+    /**
+     * 复制节点。未换标签 / 属性时沿用 [sourceTag]/[sourceAttrs]，换过就丢掉
+     * ——否则导出会把旧标签的原始属性写到一个新标签上。
+     */
+    fun copyNode(
+        tag: String = this.tag,
+        attrs: Map<String, String> = this.attrs,
+        children: List<MarkupElement> = this.children,
+        text: String = this.text,
+    ): MarkupElement {
+        val keepSource = tag == this.tag && attrs == this.attrs
+        return MarkupElement(
+            tag,
+            attrs,
+            children,
+            text,
+            sourceTag = if (keepSource) sourceTag else null,
+            sourceAttrs = if (keepSource) sourceAttrs else null,
+        )
+    }
     /** Parent node (null for the root). Filled once after build by the converter; readers walk up this
      *  chain for lazy cascade. Strong reference is safe: the tree is acyclic and immutable afterward. */
     var parent: MarkupElement? = null

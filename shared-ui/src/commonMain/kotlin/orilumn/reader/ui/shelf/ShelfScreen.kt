@@ -102,8 +102,8 @@ import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FileManagerScreen
-import orilumn.reader.ui.filemanager.LanTransferScreen
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.reader.BackChip
 import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
@@ -151,8 +151,13 @@ fun ShelfScreen(
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
+    /** 导出/下载书籍时是否写入读者修订（书架设置里的开关）。 */
+    exportRevisedEpub: Boolean = true,
+    onExportRevisedEpubChange: (Boolean) -> Unit = {},
     /** 应用内文件管理器宿主；为空时导入仍退回系统文件选择器。 */
     fileManagerHost: FileManagerHost? = null,
+    /** 常驻网络服务宿主；不支持的平台传 null 时不显示设置入口。 */
+    networkServiceHost: NetworkServiceHost? = null,
 ) {
     val p = appPalette()
     // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
@@ -161,13 +166,13 @@ fun ShelfScreen(
     val shelfPanelBg = shelfPanelPalette.bg
     var settingsOpen by remember { mutableStateOf(false) }
     var fileManagerRequest by remember { mutableStateOf<FileManagerRequest?>(null) }
-    var lanTransferOpen by remember { mutableStateOf(false) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
     val shelfInteractive = !settingsOpen
     var viewName by rememberSaveable { mutableStateOf(initialView.name) }
     var sortName by rememberSaveable { mutableStateOf(initialSort.name) }
     // 拖动时先改本地预览，松手/步进才落盘；宿主改了档位（例如外部恢复设置）时同步过来。
     var coverSize by remember(shelfCoverSize) { mutableStateOf(shelfCoverSize) }
+    var exportRevised by remember(exportRevisedEpub) { mutableStateOf(exportRevisedEpub) }
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
     // 离屏条目会被 Lazy 列表丢弃；位图留在书架层，滚回来不再先闪占位符。
     val coverCache = remember { ShelfCoverCache() }
@@ -696,7 +701,12 @@ fun ShelfScreen(
                                         val ids = selected.map { it.toString() }
                                         if (ids.isNotEmpty()) {
                                             openFileManager(
-                                                FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, ids),
+                                                FileManagerRequest(
+                                                    FileManagerMode.Export,
+                                                    FileManagerKind.Book,
+                                                    ids,
+                                                    applyTextRevisions = exportRevised,
+                                                ),
                                             )
                                         }
                                     },
@@ -725,12 +735,6 @@ fun ShelfScreen(
                                     }
                                 },
                             )
-                            if (fileManagerHost != null) {
-                                BottomBarToolItem(
-                                    icon = ShelfIcons.Lan, label = "网络", enabled = shelfInteractive,
-                                    onClick = { lanTransferOpen = true },
-                                )
-                            }
                             BottomBarToolItem(
                                 icon = ShelfIcons.EditMode, label = "编辑", enabled = shelfInteractive, onClick = {
                                     editMode = !editMode
@@ -1131,19 +1135,6 @@ fun ShelfScreen(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        if (fmHost != null && lanTransferOpen) {
-            LanTransferScreen(
-                kind = FileManagerKind.Book,
-                host = fmHost,
-                onClose = { result ->
-                    lanTransferOpen = false
-                    if (result != null) {
-                        scope.launch { snackbarHostState.showSnackbar(result) }
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
         // 抽屉与遮罩从系统状态栏下方起算：状态栏继续显示书架顶栏配色，面板不与之重叠。
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
@@ -1152,9 +1143,12 @@ fun ShelfScreen(
                     visible = settingsOpen,
                     colorTheme = colorTheme,
                     shelfCoverSize = coverSize,
+                    exportRevisedEpub = exportRevised,
                     onPickTheme = { mode -> onColorThemeChange(mode) },
                     onCoverSizePreview = { coverSize = it },
                     onCoverSizeCommit = { onShelfCoverSizeChange(it) },
+                    onExportRevisedEpubChange = { exportRevised = it; onExportRevisedEpubChange(it) },
+                    networkServiceHost = networkServiceHost,
                     onDismiss = { settingsOpen = false },
                 )
             }

@@ -22,6 +22,8 @@ data class FileManagerRequest(
     val mode: FileManagerMode,
     val kind: FileManagerKind,
     val sourceIds: List<String> = emptyList(),
+    /** 导出书籍时把读者已保存的正文修订写进产物（只影响导出的临时副本，不改书库原件）。 */
+    val applyTextRevisions: Boolean = false,
 ) {
     /** 顶栏标题，例如「导入书籍」「导出字体」。 */
     val title: String get() = (if (mode == FileManagerMode.Import) "导入" else "导出") + kind.label

@@ -1,10 +1,13 @@
 package orilumn.reader
 
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,6 +26,7 @@ import orilumn.reader.host.AndroidFontScan
 import orilumn.reader.host.FileAccessRequester
 import orilumn.reader.host.AndroidShelfHost
 import orilumn.reader.host.AndroidShelfRepository
+import orilumn.reader.host.NetworkServiceController
 import orilumn.reader.io.AppRoot
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.App
@@ -75,6 +79,10 @@ class MainActivity : ComponentActivity() {
     /** Records the primary key of the last opened book for cold-start "open and continue reading" navigation. */
     private val prefs by lazy { getSharedPreferences("reader_prefs", MODE_PRIVATE) }
 
+    /** 常驻网络服务：开关、端口、随应用启动都由它持有，前台服务负责真正跑服务器。 */
+    private val networkService by lazy { NetworkServiceController.get(this) }
+    private lateinit var notificationPermissionRequester: ActivityResultLauncher<String>
+
     /** 文件管理器入口的存储权限申请（必须在 onCreate 内、STARTED 之前注册）。 */
     private lateinit var fileAccessRequester: FileAccessRequester
 
@@ -110,6 +118,10 @@ class MainActivity : ComponentActivity() {
         val shelfRepository = AndroidShelfRepository(repository)
         val shelfHost = AndroidShelfHost(this, repository, importer)
         fileAccessRequester = FileAccessRequester(this)
+        notificationPermissionRequester = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+        networkService.requestNotificationPermission = {
+            notificationPermissionRequester.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         val fileManagerHost = AndroidFileManagerHost(this, repository, importer, fontRepository, prefs) { onResult ->
             fileAccessRequester.request(onResult)
         }
@@ -127,6 +139,7 @@ class MainActivity : ComponentActivity() {
             ShelfScreenClass.Phone
         }
         val initialShelfCoverSize = settingsStore.load().shelfCoverSize
+        val initialExportRevisedEpub = settingsStore.load().exportRevisedEpub
 
         setContent {
             var colorTheme by remember { mutableStateOf(ColorThemeMode.fromName(settingsStore.load().colorTheme)) }
@@ -158,10 +171,17 @@ class MainActivity : ComponentActivity() {
                     onShelfCoverSizeChange = { size ->
                         settingsStore.save(settingsStore.load().copy(shelfCoverSize = size))
                     },
+                    exportRevisedEpub = initialExportRevisedEpub,
+                    onExportRevisedEpubChange = { enabled ->
+                        settingsStore.save(settingsStore.load().copy(exportRevisedEpub = enabled))
+                    },
                     fileManagerHost = fileManagerHost,
+                    networkServiceHost = networkService,
                 )
             }
         }
+        // “随应用启动”开着就按上次的端口自动开服；冷启动阶段已在应用前台，允许起前台服务。
+        networkService.autoStartIfNeeded()
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")

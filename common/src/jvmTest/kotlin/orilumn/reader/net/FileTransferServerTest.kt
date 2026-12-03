@@ -1,6 +1,7 @@
 package orilumn.reader.net
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.HttpURLConnection
@@ -40,6 +41,16 @@ class FileTransferServerTest {
         }
     }
 
+    private fun header(port: Int, path: String, name: String): String {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        return try {
+            c.responseCode
+            c.getHeaderField(name).orEmpty()
+        } finally {
+            c.disconnect()
+        }
+    }
+
     private fun contentDisposition(port: Int, path: String): String {
         val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
         return try {
@@ -63,6 +74,21 @@ class FileTransferServerTest {
             assertEquals(200, code)
             assertTrue(body.contains("导入书籍"))
             assertTrue(body.contains("书库里的书"))
+            // 标签 id 来自 JSON 是数字，书 id 与「未分类」占位符是字符串：
+            // 入口统一转字符串，任何一处写成数字 0 都会静默丢书（接口有书、页面「暂无内容」）。
+            assertTrue(body.contains("const UNTAGGED='0'"))
+            assertTrue(body.contains("tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);"))
+            assertTrue(body.contains("tagFilter.has(UNTAGGED)"))
+            assertTrue(body.contains("library=normalizeLibrary(await lr.json())"))
+            assertFalse("标签集合里不能再出现数字 0", body.contains("new Set([0,"))
+            // 书库随应用内导入变化：页面与列表接口都不能被浏览器缓存。
+            assertEquals("no-store", header(port, "/", "Cache-Control"))
+            assertEquals("no-store", header(port, "/api/library", "Cache-Control"))
+            // 页面加载与切回标签页时都要重新拉一次列表，不能只靠内嵌的首帧数据。
+            assertTrue(body.contains("document.addEventListener('visibilitychange'"))
+            // 封面长宽比与书架一致（2:3），网格和列表都不能把封面拉宽。
+            assertTrue(body.contains(".cover{width:100%;aspect-ratio:2/3"))
+            assertTrue(body.contains(".list .cover{width:56px;min-width:56px;aspect-ratio:2/3"))
 
             val bad = post(port, "/api/upload?name=a.pdf", byteArrayOf(1, 2, 3))
             assertEquals(400, bad.first)
@@ -93,6 +119,19 @@ class FileTransferServerTest {
             assertEquals(200, code)
             assertTrue(body.contains("书名.epub"))
             assertTrue(body.contains("const EXTS=[\"epub\"];"))
+            // 页面用沙箱 iframe + blob: 下载避开浏览器的「不安全下载」拦截。
+            assertTrue(body.contains("/api/dl-helper"))
+            assertTrue(body.contains("a[download]"))
+            assertTrue(body.contains("正在下载《"))
+            // 下载入口要从书卡上找到书籍 id，卡片的 data-id 是这条链路的锚点。
+            assertTrue(body.contains("\" data-id=\"'+esc(item.id)+'\""))
+            // 状态与操作栏吸顶：列表滚到下面时，下载进度仍然看得见。
+            assertTrue(body.contains("position:sticky"))
+
+            val (helperCode, helper) = get(port, "/api/dl-helper")
+            assertEquals(200, helperCode)
+            assertTrue(helper.contains("URL.createObjectURL"))
+            assertTrue(helper.contains("parent.postMessage"))
 
             val (dataCode, data) = get(port, "/download/a1")
             assertEquals(200, dataCode)

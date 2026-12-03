@@ -17,7 +17,15 @@ import com.fleeksoft.ksoup.nodes.TextNode
  * eliminating messy-book interfering styles at the source. Layout-relevant style info is kept in
  * [MarkupElement.attrs]'s inline `style` value for later parsing by the CSS cascade.
  */
-class HtmlTreeConverter {
+class HtmlTreeConverter(
+    /**
+     * 是否同时记下原始标签 / 属性（[MarkupElement.sourceTag] / [MarkupElement.sourceAttrs]）。
+     *
+     * 默认关闭：排版只看白名单语义，阅读路径不必为导出多存一份属性表。只有导出修订版 EPUB
+     * 需要把读者没改到的结构原样写回，调用方显式打开。
+     */
+    private val preserveSource: Boolean = false,
+) {
 
     /**
      * Parses XHTML with Ksoup, returning the body tree and CSS sources.
@@ -82,8 +90,16 @@ class HtmlTreeConverter {
             // 等于把这几截文字整段丢掉——书里看得见的位置突然什么都不剩，更谈不上选中、修改。
             // `childNodesInOrder` 与块级分支同一口径（文本按文档序、`<style>` 之类照旧跳过）。
             children = childNodesInOrder(body),
+            sourceTag = sourceTagOf("body"),
+            sourceAttrs = rawAttrs(body),
         )
     }
+
+    /** 原始属性全量（导出用；[attribs] 只留排版需要的那一部分）。 */
+    private fun rawAttrs(el: Element): Map<String, String>? =
+        if (preserveSource) el.attributes().associate { it.key to it.value } else null
+
+    private fun sourceTagOf(tag: String): String? = if (preserveSource) tag else null
 
     private fun collectCssSources(doc: com.fleeksoft.ksoup.nodes.Document): Pair<List<String>, List<String>> {
         val styles = doc.select("style").mapNotNull { it.data().trim().takeIf { s -> s.isNotEmpty() } }
@@ -95,6 +111,7 @@ class HtmlTreeConverter {
 
     private fun toMarkup(el: Element): MarkupElement? {
         val tag = el.tagName().lowercase()
+        val raw = rawAttrs(el)
         return when (tag) {
             "body", "html" -> MarkupElement(
                 "body",
@@ -102,25 +119,41 @@ class HtmlTreeConverter {
                 // 避免体级内联样式突然参与级联改变既有渲染）。
                 attribs(el, "bgcolor", "background"),
                 children = el.children().mapNotNull { toMarkup(it) },
+                sourceTag = sourceTagOf("body"),
+                sourceAttrs = raw,
             )
             "style", "script", "head", "title", "link", "meta" -> null
             // `ol` keeps its start / reversed / type attributes (list numbering) — handled before the
             // generic block branch because `reversed` is a boolean attribute whose raw value is ""
             // and would otherwise be dropped by attribs().
-            "ol" -> MarkupElement(tag, olAttrs(el), childNodesInOrder(el))
+            "ol" -> MarkupElement(
+                tag, olAttrs(el), childNodesInOrder(el),
+                sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+            )
             in BLOCK_TAGS -> MarkupElement(
                 tag,
                 attribs(el, "style", "align", "class", "id", "bgcolor", "background", "cite", "value", "summary"),
                 childNodesInOrder(el),
+                sourceTag = sourceTagOf(tag),
+                sourceAttrs = raw,
             )
             // `a` additionally keeps its `href` (link target) and `name` (anchor target) so the render
             // layer can build link/anchor navigation.
-            "a" -> MarkupElement(tag, attribs(el, "style", "title", "class", "id", "href", "name"), childNodesInOrder(el))
-            in INLINE_TAGS -> MarkupElement(tag, attribs(el, "style", "title", "class", "id", "cite", "datetime"), childNodesInOrder(el))
+            "a" -> MarkupElement(
+                tag, attribs(el, "style", "title", "class", "id", "href", "name"), childNodesInOrder(el),
+                sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+            )
+            in INLINE_TAGS -> MarkupElement(
+                tag, attribs(el, "style", "title", "class", "id", "cite", "datetime"), childNodesInOrder(el),
+                sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+            )
             // `br` keeps `clear`（HTML4 表示型布尔/关键字属性）so `br clear="all"` can later drive
             // block-level float clearing (P4); preservation happens here, consumption is later.
-            "br" -> MarkupElement("br", attribs(el, "clear"))
-            "img" -> MarkupElement("img", attribs(el, "src", "alt", "title", "style", "width", "height", "border", "align", "class", "srcset", "sizes"))
+            "br" -> MarkupElement("br", attribs(el, "clear"), sourceTag = sourceTagOf(tag), sourceAttrs = raw)
+            "img" -> MarkupElement(
+                "img", attribs(el, "src", "alt", "title", "style", "width", "height", "border", "align", "class", "srcset", "sizes"),
+                sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+            )
             // Tables are preserved as a nested structure (table > section/row > cell) instead of being
             // flattened, so the box layer can build a real 2D grid. Cells keep their colspan/rowspan.
             // colgroup/col are kept as column metadata: TableGridModel reads only tr/section children,
@@ -130,12 +163,25 @@ class HtmlTreeConverter {
                     tag,
                     attribs(el, "style", "align", "class", "id", "border", "bgcolor", "background", "summary", "cellpadding", "cellspacing", "valign"),
                     childNodesInOrder(el),
+                    sourceTag = sourceTagOf(tag),
+                    sourceAttrs = raw,
                 )
             "colgroup", "col" ->
-                MarkupElement(tag, attribs(el, "style", "align", "class", "id", "span", "width"), childNodesInOrder(el))
+                MarkupElement(
+                    tag, attribs(el, "style", "align", "class", "id", "span", "width"), childNodesInOrder(el),
+                    sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+                )
             "td", "th", "caption" ->
-                MarkupElement(tag, cellAttrs(el), childNodesInOrder(el))
-            else -> MarkupElement(tag = STRIP_TAG, children = childNodesInOrder(el))
+                MarkupElement(
+                    tag, cellAttrs(el), childNodesInOrder(el),
+                    sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+                )
+            else -> MarkupElement(
+                tag = STRIP_TAG,
+                children = childNodesInOrder(el),
+                sourceTag = sourceTagOf(el.tagName()),
+                sourceAttrs = raw,
+            )
         }
     }
 

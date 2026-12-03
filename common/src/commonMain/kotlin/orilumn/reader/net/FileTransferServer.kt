@@ -43,7 +43,8 @@ data class TransferFile(
  * - 导入页显示服务端书库，浏览器上传后先落暂存、检查重复，再由用户确认导入；
  * - 导出页显示本次可导出的书库条目，浏览器点击下载。
  *
- * 页面进出即启停（`start`/`stop`），首版不做后台常驻。
+ * 页面进出即启停（`start`/`stop`）；网络服务模式下由前台服务常驻持有，
+ * 页面只显示状态，不再负责启停。
  */
 class FileTransferServer(
     private val uploadDirPath: String,
@@ -88,6 +89,28 @@ class FileTransferServer(
         return null
     }
 
+    /**
+     * 按指定端口启动（网络服务面板使用）：只绑这一个端口，不向后找空缺，
+     * 端口被占用时由调用方提示读者换端口或点“随机”。
+     */
+    fun startOn(port: Int): StartResult {
+        val ip = lanIpv4()
+        if (ip == null) {
+            Logger.w(tag, "no lan ipv4")
+            return StartResult.NoLan
+        }
+        val bound = runCatching { bindAndStart("0.0.0.0", port) }.getOrNull()
+            ?: return StartResult.PortUnavailable
+        return StartResult.Ok("$ip:$bound")
+    }
+
+    /** 指定端口启动的结果：成功给地址，失败区分“没有局域网”和“端口不可用”。 */
+    sealed interface StartResult {
+        data class Ok(val address: String) : StartResult
+        data object NoLan : StartResult
+        data object PortUnavailable : StartResult
+    }
+
     /** 绑定并启动（单测用 `bindAndStart("127.0.0.1", 0)` 避开局域网依赖）。 */
     fun bindAndStart(host: String, port: Int): Int {
         runCatching { server?.stop(0, 500) }
@@ -119,14 +142,19 @@ class FileTransferServer(
 
     private fun Application.module() {
         routing {
+            // 书库会随应用内的导入不断变化：页面与列表接口一律禁用缓存，
+            // 否则浏览器重载时可能拿回旧的 HTML/JSON，刚导入的书一直不出现。
             get("/") {
+                call.response.header("Cache-Control", "no-store")
                 call.respondText(page(), ContentType.Text.Html)
             }
             get("/api/library") {
+                call.response.header("Cache-Control", "no-store")
                 val items = runCatching { listLibrary() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(items), ContentType.Application.Json)
             }
             get("/api/tags") {
+                call.response.header("Cache-Control", "no-store")
                 val tags = runCatching { listTags() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(tags), ContentType.Application.Json)
             }
@@ -189,6 +217,12 @@ class FileTransferServer(
                 runCatching { discardUploads(req.paths) }
                 call.respondText("{}", ContentType.Application.Json)
             }
+            // 下载中转页：只负责把页面拿到的 Blob 触发成 blob: 下载。
+            // 它由 `sandbox="allow-scripts allow-downloads"` 的 iframe 加载（不透明源），
+            // 浏览器才不会把局域网 HTTP 下载当成「不安全下载」拦掉。
+            get("/api/dl-helper") {
+                call.respondText(downloadHelperPage(), ContentType.Text.Html)
+            }
             get("/download/{id}") {
                 val id = call.parameters["id"] ?: ""
                 val meta = listDownloads().firstOrNull { it.id == id }
@@ -205,10 +239,14 @@ class FileTransferServer(
                     "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
                 )
                 // 流式直出：按块读盘写响应，大文件不占整份内存。
+                // 长度以**真实产物**为准：导出修订版时临时 EPUB 的体积与书库原文件不同。
+                val actualSize = runCatching {
+                    FileSystem.SYSTEM.metadataOrNull(path.toPath())?.size
+                }.getOrNull() ?: meta.sizeBytes
                 call.respondBytesWriter(
                     contentType = ContentType.Application.OctetStream,
                     status = HttpStatusCode.OK,
-                    contentLength = meta.sizeBytes,
+                    contentLength = actualSize,
                 ) {
                     val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
                     try {
@@ -273,10 +311,11 @@ class FileTransferServer(
             <title>${escape(title)}</title><style>
             :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;--panel:#fff;}
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
-            .wrap{max-width:1100px;margin:0 auto;padding:24px}
+            .wrap{max-width:1100px;margin:0 auto;padding:14px 24px 24px}
+            .top{position:sticky;top:0;z-index:15;background:var(--bg);padding-top:10px;box-shadow:0 6px 8px -8px rgba(0,0,0,.25)}
             .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px}
             h1{font-size:24px;margin:0}
-            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0 16px}
+            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 16px;padding:10px 0 0}
             .spacer{flex:1}
             button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
             button.primary{background:#2b2b2b;color:#fff;border-color:#2b2b2b} button:disabled{opacity:.5;cursor:default}
@@ -293,10 +332,10 @@ class FileTransferServer(
             .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
             .list .item{display:flex;gap:12px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-bottom:8px}
             .card{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
-            .cover{width:100%;aspect-ratio:3/4;background:#e6e0d6;display:flex;align-items:center;justify-content:center;color:#777;font-size:13px}
+            .cover{width:100%;aspect-ratio:2/3;background:#e6e0d6;display:flex;align-items:center;justify-content:center;color:#777;font-size:13px}
             .cover img{width:100%;height:100%;object-fit:cover;display:block}
             .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
-            .list .cover{width:56px;min-width:56px;aspect-ratio:3/4;border-radius:4px;overflow:hidden}
+            .list .cover{width:56px;min-width:56px;aspect-ratio:2/3;border-radius:4px;overflow:hidden}
             .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
             .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px;z-index:30}
             .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
@@ -304,16 +343,18 @@ class FileTransferServer(
             .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
             input[type=file]{display:none}
             </style></head><body><div class="wrap">
+            <div class="top">
             <div class="head"><h1>${escape(title)}</h1><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
-              <span id="msg" class="muted"></span>
+              <span id="msg" class="muted" role="status" aria-live="polite"></span>
               <span class="spacer"></span>
               <div class="menuWrap">
                 <button id="tagBtn">分类显示 ▼</button>
                 <div id="tagMenu" class="menu"></div>
               </div>
               <button id="sortBtn">导入时间 ▼</button>
+            </div>
             </div>
             <div id="books" class="grid"></div>
             </div>
@@ -333,9 +374,15 @@ class FileTransferServer(
             const GRID_ICON='$gridIcon';
             const LIST_ICON='$listIcon';
             const EXTS=${json.encodeToString(acceptExtensions.map { it.lowercase() }.sorted())};
-            let view='grid', library=initial, tags=initialTags, staged=[], inspect=[];
+            // 标签 id 在 JSON 里是数字，而书 id 与「未分类」占位符都是字符串。
+            // 统一在入口转成字符串：否则 Set 里 0 与 '0'、5 与 '5' 不相等，
+            // 筛选会静默丢书（这条链路已经反复栽过，别再靠调用点各自记得转）。
+            const UNTAGGED='0';
+            function normalizeTags(list){return (list||[]).map(t=>({id:String(t.id),name:String(t.name??'')}))}
+            function normalizeLibrary(list){return (list||[]).map(x=>Object.assign({},x,{tagIds:(x.tagIds||[]).map(String)}))}
+            let view='grid', library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
             let sort='added';
-            let tagFilter=new Set([0,...tags.map(t=>String(t.id))]);
+            let tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);
             const books=document.getElementById('books'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
@@ -347,12 +394,97 @@ class FileTransferServer(
               return text;
             }
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
+            // ---- 下载 ----
+            // Chrome / Edge 会把局域网 HTTP 下载直接标成「不安全下载」并拦掉（下载栏只剩一个未确认文件）。
+            // 这里先在同源页面里把文件取成 Blob，再交给 sandbox iframe 用 blob: 触发下载：
+            // 发起方变成不透明源、地址是 blob:，浏览器就不再按不安全下载处理。
+            // 顺便把取文件的过程显示在顶部，读者能看见进度，而不是点完一片安静。
+            var dlFrame=null, dlReady=false, dlBusy=false, dlTimer=0, dlName='';
+            function canBlobDownload(){
+              return /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent)
+                && typeof fetch==='function' && typeof Blob==='function'
+                && typeof URL.createObjectURL==='function';
+            }
+            function ensureHelper(){
+              if(dlFrame) return;
+              dlFrame=document.createElement('iframe');
+              dlFrame.setAttribute('sandbox','allow-scripts allow-downloads');
+              dlFrame.style.display='none';
+              dlFrame.onload=function(){dlReady=true;};
+              dlFrame.src='/api/dl-helper';
+              document.body.appendChild(dlFrame);
+            }
+            function itemFileName(item){return String(item.name||'download.epub')}
+            function itemLabel(item){return bookName(itemFileName(item))}
+            function startDownload(item){
+              if(dlBusy){setMsg('请等当前下载完成','warn');return;}
+              dlBusy=true; dlName=itemFileName(item);
+              var started=Date.now();
+              setMsg('正在准备《'+itemLabel(item)+'》…（0s）');
+              dlTimer=setInterval(function(){
+                setMsg('正在准备《'+itemLabel(item)+'》…（'+Math.round((Date.now()-started)/1000)+'s）');
+              },500);
+              (async function(){
+                try{
+                  var r=await fetch('/download/'+encodeURIComponent(item.id));
+                  if(!r.ok) throw new Error('HTTP '+r.status);
+                  var total=Number(r.headers.get('content-length')||0);
+                  var chunks=[], received=0;
+                  if(r.body && r.body.getReader){
+                    var reader=r.body.getReader();
+                    for(;;){
+                      var step=await reader.read();
+                      if(step.done) break;
+                      chunks.push(step.value);
+                      received+=step.value.length;
+                      if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
+                      setMsg('正在下载《'+itemLabel(item)+'》 '+(total?Math.floor(received*100/total)+'% ':'')+(received/1048576).toFixed(1)+'MB');
+                    }
+                  }else{
+                    var b=await r.blob();
+                    chunks.push(b); received=b.size;
+                    if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
+                  }
+                  if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
+                  if(!dlReady || !dlFrame || !dlFrame.contentWindow) throw new Error('下载组件未就绪，请重试');
+                  dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:'application/epub+zip'}),name:dlName},'*');
+                  setMsg('正在保存《'+itemLabel(item)+'》…','ok');
+                }catch(e){
+                  if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
+                  dlBusy=false;
+                  setMsg('下载失败：'+(e&&e.message?e.message:e),'bad');
+                }
+              })();
+            }
+            window.addEventListener('message',function(e){
+              var m=e.data||{};
+              if(m.type==='saved'){
+                dlBusy=false;
+                setMsg('已开始保存《'+bookName(dlName)+'》','ok');
+              }else if(m.type==='failed'){
+                dlBusy=false;
+                setMsg('保存失败：'+(m.message||'未知错误'),'bad');
+              }
+            });
+            document.addEventListener('click',function(e){
+              if(!canBlobDownload()) return;
+              var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;
+              if(!a) return;
+              var card=a.closest('[data-id]');
+              if(!card) return;
+              var id=String(card.dataset.id);
+              var item=library.find(function(x){return String(x.id)===id});
+              if(!item) return;
+              e.preventDefault();
+              ensureHelper();
+              startDownload(item);
+            });
             function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
             function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'书籍名称'}
             function filtered(){
               let items=library.filter(item=>{
-                const ids=(item.tagIds||[]).map(String);
-                return (tagFilter.has('0') && ids.length===0) || ids.some(id=>tagFilter.has(id));
+                const ids=item.tagIds||[];
+                return (tagFilter.has(UNTAGGED) && ids.length===0) || ids.some(id=>tagFilter.has(id));
               });
               items=[...items].sort((a,b)=>{
                 if(sort==='name') return String(a.name||'').localeCompare(String(b.name||''),'zh-Hans-CN-u-co-pinyin');
@@ -362,10 +494,10 @@ class FileTransferServer(
               return items;
             }
             function renderTagMenu(){
-              const allIds=new Set(['0',...tags.map(t=>String(t.id))]);
+              const allIds=new Set([UNTAGGED,...tags.map(t=>t.id)]);
               tagMenu.innerHTML='<div class="menuRow"><button id="tagAll">全选</button><button id="tagInv">反选</button></div>'
-                +'<div class="menuItem" data-id="0"><span>未分类</span><span class="mark '+(tagFilter.has('0')?'on':'')+'">'+(tagFilter.has('0')?'✓':'')+'</span></div>'
-                +tags.map(t=>'<div class="menuItem" data-id="'+esc(t.id)+'"><span>'+esc(t.name)+'</span><span class="mark '+(tagFilter.has(String(t.id))?'on':'')+'">'+(tagFilter.has(String(t.id))?'✓':'')+'</span></div>').join('');
+                +'<div class="menuItem" data-id="'+UNTAGGED+'"><span>未分类</span><span class="mark '+(tagFilter.has(UNTAGGED)?'on':'')+'">'+(tagFilter.has(UNTAGGED)?'✓':'')+'</span></div>'
+                +tags.map(t=>'<div class="menuItem" data-id="'+esc(t.id)+'"><span>'+esc(t.name)+'</span><span class="mark '+(tagFilter.has(t.id)?'on':'')+'">'+(tagFilter.has(t.id)?'✓':'')+'</span></div>').join('');
               tagMenu.querySelector('#tagAll').onclick=(e)=>{e.stopPropagation(); tagFilter=new Set(allIds); renderTagMenu(); render();};
               tagMenu.querySelector('#tagInv').onclick=(e)=>{e.stopPropagation(); const next=new Set(); allIds.forEach(id=>{if(!tagFilter.has(id)) next.add(id)}); tagFilter=next; renderTagMenu(); render();};
               tagMenu.querySelectorAll('.menuItem').forEach(el=>el.onclick=(e)=>{e.stopPropagation(); const id=String(el.dataset.id); if(tagFilter.has(id)) tagFilter.delete(id); else tagFilter.add(id); renderTagMenu(); render();});
@@ -382,17 +514,18 @@ class FileTransferServer(
                 const dl=' download="'+esc(item.name)+'"';
                 const coverTag='<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
                 const nameTag='<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>';
-                return '<div class="'+(view==='grid'?'card':'item')+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
+                return '<div class="'+(view==='grid'?'card':'item')+'" data-id="'+esc(item.id)+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
             }
             async function refresh(){
               try{
                 const [lr,tr]=await Promise.all([fetch('/api/library'), fetch('/api/tags')]);
-                if(lr.ok){library=await lr.json();}
+                if(lr.ok){library=normalizeLibrary(await lr.json());}
                 if(tr.ok){
-                  tags=await tr.json();
-                  const valid=new Set(['0',...tags.map(t=>String(t.id))]);
-                  tagFilter=new Set([...tagFilter].filter(id=>valid.has(id)));
+                  tags=normalizeTags(await tr.json());
+                  const valid=new Set([UNTAGGED,...tags.map(t=>t.id)]);
+                  // 再做一次 String() 兜底：即便将来有人在别处塞进数字 id，也不会因此丢书。
+                  tagFilter=new Set([...tagFilter].map(String).filter(id=>valid.has(id)));
                   if(tagFilter.size===0) tagFilter=valid;
                 }
                 renderTagMenu(); render();
@@ -404,6 +537,12 @@ class FileTransferServer(
             document.addEventListener('click',()=>tagMenu.classList.remove('open'));
             tagMenu.onclick=(e)=>e.stopPropagation();
             renderTagMenu(); render();
+            // 内嵌的 initial 只是首帧数据：页面一到就再拉一次实时书库，
+            // 应用内导入的新书在浏览器刷新/切回标签页后立即出现。
+            refresh();
+            window.addEventListener('pageshow',function(e){ if(e.persisted) refresh(); });
+            document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='visible') refresh(); });
+            window.addEventListener('focus',function(){ refresh(); });
             ${if (canUpload) """
             const pick=document.getElementById('pick'), file=document.getElementById('file');
             pick.onclick=()=>file.click();
@@ -462,6 +601,35 @@ class FileTransferServer(
             </script></body></html>
         """.trimIndent()
     }
+    /**
+     * 下载中转页：由 sandbox iframe 加载，只做一件事——把页面递过来的 Blob 变成一次 `blob:` 下载。
+     *
+     * 为什么不在页面里直接 `a.click()`：Chrome/Edge 对「从不安全来源发起的 HTTP 下载」直接拦，
+     * 而 `blob:` 地址 + 不透明源发起可以避开这条判定；文件仍由页面自己下载，不经过额外服务。
+     */
+    private fun downloadHelperPage(): String = """
+        <!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>download</title></head><body>
+        <script>
+        window.addEventListener('message', function (e) {
+          var m = e.data || {};
+          if (m.type !== 'blob') return;
+          try {
+            var url = URL.createObjectURL(m.blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = m.name || 'download';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () { URL.revokeObjectURL(url); }, 120000);
+            parent.postMessage({ type: 'saved' }, '*');
+          } catch (err) {
+            parent.postMessage({ type: 'failed', message: String((err && err.message) || err) }, '*');
+          }
+        });
+        </script></body></html>
+    """.trimIndent()
+
     private fun mimePage(name: String): String = "<!DOCTYPE html><html lang=\"zh\"><meta charset=\"utf-8\"><body>" +
         "<p style='color:#1a7f37'>${escape(name)} 已上传，正在导入</p>" +
         "<p><a href='/'>继续上传文件</a></p></body></html>"

@@ -284,3 +284,32 @@ fun ThemeOpt(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
+
+/** 面板通用开关行（书架设置等复用阅读设置那套视觉，不另画一套）。 */
+@Composable
+fun SetSwitch(
+    label: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    p: Palette,
+    enabled: Boolean = true,
+    nav: PanelNav,
+    index: Int,
+) {
+    val clickSrc = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, interactionSource = clickSrc, indication = null) { onChange(!checked) }
+            .panelHover(nav, index)
+            .kbRing()
+            .padding(start = 16.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        orilumn.reader.ui.reader.UiSwitch(checked = checked && enabled, p = p)
+    }
+}

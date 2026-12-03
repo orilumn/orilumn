@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.first
 import orilumn.reader.data.epub.EpubFingerprint
 import orilumn.reader.data.epub.readEpubFingerprint
+import orilumn.reader.engine.epub.RevisedEpubExporter
 import orilumn.reader.ui.filemanager.ImportLibraryBook
 import orilumn.reader.ui.filemanager.inspectBookImports
 import java.util.concurrent.ConcurrentHashMap
@@ -338,7 +339,22 @@ class DesktopFileManagerHost(
             when (request.kind) {
                 FileManagerKind.Book -> {
                     val id = sourceId.toLongOrNull() ?: return@withContext null
-                    store.allBooks().firstOrNull { it.id == id }?.filePath?.takeIf { File(it).isFile }
+                    val book = store.allBooks().firstOrNull { it.id == id } ?: return@withContext null
+                    val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext null
+                    if (!request.applyTextRevisions) return@withContext original
+                    val revisions = runCatching { store.textRevisionsForBook(id) }
+                        .getOrElse {
+                            Logger.w("Orilumn.Export", "读取修订失败 book=$id ${it::class.simpleName}")
+                            return@withContext original
+                        }
+                    if (revisions.isEmpty()) return@withContext original
+                    val output = revisedTempPath(id)
+                    if (RevisedEpubExporter.export(original, output, revisions)) {
+                        output
+                    } else {
+                        runCatching { File(output).delete() }
+                        original
+                    }
                 }
                 FileManagerKind.Font -> {
                     val id = sourceId.toLongOrNull() ?: return@withContext null
@@ -349,6 +365,16 @@ class DesktopFileManagerHost(
                 }
             }
         }
+
+    /** 修订版临时 EPUB：每次取唯一文件名，读方（本地复制 / 浏览器下载）用完前不会被同名覆盖。 */
+    private fun revisedTempPath(bookId: Long): String {
+        val dir = File(transferTempDir()).apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        dir.listFiles()
+            ?.filter { it.name.startsWith("revised-") && now - it.lastModified() > REVISED_TTL_MS }
+            ?.forEach { runCatching { it.delete() } }
+        return File.createTempFile("revised-$bookId-", ".epub", dir).absolutePath
+    }
 
     override suspend fun exportSources(
         request: FileManagerRequest,
@@ -381,15 +407,28 @@ class DesktopFileManagerHost(
             }
         }
 
+        val sourcePaths = items.associate { it.id to sourcePath(request, it.id) }
+        // 修订版导出的源是临时副本：若目标恰好是书库原件（读者把导出目录选成了库目录），
+        // 仍按「已在目标位置」处理，绝不让副本盖掉原件。
+        val originalPaths = if (request.applyTextRevisions) {
+            items.mapNotNull { src ->
+                src.id.toLongOrNull()?.let { id -> store.allBooks().firstOrNull { it.id == id }?.filePath }
+                    ?.let { src.id to it }
+            }.toMap()
+        } else {
+            emptyMap()
+        }
         for (dir in destinationDirs) {
             for (src in items) {
                 val target = File(dir, src.fileName)
                 val existed = target.exists()
-                val source = sourcePath(request, src.id)
+                val source = sourcePaths[src.id]
                 // 目标目录就是库目录时，源文件与目标可能是同一个文件：copyTo 会先删目标，
                 // 等于删掉源文件本身。确认覆盖后按「已在目标位置」处理，不重复写盘。
                 val same = source != null && runCatching {
-                    File(source).canonicalFile == target.canonicalFile
+                    val targetCanonical = target.canonicalFile
+                    File(source).canonicalFile == targetCanonical ||
+                        originalPaths[src.id]?.let { File(it).canonicalFile == targetCanonical } == true
                 }.getOrDefault(false)
                 val ok = source != null && (same || runCatching {
                     target.parentFile?.mkdirs()
@@ -398,6 +437,17 @@ class DesktopFileManagerHost(
                 done++
                 onProgress(done, total)
                 if (!ok) failed++ else if (existed) overwritten++ else written++
+            }
+        }
+        if (request.applyTextRevisions) {
+            val tempDir = File(transferTempDir()).canonicalPath
+            sourcePaths.values.filterNotNull().forEach { path ->
+                val file = File(path)
+                if (file.name.startsWith("revised-") &&
+                    runCatching { file.canonicalPath.startsWith(tempDir) }.getOrDefault(false)
+                ) {
+                    runCatching { file.delete() }
+                }
             }
         }
         FileExportOutcome(written = written, failed = failed, overwritten = overwritten)
@@ -413,6 +463,7 @@ class DesktopFileManagerHost(
         if (mode == FileManagerMode.Import) "file_manager_import_dir" else "file_manager_export_dir"
 
     private companion object {
+        private const val REVISED_TTL_MS = 60L * 60 * 1000
         val fingerprintCache = ConcurrentHashMap<String, EpubFingerprint>()
     }
 }

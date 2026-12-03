@@ -389,14 +389,14 @@ object LeafTextEditor {
                     var acc = ArrayList<MarkupElement>()
                     for (c in children) {
                         if (cuts.any { it === c }) {
-                            if (acc.isNotEmpty()) out.add(MarkupElement(node.tag, node.attrs, acc))
+                            if (acc.isNotEmpty()) out.add(node.copyNode(children = acc))
                             acc = ArrayList()
                             out.add(c)
                         } else {
                             acc.add(c)
                         }
                     }
-                    if (acc.isNotEmpty()) out.add(MarkupElement(node.tag, node.attrs, acc))
+                    if (acc.isNotEmpty()) out.add(node.copyNode(children = acc))
                     return out
                 }
             }
@@ -410,14 +410,14 @@ object LeafTextEditor {
             ) {
                 return emptyList()
             }
-            return listOf(MarkupElement(node.tag, node.attrs, children))
+            return listOf(node.copyNode(children = children))
         }
 
         val rebuiltNodes = rebuildNodes(leaf)
         val rebuilt = when {
             rebuiltNodes.size == 1 -> rebuiltNodes[0]
             leaf.isText -> leaf // 匿名文本叶被 <br> 切开：没有父容器可挂，退化（调用方记日志）
-            else -> MarkupElement(leaf.tag, leaf.attrs, rebuiltNodes)
+            else -> leaf.copyNode(children = rebuiltNodes)
         }
         assignParents(rebuilt, null)
 

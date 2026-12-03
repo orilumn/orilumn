@@ -18,6 +18,14 @@ interface EpubResourceReader : AutoCloseable {
     /** All entry paths (already normalized). */
     fun entries(): Sequence<String>
 
+    /**
+     * All entry paths with their **original casing**（导出重打包用；[entries] 是归一化键，
+     * 写回 ZIP 时不能把 `OEBPS/Images/A.JPG` 写成小写——包里引用是大小写敏感的）。
+     *
+     * 默认与 [entries] 相同（没有原始名字的来源），ZIP 实现会覆盖。
+     */
+    fun entryNames(): Sequence<String> = entries()
+
     /** Read a text entry; null when absent. */
     fun readText(path: String): String?
 
@@ -96,6 +104,9 @@ class ZipEpubResourceReader(path: String) : EpubResourceReader {
     }
 
     override fun entries(): Sequence<String> = normalized.keys.asSequence()
+
+    /** 真实条目名（保留大小写与路径分隔），供重打包原样写回。 */
+    override fun entryNames(): Sequence<String> = normalized.values.asSequence().map { it.toString().trimStart('/') }
 
     override fun readText(path: String): String? =
         readBytes(path)?.toString(Charsets.UTF_8)

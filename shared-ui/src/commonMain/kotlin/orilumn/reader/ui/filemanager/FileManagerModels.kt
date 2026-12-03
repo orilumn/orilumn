@@ -42,7 +42,7 @@ data class FsEntry(
     val isHidden: Boolean = false,
 )
 
-/** 可导出/可下载的源条目（书或已导入字体）。 */
+/** 可导出/可下载的源条目（书或字体；系统字体只展示不可下载）。 */
 data class TransferSource(
     val id: String,
     val fileName: String,
@@ -52,6 +52,8 @@ data class TransferSource(
     val tagIds: List<Long> = emptyList(),
     val addedAt: Long = 0L,
     val readTime: Long? = null,
+    /** false = 仅展示（系统字体没有可导出的私有文件）。 */
+    val downloadable: Boolean = true,
 )
 
 /** 本地导入汇总；重复项默认跳过，不自动覆盖。 */
@@ -197,7 +199,10 @@ interface FileManagerHost {
     /** 导出/Wi-Fi 下载用的源条目清单。 */
     suspend fun sources(request: FileManagerRequest): List<TransferSource>
 
-    /** 浏览器局域网页显示的书库列表（导入页看书库、导出页可复用 sources）。 */
+    /**
+     * 浏览器局域网页显示的列表（导入页看书库、导出页可复用 sources）。
+     * 字体页同时列出系统字体，这些条目不可下载。
+     */
     suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> = sources(
         FileManagerRequest(FileManagerMode.Export, kind, sourceIds = emptyList())
     )

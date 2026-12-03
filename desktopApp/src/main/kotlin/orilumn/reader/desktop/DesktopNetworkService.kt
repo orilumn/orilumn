@@ -443,7 +443,10 @@ private class HeadlessNetworkService(
             ReaderSettingsStore(DesktopPaths.settingsDir.absolutePath).load().exportRevisedEpub
         }.getOrDefault(true)
         val host = DesktopFileManagerHost(store, shelfHost)
-        val srv = host.createTransferServer(kind = FileManagerKind.Book, applyTextRevisions = applyRevisions)
+        val srv = host.createTransferServer(
+            kinds = listOf(FileManagerKind.Book, FileManagerKind.Font),
+            applyTextRevisions = applyRevisions,
+        )
         return when (val result = srv.startOn(port)) {
             is FileTransferServer.StartResult.Ok -> {
                 server = srv

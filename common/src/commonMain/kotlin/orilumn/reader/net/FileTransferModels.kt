@@ -13,6 +13,51 @@ data class TransferItem(
     val tagIds: List<Long> = emptyList(),
     val addedAt: Long = 0L,
     val readTime: Long? = null,
+    /** false = 只展示不可下载（如系统字体）。 */
+    val downloadable: Boolean = true,
+)
+
+/**
+ * 远程管理页支持的一类内容（书库 / 字体）。
+ *
+ * [id] 是查询参数里的稳定标识；[label] 是页面上的切换标签；
+ * [categories] 决定是否显示分类筛选菜单。
+ */
+data class TransferKind(
+    val id: String,
+    val label: String,
+    val extensions: Set<String>,
+    val uploadEnabled: Boolean = true,
+    val categories: Boolean = false,
+    /** 数量单位（书用「本」，字体用「个」）。 */
+    val itemUnit: String = "个",
+)
+
+/** 浏览器端看到的类别元数据（不含服务端回调）。 */
+@Serializable
+data class TransferKindMeta(
+    val id: String,
+    val label: String,
+    val extensions: List<String>,
+    val upload: Boolean,
+    val categories: Boolean,
+    val itemUnit: String,
+)
+
+/** 一类内容的列表、下载、导入回调；由平台壳按类型装配。 */
+class TransferScope(
+    val kind: TransferKind,
+    /** 页面列表（含不可下载条目）。 */
+    val listLibrary: suspend () -> List<TransferItem> = { emptyList() },
+    val listTags: suspend () -> List<TransferTag> = { emptyList() },
+    val readCover: suspend (String) -> ByteArray? = { null },
+    /** 可下载条目；用于 `/download` 校验 id 与取文件名。 */
+    val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
+    val readDownload: suspend (String) -> String? = { null },
+    val inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
+    val importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
+        { _, _ -> TransferImportResult() },
+    val discardUploads: suspend (List<String>) -> Unit = {},
 )
 
 /** 浏览器端书架分类。 */

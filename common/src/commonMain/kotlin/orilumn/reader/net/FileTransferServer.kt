@@ -4,6 +4,7 @@ import orilumn.reader.io.Logger
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
@@ -43,33 +44,69 @@ data class TransferFile(
  * - 导入页显示服务端书库，浏览器上传后先落暂存、检查重复，再由用户确认导入；
  * - 导出页显示本次可导出的书库条目，浏览器点击下载。
  *
+ * 网络服务模式可同时挂书库与字体两类内容，页面顶部提供切换；
+ * 一次性的本地导入/导出仍只挂一个类型（旧构造器）。
+ *
  * 页面进出即启停（`start`/`stop`）；网络服务模式下由前台服务常驻持有，
  * 页面只显示状态，不再负责启停。
  */
 class FileTransferServer(
     private val uploadDirPath: String,
     private val title: String,
-    private val acceptExtensions: Set<String>,
-    private val uploadEnabled: Boolean,
-    /** 旧的直接导入回调，保留兼容；新浏览器导入走 inspect/importUploads。 */
-    private val onUpload: (name: String, absolutePath: String) -> Unit = { _, _ -> },
-    private val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
-    /** 按源 id 给真实文件路径；服务按块读盘直写响应，不把整本书读进内存。 */
-    private val readDownload: suspend (String) -> String? = { null },
-    /** 浏览器端书库/导出列表。 */
-    private val listLibrary: suspend () -> List<TransferItem> = { emptyList() },
-    /** 书库分类。 */
-    private val listTags: suspend () -> List<TransferTag> = { emptyList() },
-    /** 书库封面；返回 null 表示无封面。 */
-    private val readCover: suspend (String) -> ByteArray? = { null },
-    /** 导入前检查暂存文件与书库的关系。 */
-    private val inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
-    /** 用户确认后执行导入。 */
-    private val importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
-        { _, _ -> TransferImportResult() },
-    /** 取消暂存文件。 */
-    private val discardUploads: suspend (List<String>) -> Unit = {},
+    private val scopes: List<TransferScope>,
+    private val defaultScopeId: String = scopes.firstOrNull()?.kind?.id.orEmpty(),
 ) {
+    init {
+        require(scopes.isNotEmpty()) { "at least one transfer scope is required" }
+    }
+
+    /** 兼容旧调用：只挂一类内容的页面（无切换标签）。 */
+    constructor(
+        uploadDirPath: String,
+        title: String,
+        acceptExtensions: Set<String>,
+        uploadEnabled: Boolean,
+        /** 旧的直接导入回调，保留兼容；新浏览器导入走 inspect/importUploads。 */
+        onUpload: (name: String, absolutePath: String) -> Unit = { _, _ -> },
+        listDownloads: suspend () -> List<TransferFile> = { emptyList() },
+        /** 按源 id 给真实文件路径；服务按块读盘直写响应，不把整本书读进内存。 */
+        readDownload: suspend (String) -> String? = { null },
+        /** 浏览器端书库/导出列表。 */
+        listLibrary: suspend () -> List<TransferItem> = { emptyList() },
+        /** 书库分类。 */
+        listTags: suspend () -> List<TransferTag> = { emptyList() },
+        /** 书库封面；返回 null 表示无封面。 */
+        readCover: suspend (String) -> ByteArray? = { null },
+        /** 导入前检查暂存文件与书库的关系。 */
+        inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
+        /** 用户确认后执行导入。 */
+        importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
+            { _, _ -> TransferImportResult() },
+        /** 取消暂存文件。 */
+        discardUploads: suspend (List<String>) -> Unit = {},
+    ) : this(
+        uploadDirPath = uploadDirPath,
+        title = title,
+        scopes = listOf(
+            TransferScope(
+                kind = TransferKind(
+                    id = DEFAULT_KIND_ID,
+                    label = title,
+                    extensions = acceptExtensions,
+                    uploadEnabled = uploadEnabled,
+                ),
+                listLibrary = listLibrary,
+                listTags = listTags,
+                readCover = readCover,
+                listDownloads = listDownloads,
+                readDownload = readDownload,
+                inspectUploads = inspectUploads,
+                importUploads = importUploads,
+                discardUploads = discardUploads,
+            ),
+        ),
+    )
+
     private val tag = "Orilumn.Wifi"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
@@ -140,6 +177,14 @@ class FileTransferServer(
         }
     }
 
+    private fun scopeOf(kindId: String?): TransferScope =
+        scopes.firstOrNull { it.kind.id == kindId }
+            ?: scopes.firstOrNull { it.kind.id == defaultScopeId }
+            ?: scopes.first()
+
+    private fun ApplicationCall.scope(): TransferScope =
+        scopeOf(request.queryParameters["kind"])
+
     private fun Application.module() {
         routing {
             // 书库会随应用内的导入不断变化：页面与列表接口一律禁用缓存，
@@ -150,17 +195,20 @@ class FileTransferServer(
             }
             get("/api/library") {
                 call.response.header("Cache-Control", "no-store")
-                val items = runCatching { listLibrary() }.getOrDefault(emptyList())
+                val scope = call.scope()
+                val items = runCatching { scope.listLibrary() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(items), ContentType.Application.Json)
             }
             get("/api/tags") {
                 call.response.header("Cache-Control", "no-store")
-                val tags = runCatching { listTags() }.getOrDefault(emptyList())
+                val scope = call.scope()
+                val tags = runCatching { scope.listTags() }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(tags), ContentType.Application.Json)
             }
             get("/api/cover/{id}") {
+                val scope = call.scope()
                 val id = call.parameters["id"] ?: ""
-                val bytes = runCatching { readCover(id) }.getOrNull()
+                val bytes = runCatching { scope.readCover(id) }.getOrNull()
                 if (bytes == null || bytes.isEmpty()) {
                     call.respondText("not found", status = HttpStatusCode.NotFound)
                     return@get
@@ -168,18 +216,19 @@ class FileTransferServer(
                 call.respondBytes(bytes, ContentType.Image.JPEG)
             }
             post("/api/upload") {
-                if (!uploadEnabled) {
+                val scope = call.scope()
+                if (!scope.kind.uploadEnabled) {
                     call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
                 val raw = call.request.queryParameters["name"] ?: ""
                 val sanitized = FontUploadServer.sanitizeFileName(raw)
                 val ext = sanitized.substringAfterLast('.', "").lowercase()
-                if (ext !in acceptExtensions) {
+                if (ext !in scope.kind.extensions) {
                     call.respondText("{\"error\":\"不支持的文件格式：.$ext\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
                     return@post
                 }
-                val target = uniqueTarget(sanitized)
+                val target = uniqueTarget(sanitized, scope.kind.extensions)
                 val size = runCatching { streamToFile(call.receiveChannel(), target.toString()) }.getOrDefault(-1)
                 if (size <= 0) {
                     runCatching { FileSystem.SYSTEM.delete(target) }
@@ -191,30 +240,33 @@ class FileTransferServer(
                 call.respondText(json.encodeToString(staged), ContentType.Application.Json)
             }
             post("/api/inspect") {
-                if (!uploadEnabled) {
+                val scope = call.scope()
+                if (!scope.kind.uploadEnabled) {
                     call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
                 val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
                     .getOrDefault(TransferImportRequest())
-                val items = runCatching { inspectUploads(req.paths) }.getOrDefault(emptyList())
+                val items = runCatching { scope.inspectUploads(req.paths) }.getOrDefault(emptyList())
                 call.respondText(json.encodeToString(TransferInspectResult(items)), ContentType.Application.Json)
             }
             post("/api/import") {
-                if (!uploadEnabled) {
+                val scope = call.scope()
+                if (!scope.kind.uploadEnabled) {
                     call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
                 val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
                     .getOrDefault(TransferImportRequest())
-                val result = runCatching { importUploads(req.paths, req.replacePaths) }
+                val result = runCatching { scope.importUploads(req.paths, req.replacePaths) }
                     .getOrElse { TransferImportResult(failed = req.paths.size, note = it.message) }
                 call.respondText(json.encodeToString(result), ContentType.Application.Json)
             }
             post("/api/discard") {
+                val scope = call.scope()
                 val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
                     .getOrDefault(TransferImportRequest())
-                runCatching { discardUploads(req.paths) }
+                runCatching { scope.discardUploads(req.paths) }
                 call.respondText("{}", ContentType.Application.Json)
             }
             // 下载中转页：只负责把页面拿到的 Blob 触发成 blob: 下载。
@@ -224,15 +276,16 @@ class FileTransferServer(
                 call.respondText(downloadHelperPage(), ContentType.Text.Html)
             }
             get("/download/{id}") {
+                val scope = call.scope()
                 val id = call.parameters["id"] ?: ""
-                val meta = listDownloads().firstOrNull { it.id == id }
-                val path = meta?.let { readDownload(it.id) }
+                val meta = scope.listDownloads().firstOrNull { it.id == id }
+                val path = meta?.let { scope.readDownload(it.id) }
                 if (meta == null || path == null) {
                     call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
                     return@get
                 }
                 val encoded = encodeFileName(meta.fileName)
-                val ext = meta.fileName.substringAfterLast('.', "epub").filter { it.isLetterOrDigit() }.ifBlank { "epub" }
+                val ext = meta.fileName.substringAfterLast('.', "bin").filter { it.isLetterOrDigit() }.ifBlank { "bin" }
                 val fallback = asciiFallbackName(meta.fileName, ext)
                 call.response.header(
                     "Content-Disposition",
@@ -265,9 +318,9 @@ class FileTransferServer(
     }
 
 
-    private fun uniqueTarget(sanitized: String): okio.Path {
+    private fun uniqueTarget(sanitized: String, extensions: Set<String>): okio.Path {
         val fs = FileSystem.SYSTEM
-        val base = sanitized.ifBlank { "upload.${acceptExtensions.firstOrNull() ?: "bin"}" }
+        val base = sanitized.ifBlank { "upload.${extensions.firstOrNull() ?: "bin"}" }
         val dir = uploadDirPath.toPath()
         fs.createDirectories(dir)
         var candidate = dir / base
@@ -297,12 +350,25 @@ class FileTransferServer(
     }
 
     private suspend fun page(): String {
-        val accept = acceptExtensions.joinToString(",") { ".$it" }
-        val items = runCatching { listLibrary() }.getOrDefault(emptyList())
-        val tags = runCatching { listTags() }.getOrDefault(emptyList())
+        val defaultScope = scopes.firstOrNull { it.kind.id == defaultScopeId } ?: scopes.first()
+        val items = runCatching { defaultScope.listLibrary() }.getOrDefault(emptyList())
+        val tags = runCatching { defaultScope.listTags() }.getOrDefault(emptyList())
         val initial = json.encodeToString(items).replace("</", "<\\/")
         val initialTags = json.encodeToString(tags).replace("</", "<\\/")
-        val canUpload = uploadEnabled
+        val kindMetas = scopes.map {
+            TransferKindMeta(
+                id = it.kind.id,
+                label = it.kind.label,
+                extensions = it.kind.extensions.map(String::lowercase).sorted(),
+                upload = it.kind.uploadEnabled,
+                categories = it.kind.categories,
+                itemUnit = it.kind.itemUnit,
+            )
+        }
+        val kindsJson = json.encodeToString(kindMetas).replace("</", "<\\/")
+        val defaultKind = defaultScope.kind.id
+        val canUpload = scopes.any { it.kind.uploadEnabled }
+        val accept = defaultScope.kind.extensions.joinToString(",") { ".$it" }
         val gridIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 11V3h8v8zm0 10v-8h8v8zm10-10V3h8v8zm0 10v-8h8v8z"/></svg>"""
         val listIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z"/></svg>"""
         return """
@@ -313,8 +379,11 @@ class FileTransferServer(
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
             .wrap{max-width:1100px;margin:0 auto;padding:14px 24px 24px}
             .top{position:sticky;top:0;z-index:15;background:var(--bg);padding-top:10px;box-shadow:0 6px 8px -8px rgba(0,0,0,.25)}
-            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px}
+            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px}
             h1{font-size:24px;margin:0}
+            .tabs{display:flex;gap:8px;margin:0 0 12px;flex-wrap:wrap}
+            .tab{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:6px 16px;border-radius:999px;font-size:14px;cursor:pointer}
+            .tab.on{background:#2b2b2b;color:#fff;border-color:#2b2b2b}
             .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 16px;padding:10px 0 0}
             .spacer{flex:1}
             button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
@@ -345,11 +414,12 @@ class FileTransferServer(
             </style></head><body><div class="wrap">
             <div class="top">
             <div class="head"><h1>${escape(title)}</h1><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
+            <div class="tabs" id="kindTabs"></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
               <span id="msg" class="muted" role="status" aria-live="polite"></span>
               <span class="spacer"></span>
-              <div class="menuWrap">
+              <div class="menuWrap" id="tagWrap">
                 <button id="tagBtn">分类显示 ▼</button>
                 <div id="tagMenu" class="menu"></div>
               </div>
@@ -369,28 +439,38 @@ class FileTransferServer(
               </div>
             </div></div>
             <script>
+            const KINDS=$kindsJson;
+            const DEFAULT_KIND='$defaultKind';
             const initial=$initial;
             const initialTags=$initialTags;
             const GRID_ICON='$gridIcon';
             const LIST_ICON='$listIcon';
-            const EXTS=${json.encodeToString(acceptExtensions.map { it.lowercase() }.sorted())};
             // 标签 id 在 JSON 里是数字，而书 id 与「未分类」占位符都是字符串。
             // 统一在入口转成字符串：否则 Set 里 0 与 '0'、5 与 '5' 不相等，
             // 筛选会静默丢书（这条链路已经反复栽过，别再靠调用点各自记得转）。
             const UNTAGGED='0';
             function normalizeTags(list){return (list||[]).map(t=>({id:String(t.id),name:String(t.name??'')}))}
             function normalizeLibrary(list){return (list||[]).map(x=>Object.assign({},x,{tagIds:(x.tagIds||[]).map(String)}))}
-            let view='grid', library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
+            let view='grid', kind=DEFAULT_KIND, library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
             let sort='added';
             let tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);
+            const cachedByKind={};
+            cachedByKind[kind]={library:library,tags:tags};
+            let pendingKind=kind;
             const books=document.getElementById('books'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
+            const kindTabs=document.getElementById('kindTabs');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
+            const tagWrap=document.getElementById('tagWrap');
+            const pick=document.getElementById('pick'), file=document.getElementById('file');
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
-            // 页面上只显示书名，去掉 .epub 这类本类型扩展名；下载文件名仍用原名。
+            function currentKind(){return KINDS.find(k=>k.id===kind)||KINDS[0]}
+            function currentExts(){return (currentKind().extensions||[]).map(e=>String(e).toLowerCase())}
+            function itemUnit(k){const d=KINDS.find(x=>x.id===k); return d?d.itemUnit:'个'}
+            // 页面上只显示名称，去掉 .epub 这类本类型扩展名；下载文件名仍用原名。
             function bookName(s){
               const text=String(s??''); const lower=text.toLowerCase();
-              for(const ext of EXTS){ if(lower.endsWith('.'+ext)) return text.slice(0,text.length-ext.length-1); }
+              for(const ext of currentExts()){ if(lower.endsWith('.'+ext)) return text.slice(0,text.length-ext.length-1); }
               return text;
             }
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
@@ -414,11 +494,13 @@ class FileTransferServer(
               dlFrame.src='/api/dl-helper';
               document.body.appendChild(dlFrame);
             }
-            function itemFileName(item){return String(item.name||'download.epub')}
+            function itemFileName(item){return String(item.name||('download.'+(currentExts()[0]||'bin')))}
             function itemLabel(item){return bookName(itemFileName(item))}
             function startDownload(item){
               if(dlBusy){setMsg('请等当前下载完成','warn');return;}
               dlBusy=true; dlName=itemFileName(item);
+              const downloadKind=kind;
+              const blobType=currentKind().categories?'application/epub+zip':'application/octet-stream';
               var started=Date.now();
               setMsg('正在准备《'+itemLabel(item)+'》…（0s）');
               dlTimer=setInterval(function(){
@@ -426,7 +508,7 @@ class FileTransferServer(
               },500);
               (async function(){
                 try{
-                  var r=await fetch('/download/'+encodeURIComponent(item.id));
+                  var r=await fetch('/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(downloadKind));
                   if(!r.ok) throw new Error('HTTP '+r.status);
                   var total=Number(r.headers.get('content-length')||0);
                   var chunks=[], received=0;
@@ -447,7 +529,7 @@ class FileTransferServer(
                   }
                   if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
                   if(!dlReady || !dlFrame || !dlFrame.contentWindow) throw new Error('下载组件未就绪，请重试');
-                  dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:'application/epub+zip'}),name:dlName},'*');
+                  dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:blobType}),name:dlName},'*');
                   setMsg('正在保存《'+itemLabel(item)+'》…','ok');
                 }catch(e){
                   if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
@@ -479,10 +561,15 @@ class FileTransferServer(
               ensureHelper();
               startDownload(item);
             });
-            function coverHtml(item){return item.hasCover?'<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'" alt="">':'<div>无封面</div>'}
-            function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'书籍名称'}
+            function coverHtml(item){
+              if(item.hasCover) return '<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind)+'" alt="">';
+              return '<div>'+(currentKind().categories?'无封面':'字体')+'</div>';
+            }
+            function sortModes(){return currentKind().categories?['added','read','name']:['added','name']}
+            function sortLabel(){return sort==='added'?'导入时间':sort==='read'?'阅读时间':'名称'}
             function filtered(){
               let items=library.filter(item=>{
+                if(!currentKind().categories) return true;
                 const ids=item.tagIds||[];
                 return (tagFilter.has(UNTAGGED) && ids.length===0) || ids.some(id=>tagFilter.has(id));
               });
@@ -494,6 +581,12 @@ class FileTransferServer(
               return items;
             }
             function renderTagMenu(){
+              if(!currentKind().categories){
+                tagWrap.style.display='none';
+                tagMenu.classList.remove('open');
+                return;
+              }
+              tagWrap.style.display='';
               const allIds=new Set([UNTAGGED,...tags.map(t=>t.id)]);
               tagMenu.innerHTML='<div class="menuRow"><button id="tagAll">全选</button><button id="tagInv">反选</button></div>'
                 +'<div class="menuItem" data-id="'+UNTAGGED+'"><span>未分类</span><span class="mark '+(tagFilter.has(UNTAGGED)?'on':'')+'">'+(tagFilter.has(UNTAGGED)?'✓':'')+'</span></div>'
@@ -501,6 +594,33 @@ class FileTransferServer(
               tagMenu.querySelector('#tagAll').onclick=(e)=>{e.stopPropagation(); tagFilter=new Set(allIds); renderTagMenu(); render();};
               tagMenu.querySelector('#tagInv').onclick=(e)=>{e.stopPropagation(); const next=new Set(); allIds.forEach(id=>{if(!tagFilter.has(id)) next.add(id)}); tagFilter=next; renderTagMenu(); render();};
               tagMenu.querySelectorAll('.menuItem').forEach(el=>el.onclick=(e)=>{e.stopPropagation(); const id=String(el.dataset.id); if(tagFilter.has(id)) tagFilter.delete(id); else tagFilter.add(id); renderTagMenu(); render();});
+            }
+            function renderKindTabs(){
+              kindTabs.innerHTML=KINDS.map(k=>'<button class="tab '+(k.id===kind?'on':'')+'" data-id="'+esc(k.id)+'">'+esc(k.label)+'</button>').join('');
+              kindTabs.style.display=KINDS.length>1?'':'none';
+              kindTabs.querySelectorAll('.tab').forEach(el=>el.onclick=()=>switchKind(el.dataset.id));
+            }
+            function syncKindControls(){
+              if(pick) pick.style.display=currentKind().upload?'':'none';
+              if(file) file.accept=currentExts().map(e=>'.'+e).join(',');
+              sortBtn.textContent=sortLabel()+' ▼';
+            }
+            function switchKind(next){
+              if(next===kind) return;
+              kind=next;
+              const cached=cachedByKind[kind];
+              library=cached?cached.library:[];
+              tags=cached?cached.tags:[];
+              staged=[]; inspect=[];
+              sort='added';
+              const valid=new Set([UNTAGGED,...tags.map(t=>t.id)]);
+              tagFilter=new Set(valid);
+              renderKindTabs();
+              renderTagMenu();
+              syncKindControls();
+              setMsg('');
+              render();
+              refresh();
             }
             function render(){
               const items=filtered();
@@ -510,16 +630,27 @@ class FileTransferServer(
               sortBtn.textContent=sortLabel()+' ▼';
               books.innerHTML=items.map(item=>{
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
-                const href='/download/'+encodeURIComponent(item.id);
-                const dl=' download="'+esc(item.name)+'"';
-                const coverTag='<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverHtml(item)+'</a>';
-                const nameTag='<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>';
+                const downloadable=item.downloadable!==false;
+                const href='/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind);
+                const dl=downloadable?' download="'+esc(item.name)+'"':'';
+                const coverInner=coverHtml(item);
+                const coverTag=downloadable
+                  ?'<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverInner+'</a>'
+                  :'<div class="cover">'+coverInner+'</div>';
+                const nameTag=downloadable
+                  ?'<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>'
+                  :'<div class="name">'+esc(bookName(item.name))+'</div>';
                 return '<div class="'+(view==='grid'?'card':'item')+'" data-id="'+esc(item.id)+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
             }
             async function refresh(){
+              const k=kind;
               try{
-                const [lr,tr]=await Promise.all([fetch('/api/library'), fetch('/api/tags')]);
+                const [lr,tr]=await Promise.all([
+                  fetch('/api/library?kind='+encodeURIComponent(k)),
+                  fetch('/api/tags?kind='+encodeURIComponent(k)),
+                ]);
+                if(k!==kind) return;
                 if(lr.ok){library=normalizeLibrary(await lr.json());}
                 if(tr.ok){
                   tags=normalizeTags(await tr.json());
@@ -528,15 +659,16 @@ class FileTransferServer(
                   tagFilter=new Set([...tagFilter].map(String).filter(id=>valid.has(id)));
                   if(tagFilter.size===0) tagFilter=valid;
                 }
+                cachedByKind[k]={library:library,tags:tags};
                 renderTagMenu(); render();
               }catch(e){}
             }
             viewBtn.onclick=()=>{view=view==='grid'?'list':'grid';render()};
             tagBtn.onclick=(e)=>{e.stopPropagation(); tagMenu.classList.toggle('open');};
-            sortBtn.onclick=()=>{sort=sort==='added'?'read':sort==='read'?'name':'added'; render();};
+            sortBtn.onclick=()=>{const modes=sortModes(); let i=modes.indexOf(sort); if(i<0) i=0; sort=modes[(i+1)%modes.length]; render();};
             document.addEventListener('click',()=>tagMenu.classList.remove('open'));
             tagMenu.onclick=(e)=>e.stopPropagation();
-            renderTagMenu(); render();
+            renderKindTabs(); renderTagMenu(); syncKindControls(); render();
             // 内嵌的 initial 只是首帧数据：页面一到就再拉一次实时书库，
             // 应用内导入的新书在浏览器刷新/切回标签页后立即出现。
             refresh();
@@ -544,59 +676,63 @@ class FileTransferServer(
             document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='visible') refresh(); });
             window.addEventListener('focus',function(){ refresh(); });
             ${if (canUpload) """
-            const pick=document.getElementById('pick'), file=document.getElementById('file');
-            pick.onclick=()=>file.click();
-            file.onchange=async()=>{
-              const files=[...file.files]; file.value=''; if(!files.length) return;
-              setMsg('正在上传并检查…'); staged=[]; inspect=[];
-              for(const f of files){
-                try{
-                  const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});
-                  const data=await r.json();
-                  if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
-                  staged.push(data);
-                }catch(e){ setMsg('上传失败：'+f.name+' '+e.message,'bad'); }
-              }
-              if(!staged.length){ setMsg('没有可导入的文件','bad'); return; }
-              const ir=await fetch('/api/inspect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
-              const idata=await ir.json(); inspect=idata.items||[];
-              const dups=inspect.filter(i=>i.freshness!=='fresh');
-              if(!dups.length){ await doImport(staged.map(s=>s.path),[]); return; }
-              showConfirm();
-            };
-            function showConfirm(){
+            if(pick&&file){
+              pick.onclick=()=>{ if(currentKind().upload) file.click(); };
+              file.onchange=async()=>{
+                const files=[...file.files]; file.value=''; if(!files.length) return;
+                const uploadKind=kind; pendingKind=uploadKind;
+                setMsg('正在上传并检查…'); staged=[]; inspect=[];
+                for(const f of files){
+                  try{
+                    const r=await fetch('/api/upload?kind='+encodeURIComponent(uploadKind)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});
+                    const data=await r.json();
+                    if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                    staged.push(data);
+                  }catch(e){ setMsg('上传失败：'+f.name+' '+e.message,'bad'); }
+                }
+                if(!staged.length){ setMsg('没有可导入的文件','bad'); return; }
+                const ir=await fetch('/api/inspect?kind='+encodeURIComponent(uploadKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+                const idata=await ir.json(); inspect=idata.items||[];
+                const dups=inspect.filter(i=>i.freshness!=='fresh');
+                if(!dups.length){ await doImport(uploadKind, staged.map(s=>s.path), []); return; }
+                showConfirm(uploadKind);
+              };
+            }
+            function showConfirm(confirmKind){
               const dups=inspect.filter(i=>i.freshness!=='fresh'); const fresh=inspect.filter(i=>i.freshness==='fresh');
-              const summaryText='已选中'+inspect.length+'本书，其中'+dups.length+'本与书库中现有书籍重复；';
+              const unit=itemUnit(confirmKind);
+              const summaryText='已选中'+inspect.length+unit+'，其中'+dups.length+unit+'与库中现有内容重复；';
               const warnText='重复导入会丢失已有的笔记、书签和修订。';
               summary.innerHTML=esc(summaryText)+'<b>'+esc(warnText)+'</b>';
               confirmList.innerHTML=inspect.map(i=>{
-                const tag=i.freshness==='fresh'?'<span class="ok">新书</span>':(i.freshness==='newer'?'<span class="warn">比书库新</span>':'<span class="warn">已在书库</span>');
+                const tag=i.freshness==='fresh'?'<span class="ok">全新</span>':(i.freshness==='newer'?'<span class="warn">比库中新</span>':'<span class="warn">已在库中</span>');
                 return '<div class="row"><div><div>'+esc(bookName(i.name))+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';
               }).join('');
               document.getElementById('newImport').disabled=fresh.length===0;
               panel.style.display='flex';
             }
-            async function doImport(paths,replacePaths){
+            async function doImport(importKind, paths, replacePaths){
               panel.style.display='none'; setMsg('正在导入…');
               try{
-                const r=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths,replacePaths})});
+                const r=await fetch('/api/import?kind='+encodeURIComponent(importKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths,replacePaths})});
                 const data=await r.json();
                 if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                const unit=itemUnit(importKind);
                 const parts=[];
-                if(data.imported>0) parts.push('成功导入 '+data.imported+' 本');
-                if(data.duplicates>0) parts.push('跳过重复 '+data.duplicates+' 本');
-                if(data.failed>0) parts.push('失败 '+data.failed+' 本');
+                if(data.imported>0) parts.push('成功导入 '+data.imported+' '+unit);
+                if(data.duplicates>0) parts.push('跳过重复 '+data.duplicates+' '+unit);
+                if(data.failed>0) parts.push('失败 '+data.failed+' '+unit);
                 setMsg(parts.join('，')||data.note||'没有可导入的文件', data.failed>0?'bad':'ok');
-                staged=[]; inspect=[]; await refresh();
+                staged=[]; inspect=[]; if(importKind===kind) await refresh();
               }catch(e){ setMsg('导入失败：'+e.message,'bad'); }
             }
             document.getElementById('cancelImport').onclick=async()=>{
               panel.style.display='none';
-              await fetch('/api/discard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+              await fetch('/api/discard?kind='+encodeURIComponent(pendingKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
               staged=[]; inspect=[]; setMsg('已取消导入');
             };
-            document.getElementById('allImport').onclick=()=>doImport(staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
-            document.getElementById('newImport').onclick=()=>doImport(inspect.filter(i=>i.freshness==='fresh').map(i=>i.path), []);
+            document.getElementById('allImport').onclick=()=>doImport(pendingKind, staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
+            document.getElementById('newImport').onclick=()=>doImport(pendingKind, inspect.filter(i=>i.freshness==='fresh').map(i=>i.path), []);
             """ else ""}
             </script></body></html>
         """.trimIndent()
@@ -639,6 +775,9 @@ class FileTransferServer(
         const val PORT = 8090
 
         private const val STREAM_BUF = 1024 * 1024
+
+        /** 旧单类型构造器使用的默认类别 id（页面上不显示切换标签）。 */
+        private const val DEFAULT_KIND_ID = "default"
 
         private fun escape(text: String): String = text
             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

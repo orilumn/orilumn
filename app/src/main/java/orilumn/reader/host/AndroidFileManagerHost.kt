@@ -302,17 +302,38 @@ class AndroidFileManagerHost(
                         )
                     }
                 }
-                FileManagerKind.Font -> fontRepository.list()
-                    .filter { it.source == FontFace.SOURCE_IMPORTED }
-                    .mapNotNull { face ->
-                        val path = face.path ?: return@mapNotNull null
-                        TransferSource(
-                            id = face.id.toString(),
-                            fileName = face.displayName,
-                            sizeBytes = File(path).takeIf { it.isFile }?.length(),
-                            detail = face.familyName,
-                        )
-                    }
+                FileManagerKind.Font -> {
+                    val faces = fontRepository.list()
+                    val imported = faces
+                        .filter { it.source == FontFace.SOURCE_IMPORTED }
+                        .mapNotNull { face ->
+                            val path = face.path ?: return@mapNotNull null
+                            val extension = File(path).extension.lowercase().takeIf { it.isNotBlank() }
+                            TransferSource(
+                                id = face.id.toString(),
+                                // displayName 本身不带扩展名，下载时要补回真实字体后缀。
+                                fileName = extension?.let { "${face.displayName}.$it" } ?: face.displayName,
+                                sizeBytes = File(path).takeIf { it.isFile }?.length(),
+                                detail = face.familyName,
+                            )
+                        }
+                    // 系统字体没有私有文件，只列出来给读者看，不提供下载。
+                    val system = faces
+                        .filter { it.source == FontFace.SOURCE_SYSTEM }
+                        .groupBy { it.familyName }
+                        .map { (family, rows) ->
+                            val display = rows.firstNotNullOfOrNull { row ->
+                                row.displayName.trim().takeIf { it.isNotEmpty() && it != family }
+                            } ?: family
+                            TransferSource(
+                                id = "system:$family",
+                                fileName = display,
+                                detail = "系统字体",
+                                downloadable = false,
+                            )
+                        }
+                    imported + system
+                }
             }
         }
 

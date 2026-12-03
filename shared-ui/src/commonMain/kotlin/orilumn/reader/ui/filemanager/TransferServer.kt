@@ -5,6 +5,8 @@ import orilumn.reader.net.TransferFile
 import orilumn.reader.net.TransferImportResult
 import orilumn.reader.net.TransferInspectItem
 import orilumn.reader.net.TransferItem
+import orilumn.reader.net.TransferKind
+import orilumn.reader.net.TransferScope
 import orilumn.reader.net.TransferTag
 
 /**
@@ -13,7 +15,7 @@ import orilumn.reader.net.TransferTag
  * 应用内的“远程管理”页与常驻的网络服务共用这一份回调装配：书库列表、封面、暂存上传、
  * 导入前对照都走同一套宿主能力，不在两处各写一遍。
  *
- * @param onImported 浏览器确认导入后回调本次成功导入的本数。
+ * @param onImported 浏览器确认导入后回调本次成功导入的数量。
  * @param onNote 导入结果的文字说明（失败/跳过的原因），由调用方决定显示位置。
  */
 fun FileManagerHost.createTransferServer(
@@ -21,43 +23,83 @@ fun FileManagerHost.createTransferServer(
     applyTextRevisions: Boolean,
     onImported: (Int) -> Unit = {},
     onNote: (String) -> Unit = {},
+): FileTransferServer = createTransferServer(
+    kinds = listOf(kind),
+    applyTextRevisions = applyTextRevisions,
+    onImported = { _, count -> onImported(count) },
+    onNote = { _, note -> onNote(note) },
+)
+
+/**
+ * 同一服务挂多类内容（网络服务：书库 + 字体），页面顶部提供切换。
+ * 每一类仍各自走该类型的宿主能力，不产生第二套事实来源。
+ */
+fun FileManagerHost.createTransferServer(
+    kinds: List<FileManagerKind>,
+    applyTextRevisions: Boolean,
+    onImported: (FileManagerKind, Int) -> Unit = { _, _ -> },
+    onNote: (FileManagerKind, String) -> Unit = { _, _ -> },
 ): FileTransferServer {
-    val request = FileManagerRequest(
-        FileManagerMode.Export,
-        kind,
-        applyTextRevisions = applyTextRevisions,
-    )
+    val scopes = kinds.distinct().map { kind ->
+        val request = FileManagerRequest(
+            FileManagerMode.Export,
+            kind,
+            applyTextRevisions = applyTextRevisions,
+        )
+        TransferScope(
+            kind = TransferKind(
+                id = kind.name.lowercase(),
+                // 书库页标题沿用读者熟悉的“书库”，字体页直接叫“字体”。
+                label = if (kind == FileManagerKind.Book) "书库" else kind.label,
+                extensions = kind.extensions,
+                uploadEnabled = true,
+                categories = kind == FileManagerKind.Book,
+                itemUnit = if (kind == FileManagerKind.Book) "本" else "个",
+            ),
+            listDownloads = {
+                libraryItems(kind)
+                    .filter { it.downloadable }
+                    .map { TransferFile(it.id, it.fileName, it.sizeBytes) }
+            },
+            readDownload = { id -> sourcePath(request, id) },
+            listLibrary = {
+                libraryItems(kind).map {
+                    TransferItem(
+                        id = it.id,
+                        name = it.fileName,
+                        sizeBytes = it.sizeBytes,
+                        detail = it.detail,
+                        hasCover = it.hasCover,
+                        tagIds = it.tagIds,
+                        addedAt = it.addedAt,
+                        readTime = it.readTime,
+                        downloadable = it.downloadable,
+                    )
+                }
+            },
+            listTags = {
+                libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
+            },
+            readCover = { id -> coverForSource(request, id) },
+            inspectUploads = { paths ->
+                val inspection = inspectImport(kind, paths)
+                (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
+                    .map { (c, freshness) ->
+                        TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
+                    }
+            },
+            importUploads = { paths, replacePaths ->
+                val outcome = importPaths(kind, paths, replacePaths.toSet())
+                if (outcome.imported > 0) onImported(kind, outcome.imported)
+                onNote(kind, importSummary(outcome, kind))
+                TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)
+            },
+            discardUploads = { paths -> paths.forEach { runCatching { deleteTempUpload(it) } } },
+        )
+    }
     return FileTransferServer(
         uploadDirPath = transferTempDir(),
         title = FileManagerCopy.REMOTE_MANAGE,
-        acceptExtensions = kind.extensions,
-        uploadEnabled = true,
-        listDownloads = {
-            libraryItems(kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
-        },
-        readDownload = { id -> sourcePath(request, id) },
-        listLibrary = {
-            libraryItems(kind).map {
-                TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover, it.tagIds, it.addedAt, it.readTime)
-            }
-        },
-        listTags = {
-            libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
-        },
-        readCover = { id -> coverForSource(request, id) },
-        inspectUploads = { paths ->
-            val inspection = inspectImport(kind, paths)
-            (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
-                .map { (c, freshness) ->
-                    TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
-                }
-        },
-        importUploads = { paths, replacePaths ->
-            val outcome = importPaths(kind, paths, replacePaths.toSet())
-            if (outcome.imported > 0) onImported(outcome.imported)
-            onNote(importSummary(outcome, kind))
-            TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)
-        },
-        discardUploads = { paths -> paths.forEach { runCatching { deleteTempUpload(it) } } },
+        scopes = scopes,
     )
 }

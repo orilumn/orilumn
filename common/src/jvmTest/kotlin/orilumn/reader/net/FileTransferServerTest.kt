@@ -118,7 +118,9 @@ class FileTransferServerTest {
             val (code, body) = get(port, "/")
             assertEquals(200, code)
             assertTrue(body.contains("书名.epub"))
-            assertTrue(body.contains("const EXTS=[\"epub\"];"))
+            // 单类型页不显示切换标签，但类型元数据仍由页面按同一套逻辑使用。
+            assertTrue(body.contains("const DEFAULT_KIND='default';"))
+            assertTrue(body.contains("\"extensions\":[\"epub\"]"))
             // 页面用沙箱 iframe + blob: 下载避开浏览器的「不安全下载」拦截。
             assertTrue(body.contains("/api/dl-helper"))
             assertTrue(body.contains("a[download]"))
@@ -142,6 +144,86 @@ class FileTransferServerTest {
             val disposition = contentDisposition(port, "/download/a1")
             assertTrue(disposition, disposition.contains("filename*=UTF-8''%E4%B9%A6%E5%90%8D.epub"))
             assertTrue(disposition, disposition.contains("filename=\"download.epub\""))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `网络服务页可在书库与字体间切换并按类型导入下载`() {
+        val fontFile = Files.createTempFile("transfer_font", ".ttf").toFile()
+        fontFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+        val bookScope = TransferScope(
+            kind = TransferKind("book", "书库", setOf("epub"), categories = true, itemUnit = "本"),
+            listLibrary = { listOf(TransferItem("b1", "书.epub", 1, "作者")) },
+            listDownloads = { listOf(TransferFile("b1", "书.epub", 1)) },
+            readDownload = { id -> if (id == "b1") fontFile.absolutePath else null },
+        )
+        val fontScope = TransferScope(
+            kind = TransferKind("font", "字体", setOf("ttf", "otf", "ttc", "otc"), itemUnit = "个"),
+            listLibrary = {
+                listOf(
+                    TransferItem("7", "导入字体.ttf", 4, "导入字体"),
+                    TransferItem("system:宋体", "宋体", detail = "系统字体", downloadable = false),
+                )
+            },
+            listDownloads = { listOf(TransferFile("7", "导入字体.ttf", 4)) },
+            readDownload = { id -> if (id == "7") fontFile.absolutePath else null },
+            inspectUploads = { paths -> paths.map { TransferInspectItem(it, "新字体.ttf", null, "fresh") } },
+            importUploads = { paths, _ -> TransferImportResult(imported = paths.size) },
+        )
+        val server = FileTransferServer(tempDir(), "远程管理", listOf(bookScope, fontScope))
+        val port = server.bindAndStart("127.0.0.1", 0)
+        try {
+            val (code, body) = get(port, "/")
+            assertEquals(200, code)
+            assertTrue(body.contains("书库"))
+            assertTrue(body.contains("字体"))
+            assertTrue(body.contains("id=\"kindTabs\""))
+
+            // 两类内容各自返回自己的列表：系统字体只展示，不可下载。
+            val (bookCode, bookJson) = get(port, "/api/library?kind=book")
+            assertEquals(200, bookCode)
+            assertTrue(bookJson.contains("书.epub"))
+            val (fontCode, fontJson) = get(port, "/api/library?kind=font")
+            assertEquals(200, fontCode)
+            assertTrue(fontJson.contains("宋体"))
+            assertTrue(fontJson.contains("\"downloadable\":false"))
+
+            // 下载按类型路由；字体 id 在书库里查不到。
+            assertEquals(
+                listOf<Byte>(1, 2, 3, 4),
+                get(port, "/download/7?kind=font").second.toByteArray().map { it.toInt().toByte() },
+            )
+            assertEquals(404, get(port, "/download/7?kind=book").first)
+            // 系统字体只展示，即使被手工拼出 id 也不能下载。
+            assertEquals(404, get(port, "/download/system:%E5%AE%8B%E4%BD%93?kind=font").first)
+
+            // 字体页只接受字体扩展名。
+            assertEquals(400, post(port, "/api/upload?kind=font&name=wrong.epub", byteArrayOf(1)).first)
+            val ok = post(
+                port,
+                "/api/upload?kind=font&name=" + URLEncoder.encode("新字体.ttf", "UTF-8"),
+                byteArrayOf(1, 2, 3),
+            )
+            assertEquals(200, ok.first)
+            assertTrue(ok.second.contains("新字体.ttf"))
+
+            val (inspectCode, inspected) = post(
+                port,
+                "/api/inspect?kind=font",
+                """{"paths":["staged.ttf"]}""".toByteArray(),
+            )
+            assertEquals(200, inspectCode)
+            assertTrue(inspected.contains("\"freshness\":\"fresh\""))
+
+            val (importCode, imported) = post(
+                port,
+                "/api/import?kind=font",
+                """{"paths":["staged.ttf"],"replacePaths":[]}""".toByteArray(),
+            )
+            assertEquals(200, importCode)
+            assertTrue(imported.contains("\"imported\":1"))
         } finally {
             server.stop()
         }

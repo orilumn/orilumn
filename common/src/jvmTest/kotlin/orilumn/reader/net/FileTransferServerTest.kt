@@ -86,6 +86,9 @@ class FileTransferServerTest {
             assertEquals("no-store", header(port, "/api/library", "Cache-Control"))
             // 页面加载与切回标签页时都要重新拉一次列表，不能只靠内嵌的首帧数据。
             assertTrue(body.contains("document.addEventListener('visibilitychange'"))
+            // 封面长宽比与书架一致（2:3），网格和列表都不能把封面拉宽。
+            assertTrue(body.contains(".cover{width:100%;aspect-ratio:2/3"))
+            assertTrue(body.contains(".list .cover{width:56px;min-width:56px;aspect-ratio:2/3"))
 
             val bad = post(port, "/api/upload?name=a.pdf", byteArrayOf(1, 2, 3))
             assertEquals(400, bad.first)

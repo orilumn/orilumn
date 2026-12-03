@@ -42,4 +42,7 @@ interface NetworkServiceHost {
      * 部分系统会冻结后台服务（如 vivo 的“允许后台高耗电”），需要读者在这里放行一次。
      */
     fun openBackgroundSettings() {}
+
+    /** 用系统浏览器打开访问地址（面板里点链接时调用）。 */
+    fun openInBrowser(url: String) {}
 }

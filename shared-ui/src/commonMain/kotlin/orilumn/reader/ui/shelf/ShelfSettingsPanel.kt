@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
@@ -41,6 +42,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +54,7 @@ import orilumn.reader.ui.panel.SetRow
 import orilumn.reader.ui.panel.SetSwitch
 import orilumn.reader.ui.panel.ThemeOpt
 import orilumn.reader.ui.reader.Palette
+import orilumn.reader.ui.reader.PanelGold
 import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.UiSliderRow
 import orilumn.reader.ui.reader.clearKbHoldOnMove
@@ -360,6 +363,10 @@ fun ShelfSettingsPanel(
                         AddressRow(
                             address = networkState?.address,
                             running = running,
+                            onOpen = {
+                                val address = networkState?.address ?: return@AddressRow
+                                networkServiceHost?.openInBrowser("http://$address")
+                            },
                             p = p,
                             nav = nav,
                             index = 3,
@@ -379,37 +386,32 @@ fun ShelfSettingsPanel(
                     item {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             Text(
-                                "同一 Wi-Fi 下的电脑或平板，用浏览器打开上面的地址，即可浏览、下载书库里的书，也可以上传书籍到书库。",
+                                "网络服务打开后，同一局域网内所有电脑（包括本机）均可通过浏览器管理本机书库，目前仅支持上传和下载。",
                                 color = p.muted2,
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "打开后切到后台、锁屏都不会中断；关闭开关、点通知里的“停止”，或从最近任务划掉应用后停止。",
+                                "删除系统通知或退出 Orilumn 后，后台服务也会随之关闭。",
                                 color = p.muted2,
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "如果锁屏后电脑访问超时，说明系统冻结了本应用。请在应用信息的“电量”里把电池选项改为“允许后台运行”“不限制”或“允许后台高耗电”（各品牌叫法不同），只需设置一次。",
+                                "如果发现锁屏后浏览器访问超时，请在系统的“应用设置”→“电量”中，把电池选项或后台耗电管理改为“允许后台运行”、“不限制”或“允许后台高耗电”（具体名称和位置取决于设备型号）。",
                                 color = p.muted2,
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(10.dp))
                             Box(
                                 modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
                                     .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
                                     .clickable { networkServiceHost?.openBackgroundSettings() }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                             ) {
                                 Text("打开应用设置", color = p.text, fontSize = 13.sp)
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "端口被占用时换一个端口或点“随机”。打开期间同一网络内任何人都能访问，请只在可信网络下使用。",
-                                color = p.muted2,
-                                fontSize = 12.sp,
-                            )
                         }
                     }
                 }
@@ -483,15 +485,17 @@ private fun PortRow(
     }
 }
 
-/** 访问地址行：只读展示，不占键盘焦点动作。 */
+/** 访问地址行：运行中显示可点击的链接，点击用系统浏览器打开。 */
 @Composable
 private fun AddressRow(
     address: String?,
     running: Boolean,
+    onOpen: () -> Unit,
     p: Palette,
     nav: PanelNav,
     index: Int,
 ) {
+    val link = address?.takeIf { running }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -503,12 +507,24 @@ private fun AddressRow(
         ) {
             Text("访问地址", color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
             Text(
-                text = if (running && address != null) "http://$address" else "服务未启动",
-                color = if (running && address != null) p.muted2 else p.muted2,
+                text = if (link != null) "http://$link" else "服务未启动",
+                color = if (link != null) PanelGold else p.muted2,
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 220.dp),
+                textDecoration = if (link != null) TextDecoration.Underline else null,
+                modifier = Modifier
+                    .widthIn(max = 220.dp)
+                    .then(
+                        if (link != null) {
+                            Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(onClick = onOpen)
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
         }
         PanelHLine(p.borderSoft, modifier = Modifier.padding(start = 16.dp, end = 16.dp))

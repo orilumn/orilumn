@@ -120,6 +120,12 @@ class NetworkServiceController private constructor(private val appContext: Conte
         runCatching { appContext.startActivity(intent) }
     }
 
+    override fun openInBrowser(url: String) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(intent) }
+    }
+
     /** 服务已绑定端口并可用。 */
     fun onStarted(address: String) {
         _state.update { it.copy(running = true, starting = false, address = address, error = null) }

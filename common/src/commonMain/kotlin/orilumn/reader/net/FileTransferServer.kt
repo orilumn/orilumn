@@ -269,6 +269,41 @@ class FileTransferServer(
                 runCatching { scope.discardUploads(req.paths) }
                 call.respondText("{}", ContentType.Application.Json)
             }
+            post("/api/delete") {
+                val scope = call.scope()
+                if (!scope.kind.deletable) {
+                    call.respondText(
+                        "{\"error\":\"当前列表不支持删除\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.Forbidden,
+                    )
+                    return@post
+                }
+                val req = runCatching { json.decodeFromString<TransferDeleteRequest>(call.receiveText()) }
+                    .getOrDefault(TransferDeleteRequest())
+                val id = req.id.trim()
+                if (id.isEmpty()) {
+                    call.respondText(
+                        "{\"error\":\"缺少要删除的条目\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+                val deleted = runCatching { scope.deleteItem(id) }.getOrDefault(false)
+                if (!deleted) {
+                    call.respondText(
+                        "{\"error\":\"条目不存在或不能删除\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.NotFound,
+                    )
+                    return@post
+                }
+                call.respondText(
+                    json.encodeToString(TransferDeleteResult(deleted = true)),
+                    ContentType.Application.Json,
+                )
+            }
             // 下载中转页：只负责把页面拿到的 Blob 触发成 blob: 下载。
             // 它由 `sandbox="allow-scripts allow-downloads"` 的 iframe 加载（不透明源），
             // 浏览器才不会把局域网 HTTP 下载当成「不安全下载」拦掉。
@@ -363,6 +398,8 @@ class FileTransferServer(
                 upload = it.kind.uploadEnabled,
                 categories = it.kind.categories,
                 itemUnit = it.kind.itemUnit,
+                listOnly = it.kind.listOnly,
+                deletable = it.kind.deletable,
             )
         }
         val kindsJson = json.encodeToString(kindMetas).replace("</", "<\\/")
@@ -379,9 +416,9 @@ class FileTransferServer(
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
             .wrap{max-width:1100px;margin:0 auto;padding:14px 24px 24px}
             .top{position:sticky;top:0;z-index:15;background:var(--bg);padding-top:10px;box-shadow:0 6px 8px -8px rgba(0,0,0,.25)}
-            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px}
+            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px;flex-wrap:wrap}
             h1{font-size:24px;margin:0}
-            .tabs{display:flex;gap:8px;margin:0 0 12px;flex-wrap:wrap}
+            .tabs{display:flex;gap:8px;margin:0;flex-wrap:wrap}
             .tab{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:6px 16px;border-radius:999px;font-size:14px;cursor:pointer}
             .tab.on{background:#2b2b2b;color:#fff;border-color:#2b2b2b}
             .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 16px;padding:10px 0 0}
@@ -405,6 +442,12 @@ class FileTransferServer(
             .cover img{width:100%;height:100%;object-fit:cover;display:block}
             .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
             .list .cover{width:56px;min-width:56px;aspect-ratio:2/3;border-radius:4px;overflow:hidden}
+            .fontItem{align-items:flex-start;gap:14px}
+            .fontItem .fontName{flex:0 0 160px;width:160px;min-width:0;line-height:1.5}
+            .fontItem .fontName .name{display:block;margin:0;color:inherit;text-decoration:none;word-break:break-word;overflow-wrap:anywhere}
+            .fontItem .weights{flex:1 1 0;min-width:0;font-size:12px;color:var(--muted);line-height:1.5;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
+            .deleteFont{flex:0 0 auto;width:32px;height:32px;padding:0;line-height:1;border-radius:8px;color:var(--bad)}
+            @media(max-width:560px){.fontItem .fontName{flex:0 0 112px;width:112px}}
             .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
             .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px;z-index:30}
             .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
@@ -413,8 +456,7 @@ class FileTransferServer(
             input[type=file]{display:none}
             </style></head><body><div class="wrap">
             <div class="top">
-            <div class="head"><h1>${escape(title)}</h1><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
-            <div class="tabs" id="kindTabs"></div>
+            <div class="head"><h1>${escape(title)}</h1><div class="tabs" id="kindTabs"></div><span class="spacer"></span><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
               <span id="msg" class="muted" role="status" aria-live="polite"></span>
@@ -603,6 +645,7 @@ class FileTransferServer(
             function syncKindControls(){
               if(pick) pick.style.display=currentKind().upload?'':'none';
               if(file) file.accept=currentExts().map(e=>'.'+e).join(',');
+              if(viewBtn) viewBtn.style.display=currentKind().listOnly?'none':'';
               sortBtn.textContent=sortLabel()+' ▼';
             }
             function switchKind(next){
@@ -622,26 +665,62 @@ class FileTransferServer(
               render();
               refresh();
             }
+            function deleteLibraryItem(id){
+              const item=library.find(x=>String(x.id)===String(id));
+              const label=item?bookName(item.name):'这个字体';
+              if(!confirm('删除字体“'+label+'”？该字体的全部字重都会被删除。')) return;
+              setMsg('正在删除…');
+              (async function(){
+                try{
+                  const r=await fetch('/api/delete?kind='+encodeURIComponent(kind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:String(id)})});
+                  const data=await r.json().catch(function(){return {}});
+                  if(!r.ok || data.deleted!==true) throw new Error(data.error||('HTTP '+r.status));
+                  setMsg('已删除“'+label+'”','ok');
+                  await refresh();
+                }catch(e){ setMsg('删除失败：'+(e&&e.message?e.message:e),'bad'); }
+              })();
+            }
             function render(){
               const items=filtered();
-              books.className=view==='grid'?'grid':'list';
-              viewBtn.innerHTML=view==='grid'?GRID_ICON:LIST_ICON;
-              viewBtn.title=view==='grid'?'网格':'列表';
+              const listOnly=currentKind().listOnly;
+              books.className=listOnly?'list':(view==='grid'?'grid':'list');
+              if(viewBtn){
+                viewBtn.style.display=listOnly?'none':'';
+                viewBtn.innerHTML=view==='grid'?GRID_ICON:LIST_ICON;
+                viewBtn.title=view==='grid'?'网格':'列表';
+              }
               sortBtn.textContent=sortLabel()+' ▼';
               books.innerHTML=items.map(item=>{
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
                 const downloadable=item.downloadable!==false;
                 const href='/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind);
                 const dl=downloadable?' download="'+esc(item.name)+'"':'';
+                const nameTag=downloadable
+                  ?'<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>'
+                  :'<div class="name">'+esc(bookName(item.name))+'</div>';
+                // 字体没有封面图：字体名与字重分成两列，字体列固定宽度，字重只在自己的列内折行。
+                if(listOnly){
+                  const fontNameTag=downloadable
+                    ?'<a class="name" href="'+href+'"'+dl+'>'+esc(bookName(item.name))+'</a>'
+                    :'<span class="name">'+esc(bookName(item.name))+'</span>';
+                  const weightsHtml=item.detail?'<div class="weights">'+esc(item.detail)+'</div>':'<div class="weights"></div>';
+                  const del=(currentKind().deletable && downloadable)
+                    ?'<button class="deleteFont" data-del-id="'+esc(item.id)+'" title="删除字体">✕</button>'
+                    :'';
+                  return '<div class="item fontItem" data-id="'+esc(item.id)+'"><div class="fontName">'+fontNameTag+'</div>'+weightsHtml+del+'</div>';
+                }
                 const coverInner=coverHtml(item);
                 const coverTag=downloadable
                   ?'<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverInner+'</a>'
                   :'<div class="cover">'+coverInner+'</div>';
-                const nameTag=downloadable
-                  ?'<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>'
-                  :'<div class="name">'+esc(bookName(item.name))+'</div>';
                 return '<div class="'+(view==='grid'?'card':'item')+'" data-id="'+esc(item.id)+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
+              books.querySelectorAll('.deleteFont').forEach(function(btn){
+                btn.onclick=function(e){
+                  e.preventDefault(); e.stopPropagation();
+                  deleteLibraryItem(btn.dataset.delId);
+                };
+              });
             }
             async function refresh(){
               const k=kind;

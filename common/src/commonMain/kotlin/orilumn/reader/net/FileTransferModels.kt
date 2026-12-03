@@ -21,7 +21,7 @@ data class TransferItem(
  * 远程管理页支持的一类内容（书库 / 字体）。
  *
  * [id] 是查询参数里的稳定标识；[label] 是页面上的切换标签；
- * [categories] 决定是否显示分类筛选菜单。
+ * [categories] 决定是否显示分类筛选菜单；[listOnly] 表示页面固定为列表视图（如字体没有封面图）。
  */
 data class TransferKind(
     val id: String,
@@ -31,6 +31,10 @@ data class TransferKind(
     val categories: Boolean = false,
     /** 数量单位（书用「本」，字体用「个」）。 */
     val itemUnit: String = "个",
+    /** true = 只有列表视图，不显示网格/列表切换（字体）。 */
+    val listOnly: Boolean = false,
+    /** true = 列表行可删除（字体页只含导入字体）。 */
+    val deletable: Boolean = false,
 )
 
 /** 浏览器端看到的类别元数据（不含服务端回调）。 */
@@ -42,6 +46,10 @@ data class TransferKindMeta(
     val upload: Boolean,
     val categories: Boolean,
     val itemUnit: String,
+    /** 固定列表视图；由页面隐藏网格/列表切换。 */
+    val listOnly: Boolean = false,
+    /** 列表行可删除；页面只在可下载条目上显示删除按钮。 */
+    val deletable: Boolean = false,
 )
 
 /** 一类内容的列表、下载、导入回调；由平台壳按类型装配。 */
@@ -58,6 +66,8 @@ class TransferScope(
     val importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
         { _, _ -> TransferImportResult() },
     val discardUploads: suspend (List<String>) -> Unit = {},
+    /** 删除一条可删除的列表项（导入字体按字族整族删除）；返回是否真的删掉。 */
+    val deleteItem: suspend (String) -> Boolean = { false },
 )
 
 /** 浏览器端书架分类。 */
@@ -99,6 +109,17 @@ data class TransferImportResult(
     val duplicates: Int = 0,
     val skipped: Int = 0,
     val note: String? = null,
+)
+
+/** 删除一条列表项（目前用于字体列表的整族删除）。 */
+@Serializable
+data class TransferDeleteRequest(
+    val id: String = "",
+)
+
+@Serializable
+data class TransferDeleteResult(
+    val deleted: Boolean = false,
 )
 
 @Serializable

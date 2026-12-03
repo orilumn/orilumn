@@ -55,6 +55,10 @@ fun FileManagerHost.createTransferServer(
                 uploadEnabled = true,
                 categories = kind == FileManagerKind.Book,
                 itemUnit = if (kind == FileManagerKind.Book) "本" else "个",
+                // 字体没有封面图，固定单列：字体名后面跟字重，行尾是删除按钮。
+                listOnly = kind == FileManagerKind.Font,
+                // 字体页只列导入字体，条目都可删。
+                deletable = kind == FileManagerKind.Font,
             ),
             listDownloads = {
                 libraryItems(kind)
@@ -95,6 +99,7 @@ fun FileManagerHost.createTransferServer(
                 TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)
             },
             discardUploads = { paths -> paths.forEach { runCatching { deleteTempUpload(it) } } },
+            deleteItem = { id -> deleteLibraryItem(kind, id) },
         )
     }
     return FileTransferServer(

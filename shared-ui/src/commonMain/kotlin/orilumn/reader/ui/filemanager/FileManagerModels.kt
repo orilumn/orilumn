@@ -201,7 +201,7 @@ interface FileManagerHost {
 
     /**
      * 浏览器局域网页显示的列表（导入页看书库、导出页可复用 sources）。
-     * 字体页同时列出系统字体，这些条目不可下载。
+     * 字体页只列已导入字体，系统字体不在远程页面展示。
      */
     suspend fun libraryItems(kind: FileManagerKind): List<TransferSource> = sources(
         FileManagerRequest(FileManagerMode.Export, kind, sourceIds = emptyList())
@@ -209,6 +209,12 @@ interface FileManagerHost {
 
     /** 浏览器局域网页显示的分类。 */
     suspend fun libraryTags(kind: FileManagerKind): List<Pair<Long, String>> = emptyList()
+
+    /**
+     * 删除浏览器列表里的一条内容（目前只有导入字体支持，按字族整族删除）。
+     * 宿主未实现时返回 false，页面不会显示删除入口。
+     */
+    suspend fun deleteLibraryItem(kind: FileManagerKind, id: String): Boolean = false
 
     /**
      * 源条目的真实文件路径（Wi-Fi 下载与本地导出共用，便于流式读写）。

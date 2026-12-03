@@ -160,17 +160,17 @@ class FileTransferServerTest {
             readDownload = { id -> if (id == "b1") fontFile.absolutePath else null },
         )
         val fontScope = TransferScope(
-            kind = TransferKind("font", "字体", setOf("ttf", "otf", "ttc", "otc"), itemUnit = "个"),
+            kind = TransferKind("font", "字体", setOf("ttf", "otf", "ttc", "otc"), itemUnit = "个", listOnly = true, deletable = true),
             listLibrary = {
                 listOf(
-                    TransferItem("7", "导入字体.ttf", 4, "导入字体"),
-                    TransferItem("system:宋体", "宋体", detail = "系统字体", downloadable = false),
+                    TransferItem("7", "导入字体", 4, "Regular / Bold"),
                 )
             },
             listDownloads = { listOf(TransferFile("7", "导入字体.ttf", 4)) },
             readDownload = { id -> if (id == "7") fontFile.absolutePath else null },
             inspectUploads = { paths -> paths.map { TransferInspectItem(it, "新字体.ttf", null, "fresh") } },
             importUploads = { paths, _ -> TransferImportResult(imported = paths.size) },
+            deleteItem = { id -> id == "7" },
         )
         val server = FileTransferServer(tempDir(), "远程管理", listOf(bookScope, fontScope))
         val port = server.bindAndStart("127.0.0.1", 0)
@@ -180,15 +180,24 @@ class FileTransferServerTest {
             assertTrue(body.contains("书库"))
             assertTrue(body.contains("字体"))
             assertTrue(body.contains("id=\"kindTabs\""))
+            // 书库/字体切换放在标题右侧，不再单独占一行。
+            assertTrue(body.contains("<h1>远程管理</h1><div class=\"tabs\" id=\"kindTabs\"></div>"))
+            // 字体固定列表视图：不显示网格/列表切换；字体名和字重分两列，字体列固定宽度，右侧是删除按钮。
+            assertTrue(body.contains("\"listOnly\":true"))
+            assertTrue(body.contains("fontItem"))
+            assertTrue(body.contains(".fontItem .fontName{flex:0 0 160px;width:160px;min-width:0;line-height:1.5}"))
+            assertTrue(body.contains(".fontItem .weights{flex:1 1 0;min-width:0;"))
+            assertTrue(body.contains("deleteFont"))
+            assertTrue(body.contains("viewBtn.style.display=currentKind().listOnly?'none':''"))
 
-            // 两类内容各自返回自己的列表：系统字体只展示，不可下载。
+            // 两类内容各自返回自己的列表。
             val (bookCode, bookJson) = get(port, "/api/library?kind=book")
             assertEquals(200, bookCode)
             assertTrue(bookJson.contains("书.epub"))
             val (fontCode, fontJson) = get(port, "/api/library?kind=font")
             assertEquals(200, fontCode)
-            assertTrue(fontJson.contains("宋体"))
-            assertTrue(fontJson.contains("\"downloadable\":false"))
+            assertTrue(fontJson.contains("导入字体"))
+            assertTrue(fontJson.contains("\"detail\":\"Regular / Bold\""))
 
             // 下载按类型路由；字体 id 在书库里查不到。
             assertEquals(
@@ -196,8 +205,6 @@ class FileTransferServerTest {
                 get(port, "/download/7?kind=font").second.toByteArray().map { it.toInt().toByte() },
             )
             assertEquals(404, get(port, "/download/7?kind=book").first)
-            // 系统字体只展示，即使被手工拼出 id 也不能下载。
-            assertEquals(404, get(port, "/download/system:%E5%AE%8B%E4%BD%93?kind=font").first)
 
             // 字体页只接受字体扩展名。
             assertEquals(400, post(port, "/api/upload?kind=font&name=wrong.epub", byteArrayOf(1)).first)
@@ -224,6 +231,23 @@ class FileTransferServerTest {
             )
             assertEquals(200, importCode)
             assertTrue(imported.contains("\"imported\":1"))
+
+            // 删除只对声明可删除的类型开放；字体条目按 id 交给宿主删整族。
+            assertEquals(
+                403,
+                post(port, "/api/delete?kind=book", """{"id":"b1"}""".toByteArray()).first,
+            )
+            val (deleteCode, deleted) = post(
+                port,
+                "/api/delete?kind=font",
+                """{"id":"7"}""".toByteArray(),
+            )
+            assertEquals(200, deleteCode)
+            assertTrue(deleted.contains("\"deleted\":true"))
+            assertEquals(
+                404,
+                post(port, "/api/delete?kind=font", """{"id":"missing"}""".toByteArray()).first,
+            )
         } finally {
             server.stop()
         }

@@ -23,39 +23,36 @@ class CoverLoader(
 ) {
     private val semaphore = Semaphore(permits)
 
-    /** 路径 → 封面图或 [NO_COVER]；按插入顺序淘汰最旧的。 */
-    private val cache = LinkedHashMap<String, Any>()
+    /**
+     * 路径 → 结果槽；**不在表里**才表示「还没读过」。
+     *
+     * 不能用哨兵对象混在同一个 `Any` 表里：槽里存的本来就是图或「无封面」，
+     * 之前把两者都塞成 `Any` 再强转 `ImageBitmap`，读到「无封面」那条就会
+     * ClassCastException（字体文件没有封面，第二次请求必崩）。bitmap 为 null 即无封面。
+     */
+    private val cache = LinkedHashMap<String, Slot>()
 
     suspend fun load(path: String): ImageBitmap? {
-        val hit = get(path)
-        if (hit !== NOT_LOADED) return hit as ImageBitmap?
+        get(path)?.let { return it.bitmap }
         return semaphore.withPermit {
-            val again = get(path)
-            if (again !== NOT_LOADED) {
-                again as ImageBitmap?
-            } else {
-                val bitmap = runCatching {
-                    readEpubCoverBytes(path)?.let { sampledImageBitmapOf(it, targetWidth) }
-                }.getOrNull()
-                put(path, bitmap ?: NO_COVER)
-                bitmap
-            }
+            // 等锁期间别的协程可能已经读完同一路径：再查一次，别再解一遍。
+            get(path)?.let { return@withPermit it.bitmap }
+            val bitmap = runCatching {
+                readEpubCoverBytes(path)?.let { sampledImageBitmapOf(it, targetWidth) }
+            }.getOrNull()
+            put(path, Slot(bitmap))
+            bitmap
         }
     }
 
-    private fun get(path: String): Any = synchronized(cache) { cache[path] ?: NOT_LOADED }
+    private fun get(path: String): Slot? = synchronized(cache) { cache[path] }
 
-    private fun put(path: String, value: Any) = synchronized(cache) {
+    private fun put(path: String, slot: Slot) = synchronized(cache) {
         if (cache.size >= maxEntries) cache.remove(cache.keys.first())
-        cache[path] = value
+        cache[path] = slot
         Unit
     }
 
-    private companion object {
-        /** 「还没人读过这个路径」。 */
-        val NOT_LOADED = Any()
-
-        /** 「读过了，这本书没有可显示的封面」。 */
-        val NO_COVER = Any()
-    }
+    /** bitmap 为 null 表示「读过了，这个路径没有可显示的封面」。 */
+    private class Slot(val bitmap: ImageBitmap?)
 }

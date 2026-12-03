@@ -304,79 +304,11 @@ class FileTransferServer(
                     ContentType.Application.Json,
                 )
             }
-            // 下载中转页：只负责把页面拿到的 Blob 触发成 blob: 下载。
-            // 它由 `sandbox="allow-scripts allow-downloads"` 的 iframe 加载（不透明源），
-            // 浏览器才不会把局域网 HTTP 下载当成「不安全下载」拦掉。
+            // 下载中转页：由 `sandbox="allow-scripts allow-downloads"` 的 iframe 加载（不透明源），
+            // 收到页面递来的下载地址后直接点一个 `<a download>`，由浏览器自己下载。
+            // 这样既不会把局域网 HTTP 下载当成「不安全下载」拦掉，也不用先把整本书读进内存。
             get("/api/dl-helper") {
                 call.respondText(downloadHelperPage(), ContentType.Text.Html)
-            }
-            // 批量下载打成一个 ZIP：浏览器只发起一次下载，不会弹「允许下载多个文件」。
-            get("/download-batch") {
-                val scope = call.scope()
-                val ids = call.request.queryParameters["ids"].orEmpty()
-                    .split(',')
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .distinct()
-                if (ids.isEmpty()) {
-                    call.respondText("缺少要下载的条目", status = HttpStatusCode.BadRequest)
-                    return@get
-                }
-                val downloads = runCatching { scope.listDownloads() }.getOrDefault(emptyList())
-                val picked = ids.mapNotNull { id ->
-                    val meta = downloads.firstOrNull { it.id == id } ?: return@mapNotNull null
-                    val path = runCatching { scope.readDownload(id) }.getOrNull() ?: return@mapNotNull null
-                    meta to path
-                }
-                if (picked.isEmpty()) {
-                    call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
-                    return@get
-                }
-                val fs = FileSystem.SYSTEM
-                val temp = uploadDirPath.toPath() / "batch-${System.nanoTime()}.zip"
-                var prepared = false
-                try {
-                    val names = uniqueArchiveNames(picked.map { it.first.fileName })
-                    StoredZipWriter.write(
-                        entries = picked.mapIndexed { index, pair ->
-                            StoredZipWriter.Entry(names[index], pair.second)
-                        },
-                        output = temp,
-                    )
-                    val zipName = "书库-${picked.size}本.zip"
-                    val encoded = encodeFileName(zipName)
-                    val fallback = asciiFallbackName(zipName, "zip")
-                    call.response.header(
-                        "Content-Disposition",
-                        "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
-                    )
-                    prepared = true
-                    call.respondBytesWriter(
-                        contentType = ContentType.Application.Zip,
-                        status = HttpStatusCode.OK,
-                        contentLength = fs.metadataOrNull(temp)?.size,
-                    ) {
-                        val source = fs.source(temp).buffer()
-                        try {
-                            val buf = ByteArray(STREAM_BUF)
-                            while (true) {
-                                val n = source.read(buf)
-                                if (n < 0) break
-                                if (n > 0) writeFully(buf, 0, n)
-                            }
-                        } finally {
-                            runCatching { source.close() }
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (prepared) throw t
-                    call.respondText(
-                        "打包下载失败：${t.message ?: "未知错误"}",
-                        status = HttpStatusCode.InternalServerError,
-                    )
-                } finally {
-                    runCatching { fs.delete(temp) }
-                }
             }
             get("/download/{id}") {
                 val scope = call.scope()
@@ -420,24 +352,6 @@ class FileTransferServer(
         }
     }
 
-
-    /** 打包下载内的文件名：去掉路径分隔符与控制字符，并保证大小写不敏感地不重名。 */
-    private fun uniqueArchiveNames(names: List<String>): List<String> {
-        val used = mutableSetOf<String>()
-        return names.map { raw ->
-            val leaf = raw.replace('\\', '/').substringAfterLast('/').trim().ifBlank { "download" }
-            val safe = leaf.map { if (it.code < 0x20) '_' else it }.joinToString("")
-            var candidate = safe
-            var n = 1
-            while (!used.add(candidate.lowercase())) {
-                val stem = safe.substringBeforeLast('.', safe)
-                val ext = safe.substringAfterLast('.', "")
-                candidate = if (ext.isEmpty()) "$stem-$n" else "$stem-$n.$ext"
-                n++
-            }
-            candidate
-        }
-    }
 
     private fun uniqueTarget(sanitized: String, extensions: Set<String>): okio.Path {
         val fs = FileSystem.SYSTEM
@@ -630,105 +544,67 @@ class FileTransferServer(
             }
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
             // ---- 下载 ----
-            // Chrome / Edge 会把局域网 HTTP 下载直接标成「不安全下载」并拦掉（下载栏只剩一个未确认文件）。
-            // 这里先在同源页面里把文件取成 Blob，再交给 sandbox iframe 用 blob: 触发下载：
-            // 发起方变成不透明源、地址是 blob:，浏览器就不再按不安全下载处理。
-            // 顺便把取文件的过程显示在顶部，读者能看见进度，而不是点完一片安静。
-            var dlFrame=null, dlReady=false, dlBusy=false, dlTimer=0, dlName='', dlResolve=null, dlReject=null;
-            function canBlobDownload(){
-              return /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent)
-                && typeof fetch==='function' && typeof Blob==='function'
-                && typeof URL.createObjectURL==='function';
+            // 每本书单独下载，不打包成 ZIP（读者拿到后不用再解压）。
+            // 由浏览器自己下载：响应一到就弹保存位置/开始下载，页面不再把整本书读进内存等待。
+            // Chromium 会把局域网 HTTP 下载当成「不安全下载」拦掉，所以交给 sandbox iframe
+            // 以不透明源发起；其他浏览器直接用原生 <a download>。
+            var dlFrame=null, dlHelper=null, dlReady=false, dlBusy=false;
+            function isChromium(){
+              return /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent);
             }
             function ensureHelper(){
-              if(dlFrame) return;
-              dlFrame=document.createElement('iframe');
-              dlFrame.setAttribute('sandbox','allow-scripts allow-downloads');
-              dlFrame.style.display='none';
-              dlFrame.onload=function(){dlReady=true;};
-              dlFrame.src='/api/dl-helper';
-              document.body.appendChild(dlFrame);
-            }
-            function finishDownload(err){
-              if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-              dlBusy=false;
-              var resolve=dlResolve, reject=dlReject;
-              dlResolve=null; dlReject=null;
-              if(err){ if(reject) reject(err); } else if(resolve) resolve();
-            }
-            function startBlobDownload(url, fileName, label, blobType){
-              if(dlBusy) return Promise.reject(new Error('请等当前下载完成'));
-              // 非 Chromium：直接交给浏览器原生下载，不经过 Blob 中转。
-              if(!canBlobDownload()){
-                var a=document.createElement('a');
-                a.href=url;
-                a.download=fileName;
-                document.body.appendChild(a); a.click(); document.body.removeChild(a);
-                setMsg('已开始保存《'+bookName(fileName)+'》','ok');
-                return Promise.resolve();
-              }
-              dlBusy=true; dlName=fileName;
-              var started=Date.now();
-              setMsg('正在准备《'+label+'》…（0s）');
-              dlTimer=setInterval(function(){
-                setMsg('正在准备《'+label+'》…（'+Math.round((Date.now()-started)/1000)+'s）');
-              },500);
-              return new Promise(function(resolve,reject){
-                dlResolve=resolve; dlReject=reject;
-                (async function(){
-                  try{
-                    var r=await fetch(url);
-                    if(!r.ok) throw new Error('HTTP '+r.status);
-                    var total=Number(r.headers.get('content-length')||0);
-                    var chunks=[], received=0;
-                    if(r.body && r.body.getReader){
-                      var reader=r.body.getReader();
-                      for(;;){
-                        var step=await reader.read();
-                        if(step.done) break;
-                        chunks.push(step.value);
-                        received+=step.value.length;
-                        if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                        setMsg('正在下载《'+label+'》 '+(total?Math.floor(received*100/total)+'% ':'')+(received/1048576).toFixed(1)+'MB');
-                      }
-                    }else{
-                      var b=await r.blob();
-                      chunks.push(b); received=b.size;
-                      if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                    }
-                    if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                    if(!dlReady || !dlFrame || !dlFrame.contentWindow) throw new Error('下载组件未就绪，请重试');
-                    dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:blobType}),name:fileName},'*');
-                    setMsg('正在保存《'+bookName(fileName)+'》…','ok');
-                  }catch(e){
-                    setMsg('下载失败：'+(e&&e.message?e.message:e),'bad');
-                    finishDownload(e);
-                  }
-                })();
+              if(dlHelper) return dlHelper;
+              dlHelper=new Promise(function(resolve){
+                var done=false;
+                function finish(){ if(done) return; done=true; resolve(); }
+                dlFrame=document.createElement('iframe');
+                dlFrame.setAttribute('sandbox','allow-scripts allow-downloads');
+                dlFrame.style.display='none';
+                dlFrame.onload=function(){dlReady=true;finish();};
+                dlFrame.src='/api/dl-helper';
+                document.body.appendChild(dlFrame);
+                // 中转页迟迟不就绪就退回原生下载，不让下载卡在等待里。
+                setTimeout(finish,3000);
               });
+              return dlHelper;
             }
-            window.addEventListener('message',function(e){
-              var m=e.data||{};
-              if(m.type==='saved'){
-                setMsg('已开始保存《'+bookName(dlName)+'》','ok');
-                finishDownload(null);
-              }else if(m.type==='failed'){
-                setMsg('保存失败：'+(m.message||'未知错误'),'bad');
-                finishDownload(new Error(m.message||'保存失败'));
+            function itemFileName(item){return String(item.name||('download.'+(currentExts()[0]||'bin')))}
+            function itemLabel(item){return bookName(itemFileName(item))}
+            function nativeDownload(url,fileName){
+              var a=document.createElement('a');
+              a.href=url; a.download=fileName;
+              document.body.appendChild(a); a.click(); document.body.removeChild(a);
+            }
+            async function triggerDownload(url,fileName){
+              if(isChromium()){
+                await ensureHelper();
+                if(dlReady && dlFrame && dlFrame.contentWindow){
+                  dlFrame.contentWindow.postMessage({type:'url',url:url,name:fileName},'*');
+                  return;
+                }
               }
-            });
+              nativeDownload(url,fileName);
+            }
             async function downloadSelectedItems(){
               if(dlBusy){ setMsg('请等当前下载完成','warn'); return; }
               const items=filtered().filter(x=>selectedIds.has(String(x.id)) && x.downloadable!==false);
               if(!items.length){ setMsg('没有可下载的条目','warn'); return; }
-              const ids=items.map(x=>String(x.id)).join(',');
-              const url='/download-batch?kind='+encodeURIComponent(kind)+'&ids='+encodeURIComponent(ids);
-              const name='书库-'+items.length+'本.zip';
-              if(canBlobDownload()) ensureHelper();
+              const k=kind;
+              dlBusy=true;
               try{
-                await startBlobDownload(url,name,'选中的 '+items.length+' 本书','application/zip');
-                setMsg('已开始保存《'+name+'》','ok');
-              }catch(e){ setMsg('下载失败：'+(e&&e.message?e.message:e),'bad'); }
+                for(let i=0;i<items.length;i++){
+                  const item=items[i];
+                  setMsg('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(item));
+                  await triggerDownload(
+                    '/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(k),
+                    itemFileName(item)
+                  );
+                  if(i<items.length-1) await new Promise(function(r){setTimeout(r,300);});
+                }
+                setMsg('已开始下载 '+items.length+' 本','ok');
+              }finally{
+                dlBusy=false;
+              }
             }
             function coverHtml(item){
               if(item.hasCover) return '<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind)+'" alt="">';
@@ -1010,30 +886,25 @@ class FileTransferServer(
         """.trimIndent()
     }
     /**
-     * 下载中转页：由 sandbox iframe 加载，只做一件事——把页面递过来的 Blob 变成一次 `blob:` 下载。
+     * 下载中转页：由 sandbox iframe 加载，只做一件事——把页面递来的下载地址点成一次原生下载。
      *
      * 为什么不在页面里直接 `a.click()`：Chrome/Edge 对「从不安全来源发起的 HTTP 下载」直接拦，
-     * 而 `blob:` 地址 + 不透明源发起可以避开这条判定；文件仍由页面自己下载，不经过额外服务。
+     * 改由不透明源发起可以避开这条判定；文件仍由浏览器直接下载，不经过额外的缓冲或中转。
      */
     private fun downloadHelperPage(): String = """
         <!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>download</title></head><body>
         <script>
         window.addEventListener('message', function (e) {
           var m = e.data || {};
-          if (m.type !== 'blob') return;
+          if (m.type !== 'url' || !m.url) return;
           try {
-            var url = URL.createObjectURL(m.blob);
             var a = document.createElement('a');
-            a.href = url;
-            a.download = m.name || 'download';
+            a.href = m.url;
+            if (m.name) a.download = m.name;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-            setTimeout(function () { URL.revokeObjectURL(url); }, 120000);
-            parent.postMessage({ type: 'saved' }, '*');
-          } catch (err) {
-            parent.postMessage({ type: 'failed', message: String((err && err.message) || err) }, '*');
-          }
+          } catch (err) {}
         });
         </script></body></html>
     """.trimIndent()

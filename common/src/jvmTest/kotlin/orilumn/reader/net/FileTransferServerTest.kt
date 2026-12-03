@@ -4,12 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.file.Files
-import java.util.zip.ZipInputStream
 
 class FileTransferServerTest {
 
@@ -21,17 +19,6 @@ class FileTransferServerTest {
             val code = c.responseCode
             val body = (if (code < 400) c.inputStream else c.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
-            code to body
-        } finally {
-            c.disconnect()
-        }
-    }
-
-    private fun getBytes(port: Int, path: String): Pair<Int, ByteArray> {
-        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
-        return try {
-            val code = c.responseCode
-            val body = (if (code < 400) c.inputStream else c.errorStream)?.readBytes() ?: byteArrayOf()
             code to body
         } finally {
             c.disconnect()
@@ -134,10 +121,10 @@ class FileTransferServerTest {
             // 单类型页不显示切换标签，但类型元数据仍由页面按同一套逻辑使用。
             assertTrue(body.contains("const DEFAULT_KIND='default';"))
             assertTrue(body.contains("\"extensions\":[\"epub\"]"))
-            // 页面用沙箱 iframe + blob: 下载避开浏览器的「不安全下载」拦截。
+            // 页面用沙箱 iframe 直接发起原生下载，既避开浏览器的「不安全下载」拦截，也不先缓冲整本书。
             assertTrue(body.contains("/api/dl-helper"))
             assertTrue(body.contains("downloadSelectedItems"))
-            assertTrue(body.contains("正在下载《"))
+            assertTrue(body.contains("正在下载 "))
             // 下载入口要从书卡上找到书籍 id，卡片的 data-id 是这条链路的锚点。
             assertTrue(body.contains("\" data-id=\"'+esc(item.id)+'\""))
             // 书卡点击只负责选中/取消，不再直接下载。
@@ -147,8 +134,9 @@ class FileTransferServerTest {
 
             val (helperCode, helper) = get(port, "/api/dl-helper")
             assertEquals(200, helperCode)
-            assertTrue(helper.contains("URL.createObjectURL"))
-            assertTrue(helper.contains("parent.postMessage"))
+            assertTrue(helper.contains("m.type !== 'url'"))
+            assertTrue(helper.contains("a.href = m.url"))
+            assertFalse(helper.contains("createObjectURL"))
 
             val (dataCode, data) = get(port, "/download/a1")
             assertEquals(200, dataCode)
@@ -176,13 +164,8 @@ class FileTransferServerTest {
         val bookScope = TransferScope(
             kind = TransferKind("book", "书库", setOf("epub"), categories = true, itemUnit = "本", deletable = true),
             listLibrary = { listOf(TransferItem("b1", "书.epub", 1, "作者")) },
-            listDownloads = {
-                listOf(
-                    TransferFile("b1", "书.epub", 1),
-                    TransferFile("b2", "书.epub", 1),
-                )
-            },
-            readDownload = { id -> if (id == "b1" || id == "b2") fontFile.absolutePath else null },
+            listDownloads = { listOf(TransferFile("b1", "书.epub", 1)) },
+            readDownload = { id -> if (id == "b1") fontFile.absolutePath else null },
             deleteItem = { id -> id == "b1" },
         )
         val fontScope = TransferScope(
@@ -237,7 +220,8 @@ class FileTransferServerTest {
             assertTrue(body.contains("box-shadow:0 0 0 2px var(--accent)"))
             assertTrue(body.contains("clampGridMeta"))
             assertTrue(body.contains("-webkit-line-clamp:3"))
-            assertTrue(body.contains("/download-batch"))
+            assertFalse(body.contains("/download-batch"))
+            assertTrue(body.contains("'/download/'+encodeURIComponent(item.id)"))
             assertFalse(body.contains("deleteFont"))
             assertTrue(body.contains("viewBtn.style.display=currentKind().listOnly?'none':''"))
 
@@ -256,25 +240,6 @@ class FileTransferServerTest {
                 get(port, "/download/7?kind=font").second.toByteArray().map { it.toInt().toByte() },
             )
             assertEquals(404, get(port, "/download/7?kind=book").first)
-
-            // 批量下载打成一个 ZIP：浏览器只发起一次下载，不再弹「允许下载多个文件」。
-            val (zipCode, zipBytes) = getBytes(port, "/download-batch?kind=book&ids=b1,b2")
-            assertEquals(200, zipCode)
-            val entryNames = ArrayList<String>()
-            ZipInputStream(ByteArrayInputStream(zipBytes)).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    entryNames += entry.name
-                    zip.readBytes()
-                }
-            }
-            assertEquals(listOf("书.epub", "书-1.epub"), entryNames)
-            assertTrue(
-                contentDisposition(port, "/download-batch?kind=book&ids=b1")
-                    .contains("filename*=UTF-8''"),
-            )
-            assertEquals(400, get(port, "/download-batch?kind=book").first)
-            assertEquals(404, get(port, "/download-batch?kind=book&ids=missing").first)
 
             // 字体页只接受字体扩展名。
             assertEquals(400, post(port, "/api/upload?kind=font&name=wrong.epub", byteArrayOf(1)).first)

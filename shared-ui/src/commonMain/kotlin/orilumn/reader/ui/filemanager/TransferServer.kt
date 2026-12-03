@@ -1,0 +1,63 @@
+package orilumn.reader.ui.filemanager
+
+import orilumn.reader.net.FileTransferServer
+import orilumn.reader.net.TransferFile
+import orilumn.reader.net.TransferImportResult
+import orilumn.reader.net.TransferInspectItem
+import orilumn.reader.net.TransferItem
+import orilumn.reader.net.TransferTag
+
+/**
+ * 用文件管理器宿主组装局域网传输服务。
+ *
+ * 应用内的“远程管理”页与常驻的网络服务共用这一份回调装配：书库列表、封面、暂存上传、
+ * 导入前对照都走同一套宿主能力，不在两处各写一遍。
+ *
+ * @param onImported 浏览器确认导入后回调本次成功导入的本数。
+ * @param onNote 导入结果的文字说明（失败/跳过的原因），由调用方决定显示位置。
+ */
+fun FileManagerHost.createTransferServer(
+    kind: FileManagerKind,
+    applyTextRevisions: Boolean,
+    onImported: (Int) -> Unit = {},
+    onNote: (String) -> Unit = {},
+): FileTransferServer {
+    val request = FileManagerRequest(
+        FileManagerMode.Export,
+        kind,
+        applyTextRevisions = applyTextRevisions,
+    )
+    return FileTransferServer(
+        uploadDirPath = transferTempDir(),
+        title = FileManagerCopy.REMOTE_MANAGE,
+        acceptExtensions = kind.extensions,
+        uploadEnabled = true,
+        listDownloads = {
+            libraryItems(kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
+        },
+        readDownload = { id -> sourcePath(request, id) },
+        listLibrary = {
+            libraryItems(kind).map {
+                TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover, it.tagIds, it.addedAt, it.readTime)
+            }
+        },
+        listTags = {
+            libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
+        },
+        readCover = { id -> coverForSource(request, id) },
+        inspectUploads = { paths ->
+            val inspection = inspectImport(kind, paths)
+            (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
+                .map { (c, freshness) ->
+                    TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
+                }
+        },
+        importUploads = { paths, replacePaths ->
+            val outcome = importPaths(kind, paths, replacePaths.toSet())
+            if (outcome.imported > 0) onImported(outcome.imported)
+            onNote(importSummary(outcome, kind))
+            TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)
+        },
+        discardUploads = { paths -> paths.forEach { runCatching { deleteTempUpload(it) } } },
+    )
+}

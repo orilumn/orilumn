@@ -43,7 +43,8 @@ data class TransferFile(
  * - 导入页显示服务端书库，浏览器上传后先落暂存、检查重复，再由用户确认导入；
  * - 导出页显示本次可导出的书库条目，浏览器点击下载。
  *
- * 页面进出即启停（`start`/`stop`），首版不做后台常驻。
+ * 页面进出即启停（`start`/`stop`）；网络服务模式下由前台服务常驻持有，
+ * 页面只显示状态，不再负责启停。
  */
 class FileTransferServer(
     private val uploadDirPath: String,
@@ -86,6 +87,28 @@ class FileTransferServer(
         }
         Logger.w(tag, "bind port range $PORT..${PORT + 9} failed")
         return null
+    }
+
+    /**
+     * 按指定端口启动（网络服务面板使用）：只绑这一个端口，不向后找空缺，
+     * 端口被占用时由调用方提示读者换端口或点“随机”。
+     */
+    fun startOn(port: Int): StartResult {
+        val ip = lanIpv4()
+        if (ip == null) {
+            Logger.w(tag, "no lan ipv4")
+            return StartResult.NoLan
+        }
+        val bound = runCatching { bindAndStart("0.0.0.0", port) }.getOrNull()
+            ?: return StartResult.PortUnavailable
+        return StartResult.Ok("$ip:$bound")
+    }
+
+    /** 指定端口启动的结果：成功给地址，失败区分“没有局域网”和“端口不可用”。 */
+    sealed interface StartResult {
+        data class Ok(val address: String) : StartResult
+        data object NoLan : StartResult
+        data object PortUnavailable : StartResult
     }
 
     /** 绑定并启动（单测用 `bindAndStart("127.0.0.1", 0)` 避开局域网依赖）。 */

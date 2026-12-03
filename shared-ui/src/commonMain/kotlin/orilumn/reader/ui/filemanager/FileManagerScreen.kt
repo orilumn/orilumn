@@ -73,12 +73,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.backhandler.BackHandler
 import kotlinx.coroutines.launch
-import orilumn.reader.net.FileTransferServer
-import orilumn.reader.net.TransferFile
-import orilumn.reader.net.TransferInspectItem
-import orilumn.reader.net.TransferImportResult
-import orilumn.reader.net.TransferItem
-import orilumn.reader.net.TransferTag
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.panel.PanelHLine
@@ -1092,55 +1086,11 @@ fun LanTransferScreen(
     var receiptCount by remember { mutableStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
     val server = remember(kind, host, applyTextRevisions) {
-        FileTransferServer(
-            uploadDirPath = host.transferTempDir(),
-            title = FileManagerCopy.REMOTE_MANAGE,
-            acceptExtensions = kind.extensions,
-            uploadEnabled = true,
-            listDownloads = {
-                host.libraryItems(kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
-            },
-            readDownload = { id ->
-                host.sourcePath(
-                    FileManagerRequest(
-                        FileManagerMode.Export,
-                        kind,
-                        applyTextRevisions = applyTextRevisions,
-                    ),
-                    id,
-                )
-            },
-            listLibrary = {
-                val items = host.libraryItems(kind)
-                items.map { TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover, it.tagIds, it.addedAt, it.readTime) }
-            },
-            listTags = {
-                host.libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
-            },
-            readCover = { id ->
-                host.coverForSource(
-                    FileManagerRequest(
-                        FileManagerMode.Export,
-                        kind,
-                        applyTextRevisions = applyTextRevisions,
-                    ),
-                    id,
-                )
-            },
-            inspectUploads = { paths ->
-                val inspection = host.inspectImport(kind, paths)
-                (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
-                    .map { (c, freshness) ->
-                        TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
-                    }
-            },
-            importUploads = { paths, replacePaths ->
-                val outcome = host.importPaths(kind, paths, replacePaths.toSet())
-                if (outcome.imported > 0) receiptCount += outcome.imported
-                note = importSummary(outcome, kind)
-                TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)
-            },
-            discardUploads = { paths -> paths.forEach { runCatching { host.deleteTempUpload(it) } } },
+        host.createTransferServer(
+            kind = kind,
+            applyTextRevisions = applyTextRevisions,
+            onImported = { receiptCount += it },
+            onNote = { note = it },
         )
     }
     DisposableEffect(server) {

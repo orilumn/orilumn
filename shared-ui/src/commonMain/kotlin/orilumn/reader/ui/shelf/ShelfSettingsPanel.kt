@@ -1,27 +1,57 @@
 package orilumn.reader.ui.shelf
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.panel.PanelDrawer
 import orilumn.reader.ui.panel.PanelHeader
+import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.panel.SetRow
 import orilumn.reader.ui.panel.SetSwitch
 import orilumn.reader.ui.panel.ThemeOpt
+import orilumn.reader.ui.reader.Palette
 import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.UiSliderRow
 import orilumn.reader.ui.reader.clearKbHoldOnMove
@@ -30,12 +60,16 @@ import orilumn.reader.ui.reader.panelKeyEvents
 import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.appPalette
+import kotlinx.coroutines.launch
 
 private val themeOptions = listOf(
     ColorThemeMode.System to "跟随系统",
     ColorThemeMode.Light to "浅色",
     ColorThemeMode.Dark to "深色",
 )
+
+/** 设置抽屉里的三页：主页、外观模式子页、网络服务子页。 */
+private enum class SettingsPage { Main, Theme, Network }
 
 /**
  * 书架设置面板（用户层·共享 UI）：直接复用阅读设置的抽屉外壳、头部与行组件，
@@ -57,26 +91,61 @@ fun ShelfSettingsPanel(
     onCoverSizePreview: (Int) -> Unit,
     onCoverSizeCommit: (Int) -> Unit,
     onExportRevisedEpubChange: (Boolean) -> Unit,
+    /** 常驻网络服务宿主；桌面传 null，不显示该入口。 */
+    networkServiceHost: NetworkServiceHost? = null,
     onDismiss: () -> Unit,
 ) {
     // 与阅读设置同一副 Palette，保证两套面板连分隔线和行高亮都逐像素一致。
     val p = readerPanelPalette(appPalette().dark)
     val currentLabel = themeOptions.first { it.first == colorTheme }.second
+    val networkState = if (networkServiceHost != null) {
+        networkServiceHost.state.collectAsState().value
+    } else {
+        null
+    }
 
-    var subpage by remember { mutableStateOf(false) }
-    val listState = remember(subpage) { LazyListState() }
-    val nav = remember(subpage) { PanelNav().apply { activeIdx = 0 } }
+    var page by remember { mutableStateOf(SettingsPage.Main) }
+    val subpage = page != SettingsPage.Main
+    val listState = remember(page) { LazyListState() }
+    val nav = remember(page) { PanelNav().apply { activeIdx = 0 } }
     val scope = rememberCoroutineScope()
     val drawerFr = remember { FocusRequester() }
+    val portFr = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    // 端口输入先留在本地，失焦或按“完成”才提交，避免每敲一位就重启一次服务。
+    var portText by remember(networkState?.port) {
+        mutableStateOf(networkState?.port?.takeIf { it > 0 }?.toString() ?: "")
+    }
+    var portError by remember { mutableStateOf<String?>(null) }
+    var portFocused by remember { mutableStateOf(false) }
+    fun commitPort() {
+        val host = networkServiceHost ?: return
+        val value = portText.trim().toIntOrNull()
+        portError = when {
+            value == null -> "请输入 1024–65535 之间的端口号"
+            value !in 1024..65535 -> "端口号需在 1024–65535 之间"
+            value == networkState?.port -> null
+            else -> {
+                host.setPort(value)
+                null
+            }
+        }
+    }
 
     LaunchedEffect(visible) {
-        if (!visible) subpage = false
-    }
-    LaunchedEffect(visible) {
-        if (visible) drawerFr.requestFocus()
+        if (!visible) {
+            page = SettingsPage.Main
+        } else {
+            drawerFr.requestFocus()
+        }
     }
 
-    val rowCount = if (subpage) themeOptions.size else 3
+    val rowCount = when (page) {
+        SettingsPage.Main -> if (networkServiceHost != null) 4 else 3
+        SettingsPage.Theme -> themeOptions.size
+        SettingsPage.Network -> 4
+    }
     fun move(dir: Int) {
         nav.move(dir, count = rowCount, isValid = { true }) { idx ->
             scope.ensureListVisible(listState, idx, dir)
@@ -84,21 +153,29 @@ fun ShelfSettingsPanel(
     }
     fun pick(index: Int) = onPickTheme(themeOptions[index.coerceIn(themeOptions.indices)].first)
     fun toggleExport() = onExportRevisedEpubChange(!exportRevisedEpub)
+    fun toggleRunning() = networkServiceHost?.setRunning(!(networkState?.running ?: false))
+    fun toggleAutoStart() = networkServiceHost?.setAutoStart(!(networkState?.autoStart ?: false))
     fun onEnter() {
-        if (!subpage) {
-            when (nav.activeIdx) {
-                0 -> subpage = true
+        val idx = nav.activeIdx ?: 0
+        when (page) {
+            SettingsPage.Main -> when (idx) {
+                0 -> page = SettingsPage.Theme
                 2 -> toggleExport()
+                3 -> if (networkServiceHost != null) page = SettingsPage.Network
             }
-        } else {
-            pick(nav.activeIdx ?: 0)
+            SettingsPage.Theme -> pick(idx)
+            SettingsPage.Network -> when (idx) {
+                0 -> toggleRunning()
+                1 -> toggleAutoStart()
+                2 -> portFr.requestFocus()
+            }
         }
     }
     fun onEscape() {
-        if (subpage) subpage = false else onDismiss()
+        if (subpage) page = SettingsPage.Main else onDismiss()
     }
     fun stepTheme(dir: Int) {
-        if (!subpage) return
+        if (page != SettingsPage.Theme) return
         val next = (nav.activeIdx ?: 0) + dir
         if (next !in themeOptions.indices) return
         nav.land(next)
@@ -106,11 +183,19 @@ fun ShelfSettingsPanel(
         pick(next)
     }
     fun stepCover(dir: Int) {
-        if (subpage || nav.activeIdx != 1) return
+        if (page != SettingsPage.Main || nav.activeIdx != 1) return
         val next = shelfCoverSize + dir
         if (next !in 0..100) return
         onCoverSizePreview(next)
         onCoverSizeCommit(next)
+    }
+    fun stepToggle(dir: Int) {
+        if (page == SettingsPage.Network) {
+            when (nav.activeIdx) {
+                0 -> if (dir != 0) toggleRunning()
+                1 -> if (dir != 0) toggleAutoStart()
+            }
+        }
     }
 
     PanelDrawer(
@@ -129,10 +214,18 @@ fun ShelfSettingsPanel(
                 onEnter = ::onEnter,
                 onEscape = ::onEscape,
                 onLeft = {
-                    if (subpage) stepTheme(-1) else if (nav.activeIdx == 2) toggleExport() else stepCover(-1)
+                    when (page) {
+                        SettingsPage.Main -> if (nav.activeIdx == 2) toggleExport() else stepCover(-1)
+                        SettingsPage.Theme -> stepTheme(-1)
+                        SettingsPage.Network -> stepToggle(-1)
+                    }
                 },
                 onRight = {
-                    if (subpage) stepTheme(1) else if (nav.activeIdx == 2) toggleExport() else stepCover(1)
+                    when (page) {
+                        SettingsPage.Main -> if (nav.activeIdx == 2) toggleExport() else stepCover(1)
+                        SettingsPage.Theme -> stepTheme(1)
+                        SettingsPage.Network -> stepToggle(1)
+                    }
                 },
             ),
         header = {
@@ -141,7 +234,7 @@ fun ShelfSettingsPanel(
                 p = p,
                 onClose = onDismiss,
                 onBack = if (subpage) {
-                    { subpage = false }
+                    { page = SettingsPage.Main }
                 } else null,
             )
         },
@@ -150,58 +243,274 @@ fun ShelfSettingsPanel(
             state = listState,
             modifier = Modifier.fillMaxSize().clearKbHoldOnMove { nav.releaseHold() },
         ) {
-            if (!subpage) {
-                item {
-                    SetRow(
-                        label = "外观模式",
-                        value = currentLabel,
-                        onTap = { subpage = true },
-                        p = p,
-                        nav = nav,
-                        index = 0,
-                    )
-                }
-                item {
-                    UiSliderRow(
-                        label = "封面尺寸",
-                        min = 0.0,
-                        max = 100.0,
-                        step = 1.0,
-                        value = shelfCoverSize.toDouble(),
-                        // 档位本身就是 0..100：直接显示档位，不再换算成带单位的绝对尺寸。
-                        fmt = { it.toInt().toString() },
-                        onPreview = { onCoverSizePreview(it.toInt()) },
-                        onCommit = { onCoverSizeCommit(it.toInt()) },
-                        p = p,
-                        nav = nav,
-                        index = 1,
-                    )
-                }
-                item {
-                    SetSwitch(
-                        label = "导出修订后的 EPUB",
-                        checked = exportRevisedEpub,
-                        onChange = onExportRevisedEpubChange,
-                        p = p,
-                        nav = nav,
-                        index = 2,
-                    )
-                }
-            } else {
-                themeOptions.forEachIndexed { index, (_, label) ->
+            when (page) {
+                SettingsPage.Main -> {
                     item {
-                        ThemeOpt(
-                            label = label,
-                            selected = themeOptions[index].first == colorTheme,
-                            onClick = { pick(index) },
+                        SetRow(
+                            label = "外观模式",
+                            value = currentLabel,
+                            onTap = { page = SettingsPage.Theme },
                             p = p,
                             nav = nav,
-                            index = index,
+                            index = 0,
                         )
+                    }
+                    item {
+                        UiSliderRow(
+                            label = "封面尺寸",
+                            min = 0.0,
+                            max = 100.0,
+                            step = 1.0,
+                            value = shelfCoverSize.toDouble(),
+                            // 档位本身就是 0..100：直接显示档位，不再换算成带单位的绝对尺寸。
+                            fmt = { it.toInt().toString() },
+                            onPreview = { onCoverSizePreview(it.toInt()) },
+                            onCommit = { onCoverSizeCommit(it.toInt()) },
+                            p = p,
+                            nav = nav,
+                            index = 1,
+                        )
+                    }
+                    item {
+                        SetSwitch(
+                            label = "导出修订后的 EPUB",
+                            checked = exportRevisedEpub,
+                            onChange = onExportRevisedEpubChange,
+                            p = p,
+                            nav = nav,
+                            index = 2,
+                        )
+                    }
+                    if (networkServiceHost != null) {
+                        item {
+                            SetRow(
+                                label = "网络服务",
+                                value = if (networkState?.running == true) "运行中" else "已停止",
+                                onTap = { page = SettingsPage.Network },
+                                p = p,
+                                nav = nav,
+                                index = 3,
+                            )
+                        }
+                    }
+                }
+
+                SettingsPage.Theme -> {
+                    themeOptions.forEachIndexed { index, (_, label) ->
+                        item {
+                            ThemeOpt(
+                                label = label,
+                                selected = themeOptions[index].first == colorTheme,
+                                onClick = { pick(index) },
+                                p = p,
+                                nav = nav,
+                                index = index,
+                            )
+                        }
+                    }
+                }
+
+                SettingsPage.Network -> {
+                    val running = networkState?.running == true
+                    item {
+                        SetSwitch(
+                            label = "网络服务",
+                            checked = running || networkState?.starting == true,
+                            onChange = { networkServiceHost?.setRunning(it) },
+                            p = p,
+                            nav = nav,
+                            index = 0,
+                        )
+                    }
+                    item {
+                        SetSwitch(
+                            label = "随应用启动",
+                            checked = networkState?.autoStart == true,
+                            onChange = { networkServiceHost?.setAutoStart(it) },
+                            p = p,
+                            nav = nav,
+                            index = 1,
+                        )
+                    }
+                    item {
+                        PortRow(
+                            portText = portText,
+                            onPortChange = {
+                                portText = it.filter { ch -> ch.isDigit() }.take(5)
+                                portError = null
+                            },
+                            onCommit = { commitPort(); keyboard?.hide() },
+                            onFocusChange = { focused ->
+                                val was = portFocused
+                                portFocused = focused
+                                if (was && !focused) commitPort()
+                            },
+                            focusRequester = portFr,
+                            onRandom = {
+                                val host = networkServiceHost ?: return@PortRow
+                                portText = host.randomPort().toString()
+                                portError = null
+                            },
+                            p = p,
+                            nav = nav,
+                            index = 2,
+                        )
+                    }
+                    item {
+                        AddressRow(
+                            address = networkState?.address,
+                            running = running,
+                            p = p,
+                            nav = nav,
+                            index = 3,
+                        )
+                    }
+                    val hint = portError ?: networkState?.error
+                    if (hint != null) {
+                        item {
+                            Text(
+                                text = hint,
+                                color = Color(0xFFC0392B),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                    item {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Text(
+                                "同一 Wi-Fi 下的电脑或平板，用浏览器打开上面的地址，即可浏览、下载书库里的书，也可以上传书籍到书库。",
+                                color = p.muted2,
+                                fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "打开后切到后台、锁屏都不会中断；关闭开关、点通知里的“停止”，或从最近任务划掉应用后停止。",
+                                color = p.muted2,
+                                fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "如果锁屏后电脑访问超时，说明系统冻结了本应用。请在应用信息的“电量”里把电池选项改为“允许后台运行”“不限制”或“允许后台高耗电”（各品牌叫法不同），只需设置一次。",
+                                color = p.muted2,
+                                fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
+                                    .clickable { networkServiceHost?.openBackgroundSettings() }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text("打开应用设置", color = p.text, fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "端口被占用时换一个端口或点“随机”。打开期间同一网络内任何人都能访问，请只在可信网络下使用。",
+                                color = p.muted2,
+                                fontSize = 12.sp,
+                            )
+                        }
                     }
                 }
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+}
+
+/** 端口行：与 SetRow 同一行高与分隔线，右侧是输入框和“随机”。 */
+@Composable
+private fun PortRow(
+    portText: String,
+    onPortChange: (String) -> Unit,
+    onCommit: () -> Unit,
+    onFocusChange: (Boolean) -> Unit,
+    focusRequester: FocusRequester,
+    onRandom: () -> Unit,
+    p: Palette,
+    nav: PanelNav,
+    index: Int,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("端口", color = p.text, fontSize = 15.sp)
+            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .width(96.dp)
+                    .background(p.cardBg, RoundedCornerShape(6.dp))
+                    .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                BasicTextField(
+                    value = portText,
+                    onValueChange = onPortChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = p.text, fontSize = 15.sp),
+                    cursorBrush = SolidColor(p.text),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { onCommit() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { onFocusChange(it.isFocused) },
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
+                    .clickable(onClick = onRandom)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+                Text("随机", color = p.text, fontSize = 13.sp)
+            }
+        }
+        PanelHLine(p.borderSoft, modifier = Modifier.padding(start = 16.dp, end = 16.dp))
+    }
+}
+
+/** 访问地址行：只读展示，不占键盘焦点动作。 */
+@Composable
+private fun AddressRow(
+    address: String?,
+    running: Boolean,
+    p: Palette,
+    nav: PanelNav,
+    index: Int,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("访问地址", color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            Text(
+                text = if (running && address != null) "http://$address" else "服务未启动",
+                color = if (running && address != null) p.muted2 else p.muted2,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 220.dp),
+            )
+        }
+        PanelHLine(p.borderSoft, modifier = Modifier.padding(start = 16.dp, end = 16.dp))
     }
 }

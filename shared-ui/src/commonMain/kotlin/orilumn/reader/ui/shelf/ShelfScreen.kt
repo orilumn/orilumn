@@ -104,6 +104,7 @@ import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FileManagerScreen
 import orilumn.reader.ui.filemanager.LanTransferScreen
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.reader.BackChip
 import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
@@ -156,6 +157,8 @@ fun ShelfScreen(
     onExportRevisedEpubChange: (Boolean) -> Unit = {},
     /** 应用内文件管理器宿主；为空时导入仍退回系统文件选择器。 */
     fileManagerHost: FileManagerHost? = null,
+    /** 常驻网络服务宿主；桌面暂无该能力，传 null 时不显示设置入口。 */
+    networkServiceHost: NetworkServiceHost? = null,
 ) {
     val p = appPalette()
     // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
@@ -1167,6 +1170,7 @@ fun ShelfScreen(
                     onCoverSizePreview = { coverSize = it },
                     onCoverSizeCommit = { onShelfCoverSizeChange(it) },
                     onExportRevisedEpubChange = { exportRevised = it; onExportRevisedEpubChange(it) },
+                    networkServiceHost = networkServiceHost,
                     onDismiss = { settingsOpen = false },
                 )
             }

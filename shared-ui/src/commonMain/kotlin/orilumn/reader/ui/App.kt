@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import orilumn.reader.ui.filemanager.FileManagerHost
+import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.shelf.ShelfBook
 import orilumn.reader.ui.shelf.ShelfHost
 import orilumn.reader.ui.shelf.ShelfRepository
@@ -46,6 +47,7 @@ fun App(
     exportRevisedEpub: Boolean = true,
     onExportRevisedEpubChange: (Boolean) -> Unit = {},
     fileManagerHost: FileManagerHost? = null,
+    networkServiceHost: NetworkServiceHost? = null,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     ShelfScreen(
@@ -71,5 +73,6 @@ fun App(
         exportRevisedEpub = exportRevisedEpub,
         onExportRevisedEpubChange = onExportRevisedEpubChange,
         fileManagerHost = fileManagerHost,
+        networkServiceHost = networkServiceHost,
     )
 }

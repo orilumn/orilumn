@@ -415,13 +415,13 @@ class FileTransferServer(
             :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;--panel:#fff;}
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
             .wrap{max-width:1100px;margin:0 auto;padding:14px 24px 24px}
-            .top{position:sticky;top:0;z-index:15;background:var(--bg);padding-top:10px;box-shadow:0 6px 8px -8px rgba(0,0,0,.25)}
-            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px;flex-wrap:wrap}
+            .top{position:sticky;top:0;z-index:15;background:var(--bg);padding:10px 0 18px;box-shadow:0 6px 8px -8px rgba(0,0,0,.25)}
+            .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;flex-wrap:wrap}
             h1{font-size:24px;margin:0}
             .tabs{display:flex;gap:8px;margin:0;flex-wrap:wrap}
             .tab{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:6px 16px;border-radius:999px;font-size:14px;cursor:pointer}
             .tab.on{background:#2b2b2b;color:#fff;border-color:#2b2b2b}
-            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 16px;padding:10px 0 0}
+            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0;padding:0}
             .spacer{flex:1}
             button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
             button.primary{background:#2b2b2b;color:#fff;border-color:#2b2b2b} button:disabled{opacity:.5;cursor:default}

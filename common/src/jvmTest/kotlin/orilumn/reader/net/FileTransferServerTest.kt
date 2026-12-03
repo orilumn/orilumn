@@ -4,10 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.file.Files
+import java.util.zip.ZipInputStream
 
 class FileTransferServerTest {
 
@@ -19,6 +21,17 @@ class FileTransferServerTest {
             val code = c.responseCode
             val body = (if (code < 400) c.inputStream else c.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
+            code to body
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun getBytes(port: Int, path: String): Pair<Int, ByteArray> {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        return try {
+            val code = c.responseCode
+            val body = (if (code < 400) c.inputStream else c.errorStream)?.readBytes() ?: byteArrayOf()
             code to body
         } finally {
             c.disconnect()
@@ -163,8 +176,13 @@ class FileTransferServerTest {
         val bookScope = TransferScope(
             kind = TransferKind("book", "书库", setOf("epub"), categories = true, itemUnit = "本", deletable = true),
             listLibrary = { listOf(TransferItem("b1", "书.epub", 1, "作者")) },
-            listDownloads = { listOf(TransferFile("b1", "书.epub", 1)) },
-            readDownload = { id -> if (id == "b1") fontFile.absolutePath else null },
+            listDownloads = {
+                listOf(
+                    TransferFile("b1", "书.epub", 1),
+                    TransferFile("b2", "书.epub", 1),
+                )
+            },
+            readDownload = { id -> if (id == "b1" || id == "b2") fontFile.absolutePath else null },
             deleteItem = { id -> id == "b1" },
         )
         val fontScope = TransferScope(
@@ -216,6 +234,10 @@ class FileTransferServerTest {
             assertTrue(body.contains("askConfirm"))
             assertTrue(body.contains("fontItem.selected"))
             assertTrue(body.contains("card.selected"))
+            assertTrue(body.contains("box-shadow:0 0 0 2px var(--accent)"))
+            assertTrue(body.contains("clampGridMeta"))
+            assertTrue(body.contains("-webkit-line-clamp:3"))
+            assertTrue(body.contains("/download-batch"))
             assertFalse(body.contains("deleteFont"))
             assertTrue(body.contains("viewBtn.style.display=currentKind().listOnly?'none':''"))
 
@@ -234,6 +256,25 @@ class FileTransferServerTest {
                 get(port, "/download/7?kind=font").second.toByteArray().map { it.toInt().toByte() },
             )
             assertEquals(404, get(port, "/download/7?kind=book").first)
+
+            // 批量下载打成一个 ZIP：浏览器只发起一次下载，不再弹「允许下载多个文件」。
+            val (zipCode, zipBytes) = getBytes(port, "/download-batch?kind=book&ids=b1,b2")
+            assertEquals(200, zipCode)
+            val entryNames = ArrayList<String>()
+            ZipInputStream(ByteArrayInputStream(zipBytes)).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entryNames += entry.name
+                    zip.readBytes()
+                }
+            }
+            assertEquals(listOf("书.epub", "书-1.epub"), entryNames)
+            assertTrue(
+                contentDisposition(port, "/download-batch?kind=book&ids=b1")
+                    .contains("filename*=UTF-8''"),
+            )
+            assertEquals(400, get(port, "/download-batch?kind=book").first)
+            assertEquals(404, get(port, "/download-batch?kind=book&ids=missing").first)
 
             // 字体页只接受字体扩展名。
             assertEquals(400, post(port, "/api/upload?kind=font&name=wrong.epub", byteArrayOf(1)).first)

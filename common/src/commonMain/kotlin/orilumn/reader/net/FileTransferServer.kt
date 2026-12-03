@@ -310,6 +310,74 @@ class FileTransferServer(
             get("/api/dl-helper") {
                 call.respondText(downloadHelperPage(), ContentType.Text.Html)
             }
+            // 批量下载打成一个 ZIP：浏览器只发起一次下载，不会弹「允许下载多个文件」。
+            get("/download-batch") {
+                val scope = call.scope()
+                val ids = call.request.queryParameters["ids"].orEmpty()
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                if (ids.isEmpty()) {
+                    call.respondText("缺少要下载的条目", status = HttpStatusCode.BadRequest)
+                    return@get
+                }
+                val downloads = runCatching { scope.listDownloads() }.getOrDefault(emptyList())
+                val picked = ids.mapNotNull { id ->
+                    val meta = downloads.firstOrNull { it.id == id } ?: return@mapNotNull null
+                    val path = runCatching { scope.readDownload(id) }.getOrNull() ?: return@mapNotNull null
+                    meta to path
+                }
+                if (picked.isEmpty()) {
+                    call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                val fs = FileSystem.SYSTEM
+                val temp = uploadDirPath.toPath() / "batch-${System.nanoTime()}.zip"
+                var prepared = false
+                try {
+                    val names = uniqueArchiveNames(picked.map { it.first.fileName })
+                    StoredZipWriter.write(
+                        entries = picked.mapIndexed { index, pair ->
+                            StoredZipWriter.Entry(names[index], pair.second)
+                        },
+                        output = temp,
+                    )
+                    val zipName = "书库-${picked.size}本.zip"
+                    val encoded = encodeFileName(zipName)
+                    val fallback = asciiFallbackName(zipName, "zip")
+                    call.response.header(
+                        "Content-Disposition",
+                        "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
+                    )
+                    prepared = true
+                    call.respondBytesWriter(
+                        contentType = ContentType.Application.Zip,
+                        status = HttpStatusCode.OK,
+                        contentLength = fs.metadataOrNull(temp)?.size,
+                    ) {
+                        val source = fs.source(temp).buffer()
+                        try {
+                            val buf = ByteArray(STREAM_BUF)
+                            while (true) {
+                                val n = source.read(buf)
+                                if (n < 0) break
+                                if (n > 0) writeFully(buf, 0, n)
+                            }
+                        } finally {
+                            runCatching { source.close() }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    if (prepared) throw t
+                    call.respondText(
+                        "打包下载失败：${t.message ?: "未知错误"}",
+                        status = HttpStatusCode.InternalServerError,
+                    )
+                } finally {
+                    runCatching { fs.delete(temp) }
+                }
+            }
             get("/download/{id}") {
                 val scope = call.scope()
                 val id = call.parameters["id"] ?: ""
@@ -352,6 +420,24 @@ class FileTransferServer(
         }
     }
 
+
+    /** 打包下载内的文件名：去掉路径分隔符与控制字符，并保证大小写不敏感地不重名。 */
+    private fun uniqueArchiveNames(names: List<String>): List<String> {
+        val used = mutableSetOf<String>()
+        return names.map { raw ->
+            val leaf = raw.replace('\\', '/').substringAfterLast('/').trim().ifBlank { "download" }
+            val safe = leaf.map { if (it.code < 0x20) '_' else it }.joinToString("")
+            var candidate = safe
+            var n = 1
+            while (!used.add(candidate.lowercase())) {
+                val stem = safe.substringBeforeLast('.', safe)
+                val ext = safe.substringAfterLast('.', "")
+                candidate = if (ext.isEmpty()) "$stem-$n" else "$stem-$n.$ext"
+                n++
+            }
+            candidate
+        }
+    }
 
     private fun uniqueTarget(sanitized: String, extensions: Set<String>): okio.Path {
         val fs = FileSystem.SYSTEM
@@ -441,15 +527,17 @@ class FileTransferServer(
             .card{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
             #books .card,#books .item{cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
             #books .card:hover,#books .item:hover{border-color:#bbb}
-            .card.selected,.list .item.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+            .card.selected,.list .item.selected{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);position:relative;z-index:1}
             .list .item.selected{background:#edf4ff}
             .cover{width:100%;aspect-ratio:2/3;background:#e6e0d6;display:flex;align-items:center;justify-content:center;color:#777;font-size:13px}
             .cover img{width:100%;height:100%;object-fit:cover;display:block}
             .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
+            .card .meta .name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+            .card .meta .detail{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
             .list .cover{width:56px;min-width:56px;aspect-ratio:2/3;border-radius:4px;overflow:hidden}
             .fontItem{align-items:flex-start;gap:14px}
             .fontItem:hover{border-color:#bbb}
-            .fontItem.selected{border-color:var(--accent);background:#edf4ff;box-shadow:0 0 0 1px var(--accent) inset}
+            .fontItem.selected{background:#edf4ff}
             .fontItem .fontName{flex:0 0 272px;width:272px;min-width:0;line-height:1.5}
             .fontItem .fontName .name{display:block;margin:0;color:inherit;text-decoration:none;word-break:break-word;overflow-wrap:anywhere}
             .fontItem .weights{flex:1 1 0;min-width:0;font-size:12px;color:var(--muted);line-height:1.5;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
@@ -561,8 +649,6 @@ class FileTransferServer(
               dlFrame.src='/api/dl-helper';
               document.body.appendChild(dlFrame);
             }
-            function itemFileName(item){return String(item.name||('download.'+(currentExts()[0]||'bin')))}
-            function itemLabel(item){return bookName(itemFileName(item))}
             function finishDownload(err){
               if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
               dlBusy=false;
@@ -570,30 +656,28 @@ class FileTransferServer(
               dlResolve=null; dlReject=null;
               if(err){ if(reject) reject(err); } else if(resolve) resolve();
             }
-            function startDownload(item){
+            function startBlobDownload(url, fileName, label, blobType){
               if(dlBusy) return Promise.reject(new Error('请等当前下载完成'));
-              const downloadKind=kind;
               // 非 Chromium：直接交给浏览器原生下载，不经过 Blob 中转。
               if(!canBlobDownload()){
                 var a=document.createElement('a');
-                a.href='/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(downloadKind);
-                a.download=itemFileName(item);
+                a.href=url;
+                a.download=fileName;
                 document.body.appendChild(a); a.click(); document.body.removeChild(a);
-                setMsg('已开始保存《'+itemLabel(item)+'》','ok');
+                setMsg('已开始保存《'+bookName(fileName)+'》','ok');
                 return Promise.resolve();
               }
-              dlBusy=true; dlName=itemFileName(item);
-              const blobType=currentKind().categories?'application/epub+zip':'application/octet-stream';
+              dlBusy=true; dlName=fileName;
               var started=Date.now();
-              setMsg('正在准备《'+itemLabel(item)+'》…（0s）');
+              setMsg('正在准备《'+label+'》…（0s）');
               dlTimer=setInterval(function(){
-                setMsg('正在准备《'+itemLabel(item)+'》…（'+Math.round((Date.now()-started)/1000)+'s）');
+                setMsg('正在准备《'+label+'》…（'+Math.round((Date.now()-started)/1000)+'s）');
               },500);
               return new Promise(function(resolve,reject){
                 dlResolve=resolve; dlReject=reject;
                 (async function(){
                   try{
-                    var r=await fetch('/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(downloadKind));
+                    var r=await fetch(url);
                     if(!r.ok) throw new Error('HTTP '+r.status);
                     var total=Number(r.headers.get('content-length')||0);
                     var chunks=[], received=0;
@@ -605,7 +689,7 @@ class FileTransferServer(
                         chunks.push(step.value);
                         received+=step.value.length;
                         if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                        setMsg('正在下载《'+itemLabel(item)+'》 '+(total?Math.floor(received*100/total)+'% ':'')+(received/1048576).toFixed(1)+'MB');
+                        setMsg('正在下载《'+label+'》 '+(total?Math.floor(received*100/total)+'% ':'')+(received/1048576).toFixed(1)+'MB');
                       }
                     }else{
                       var b=await r.blob();
@@ -614,8 +698,8 @@ class FileTransferServer(
                     }
                     if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
                     if(!dlReady || !dlFrame || !dlFrame.contentWindow) throw new Error('下载组件未就绪，请重试');
-                    dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:blobType}),name:dlName},'*');
-                    setMsg('正在保存《'+itemLabel(item)+'》…','ok');
+                    dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:blobType}),name:fileName},'*');
+                    setMsg('正在保存《'+bookName(fileName)+'》…','ok');
                   }catch(e){
                     setMsg('下载失败：'+(e&&e.message?e.message:e),'bad');
                     finishDownload(e);
@@ -637,15 +721,14 @@ class FileTransferServer(
               if(dlBusy){ setMsg('请等当前下载完成','warn'); return; }
               const items=filtered().filter(x=>selectedIds.has(String(x.id)) && x.downloadable!==false);
               if(!items.length){ setMsg('没有可下载的条目','warn'); return; }
-              ensureHelper();
-              var ok=0, fail=0;
-              for(var i=0;i<items.length;i++){
-                setMsg('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(items[i]));
-                try{ await startDownload(items[i]); ok++; }
-                catch(e){ fail++; }
-              }
-              if(fail) setMsg('下载完成 '+ok+' 个，失败 '+fail+' 个','warn');
-              else setMsg('已下载 '+ok+' 个','ok');
+              const ids=items.map(x=>String(x.id)).join(',');
+              const url='/download-batch?kind='+encodeURIComponent(kind)+'&ids='+encodeURIComponent(ids);
+              const name='书库-'+items.length+'本.zip';
+              if(canBlobDownload()) ensureHelper();
+              try{
+                await startBlobDownload(url,name,'选中的 '+items.length+' 本书','application/zip');
+                setMsg('已开始保存《'+name+'》','ok');
+              }catch(e){ setMsg('下载失败：'+(e&&e.message?e.message:e),'bad'); }
             }
             function coverHtml(item){
               if(item.hasCover) return '<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind)+'" alt="">';
@@ -774,6 +857,22 @@ class FileTransferServer(
                 })();
               });
             }
+            // 网格卡片：标题最多 3 行，标题 + 作者合计最多 4 行；作者上限随标题行数收缩。
+            function clampGridMeta(){
+              if(currentKind().listOnly || view!=='grid') return;
+              books.querySelectorAll('.card .meta').forEach(function(meta){
+                const name=meta.querySelector('.name');
+                if(!name) return;
+                const style=getComputedStyle(name);
+                const lineHeight=parseFloat(style.lineHeight)||parseFloat(style.fontSize)*1.3||18;
+                const titleLines=Math.min(3,Math.max(1,Math.round(name.getBoundingClientRect().height/lineHeight)));
+                const detail=meta.querySelector('.detail');
+                if(!detail) return;
+                const allowed=Math.max(0,4-titleLines);
+                if(allowed<=0){ detail.style.display='none'; }
+                else{ detail.style.display=''; detail.style.webkitLineClamp=String(Math.min(3,allowed)); }
+              });
+            }
             function render(){
               const items=filtered();
               const listOnly=currentKind().listOnly;
@@ -803,6 +902,7 @@ class FileTransferServer(
                 row.classList.toggle('selected',selectedIds.has(id));
                 row.onclick=function(){ toggleSelection(id); };
               });
+              if(!listOnly && view==='grid') requestAnimationFrame(clampGridMeta);
             }
             async function refresh(){
               const k=kind;
@@ -844,6 +944,7 @@ class FileTransferServer(
             // 应用内导入的新书在浏览器刷新/切回标签页后立即出现。
             refresh();
             window.addEventListener('pageshow',function(e){ if(e.persisted) refresh(); });
+            window.addEventListener('resize',clampGridMeta);
             document.addEventListener('visibilitychange',function(){ if(document.visibilityState==='visible') refresh(); });
             window.addEventListener('focus',function(){ refresh(); });
             ${if (canUpload) """

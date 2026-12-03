@@ -33,7 +33,9 @@ data class TransferKind(
     val itemUnit: String = "个",
     /** true = 只有列表视图，不显示网格/列表切换（字体）。 */
     val listOnly: Boolean = false,
-    /** true = 列表行可删除（字体页只含导入字体）。 */
+    /** true = 支持批量下载选中条目（书库）。 */
+    val batchDownload: Boolean = true,
+    /** true = 支持批量删除选中条目（书库/字体）。 */
     val deletable: Boolean = false,
 )
 
@@ -48,7 +50,9 @@ data class TransferKindMeta(
     val itemUnit: String,
     /** 固定列表视图；由页面隐藏网格/列表切换。 */
     val listOnly: Boolean = false,
-    /** 列表行可删除；页面只在可下载条目上显示删除按钮。 */
+    /** 支持批量下载选中条目；页面据此显示下载按钮。 */
+    val batchDownload: Boolean = true,
+    /** 支持批量删除选中条目；页面据此显示删除按钮。 */
     val deletable: Boolean = false,
 )
 

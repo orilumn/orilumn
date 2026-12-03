@@ -123,10 +123,12 @@ class FileTransferServerTest {
             assertTrue(body.contains("\"extensions\":[\"epub\"]"))
             // 页面用沙箱 iframe + blob: 下载避开浏览器的「不安全下载」拦截。
             assertTrue(body.contains("/api/dl-helper"))
-            assertTrue(body.contains("a[download]"))
+            assertTrue(body.contains("downloadSelectedItems"))
             assertTrue(body.contains("正在下载《"))
             // 下载入口要从书卡上找到书籍 id，卡片的 data-id 是这条链路的锚点。
             assertTrue(body.contains("\" data-id=\"'+esc(item.id)+'\""))
+            // 书卡点击只负责选中/取消，不再直接下载。
+            assertTrue(body.contains("row.onclick=function(){ toggleSelection(id); }"))
             // 状态与操作栏吸顶：列表滚到下面时，下载进度仍然看得见。
             assertTrue(body.contains("position:sticky"))
 
@@ -140,6 +142,11 @@ class FileTransferServerTest {
             assertEquals(listOf<Byte>(7, 8, 9), data.toByteArray().map { it.toInt().toByte() })
 
             assertEquals(404, get(port, "/download/nope").first)
+            // 未声明可删除的单类型页（旧构造器）仍然拒绝删除。
+            assertEquals(
+                403,
+                post(port, "/api/delete", """{"ids":["a1"]}""".toByteArray()).first,
+            )
 
             val disposition = contentDisposition(port, "/download/a1")
             assertTrue(disposition, disposition.contains("filename*=UTF-8''%E4%B9%A6%E5%90%8D.epub"))
@@ -154,13 +161,14 @@ class FileTransferServerTest {
         val fontFile = Files.createTempFile("transfer_font", ".ttf").toFile()
         fontFile.writeBytes(byteArrayOf(1, 2, 3, 4))
         val bookScope = TransferScope(
-            kind = TransferKind("book", "书库", setOf("epub"), categories = true, itemUnit = "本"),
+            kind = TransferKind("book", "书库", setOf("epub"), categories = true, itemUnit = "本", deletable = true),
             listLibrary = { listOf(TransferItem("b1", "书.epub", 1, "作者")) },
             listDownloads = { listOf(TransferFile("b1", "书.epub", 1)) },
             readDownload = { id -> if (id == "b1") fontFile.absolutePath else null },
+            deleteItem = { id -> id == "b1" },
         )
         val fontScope = TransferScope(
-            kind = TransferKind("font", "字体", setOf("ttf", "otf", "ttc", "otc"), itemUnit = "个", listOnly = true, deletable = true),
+            kind = TransferKind("font", "字体", setOf("ttf", "otf", "ttc", "otc"), itemUnit = "个", listOnly = true, batchDownload = false, deletable = true),
             listLibrary = {
                 listOf(
                     TransferItem("7", "导入字体", 4, "Regular / Bold"),
@@ -193,14 +201,21 @@ class FileTransferServerTest {
             assertTrue(body.contains(".fontItem .fontName{flex:0 0 272px;width:272px;min-width:0;line-height:1.5}"))
             assertTrue(body.contains("@media(max-width:560px){.fontItem .fontName{flex:0 0 190px;width:190px}}"))
             assertTrue(body.contains(".fontItem .weights{flex:1 1 0;min-width:0;"))
-            // 行内不再有删除按钮；删除入口在“导入”右侧，按选中项批量删除。
-            assertTrue(body.indexOf("id=\"deleteSelected\"") > body.indexOf("id=\"pick\""))
-            assertTrue(body.indexOf("id=\"deleteSelected\"") < body.indexOf("id=\"msg\""))
-            assertTrue(body.contains("deleteSelectedFonts"))
-            assertTrue(body.contains("toggleFontSelection"))
+            // 行内不再有删除按钮；下载/删除入口在“导入”右侧，按选中项批量操作。
+            assertTrue(body.indexOf("id=\"downloadSelected\"") > body.indexOf("id=\"pick\""))
+            assertTrue(body.indexOf("id=\"downloadSelected\"") < body.indexOf("id=\"deleteSelected\""))
+            assertTrue(body.indexOf("id=\"deleteSelected\"") < body.indexOf("id=\"selectAll\""))
+            assertTrue(body.indexOf("id=\"selectAll\"") < body.indexOf("id=\"invertSelection\""))
+            assertTrue(body.indexOf("id=\"invertSelection\"") < body.indexOf("id=\"msg\""))
+            assertTrue(body.contains("downloadSelectedItems"))
+            assertTrue(body.contains("deleteSelectedItems"))
+            assertTrue(body.contains("selectAllItems"))
+            assertTrue(body.contains("invertItems"))
+            assertTrue(body.contains("toggleSelection"))
             assertTrue(body.contains("id=\"confirmPanel\""))
             assertTrue(body.contains("askConfirm"))
             assertTrue(body.contains("fontItem.selected"))
+            assertTrue(body.contains("card.selected"))
             assertFalse(body.contains("deleteFont"))
             assertTrue(body.contains("viewBtn.style.display=currentKind().listOnly?'none':''"))
 
@@ -246,14 +261,21 @@ class FileTransferServerTest {
             assertEquals(200, importCode)
             assertTrue(imported.contains("\"imported\":1"))
 
-            // 删除只对声明可删除的类型开放；字体按选中的 id 批量交给宿主删整族。
-            assertEquals(
-                403,
-                post(port, "/api/delete?kind=book", """{"ids":["b1"]}""".toByteArray()).first,
-            )
+            // 书库与字体都按选中的 id 批量交给宿主删除。
             assertEquals(
                 400,
                 post(port, "/api/delete?kind=font", """{"ids":[]}""".toByteArray()).first,
+            )
+            val (bookDeleteCode, bookDeleted) = post(
+                port,
+                "/api/delete?kind=book",
+                """{"ids":["b1"]}""".toByteArray(),
+            )
+            assertEquals(200, bookDeleteCode)
+            assertTrue(bookDeleted.contains("\"deleted\":1"))
+            assertEquals(
+                404,
+                post(port, "/api/delete?kind=book", """{"ids":["missing"]}""".toByteArray()).first,
             )
             val (deleteCode, deleted) = post(
                 port,

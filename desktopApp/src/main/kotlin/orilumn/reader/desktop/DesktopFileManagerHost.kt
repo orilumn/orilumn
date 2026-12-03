@@ -335,12 +335,20 @@ class DesktopFileManagerHost(
 
     override suspend fun deleteLibraryItem(kind: FileManagerKind, id: String): Boolean =
         withContext(Dispatchers.IO) {
-            if (kind != FileManagerKind.Font) return@withContext false
-            val fontId = id.toLongOrNull() ?: return@withContext false
-            val face = store.fontLibrary().list()
-                .firstOrNull { it.id == fontId && it.source == FontFace.SOURCE_IMPORTED }
-                ?: return@withContext false
-            runCatching { store.fontLibrary().deleteFamily(face.familyName) }.isSuccess
+            when (kind) {
+                FileManagerKind.Book -> {
+                    val bookId = id.toLongOrNull() ?: return@withContext false
+                    store.allBooks().firstOrNull { it.id == bookId } ?: return@withContext false
+                    runCatching { store.delete(bookId) }.isSuccess
+                }
+                FileManagerKind.Font -> {
+                    val fontId = id.toLongOrNull() ?: return@withContext false
+                    val face = store.fontLibrary().list()
+                        .firstOrNull { it.id == fontId && it.source == FontFace.SOURCE_IMPORTED }
+                        ?: return@withContext false
+                    runCatching { store.fontLibrary().deleteFamily(face.familyName) }.isSuccess
+                }
+            }
         }
 
     override suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? =

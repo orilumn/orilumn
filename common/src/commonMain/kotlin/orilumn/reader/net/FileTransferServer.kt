@@ -399,6 +399,7 @@ class FileTransferServer(
                 categories = it.kind.categories,
                 itemUnit = it.kind.itemUnit,
                 listOnly = it.kind.listOnly,
+                batchDownload = it.kind.batchDownload,
                 deletable = it.kind.deletable,
             )
         }
@@ -438,11 +439,15 @@ class FileTransferServer(
             .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
             .list .item{display:flex;gap:12px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);margin-bottom:8px}
             .card{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
+            #books .card,#books .item{cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+            #books .card:hover,#books .item:hover{border-color:#bbb}
+            .card.selected,.list .item.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+            .list .item.selected{background:#edf4ff}
             .cover{width:100%;aspect-ratio:2/3;background:#e6e0d6;display:flex;align-items:center;justify-content:center;color:#777;font-size:13px}
             .cover img{width:100%;height:100%;object-fit:cover;display:block}
             .meta{padding:8px}.name{font-size:14px;line-height:1.3;word-break:break-word}.detail{font-size:12px;color:var(--muted);margin-top:4px}
             .list .cover{width:56px;min-width:56px;aspect-ratio:2/3;border-radius:4px;overflow:hidden}
-            .fontItem{align-items:flex-start;gap:14px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+            .fontItem{align-items:flex-start;gap:14px}
             .fontItem:hover{border-color:#bbb}
             .fontItem.selected{border-color:var(--accent);background:#edf4ff;box-shadow:0 0 0 1px var(--accent) inset}
             .fontItem .fontName{flex:0 0 272px;width:272px;min-width:0;line-height:1.5}
@@ -461,7 +466,10 @@ class FileTransferServer(
             <div class="head"><h1>${escape(title)}</h1><div class="tabs" id="kindTabs"></div><span class="spacer"></span></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
-              <button id="deleteSelected" class="danger" title="删除选中的字体" style="display:none" disabled>删除</button>
+              <button id="downloadSelected" title="下载选中的条目" style="display:none" disabled>下载</button>
+              <button id="deleteSelected" class="danger" title="删除选中的条目" style="display:none" disabled>删除</button>
+              <button id="selectAll" title="全选当前列表">全选</button>
+              <button id="invertSelection" title="反选当前列表">反选</button>
               <span id="msg" class="muted" role="status" aria-live="polite"></span>
               <span class="spacer"></span>
               <button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button>
@@ -485,7 +493,7 @@ class FileTransferServer(
               </div>
             </div></div>
             <div class="panel" id="confirmPanel"><div class="dialog" style="max-width:420px">
-              <h2 style="margin:0 0 8px;font-size:18px">删除字体</h2>
+              <h2 id="confirmTitle" style="margin:0 0 8px;font-size:18px">删除</h2>
               <div id="confirmText" class="muted"></div>
               <div class="actions">
                 <button id="confirmCancel">取消</button>
@@ -507,7 +515,7 @@ class FileTransferServer(
             function normalizeLibrary(list){return (list||[]).map(x=>Object.assign({},x,{tagIds:(x.tagIds||[]).map(String)}))}
             let view='grid', kind=DEFAULT_KIND, library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
             let sort='added';
-            let selectedFonts=new Set();
+            let selectedIds=new Set();
             let confirmAction=null;
             let tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);
             const cachedByKind={};
@@ -515,12 +523,13 @@ class FileTransferServer(
             let pendingKind=kind;
             const books=document.getElementById('books'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
-            const confirmPanel=document.getElementById('confirmPanel'), confirmText=document.getElementById('confirmText'), confirmOk=document.getElementById('confirmOk'), confirmCancel=document.getElementById('confirmCancel');
+            const confirmPanel=document.getElementById('confirmPanel'), confirmText=document.getElementById('confirmText'), confirmTitle=document.getElementById('confirmTitle'), confirmOk=document.getElementById('confirmOk'), confirmCancel=document.getElementById('confirmCancel');
             const kindTabs=document.getElementById('kindTabs');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
             const tagWrap=document.getElementById('tagWrap');
             const pick=document.getElementById('pick'), file=document.getElementById('file');
-            const deleteSelected=document.getElementById('deleteSelected');
+            const deleteSelected=document.getElementById('deleteSelected'), downloadSelected=document.getElementById('downloadSelected');
+            const selectAllBtn=document.getElementById('selectAll'), invertBtn=document.getElementById('invertSelection');
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
             function currentKind(){return KINDS.find(k=>k.id===kind)||KINDS[0]}
             function currentExts(){return (currentKind().extensions||[]).map(e=>String(e).toLowerCase())}
@@ -537,7 +546,7 @@ class FileTransferServer(
             // 这里先在同源页面里把文件取成 Blob，再交给 sandbox iframe 用 blob: 触发下载：
             // 发起方变成不透明源、地址是 blob:，浏览器就不再按不安全下载处理。
             // 顺便把取文件的过程显示在顶部，读者能看见进度，而不是点完一片安静。
-            var dlFrame=null, dlReady=false, dlBusy=false, dlTimer=0, dlName='';
+            var dlFrame=null, dlReady=false, dlBusy=false, dlTimer=0, dlName='', dlResolve=null, dlReject=null;
             function canBlobDownload(){
               return /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent)
                 && typeof fetch==='function' && typeof Blob==='function'
@@ -554,71 +563,90 @@ class FileTransferServer(
             }
             function itemFileName(item){return String(item.name||('download.'+(currentExts()[0]||'bin')))}
             function itemLabel(item){return bookName(itemFileName(item))}
+            function finishDownload(err){
+              if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
+              dlBusy=false;
+              var resolve=dlResolve, reject=dlReject;
+              dlResolve=null; dlReject=null;
+              if(err){ if(reject) reject(err); } else if(resolve) resolve();
+            }
             function startDownload(item){
-              if(dlBusy){setMsg('请等当前下载完成','warn');return;}
-              dlBusy=true; dlName=itemFileName(item);
+              if(dlBusy) return Promise.reject(new Error('请等当前下载完成'));
               const downloadKind=kind;
+              // 非 Chromium：直接交给浏览器原生下载，不经过 Blob 中转。
+              if(!canBlobDownload()){
+                var a=document.createElement('a');
+                a.href='/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(downloadKind);
+                a.download=itemFileName(item);
+                document.body.appendChild(a); a.click(); document.body.removeChild(a);
+                setMsg('已开始保存《'+itemLabel(item)+'》','ok');
+                return Promise.resolve();
+              }
+              dlBusy=true; dlName=itemFileName(item);
               const blobType=currentKind().categories?'application/epub+zip':'application/octet-stream';
               var started=Date.now();
               setMsg('正在准备《'+itemLabel(item)+'》…（0s）');
               dlTimer=setInterval(function(){
                 setMsg('正在准备《'+itemLabel(item)+'》…（'+Math.round((Date.now()-started)/1000)+'s）');
               },500);
-              (async function(){
-                try{
-                  var r=await fetch('/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(downloadKind));
-                  if(!r.ok) throw new Error('HTTP '+r.status);
-                  var total=Number(r.headers.get('content-length')||0);
-                  var chunks=[], received=0;
-                  if(r.body && r.body.getReader){
-                    var reader=r.body.getReader();
-                    for(;;){
-                      var step=await reader.read();
-                      if(step.done) break;
-                      chunks.push(step.value);
-                      received+=step.value.length;
+              return new Promise(function(resolve,reject){
+                dlResolve=resolve; dlReject=reject;
+                (async function(){
+                  try{
+                    var r=await fetch('/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(downloadKind));
+                    if(!r.ok) throw new Error('HTTP '+r.status);
+                    var total=Number(r.headers.get('content-length')||0);
+                    var chunks=[], received=0;
+                    if(r.body && r.body.getReader){
+                      var reader=r.body.getReader();
+                      for(;;){
+                        var step=await reader.read();
+                        if(step.done) break;
+                        chunks.push(step.value);
+                        received+=step.value.length;
+                        if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
+                        setMsg('正在下载《'+itemLabel(item)+'》 '+(total?Math.floor(received*100/total)+'% ':'')+(received/1048576).toFixed(1)+'MB');
+                      }
+                    }else{
+                      var b=await r.blob();
+                      chunks.push(b); received=b.size;
                       if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                      setMsg('正在下载《'+itemLabel(item)+'》 '+(total?Math.floor(received*100/total)+'% ':'')+(received/1048576).toFixed(1)+'MB');
                     }
-                  }else{
-                    var b=await r.blob();
-                    chunks.push(b); received=b.size;
                     if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
+                    if(!dlReady || !dlFrame || !dlFrame.contentWindow) throw new Error('下载组件未就绪，请重试');
+                    dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:blobType}),name:dlName},'*');
+                    setMsg('正在保存《'+itemLabel(item)+'》…','ok');
+                  }catch(e){
+                    setMsg('下载失败：'+(e&&e.message?e.message:e),'bad');
+                    finishDownload(e);
                   }
-                  if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                  if(!dlReady || !dlFrame || !dlFrame.contentWindow) throw new Error('下载组件未就绪，请重试');
-                  dlFrame.contentWindow.postMessage({type:'blob',blob:new Blob(chunks,{type:blobType}),name:dlName},'*');
-                  setMsg('正在保存《'+itemLabel(item)+'》…','ok');
-                }catch(e){
-                  if(dlTimer){clearInterval(dlTimer);dlTimer=0;}
-                  dlBusy=false;
-                  setMsg('下载失败：'+(e&&e.message?e.message:e),'bad');
-                }
-              })();
+                })();
+              });
             }
             window.addEventListener('message',function(e){
               var m=e.data||{};
               if(m.type==='saved'){
-                dlBusy=false;
                 setMsg('已开始保存《'+bookName(dlName)+'》','ok');
+                finishDownload(null);
               }else if(m.type==='failed'){
-                dlBusy=false;
                 setMsg('保存失败：'+(m.message||'未知错误'),'bad');
+                finishDownload(new Error(m.message||'保存失败'));
               }
             });
-            document.addEventListener('click',function(e){
-              if(!canBlobDownload()) return;
-              var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;
-              if(!a) return;
-              var card=a.closest('[data-id]');
-              if(!card) return;
-              var id=String(card.dataset.id);
-              var item=library.find(function(x){return String(x.id)===id});
-              if(!item) return;
-              e.preventDefault();
+            async function downloadSelectedItems(){
+              if(dlBusy){ setMsg('请等当前下载完成','warn'); return; }
+              const items=filtered().filter(x=>selectedIds.has(String(x.id)) && x.downloadable!==false);
+              if(!items.length){ setMsg('没有可下载的条目','warn'); return; }
               ensureHelper();
-              startDownload(item);
-            });
+              var ok=0, fail=0;
+              for(var i=0;i<items.length;i++){
+                setMsg('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(items[i]));
+                try{ await startDownload(items[i]); ok++; }
+                catch(e){ fail++; }
+              }
+              if(fail) setMsg('下载完成 '+ok+' 个，失败 '+fail+' 个','warn');
+              else setMsg('已下载 '+ok+' 个','ok');
+            }
             function coverHtml(item){
               if(item.hasCover) return '<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind)+'" alt="">';
               return '<div>'+(currentKind().categories?'无封面':'字体')+'</div>';
@@ -662,8 +690,9 @@ class FileTransferServer(
               if(pick) pick.style.display=currentKind().upload?'':'none';
               if(file) file.accept=currentExts().map(e=>'.'+e).join(',');
               if(viewBtn) viewBtn.style.display=currentKind().listOnly?'none':'';
+              if(downloadSelected) downloadSelected.style.display=currentKind().batchDownload?'':'none';
               if(deleteSelected) deleteSelected.style.display=currentKind().deletable?'':'none';
-              updateDeleteBtn();
+              updateSelectionButtons();
               sortBtn.textContent=sortLabel()+' ▼';
             }
             function switchKind(next){
@@ -673,7 +702,7 @@ class FileTransferServer(
               library=cached?cached.library:[];
               tags=cached?cached.tags:[];
               staged=[]; inspect=[];
-              selectedFonts.clear();
+              selectedIds.clear();
               sort='added';
               const valid=new Set([UNTAGGED,...tags.map(t=>t.id)]);
               tagFilter=new Set(valid);
@@ -684,40 +713,62 @@ class FileTransferServer(
               render();
               refresh();
             }
-            function updateDeleteBtn(){
-              if(!deleteSelected) return;
-              const n=selectedFonts.size;
-              deleteSelected.disabled=n===0;
-              deleteSelected.textContent=n>0?('删除 ('+n+')'):'删除';
+            function updateSelectionButtons(){
+              const n=selectedIds.size;
+              if(downloadSelected){
+                downloadSelected.disabled=n===0;
+                downloadSelected.textContent=n>0?('下载 ('+n+')'):'下载';
+              }
+              if(deleteSelected){
+                deleteSelected.disabled=n===0;
+                deleteSelected.textContent=n>0?('删除 ('+n+')'):'删除';
+              }
             }
-            function toggleFontSelection(id){
+            function toggleSelection(id){
               id=String(id);
-              if(selectedFonts.has(id)) selectedFonts.delete(id); else selectedFonts.add(id);
-              const row=books.querySelector('.fontItem[data-id="'+id+'"]');
-              if(row) row.classList.toggle('selected',selectedFonts.has(id));
-              updateDeleteBtn();
+              if(selectedIds.has(id)) selectedIds.delete(id); else selectedIds.add(id);
+              const row=books.querySelector('[data-id="'+id+'"]');
+              if(row) row.classList.toggle('selected',selectedIds.has(id));
+              updateSelectionButtons();
+            }
+            function selectAllItems(){
+              filtered().forEach(item=>selectedIds.add(String(item.id)));
+              render();
+            }
+            function invertItems(){
+              filtered().forEach(item=>{
+                const id=String(item.id);
+                if(selectedIds.has(id)) selectedIds.delete(id); else selectedIds.add(id);
+              });
+              render();
             }
             function closeConfirm(){
               confirmPanel.style.display='none';
               confirmAction=null;
             }
-            function askConfirm(text,onOk){
+            function askConfirm(title,text,onOk){
+              confirmTitle.textContent=title;
               confirmText.textContent=text;
               confirmAction=onOk;
               confirmPanel.style.display='flex';
             }
-            function deleteSelectedFonts(){
-              const ids=Array.from(selectedFonts);
+            function deleteSelectedItems(){
+              const ids=Array.from(selectedIds);
               if(!ids.length) return;
-              askConfirm('删除选中的 '+ids.length+' 个字体？每个字体的全部字重都会被删除。',function(){
+              const isBook=!currentKind().listOnly;
+              const title=isBook?'删除书籍':'删除字体';
+              const text=isBook
+                ?('删除选中的 '+ids.length+' 本书？书籍及其阅读记录会一并删除，且无法恢复。')
+                :('删除选中的 '+ids.length+' 个字体？每个字体的全部字重都会被删除。');
+              askConfirm(title,text,function(){
                 setMsg('正在删除…');
                 (async function(){
                   try{
                     const r=await fetch('/api/delete?kind='+encodeURIComponent(kind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
                     const data=await r.json().catch(function(){return {}});
                     if(!r.ok || !Number(data.deleted)) throw new Error(data.error||('HTTP '+r.status));
-                    selectedFonts.clear(); updateDeleteBtn();
-                    setMsg('已删除 '+data.deleted+' 个字体','ok');
+                    selectedIds.clear(); updateSelectionButtons();
+                    setMsg('已删除 '+data.deleted+' '+itemUnit(kind),'ok');
                     await refresh();
                   }catch(e){ setMsg('删除失败：'+(e&&e.message?e.message:e),'bad'); }
                 })();
@@ -726,6 +777,10 @@ class FileTransferServer(
             function render(){
               const items=filtered();
               const listOnly=currentKind().listOnly;
+              // 选中集合只对当前可见条目生效：换筛选/分类后不留下看不见的选中项。
+              const visibleIds=new Set(items.map(x=>String(x.id)));
+              for(const id of Array.from(selectedIds)){ if(!visibleIds.has(id)) selectedIds.delete(id); }
+              updateSelectionButtons();
               books.className=listOnly?'list':(view==='grid'?'grid':'list');
               if(viewBtn){
                 viewBtn.style.display=listOnly?'none':'';
@@ -735,28 +790,18 @@ class FileTransferServer(
               sortBtn.textContent=sortLabel()+' ▼';
               books.innerHTML=items.map(item=>{
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
-                const downloadable=item.downloadable!==false;
-                const href='/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind);
-                const dl=downloadable?' download="'+esc(item.name)+'"':'';
-                const nameTag=downloadable
-                  ?'<a class="name" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+esc(bookName(item.name))+'</a>'
-                  :'<div class="name">'+esc(bookName(item.name))+'</div>';
+                const selected=selectedIds.has(String(item.id))?' selected':'';
                 // 字体没有封面图：字体名与字重分成两列，字体列固定宽度，字重只在自己的列内折行。
                 if(listOnly){
-                  const selected=selectedFonts.has(String(item.id))?' selected':'';
                   const weightsHtml=item.detail?'<div class="weights">'+esc(item.detail)+'</div>':'<div class="weights"></div>';
                   return '<div class="item fontItem'+selected+'" data-id="'+esc(item.id)+'"><div class="fontName"><span class="name">'+esc(bookName(item.name))+'</span></div>'+weightsHtml+'</div>';
                 }
-                const coverInner=coverHtml(item);
-                const coverTag=downloadable
-                  ?'<a class="cover" href="'+href+'"'+dl+' style="display:block;text-decoration:none;color:inherit">'+coverInner+'</a>'
-                  :'<div class="cover">'+coverInner+'</div>';
-                return '<div class="'+(view==='grid'?'card':'item')+'" data-id="'+esc(item.id)+'">'+coverTag+'<div class="meta">'+nameTag+detail+'</div></div>';
+                return '<div class="'+(view==='grid'?'card':'item')+selected+'" data-id="'+esc(item.id)+'"><div class="cover">'+coverHtml(item)+'</div><div class="meta"><div class="name">'+esc(bookName(item.name))+'</div>'+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
-              books.querySelectorAll('.fontItem').forEach(function(row){
+              books.querySelectorAll('[data-id]').forEach(function(row){
                 const id=String(row.dataset.id);
-                row.classList.toggle('selected',selectedFonts.has(id));
-                row.onclick=function(){ toggleFontSelection(id); };
+                row.classList.toggle('selected',selectedIds.has(id));
+                row.onclick=function(){ toggleSelection(id); };
               });
             }
             async function refresh(){
@@ -777,13 +822,16 @@ class FileTransferServer(
                 }
                 cachedByKind[k]={library:library,tags:tags};
                 const validIds=new Set(library.map(x=>String(x.id)));
-                for(const id of Array.from(selectedFonts)){ if(!validIds.has(id)) selectedFonts.delete(id); }
-                updateDeleteBtn();
+                for(const id of Array.from(selectedIds)){ if(!validIds.has(id)) selectedIds.delete(id); }
+                updateSelectionButtons();
                 renderTagMenu(); render();
               }catch(e){}
             }
             viewBtn.onclick=()=>{view=view==='grid'?'list':'grid';render()};
-            if(deleteSelected) deleteSelected.onclick=deleteSelectedFonts;
+            if(selectAllBtn) selectAllBtn.onclick=selectAllItems;
+            if(invertBtn) invertBtn.onclick=invertItems;
+            if(downloadSelected) downloadSelected.onclick=downloadSelectedItems;
+            if(deleteSelected) deleteSelected.onclick=deleteSelectedItems;
             confirmCancel.onclick=closeConfirm;
             confirmOk.onclick=function(){ const fn=confirmAction; closeConfirm(); if(fn) fn(); };
             confirmPanel.onclick=function(e){ if(e.target===confirmPanel) closeConfirm(); };

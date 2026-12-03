@@ -336,12 +336,23 @@ class AndroidFileManagerHost(
 
     override suspend fun deleteLibraryItem(kind: FileManagerKind, id: String): Boolean =
         withContext(Dispatchers.IO) {
-            if (kind != FileManagerKind.Font) return@withContext false
-            val fontId = id.toLongOrNull() ?: return@withContext false
-            val face = fontRepository.list()
-                .firstOrNull { it.id == fontId && it.source == FontFace.SOURCE_IMPORTED }
-                ?: return@withContext false
-            runCatching { fontRepository.deleteFamily(face.familyName) }.isSuccess
+            when (kind) {
+                FileManagerKind.Book -> {
+                    val bookId = id.toLongOrNull() ?: return@withContext false
+                    val book = repository.getBook(bookId) ?: return@withContext false
+                    repository.removeBook(book)
+                    runCatching { File(book.filePath).delete() }
+                    BookImporter.deleteCover(book.coverPath)
+                    true
+                }
+                FileManagerKind.Font -> {
+                    val fontId = id.toLongOrNull() ?: return@withContext false
+                    val face = fontRepository.list()
+                        .firstOrNull { it.id == fontId && it.source == FontFace.SOURCE_IMPORTED }
+                        ?: return@withContext false
+                    runCatching { fontRepository.deleteFamily(face.familyName) }.isSuccess
+                }
+            }
         }
 
     override suspend fun coverForSource(request: FileManagerRequest, sourceId: String): ByteArray? =

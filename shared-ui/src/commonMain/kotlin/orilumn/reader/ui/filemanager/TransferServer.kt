@@ -55,10 +55,12 @@ fun FileManagerHost.createTransferServer(
                 uploadEnabled = true,
                 categories = kind == FileManagerKind.Book,
                 itemUnit = if (kind == FileManagerKind.Book) "本" else "个",
-                // 字体没有封面图，固定单列：字体名后面跟字重，行尾是删除按钮。
+                // 字体没有封面图，固定单列：字体名后面跟字重。
                 listOnly = kind == FileManagerKind.Font,
-                // 字体页只列导入字体，条目都可删。
-                deletable = kind == FileManagerKind.Font,
+                // 书库按选中项批量下载；字体页不提供下载。
+                batchDownload = kind == FileManagerKind.Book,
+                // 书库和字体页都支持按选中项批量删除。
+                deletable = true,
             ),
             listDownloads = {
                 libraryItems(kind)

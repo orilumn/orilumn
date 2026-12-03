@@ -9,7 +9,6 @@ package orilumn.reader.ui.filemanager
 object FileManagerCopy {
     // ---- 通用 ----
     const val TAB_LOCAL = "本地"
-    const val TAB_WIFI = "局域网"
     const val CLOSE_MANAGER = "关闭文件管理器"
     const val CANCEL = "取消"
     const val CONFIRM_OVERWRITE = "覆盖"
@@ -54,11 +53,6 @@ object FileManagerCopy {
 
     // ---- Wi-Fi ----
     const val REMOTE_MANAGE = "远程管理"
-    const val WIFI_STARTING = "正在启动服务…"
-    const val WIFI_REMOTE_HINT = "通过局域网内任何计算机的浏览器远程管理本地书库，目前支持书籍导入和导出。"
-    const val WIFI_HINT = "请确保网络畅通，并在浏览器会话活动期间，保持本窗口打开。"
-    const val WIFI_ADDRESS_HINT = "请在浏览器地址栏中输入以下地址，并在必要时刷新浏览器页面"
-    const val WIFI_START_FAILED = "服务启动失败。请确认设备已连接网络，然后重新进入此页。"
 
     // ---- 带数量的文案 ----
     /** 右上角选中数：与书架编辑栏同一说法，不区分书/字体。 */
@@ -80,15 +74,6 @@ object FileManagerCopy {
     fun exported(count: Int) = "成功导出 $count 个"
 
     fun exportFailed(count: Int) = "导出失败 $count 个"
-
-    fun wifiImportHint(extensions: Set<String>) =
-        "请等待浏览器中显示导入完成后，才能关闭本窗口。"
-
-    fun wifiExportHint() = "请等待浏览器中下载结束，才能关闭本窗口。"
-
-    const val WIFI_LAN_HINT = "请等待浏览器显示“导入完成”，或在下载结束后，才能关闭本窗口。"
-
-    fun wifiImported(count: Int) = "已导入 $count 个文件"
 
     // ---- 动作按钮 ----
     const val IMPORT = "导入"

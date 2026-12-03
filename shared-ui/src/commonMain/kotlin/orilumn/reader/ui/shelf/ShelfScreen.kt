@@ -102,7 +102,6 @@ import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FileManagerScreen
-import orilumn.reader.ui.filemanager.LanTransferScreen
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.reader.BackChip
@@ -167,7 +166,6 @@ fun ShelfScreen(
     val shelfPanelBg = shelfPanelPalette.bg
     var settingsOpen by remember { mutableStateOf(false) }
     var fileManagerRequest by remember { mutableStateOf<FileManagerRequest?>(null) }
-    var lanTransferOpen by remember { mutableStateOf(false) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
     val shelfInteractive = !settingsOpen
     var viewName by rememberSaveable { mutableStateOf(initialView.name) }
@@ -737,12 +735,6 @@ fun ShelfScreen(
                                     }
                                 },
                             )
-                            if (fileManagerHost != null) {
-                                BottomBarToolItem(
-                                    icon = ShelfIcons.Lan, label = "网络", enabled = shelfInteractive,
-                                    onClick = { lanTransferOpen = true },
-                                )
-                            }
                             BottomBarToolItem(
                                 icon = ShelfIcons.EditMode, label = "编辑", enabled = shelfInteractive, onClick = {
                                     editMode = !editMode
@@ -1136,20 +1128,6 @@ fun ShelfScreen(
                 host = fmHost,
                 onClose = { result ->
                     fileManagerRequest = null
-                    if (result != null) {
-                        scope.launch { snackbarHostState.showSnackbar(result) }
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        if (fmHost != null && lanTransferOpen) {
-            LanTransferScreen(
-                kind = FileManagerKind.Book,
-                host = fmHost,
-                applyTextRevisions = exportRevised,
-                onClose = { result ->
-                    lanTransferOpen = false
                     if (result != null) {
                         scope.launch { snackbarHostState.showSnackbar(result) }
                     }

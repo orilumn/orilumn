@@ -343,11 +343,15 @@ object ChapterRevisionReplay {
                             // 复用的包装沿用自己的属性（class / id 都不会撞）；多出来的块
                             // （读者新加的行）照第一个包装的样子造，去掉 id。
                             val host = units.getOrNull(j) ?: units[0]
-                            MarkupElement(
-                                tag = host.tag,
-                                attrs = if (j < units.size) host.attrs else host.attrs - "id",
-                                children = listOf(b.element),
-                            )
+                            if (j < units.size) {
+                                host.copyNode(children = listOf(b.element))
+                            } else {
+                                MarkupElement(
+                                    tag = host.tag,
+                                    attrs = host.attrs - "id",
+                                    children = listOf(b.element),
+                                )
+                            }
                         }
                         for (k in 1 until units.size) removed += units[k]
                     }
@@ -1159,7 +1163,7 @@ object ChapterRevisionReplay {
                     return listOf(node)
                 }
                 // 覆盖成空孩子也要复制（文字被删光的匿名 run）。
-                val copy = MarkupElement(node.tag, node.attrs, emptyList(), node.text)
+                val copy = node.copyNode(children = emptyList())
                 map[node] = copy
                 return listOf(copy)
             }
@@ -1178,7 +1182,7 @@ object ChapterRevisionReplay {
                 map[node] = node
                 return listOf(node)
             }
-            val copy = MarkupElement(node.tag, node.attrs, out, node.text)
+            val copy = node.copyNode(children = out)
             map[node] = copy
             return listOf(copy)
         }
@@ -1201,7 +1205,7 @@ object ChapterRevisionReplay {
             } else {
                 walk(children[idx], depth + 1)
             }
-            return MarkupElement(node.tag, node.attrs, children)
+            return node.copyNode(children = children)
         }
         return walk(root, 0)
     }

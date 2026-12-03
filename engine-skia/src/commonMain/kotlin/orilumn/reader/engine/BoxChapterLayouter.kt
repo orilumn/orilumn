@@ -941,7 +941,7 @@ class BoxChapterLayouter(
                 kids.subList(range.first, range.last + 1).clear()
                 kids.addAll(range.first, nodes)
             }
-            cellOf[cell] = MarkupElement(cell.tag, cell.attrs, kids)
+            cellOf[cell] = cell.copyNode(children = kids)
         }
 
         val newRow = MarkupElement(

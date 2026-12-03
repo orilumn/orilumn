@@ -151,6 +151,9 @@ fun ShelfScreen(
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
+    /** 导出/下载书籍时是否写入读者修订（书架设置里的开关）。 */
+    exportRevisedEpub: Boolean = true,
+    onExportRevisedEpubChange: (Boolean) -> Unit = {},
     /** 应用内文件管理器宿主；为空时导入仍退回系统文件选择器。 */
     fileManagerHost: FileManagerHost? = null,
 ) {
@@ -168,6 +171,7 @@ fun ShelfScreen(
     var sortName by rememberSaveable { mutableStateOf(initialSort.name) }
     // 拖动时先改本地预览，松手/步进才落盘；宿主改了档位（例如外部恢复设置）时同步过来。
     var coverSize by remember(shelfCoverSize) { mutableStateOf(shelfCoverSize) }
+    var exportRevised by remember(exportRevisedEpub) { mutableStateOf(exportRevisedEpub) }
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
     // 离屏条目会被 Lazy 列表丢弃；位图留在书架层，滚回来不再先闪占位符。
     val coverCache = remember { ShelfCoverCache() }
@@ -696,7 +700,12 @@ fun ShelfScreen(
                                         val ids = selected.map { it.toString() }
                                         if (ids.isNotEmpty()) {
                                             openFileManager(
-                                                FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, ids),
+                                                FileManagerRequest(
+                                                    FileManagerMode.Export,
+                                                    FileManagerKind.Book,
+                                                    ids,
+                                                    applyTextRevisions = exportRevised,
+                                                ),
                                             )
                                         }
                                     },
@@ -1135,6 +1144,7 @@ fun ShelfScreen(
             LanTransferScreen(
                 kind = FileManagerKind.Book,
                 host = fmHost,
+                applyTextRevisions = exportRevised,
                 onClose = { result ->
                     lanTransferOpen = false
                     if (result != null) {
@@ -1152,9 +1162,11 @@ fun ShelfScreen(
                     visible = settingsOpen,
                     colorTheme = colorTheme,
                     shelfCoverSize = coverSize,
+                    exportRevisedEpub = exportRevised,
                     onPickTheme = { mode -> onColorThemeChange(mode) },
                     onCoverSizePreview = { coverSize = it },
                     onCoverSizeCommit = { onShelfCoverSizeChange(it) },
+                    onExportRevisedEpubChange = { exportRevised = it; onExportRevisedEpubChange(it) },
                     onDismiss = { settingsOpen = false },
                 )
             }

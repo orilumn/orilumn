@@ -80,6 +80,7 @@ import orilumn.reader.ui.panel.PanelDrawer
 import orilumn.reader.ui.panel.PanelHeader
 import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.panel.SetRow
+import orilumn.reader.ui.panel.SetSwitch
 import orilumn.reader.ui.panel.ThemeOpt
 import orilumn.reader.ui.theme.appPalette
 import kotlinx.coroutines.delay
@@ -2062,34 +2063,6 @@ private fun AnnotationSlotSwatch(
 
 @Composable
 private fun HLine(p: Palette, modifier: Modifier = Modifier) = PanelHLine(p.borderSoft, modifier)
-
-@Composable
-private fun SetSwitch(
-    label: String,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit,
-    p: Palette,
-    enabled: Boolean = true,
-    nav: PanelNav,
-    index: Int,
-) {
-    val clickSrc = remember { MutableInteractionSource() }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 60.dp)
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
-            .alpha(if (enabled) 1f else 0.45f)
-            .clickable(enabled = enabled, interactionSource = clickSrc, indication = null) { onChange(!checked) }
-            .panelHover(nav, index)
-            .kbRing()
-            .padding(start = 16.dp, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
-        UiSwitch(checked = checked && enabled, p = p)
-    }
-}
 
 /** 面板统一开关外观；文件管理器等用户层页面复用同一视觉，不另画一套。 */
 @Composable

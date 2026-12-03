@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
             ShelfScreenClass.Phone
         }
         val initialShelfCoverSize = settingsStore.load().shelfCoverSize
+        val initialExportRevisedEpub = settingsStore.load().exportRevisedEpub
 
         setContent {
             var colorTheme by remember { mutableStateOf(ColorThemeMode.fromName(settingsStore.load().colorTheme)) }
@@ -157,6 +158,10 @@ class MainActivity : ComponentActivity() {
                     shelfCoverSize = initialShelfCoverSize,
                     onShelfCoverSizeChange = { size ->
                         settingsStore.save(settingsStore.load().copy(shelfCoverSize = size))
+                    },
+                    exportRevisedEpub = initialExportRevisedEpub,
+                    onExportRevisedEpubChange = { enabled ->
+                        settingsStore.save(settingsStore.load().copy(exportRevisedEpub = enabled))
                     },
                     fileManagerHost = fileManagerHost,
                 )

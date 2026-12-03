@@ -43,6 +43,8 @@ fun App(
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
+    exportRevisedEpub: Boolean = true,
+    onExportRevisedEpubChange: (Boolean) -> Unit = {},
     fileManagerHost: FileManagerHost? = null,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -66,6 +68,8 @@ fun App(
         screenClass = screenClass,
         shelfCoverSize = shelfCoverSize,
         onShelfCoverSizeChange = onShelfCoverSizeChange,
+        exportRevisedEpub = exportRevisedEpub,
+        onExportRevisedEpubChange = onExportRevisedEpubChange,
         fileManagerHost = fileManagerHost,
     )
 }

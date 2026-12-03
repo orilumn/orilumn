@@ -205,10 +205,14 @@ class FileTransferServer(
                     "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
                 )
                 // 流式直出：按块读盘写响应，大文件不占整份内存。
+                // 长度以**真实产物**为准：导出修订版时临时 EPUB 的体积与书库原文件不同。
+                val actualSize = runCatching {
+                    FileSystem.SYSTEM.metadataOrNull(path.toPath())?.size
+                }.getOrNull() ?: meta.sizeBytes
                 call.respondBytesWriter(
                     contentType = ContentType.Application.OctetStream,
                     status = HttpStatusCode.OK,
-                    contentLength = meta.sizeBytes,
+                    contentLength = actualSize,
                 ) {
                     val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
                     try {

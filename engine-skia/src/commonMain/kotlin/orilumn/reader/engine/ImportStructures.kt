@@ -31,7 +31,7 @@ object ImportStructures {
      *  (typography/reader sheets never set display/white-space/background/break-inside/
      *  visibility), so any fixed profile yields the open-time-identical payload. Locked by
      *  `structure payload is profile-independent` probe tests. */
-    private val IMPORT_PROFILE: TypographicProfile by lazy {
+    internal val IMPORT_PROFILE: TypographicProfile by lazy {
         TypographicProfile.build(ReaderSettings.DEFAULT, 1f)
     }
 

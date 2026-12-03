@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import orilumn.reader.ui.panel.PanelDrawer
 import orilumn.reader.ui.panel.PanelHeader
 import orilumn.reader.ui.panel.SetRow
+import orilumn.reader.ui.panel.SetSwitch
 import orilumn.reader.ui.panel.ThemeOpt
 import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.UiSliderRow
@@ -51,9 +52,11 @@ fun ShelfSettingsPanel(
     visible: Boolean,
     colorTheme: ColorThemeMode,
     shelfCoverSize: Int,
+    exportRevisedEpub: Boolean,
     onPickTheme: (ColorThemeMode) -> Unit,
     onCoverSizePreview: (Int) -> Unit,
     onCoverSizeCommit: (Int) -> Unit,
+    onExportRevisedEpubChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     // 与阅读设置同一副 Palette，保证两套面板连分隔线和行高亮都逐像素一致。
@@ -73,16 +76,20 @@ fun ShelfSettingsPanel(
         if (visible) drawerFr.requestFocus()
     }
 
-    val rowCount = if (subpage) themeOptions.size else 2
+    val rowCount = if (subpage) themeOptions.size else 3
     fun move(dir: Int) {
         nav.move(dir, count = rowCount, isValid = { true }) { idx ->
             scope.ensureListVisible(listState, idx, dir)
         }
     }
     fun pick(index: Int) = onPickTheme(themeOptions[index.coerceIn(themeOptions.indices)].first)
+    fun toggleExport() = onExportRevisedEpubChange(!exportRevisedEpub)
     fun onEnter() {
         if (!subpage) {
-            if (nav.activeIdx == 0) subpage = true
+            when (nav.activeIdx) {
+                0 -> subpage = true
+                2 -> toggleExport()
+            }
         } else {
             pick(nav.activeIdx ?: 0)
         }
@@ -121,8 +128,12 @@ fun ShelfSettingsPanel(
                 onDown = { move(1) },
                 onEnter = ::onEnter,
                 onEscape = ::onEscape,
-                onLeft = { if (subpage) stepTheme(-1) else stepCover(-1) },
-                onRight = { if (subpage) stepTheme(1) else stepCover(1) },
+                onLeft = {
+                    if (subpage) stepTheme(-1) else if (nav.activeIdx == 2) toggleExport() else stepCover(-1)
+                },
+                onRight = {
+                    if (subpage) stepTheme(1) else if (nav.activeIdx == 2) toggleExport() else stepCover(1)
+                },
             ),
         header = {
             PanelHeader(
@@ -164,6 +175,16 @@ fun ShelfSettingsPanel(
                         p = p,
                         nav = nav,
                         index = 1,
+                    )
+                }
+                item {
+                    SetSwitch(
+                        label = "导出修订后的 EPUB",
+                        checked = exportRevisedEpub,
+                        onChange = onExportRevisedEpubChange,
+                        p = p,
+                        nav = nav,
+                        index = 2,
                     )
                 }
             } else {

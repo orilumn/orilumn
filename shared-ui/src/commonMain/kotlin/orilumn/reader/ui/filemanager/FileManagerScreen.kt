@@ -1081,6 +1081,7 @@ private fun tenfold(bytes: Long, unit: Long): String {
 fun LanTransferScreen(
     kind: FileManagerKind,
     host: FileManagerHost,
+    applyTextRevisions: Boolean = false,
     onClose: (resultMessage: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1090,7 +1091,7 @@ fun LanTransferScreen(
     var startFailed by remember { mutableStateOf(false) }
     var receiptCount by remember { mutableStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
-    val server = remember(kind, host) {
+    val server = remember(kind, host, applyTextRevisions) {
         FileTransferServer(
             uploadDirPath = host.transferTempDir(),
             title = FileManagerCopy.REMOTE_MANAGE,
@@ -1099,7 +1100,16 @@ fun LanTransferScreen(
             listDownloads = {
                 host.libraryItems(kind).map { TransferFile(it.id, it.fileName, it.sizeBytes) }
             },
-            readDownload = { id -> host.sourcePath(FileManagerRequest(FileManagerMode.Export, kind), id) },
+            readDownload = { id ->
+                host.sourcePath(
+                    FileManagerRequest(
+                        FileManagerMode.Export,
+                        kind,
+                        applyTextRevisions = applyTextRevisions,
+                    ),
+                    id,
+                )
+            },
             listLibrary = {
                 val items = host.libraryItems(kind)
                 items.map { TransferItem(it.id, it.fileName, it.sizeBytes, it.detail, it.hasCover, it.tagIds, it.addedAt, it.readTime) }
@@ -1107,7 +1117,16 @@ fun LanTransferScreen(
             listTags = {
                 host.libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
             },
-            readCover = { id -> host.coverForSource(FileManagerRequest(FileManagerMode.Export, kind), id) },
+            readCover = { id ->
+                host.coverForSource(
+                    FileManagerRequest(
+                        FileManagerMode.Export,
+                        kind,
+                        applyTextRevisions = applyTextRevisions,
+                    ),
+                    id,
+                )
+            },
             inspectUploads = { paths ->
                 val inspection = host.inspectImport(kind, paths)
                 (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })

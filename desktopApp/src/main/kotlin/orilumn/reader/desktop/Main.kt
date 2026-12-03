@@ -607,6 +607,10 @@ private fun DesktopRoot(
                 onShelfCoverSizeChange = { size ->
                     persistSettings(settings.copy(shelfCoverSize = size))
                 },
+                exportRevisedEpub = settings.exportRevisedEpub,
+                onExportRevisedEpubChange = { enabled ->
+                    persistSettings(settings.copy(exportRevisedEpub = enabled))
+                },
                 fileManagerHost = fileManagerHost,
                 modifier = Modifier.fillMaxSize(),
             )

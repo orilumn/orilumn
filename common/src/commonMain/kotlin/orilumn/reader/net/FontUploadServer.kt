@@ -34,8 +34,7 @@ import okio.buffer
  *   - POST `/upload?name=xx` → 请求体即字体 raw bytes（无 multipart 解析），写入临时文件后
  *     回调 [onUpload]（name=清洗后文件名，absolutePath=落盘绝对路径），调用方做私有拷贝+解析入库。
  *
- * 上传回调在 CIO 事件循环线程触发；涉 UI 状态的调用方自行切回主线程/scope
- *（android 侧 `WifiImportDialog` 经 `scope.launch` 接入）。
+ * 上传回调在 CIO 事件循环线程触发；涉 UI 状态的调用方自行切回主线程/scope。
  */
 class FontUploadServer(
     /** 上传暂存目录（绝对路径，不存在则启动时创建）。 */

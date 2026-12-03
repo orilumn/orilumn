@@ -70,7 +70,7 @@ import kotlin.math.roundToInt
  * F4a 统一字体管理面板（shared-ui）：系统 + 导入同列展示（桌面仅系统区）。
  *
  * 行模型（[buildFontRows] 纯函数，单测覆盖）：跟随项（[FontPanelRow.FollowOriginal]，文案按槽位给）→ 导入区（一行双按钮：
- * 本地导入 + WIFI 导入，沿旧平板样式，平板独占）→ 已导入区（点选 + 左滑删除，
+ * 本地导入 + 显示/隐藏，沿旧平板样式，平板独占）→ 已导入区（点选 + 左滑删除，
  * 平板独占，[showImported]）→ 系统字体区（点选 + 左滑隐藏）→ 已隐藏区（点选取消隐藏）。
  * 同家族多字重合并为一行（系统/导入同形，按族名分组；槽位存的本来就是族名），
  * 隐藏/删除按家族原子操作。
@@ -84,9 +84,9 @@ import kotlin.math.roundToInt
 
 /** 扁平行（渲染与键盘键 1:1，全行可操作）。 */
 sealed interface FontPanelRow {
-    /** 首行开关（无导入区时独立成行；有导入区时并进导入行第三钮，不重复）。 */
+    /** 首行开关（无导入区时独立成行；有导入区时并进导入行第二钮，不重复）。 */
     data object Toggle : FontPanelRow
-    /** 导入区（一行三按钮：本地导入 + 无线导入 + 显示/隐藏，沿旧 `FontManagerPanel` 样式；平板独占）。 */
+    /** 导入区（一行双按钮：本地导入 + 显示/隐藏，沿旧 `FontManagerPanel` 样式；平板独占）。 */
     data object Import : FontPanelRow
     data class FollowOriginal(val selected: Boolean) : FontPanelRow
     /** 同展示名合并行（成员同来源：导入行左滑删除，系统行左滑隐藏/取消隐藏）。 */
@@ -106,8 +106,6 @@ fun buildFontRows(
     canImport: Boolean,
     /** 桌面=false：不展示导入入口 + 已导入区（仅系统字体，导入字体不同列）。 */
     showImported: Boolean = true,
-    /** 无线导入入口（平板=true；与本地导入独立的能力位）。 */
-    canWifiImport: Boolean = true,
     /** true 即把隐藏字体与其他行同列（首行开关态）；false 即不列出（无已隐藏区）。 */
     includeHidden: Boolean = false,
 ): List<FontPanelRow> {
@@ -143,8 +141,8 @@ fun buildFontRows(
     val system = mergeByName(entries.filterIsInstance<FontEntry.System>()
         .filter { includeHidden || !it.hidden }.groupBy { it.family })
     return buildList {
-        // 导入区（平板三按钮，含显示/隐藏开关；桌面无此行，开关独立成行兜底）。
-        val hasImport = showImported && (canImport || canWifiImport)
+        // 导入区（平板双按钮，含显示/隐藏开关；桌面无此行，开关独立成行兜底）。
+        val hasImport = showImported && canImport
         if (!hasImport) add(FontPanelRow.Toggle)
         if (hasImport) add(FontPanelRow.Import)
         add(FontPanelRow.FollowOriginal(selectedFamily.isEmpty()))
@@ -191,12 +189,8 @@ fun FontLibraryPanel(
     onMouseMove: () -> Unit,
     listState: LazyListState,
     modifier: Modifier = Modifier,
-    /** 本地导入按钮是否显示（与无线导入独立的能力位；单开时只显示对应按钮）。 */
+    /** 本地导入按钮是否显示（能力位关闭时与开关按钮同行，只留开关）。 */
     showLocalButton: Boolean = true,
-    /** 无线导入按钮是否显示（与本地导入独立的能力位；单开时只显示对应按钮）。 */
-    showWifiButton: Boolean = true,
-    /** 无线导入（平板 WiFi 上传；默认空即与本地同一入口语义，调用方按需覆盖）。 */
-    onImportWifi: () -> Unit = onImport,
     /** 多字重行点按：交由调用方决定（正文 / 标题 / 批注进字重页；三个全局字体槽只挑字族）；
      *  单字重行走 onSelect。 */
     onPickWeight: (String) -> Unit = {},
@@ -204,7 +198,7 @@ fun FontLibraryPanel(
     showHidden: Boolean = false,
     /** 首行开关点按（键鼠共用同一回调）。 */
     onToggleHidden: () -> Unit = {},
-    /** 导入行内聚焦按钮键（"local"/"wifi"/"toggle"，Tab 环驱动；null 即无聚焦）。 */
+    /** 导入行内聚焦按钮键（"local"/"toggle"，Tab 环驱动；null 即无聚焦）。 */
     importFocusedKey: String? = null,
     /** 独立开关行聚焦态（无导入区时，Tab 环驱动）。 */
     toggleFocused: Boolean = false,
@@ -258,7 +252,6 @@ fun FontLibraryPanel(
                 is FontPanelRow.Import ->
                     FontImportPair(
                         showLocal = showLocalButton, onLocal = onImport,
-                        showWifi = showWifiButton, onWifi = onImportWifi,
                         hiddenShown = showHidden, onToggleHidden = onToggleHidden,
                         focusedKey = importFocusedKey,
                         nav = nav, index = i, p = p,
@@ -637,20 +630,18 @@ private fun FontManageRow(
 }
 
 /**
- * 导入区：沿旧 `FontManagerPanel` 原样——图标上、文字下三按钮（本地导入 + WIFI 导入 +
- * 显示/隐藏开关），按下衬底高亮；下方 16dp 内缩分隔线。单开能力位时只显示对应按钮；
+ * 导入区：沿旧 `FontManagerPanel` 样式——图标上、文字下两个按钮（本地导入 +
+ * 显示/隐藏开关），按下衬底高亮；下方 16dp 内缩分隔线。能力位关闭时只留开关；
  * 键盘 active 高亮走行级 rowActive（与其他行同源），悬停认领同 [panelHover]。
  */
 @Composable
 private fun FontImportPair(
     showLocal: Boolean,
     onLocal: () -> Unit,
-    showWifi: Boolean,
-    onWifi: () -> Unit,
     /** 显示/隐藏开关态（书架同口径：标当前态）：true=隐藏字体已列出（按钮显"显示"），false=未列出（按钮显"隐藏"）。 */
     hiddenShown: Boolean,
     onToggleHidden: () -> Unit,
-    /** Tab 环聚焦按钮键（"local"/"wifi"/"toggle"；null 即无聚焦）。 */
+    /** Tab 环聚焦按钮键（"local"/"toggle"；null 即无聚焦）。 */
     focusedKey: String? = null,
     nav: PanelNav,
     index: Int,
@@ -664,7 +655,6 @@ private fun FontImportPair(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (showLocal) FontImportAction(AppIcons.Add, "本地导入", p, onClick = onLocal, focused = focusedKey == "local")
-            if (showWifi) FontImportAction(WifiIcon, "WIFI 导入", p, onClick = onWifi, focused = focusedKey == "wifi")
             FontImportAction(EyeIcon, if (hiddenShown) "显示" else "隐藏", p, onClick = onToggleHidden, focused = focusedKey == "toggle")
         }
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(p.borderSoft))
@@ -674,7 +664,7 @@ private fun FontImportPair(
 /**
  * 导入按钮：沿旧 `FontManagerPanel.FontImportAction` 原样——图标上文字下圆角块，按下高亮。
  */
-/** 眼睛图标：icons-core 无 Visibility（58 个无眼），按 Material 眼睛 path 手描（与 WifiIcon 同例）。 */
+/** 眼睛图标：icons-core 无 Visibility（58 个无眼），按 Material 眼睛 path 手描（与其他手描图标同例）。 */
 private val EyeIcon: ImageVector = ImageVector.Builder(
     name = "Eye", defaultWidth = 24.dp, defaultHeight = 24.dp,
     viewportWidth = 24f, viewportHeight = 24f,
@@ -683,19 +673,6 @@ private val EyeIcon: ImageVector = ImageVector.Builder(
         "M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5z" +
             "M12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5z" +
             "M12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z",
-    ).toNodes(),
-    fill = SolidColor(Color.Black),
-).build()
-
-/** 无线导入图标：旧 `ic_wifi` 矢量同型（icons-core 无 Wifi，按原 path 手描，不引 extended）。 */
-private val WifiIcon: ImageVector = ImageVector.Builder(
-    name = "Wifi", defaultWidth = 24.dp, defaultHeight = 24.dp,
-    viewportWidth = 24f, viewportHeight = 24f,
-).addPath(
-    pathData = PathParser().parsePathString(
-        "M1,9l2,2c4.97,-4.97 13.03,-4.97 18,0l2,-2C16.93,2.93 7.08,2.93 1,9z" +
-            "M9.05,16.05l2.95,2.95l2.95,-2.95c-1.63,-1.63 -4.27,-1.63 -5.9,0z" +
-            "M5,13l2,2c2.76,-2.76 7.24,-2.76 10,0l2,-2C15.14,9.14 8.87,9.14 5,13z",
     ).toNodes(),
     fill = SolidColor(Color.Black),
 ).build()

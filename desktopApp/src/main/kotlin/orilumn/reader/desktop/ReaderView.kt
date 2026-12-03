@@ -497,22 +497,13 @@ fun ReaderView(
             // 面板读的是「生效值 + 只读读数」（见上）；读数为空时就是生效值。
             settings = panelSettings ?: settings,
             // 内容与平板同口径：导入区 + 已导入区全开；
-            // 导入/导出走应用内文件管理器，WiFi 走面板内下钻页，发现链见上（macOS 独有，保留）。
+            // 导入走应用内文件管理器，两端共享同一套界面与文件服务。
             fontEntries = fontEntries,
             fontScanProgress = fontScanProgress,
             showImportedSection = true,
             canFontImport = true,
             onFontImport = {
                 fontManagerRequest = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Font)
-            },
-            canFontWifiImport = true,
-            // 无线走面板内下钻（与平板同页）：壳只给暂存目录 + 落盘入库。
-            wifiUploadDir = java.io.File(DesktopPaths.cacheDir, "wifi_fonts").absolutePath,
-            onWifiUpload = { path ->
-                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching { fontLibrary.importFile(path.toPath()) }
-                    refreshFonts().join()
-                }
             },
             onFontHide = { ids ->
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {

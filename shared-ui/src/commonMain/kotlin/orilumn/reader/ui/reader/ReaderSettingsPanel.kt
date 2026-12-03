@@ -33,10 +33,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -75,7 +73,6 @@ import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.engine.css.CssDefaults
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.io.Logger
-import orilumn.reader.net.FontUploadServer
 import orilumn.reader.ui.panel.PanelDrawer
 import orilumn.reader.ui.panel.PanelHeader
 import orilumn.reader.ui.panel.PanelHLine
@@ -154,17 +151,9 @@ fun ReaderSettingsPanel(
     onFontHide: (List<Long>) -> Unit = {},
     onFontUnhide: (List<Long>) -> Unit = {},
     onFontDelete: (String) -> Unit = {},
-    /** 本地导入按钮（桌面 FileKit / 平板 SAF，经 [onFontImport] 交壳；与无线导入独立）。 */
+    /** 本地导入按钮（桌面 FileKit / 平板 SAF，经 [onFontImport] 交壳）。 */
     canFontImport: Boolean = false,
     onFontImport: () -> Unit = {},
-    /**
-     * 无线导入下钻页（双端同页）：服务走共享 [FontUploadServer]，页面进出即启停；
-     * 壳只给暂存目录 + 落盘入库回调（`onWifiUpload(path)` 内导入并刷新，线程自理）。
-     * 为空即不展示无线入口。
-     */
-    canFontWifiImport: Boolean = true,
-    wifiUploadDir: String = "",
-    onWifiUpload: (String) -> Unit = {},
     /** 已导入区是否显示（平板=true；桌面=false，仅系统字体）。 */
     showImportedSection: Boolean = true,
     /**
@@ -255,8 +244,8 @@ fun ReaderSettingsPanel(
         val s = settings
         // F4a 字体行模型（键与渲染共用同一份，1:1 对齐 activeIdx）。
         val slotKey: String = pickSlot ?: "fontBody"
-        val fontRows: List<FontPanelRow> = remember(current, fontEntries, s, pickSlot, canFontImport, canFontWifiImport, showImportedSection) {
-            if (current == Sub.TextFont) buildFontRows(fontEntries, fieldOf(s, slotKey), canFontImport, showImportedSection, canFontWifiImport, s.showHiddenFonts)
+        val fontRows: List<FontPanelRow> = remember(current, fontEntries, s, pickSlot, canFontImport, showImportedSection) {
+            if (current == Sub.TextFont) buildFontRows(fontEntries, fieldOf(s, slotKey), canFontImport, showImportedSection, s.showHiddenFonts)
             else emptyList()
         }
         /**
@@ -291,8 +280,6 @@ fun ReaderSettingsPanel(
                 commitSlot(setField(s, slotKey, family))
             }
         }
-        // 无线下钻页可用性：能力位开且壳给了暂存目录。
-        val wifiReady = canFontWifiImport && wifiUploadDir.isNotEmpty()
         // 字体行号换算：按钮区固定在列表外，懒索引 = 行号 - fixedCount；
         // 上下箭头 lo 钳到首字体行（按钮够不着）。
         val fontFixedCount = fontRows.takeWhile { it is FontPanelRow.Toggle || it is FontPanelRow.Import }.size
@@ -376,8 +363,8 @@ fun ReaderSettingsPanel(
                             }
                         })
                     is FontPanelRow.Import ->
-                        // 双按钮同行：回车走主动作（本地导入优先；单开无线时进无线下钻页）。
-                        ItemKey(onEnter = { if (canFontImport) onFontImport() else stack.add(Sub.WifiImport) })
+                        // 导入行：回车走本地导入（导入区只在本地导入可用时出现）。
+                        ItemKey(onEnter = onFontImport)
                     is FontPanelRow.Entry ->
                         ItemKey(onEnter = { enterFontRow(row.family) })
                 }
@@ -396,8 +383,6 @@ fun ReaderSettingsPanel(
                     }
                 }
             }
-            // 无线下钻页是纯展示页（地址 + 说明）：键盘占一位空键，只保焦点计数不崩。
-            Sub.WifiImport -> listOf(ItemKey())
             Sub.Spacing -> listOf(
                 sliderKey(s.firstLineIndent ?: s.probeIndent ?: 0.0, 0.0, 10.0, 1.0,
                     apply = { v -> onPreview(s.copy(firstLineIndent = v)); onCommitTypography(s.copy(firstLineIndent = v)) },
@@ -651,14 +636,13 @@ fun ReaderSettingsPanel(
         fun visible(i: Int, dir: Int) = scope.ensureListVisible(listState, listPosOf(i), dir)
         // ---- 字体页焦点区（仅 TextFont 页）：按钮环(null=字体区) ----
         // 按钮不是字体：上下箭头够不着（首行下标见上），Tab 在环内循环，环内左右切换。
-        // 环顺序：‹返回/X/[本地/无线/开关…]；下标即 Tab 顺序，null=字体区。
+        // 环顺序：‹返回/X/[本地/开关…]；下标即 Tab 顺序，null=字体区。
         val fontButtonRing: List<Pair<String, () -> Unit>> =
             if (current == Sub.TextFont) buildList {
                 add("back" to ::onEscape)
                 add("close" to onDismiss)
                 if (fontRows.any { it is FontPanelRow.Import }) {
                     if (canFontImport) add("local" to onFontImport)
-                    if (wifiReady) add("wifi" to { stack.add(Sub.WifiImport) })
                     add("toggle" to { onCommitLight(s.copy(showHiddenFonts = !s.showHiddenFonts)) })
                 } else if (fontRows.any { it is FontPanelRow.Toggle }) {
                     add("toggle" to { onCommitLight(s.copy(showHiddenFonts = !s.showHiddenFonts)) })
@@ -854,8 +838,6 @@ fun ReaderSettingsPanel(
                                 onUnhide = onFontUnhide,
                                 onDelete = onFontDelete,
                                 onImport = onFontImport,
-                                // 无线走面板内下钻（返回‹/Esc 即回字体列表），不经壳弹框。
-                                onImportWifi = { stack.add(Sub.WifiImport) },
                                 // 多字重行点按下钻字重页（与键盘共用 enterFontRow 口径）；
                                 // 批注字体与正文 / 标题进字重页，三个全局字体槽只挑字族、直接写入。
                                 onPickWeight = { family ->
@@ -867,11 +849,10 @@ fun ReaderSettingsPanel(
                                     }
                                 },
                                 showLocalButton = canFontImport,
-                                showWifiButton = wifiReady,
                                 showHidden = s.showHiddenFonts,
                                 onToggleHidden = { onCommitLight(s.copy(showHiddenFonts = !s.showHiddenFonts)) },
                                 importFocusedKey = fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first }
-                                    ?.takeIf { it == "local" || it == "wifi" || it == "toggle" },
+                                    ?.takeIf { it == "local" || it == "toggle" },
                                 toggleFocused = fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first } == "toggle",
                                 onMouseMove = onMove,
                                 listState = listState,
@@ -902,11 +883,6 @@ fun ReaderSettingsPanel(
                                     )
                                 }
                             }
-                            Sub.WifiImport -> WifiImportPage(
-                                uploadDirPath = wifiUploadDir,
-                                onUploadFile = onWifiUpload,
-                                p = p,
-                            )
                             Sub.Toolbar -> ToolbarPage(s, keys, nav, onMove, listState, onCommitLight, p)
                             Sub.Spacing -> SpacingPage(s, keys, nav, onMove, listState, p, onPreview, onCommitTypography)
                             Sub.Theme -> ThemePage(s, keys, nav, onMove, listState, onCommitTypography, p)
@@ -946,65 +922,8 @@ fun ReaderSettingsPanel(
                     }
 }
 
-/**
- * WIFI 导入下钻页（双端同页）：服务走共享 [FontUploadServer]（与旧两端对话框同一实现、
- * 同一端口约定），进页启动、离页停止（暂存清理沿服务 `stop` 语义）。
- * 壳只给暂存目录 + 落盘入库回调（线程自理）；返回‹/Esc 即回字体列表（栈导航自带）。
- */
-@Composable
-private fun WifiImportPage(
-    uploadDirPath: String,
-    onUploadFile: (String) -> Unit,
-    p: Palette,
-) {
-    val scope = rememberCoroutineScope()
-    var addr by remember { mutableStateOf<String?>(null) }
-    var startFailed by remember { mutableStateOf(false) }
-    val server = remember(uploadDirPath) {
-        FontUploadServer(uploadDirPath) { _, path ->
-            scope.launch { onUploadFile(path) }
-        }
-    }
-    DisposableEffect(server) {
-        val a = server.start()
-        if (a == null) startFailed = true else addr = a
-        onDispose { server.stop() }
-    }
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
-        when {
-            startFailed -> Text(
-                text = "启动服务失败：请确认设备已连接到 Wi-Fi，然后重试。",
-                color = p.text, fontSize = 14.sp,
-            )
-            addr == null -> Text("正在启动服务器…", color = p.muted, fontSize = 14.sp)
-            else -> {
-                Text(
-                    text = "导入设备与当前设备必须在同一个局域网内。在导入设备浏览器中打开以下地址：",
-                    color = p.text, fontSize = 14.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(p.borderSoft)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    SelectionContainer {
-                        Text(addr ?: "", color = p.text, fontSize = 16.sp)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Text("支持 .ttf / .otf / .ttc 格式字体文件，可多选。", color = p.muted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-                Text("本机会自动剔除重复导入，并合并不同字重的字体。", color = p.muted, fontSize = 12.sp)
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
 private enum class Sub(val title: String) {
-    Home("设置"), Text("文字"), TextFont("字体管理"), WeightPicker("字重"), WifiImport("WIFI 导入"), Spacing("间距"),
+    Home("设置"), Text("文字"), TextFont("字体管理"), WeightPicker("字重"), Spacing("间距"),
     Theme("排版主题"), ReadingTheme("阅读主题"), ThemePresetMgr("预设管理"),
     Brightness("亮度"), AnimMode("翻页模式"), AnnotationColors("笔记"), Toolbar("工具栏"),
 }

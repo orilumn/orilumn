@@ -17,9 +17,6 @@
     <!-- Android 14+ 起 connectedDevice 类型的前置权限要求，缺了 startForeground 会抛异常；
          这是普通权限，安装即授予，不需要运行时申请。 -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <!-- 服务运行期间持有唤醒锁/Wi-Fi 锁：锁屏后局域网请求仍能被及时处理，
-         不会因设备休眠让浏览器等到超时。 -->
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 通知权限（Android 13+）：不授予也能跑，只是常驻通知不显示。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 

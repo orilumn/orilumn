@@ -9,10 +9,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import orilumn.reader.MainActivity
@@ -31,6 +29,9 @@ import java.io.File
  *
  * 服务器实例归服务所有，书架页面只是遥控器；从最近任务划掉应用时随任务停止
  * （manifest 的 `stopWithTask`）。
+ *
+ * 不持唤醒锁：实测设备照常休眠时，局域网新连接到达会唤醒进程正常响应；
+ * 常驻持锁只会白耗电。
  */
 class NetworkServiceService : Service() {
 
@@ -49,10 +50,6 @@ class NetworkServiceService : Service() {
     private val controller by lazy { NetworkServiceController.get(this) }
     private var server: FileTransferServer? = null
     private var failed = false
-
-    /** 服务开着就持有唤醒锁与 Wi-Fi 锁：锁屏/后台时请求不会因休眠卡到超时。 */
-    private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -99,7 +96,6 @@ class NetworkServiceService : Service() {
         when (val result = srv.startOn(port)) {
             is FileTransferServer.StartResult.Ok -> {
                 server = srv
-                acquireLocks()
                 controller.onStarted(result.address)
                 notify(buildNotification("http://${result.address}"))
                 Logger.i(TAG, "network service listening on ${result.address}")
@@ -121,41 +117,8 @@ class NetworkServiceService : Service() {
     override fun onDestroy() {
         server?.stop()
         server = null
-        releaseLocks()
         if (!failed) controller.onStopped()
         super.onDestroy()
-    }
-
-    /** 只持“CPU 保持运行 + Wi-Fi 保持连接”最低限度两把锁，不点屏、不调亮度。 */
-    private fun acquireLocks() {
-        if (wakeLock == null) {
-            wakeLock = runCatching {
-                getSystemService(PowerManager::class.java)
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orilumn:network-service")
-                    .apply {
-                        setReferenceCounted(false)
-                        acquire()
-                    }
-            }.getOrNull()
-        }
-        if (wifiLock == null) {
-            @Suppress("DEPRECATION")
-            wifiLock = runCatching {
-                applicationContext.getSystemService(WifiManager::class.java)
-                    .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "orilumn:network-service")
-                    .apply {
-                        setReferenceCounted(false)
-                        acquire()
-                    }
-            }.getOrNull()
-        }
-    }
-
-    private fun releaseLocks() {
-        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
-        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
-        wakeLock = null
-        wifiLock = null
     }
 
     private fun ensureChannel() {

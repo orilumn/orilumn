@@ -99,6 +99,8 @@ class FileTransferServerTest {
             assertTrue(body.contains("正在下载《"))
             // 下载入口要从书卡上找到书籍 id，卡片的 data-id 是这条链路的锚点。
             assertTrue(body.contains("\" data-id=\"'+esc(item.id)+'\""))
+            // 状态与操作栏吸顶：列表滚到下面时，下载进度仍然看得见。
+            assertTrue(body.contains("position:sticky"))
 
             val (helperCode, helper) = get(port, "/api/dl-helper")
             assertEquals(200, helperCode)

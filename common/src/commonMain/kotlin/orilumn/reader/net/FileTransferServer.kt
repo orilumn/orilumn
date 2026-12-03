@@ -283,10 +283,11 @@ class FileTransferServer(
             <title>${escape(title)}</title><style>
             :root{--bg:#f5f1ea;--fg:#222;--muted:#666;--card:#fff;--line:#ddd;--accent:#1a5fb4;--ok:#1a7f37;--bad:#c0392b;--warn:#9a6700;--panel:#fff;}
             body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--fg)}
-            .wrap{max-width:1100px;margin:0 auto;padding:24px}
+            .wrap{max-width:1100px;margin:0 auto;padding:14px 24px 24px}
+            .top{position:sticky;top:0;z-index:15;background:var(--bg);padding-top:10px;box-shadow:0 6px 8px -8px rgba(0,0,0,.25)}
             .head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 16px}
             h1{font-size:24px;margin:0}
-            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0 16px}
+            .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 16px;padding:10px 0 0}
             .spacer{flex:1}
             button,.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;text-decoration:none;font-size:14px}
             button.primary{background:#2b2b2b;color:#fff;border-color:#2b2b2b} button:disabled{opacity:.5;cursor:default}
@@ -314,16 +315,18 @@ class FileTransferServer(
             .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
             input[type=file]{display:none}
             </style></head><body><div class="wrap">
+            <div class="top">
             <div class="head"><h1>${escape(title)}</h1><button id="viewBtn" class="iconBtn" title="网格/列表">$gridIcon</button></div>
             <div class="bar">
               ${if (canUpload) """<button class="primary" id="pick">导入</button><input id="file" type="file" multiple accept="$accept">""" else ""}
-              <span id="msg" class="muted"></span>
+              <span id="msg" class="muted" role="status" aria-live="polite"></span>
               <span class="spacer"></span>
               <div class="menuWrap">
                 <button id="tagBtn">分类显示 ▼</button>
                 <div id="tagMenu" class="menu"></div>
               </div>
               <button id="sortBtn">导入时间 ▼</button>
+            </div>
             </div>
             <div id="books" class="grid"></div>
             </div>

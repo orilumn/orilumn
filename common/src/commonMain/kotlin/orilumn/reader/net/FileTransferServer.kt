@@ -445,13 +445,13 @@ class FileTransferServer(
             .fontItem{align-items:flex-start;gap:14px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
             .fontItem:hover{border-color:#bbb}
             .fontItem.selected{border-color:var(--accent);background:#edf4ff;box-shadow:0 0 0 1px var(--accent) inset}
-            .fontItem .fontName{flex:0 0 160px;width:160px;min-width:0;line-height:1.5}
+            .fontItem .fontName{flex:0 0 272px;width:272px;min-width:0;line-height:1.5}
             .fontItem .fontName .name{display:block;margin:0;color:inherit;text-decoration:none;word-break:break-word;overflow-wrap:anywhere}
             .fontItem .weights{flex:1 1 0;min-width:0;font-size:12px;color:var(--muted);line-height:1.5;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
             .danger{border-color:var(--bad);color:var(--bad)}
-            @media(max-width:560px){.fontItem .fontName{flex:0 0 112px;width:112px}}
+            @media(max-width:560px){.fontItem .fontName{flex:0 0 190px;width:190px}}
             .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
-            .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:16px;z-index:30}
+            .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:10vh 16px 16px;z-index:30}
             .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
             .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
             .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
@@ -484,6 +484,14 @@ class FileTransferServer(
                 <button class="primary" id="newImport">增量导入</button>
               </div>
             </div></div>
+            <div class="panel" id="confirmPanel"><div class="dialog" style="max-width:420px">
+              <h2 style="margin:0 0 8px;font-size:18px">删除字体</h2>
+              <div id="confirmText" class="muted"></div>
+              <div class="actions">
+                <button id="confirmCancel">取消</button>
+                <button class="danger" id="confirmOk">删除</button>
+              </div>
+            </div></div>
             <script>
             const KINDS=$kindsJson;
             const DEFAULT_KIND='$defaultKind';
@@ -500,12 +508,14 @@ class FileTransferServer(
             let view='grid', kind=DEFAULT_KIND, library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
             let sort='added';
             let selectedFonts=new Set();
+            let confirmAction=null;
             let tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);
             const cachedByKind={};
             cachedByKind[kind]={library:library,tags:tags};
             let pendingKind=kind;
             const books=document.getElementById('books'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
+            const confirmPanel=document.getElementById('confirmPanel'), confirmText=document.getElementById('confirmText'), confirmOk=document.getElementById('confirmOk'), confirmCancel=document.getElementById('confirmCancel');
             const kindTabs=document.getElementById('kindTabs');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
             const tagWrap=document.getElementById('tagWrap');
@@ -687,21 +697,31 @@ class FileTransferServer(
               if(row) row.classList.toggle('selected',selectedFonts.has(id));
               updateDeleteBtn();
             }
+            function closeConfirm(){
+              confirmPanel.style.display='none';
+              confirmAction=null;
+            }
+            function askConfirm(text,onOk){
+              confirmText.textContent=text;
+              confirmAction=onOk;
+              confirmPanel.style.display='flex';
+            }
             function deleteSelectedFonts(){
               const ids=Array.from(selectedFonts);
               if(!ids.length) return;
-              if(!confirm('删除选中的 '+ids.length+' 个字体？每个字体的全部字重都会被删除。')) return;
-              setMsg('正在删除…');
-              (async function(){
-                try{
-                  const r=await fetch('/api/delete?kind='+encodeURIComponent(kind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
-                  const data=await r.json().catch(function(){return {}});
-                  if(!r.ok || !Number(data.deleted)) throw new Error(data.error||('HTTP '+r.status));
-                  selectedFonts.clear(); updateDeleteBtn();
-                  setMsg('已删除 '+data.deleted+' 个字体','ok');
-                  await refresh();
-                }catch(e){ setMsg('删除失败：'+(e&&e.message?e.message:e),'bad'); }
-              })();
+              askConfirm('删除选中的 '+ids.length+' 个字体？每个字体的全部字重都会被删除。',function(){
+                setMsg('正在删除…');
+                (async function(){
+                  try{
+                    const r=await fetch('/api/delete?kind='+encodeURIComponent(kind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
+                    const data=await r.json().catch(function(){return {}});
+                    if(!r.ok || !Number(data.deleted)) throw new Error(data.error||('HTTP '+r.status));
+                    selectedFonts.clear(); updateDeleteBtn();
+                    setMsg('已删除 '+data.deleted+' 个字体','ok');
+                    await refresh();
+                  }catch(e){ setMsg('删除失败：'+(e&&e.message?e.message:e),'bad'); }
+                })();
+              });
             }
             function render(){
               const items=filtered();
@@ -764,6 +784,9 @@ class FileTransferServer(
             }
             viewBtn.onclick=()=>{view=view==='grid'?'list':'grid';render()};
             if(deleteSelected) deleteSelected.onclick=deleteSelectedFonts;
+            confirmCancel.onclick=closeConfirm;
+            confirmOk.onclick=function(){ const fn=confirmAction; closeConfirm(); if(fn) fn(); };
+            confirmPanel.onclick=function(e){ if(e.target===confirmPanel) closeConfirm(); };
             tagBtn.onclick=(e)=>{e.stopPropagation(); tagMenu.classList.toggle('open');};
             sortBtn.onclick=()=>{const modes=sortModes(); let i=modes.indexOf(sort); if(i<0) i=0; sort=modes[(i+1)%modes.length]; render();};
             document.addEventListener('click',()=>tagMenu.classList.remove('open'));

@@ -190,13 +190,16 @@ class FileTransferServerTest {
             // 字体固定列表视图：不显示网格/列表切换；字体名和字重分两列，字体列固定宽度。
             assertTrue(body.contains("\"listOnly\":true"))
             assertTrue(body.contains("fontItem"))
-            assertTrue(body.contains(".fontItem .fontName{flex:0 0 160px;width:160px;min-width:0;line-height:1.5}"))
+            assertTrue(body.contains(".fontItem .fontName{flex:0 0 272px;width:272px;min-width:0;line-height:1.5}"))
+            assertTrue(body.contains("@media(max-width:560px){.fontItem .fontName{flex:0 0 190px;width:190px}}"))
             assertTrue(body.contains(".fontItem .weights{flex:1 1 0;min-width:0;"))
             // 行内不再有删除按钮；删除入口在“导入”右侧，按选中项批量删除。
             assertTrue(body.indexOf("id=\"deleteSelected\"") > body.indexOf("id=\"pick\""))
             assertTrue(body.indexOf("id=\"deleteSelected\"") < body.indexOf("id=\"msg\""))
             assertTrue(body.contains("deleteSelectedFonts"))
             assertTrue(body.contains("toggleFontSelection"))
+            assertTrue(body.contains("id=\"confirmPanel\""))
+            assertTrue(body.contains("askConfirm"))
             assertTrue(body.contains("fontItem.selected"))
             assertFalse(body.contains("deleteFont"))
             assertTrue(body.contains("viewBtn.style.display=currentKind().listOnly?'none':''"))

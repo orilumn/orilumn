@@ -314,8 +314,7 @@ class FileTransferServer(
                 val scope = call.scope()
                 val id = call.parameters["id"] ?: ""
                 val meta = scope.listDownloads().firstOrNull { it.id == id }
-                val path = meta?.let { scope.readDownload(it.id) }
-                if (meta == null || path == null) {
+                if (meta == null) {
                     call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
                     return@get
                 }
@@ -326,16 +325,17 @@ class FileTransferServer(
                     "Content-Disposition",
                     "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
                 )
-                // 流式直出：按块读盘写响应，大文件不占整份内存。
-                // 长度以**真实产物**为准：导出修订版时临时 EPUB 的体积与书库原文件不同。
-                val actualSize = runCatching {
-                    FileSystem.SYSTEM.metadataOrNull(path.toPath())?.size
-                }.getOrNull() ?: meta.sizeBytes
+                // 先把响应头发出去，浏览器立刻弹出保存位置，再去做修订导出等“处理”，
+                // 不用等整份文件（或整批文件）处理完才让读者选目录。
+                // 长度因此未知，按块流式直出即可；大文件不占整份内存。
                 call.respondBytesWriter(
                     contentType = ContentType.Application.OctetStream,
                     status = HttpStatusCode.OK,
-                    contentLength = actualSize,
+                    contentLength = null,
                 ) {
+                    flush()
+                    val path = runCatching { scope.readDownload(meta.id) }.getOrNull()
+                        ?: return@respondBytesWriter
                     val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
                     try {
                         val buf = ByteArray(STREAM_BUF)

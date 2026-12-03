@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.text.BasicTextField
@@ -42,7 +41,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -118,7 +116,9 @@ import orilumn.reader.ui.reader.SwipeActionTone
 import orilumn.reader.ui.reader.SwipeRevealRow
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.ColorThemeMode
+import orilumn.reader.ui.theme.SelectionGold
 import orilumn.reader.ui.theme.appPalette
+import orilumn.reader.ui.theme.selectionFrame
 
 /** 「重复图书」弹窗数据：聚合的重复项 + 此前已完成的成功/失败计数。 */
 private data class DupPromptState(
@@ -1215,7 +1215,10 @@ private fun CoverThumb(
     }
 }
 
-/** 网格条目：2:3 封面 + 下方书名；编辑态用封面左上角的圆圈表示选中，不再给封面加金框。 */
+/** 选中遮罩：约 38% 黑，压暗封面（网格里连同书名），封面与选中金色接近时也能分辨。 */
+private val SelectedScrim = Color(0x61000000)
+
+/** 网格条目：2:3 封面 + 下方书名；编辑态整格压暗并套金色粗框，不再用封面角落的圆圈。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun BookCoverGridItem(
@@ -1230,64 +1233,65 @@ private fun BookCoverGridItem(
     onLongClick: () -> Unit,
 ) {
     val p = appPalette()
+    val showSelected = editMode && selected
+    val shape = RoundedCornerShape(8.dp)
     // 列宽由可用空间决定，封面宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Column(
+        Box(
             modifier = Modifier
                 .width(coverWidth)
+                .then(
+                    if (showSelected) {
+                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionGold)
+                    } else {
+                        Modifier
+                    }
+                )
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f),
-                contentAlignment = Alignment.TopStart,
+            Column(
+                modifier = Modifier.width(coverWidth),
             ) {
-                CoverThumb(
-                    book = book,
-                    contentScale = ContentScale.Crop,
-                    targetWidth = coverWidth,
-                    coverCache = coverCache,
-                    loadCover = loadCover,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(6.dp)),
-                )
-                // 编辑态选择标记放在封面上，金色封面也能一眼看清；白底=未选，橙红底白勾=选中。
-                if (editMode) {
-                    Box(
+                        .aspectRatio(2f / 3f),
+                    contentAlignment = Alignment.TopStart,
+                ) {
+                    CoverThumb(
+                        book = book,
+                        contentScale = ContentScale.Crop,
+                        targetWidth = coverWidth,
+                        coverCache = coverCache,
+                        loadCover = loadCover,
                         modifier = Modifier
-                            .padding(6.dp)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) Color(0xFFFF7043) else Color.White),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (selected) {
-                            Icon(
-                                AppIcons.Check,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
+                            .fillMaxWidth()
+                            .aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(6.dp)),
+                    )
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = p.barFg,
+                )
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = book.title,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = p.barFg,
-            )
+            if (showSelected) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(shape)
+                        .background(SelectedScrim),
+                )
+            }
         }
     }
 }
 
-/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑模式右侧显示选中标记。 */
+/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑态整行套金色粗框、封面压暗。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun CoverListRow(
@@ -1301,25 +1305,44 @@ private fun CoverListRow(
     onLongClick: () -> Unit,
 ) {
     val p = appPalette()
+    val showSelected = editMode && selected
+    val rowShape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .then(if (selected) Modifier.background(p.pressed) else Modifier)
+            .then(if (showSelected) Modifier.background(p.pressed, rowShape) else Modifier)
+            .then(
+                if (showSelected) {
+                    Modifier.selectionFrame(cornerRadius = 10.dp, color = SelectionGold)
+                } else {
+                    Modifier
+                }
+            )
             .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverThumb(
-            book = book,
-            contentScale = ContentScale.Crop,
-            targetWidth = 52.dp,
-            coverCache = coverCache,
-            loadCover = loadCover,
+        Box(
             modifier = Modifier
                 .size(52.dp, 78.dp)
                 .clip(RoundedCornerShape(4.dp)),
-        )
+        ) {
+            CoverThumb(
+                book = book,
+                contentScale = ContentScale.Crop,
+                targetWidth = 52.dp,
+                coverCache = coverCache,
+                loadCover = loadCover,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (showSelected) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(SelectedScrim),
+                )
+            }
+        }
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1335,24 +1358,6 @@ private fun CoverListRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = p.panelMuted,
                 )
-            }
-        }
-        if (editMode) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) Color(0xFFFF7043) else Color.White),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) {
-                    Icon(
-                        AppIcons.Check,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
             }
         }
     }

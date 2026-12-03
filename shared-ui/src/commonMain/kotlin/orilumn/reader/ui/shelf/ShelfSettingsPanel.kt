@@ -94,7 +94,7 @@ fun ShelfSettingsPanel(
     onCoverSizePreview: (Int) -> Unit,
     onCoverSizeCommit: (Int) -> Unit,
     onExportRevisedEpubChange: (Boolean) -> Unit,
-    /** 常驻网络服务宿主；桌面传 null，不显示该入口。 */
+    /** 常驻网络服务宿主；不支持的平台传 null，不显示该入口。 */
     networkServiceHost: NetworkServiceHost? = null,
     onDismiss: () -> Unit,
 ) {
@@ -238,7 +238,11 @@ fun ShelfSettingsPanel(
             ),
         header = {
             PanelHeader(
-                title = "设置",
+                title = when (page) {
+                    SettingsPage.Main -> "设置"
+                    SettingsPage.Theme -> "外观模式"
+                    SettingsPage.Network -> "网络服务"
+                },
                 p = p,
                 onClose = onDismiss,
                 onBack = if (subpage) {
@@ -293,7 +297,11 @@ fun ShelfSettingsPanel(
                         item {
                             SetRow(
                                 label = "网络服务",
-                                value = if (networkState?.running == true) "运行中" else "已停止",
+                                value = when {
+                                    networkState?.running == true -> "运行中"
+                                    networkState?.starting == true -> "启动中"
+                                    else -> "已停止"
+                                },
                                 onTap = { page = SettingsPage.Network },
                                 p = p,
                                 nav = nav,
@@ -332,7 +340,7 @@ fun ShelfSettingsPanel(
                     }
                     item {
                         SetSwitch(
-                            label = "随应用启动",
+                            label = networkServiceHost?.autoStartLabel ?: "自动启动",
                             checked = networkState?.autoStart == true,
                             onChange = { networkServiceHost?.setAutoStart(it) },
                             p = p,
@@ -389,34 +397,27 @@ fun ShelfSettingsPanel(
                             )
                         }
                     }
-                    item {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Text(
-                                "网络服务打开后，同一局域网内所有电脑（包括本机）均可通过浏览器管理本机书库，目前仅支持上传和下载。",
-                                color = p.muted2,
-                                fontSize = 12.sp,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "删除系统通知或退出 Orilumn 后，后台服务也会随之关闭。",
-                                color = p.muted2,
-                                fontSize = 12.sp,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "为避免在锁屏后或把应用切换到后台时网络服务中断，请在系统的“应用设置”→“电量”中，把电池选项或后台耗电管理改为“允许后台运行”、“不限制”或“允许后台高耗电”（具体名称和位置取决于设备型号）。",
-                                color = p.muted2,
-                                fontSize = 12.sp,
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterHorizontally)
-                                    .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
-                                    .clickable { networkServiceHost?.openBackgroundSettings() }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                            ) {
-                                Text("打开应用设置", color = p.text, fontSize = 13.sp)
+                    val hints = networkServiceHost?.hintLines().orEmpty()
+                    if (hints.isNotEmpty() || networkServiceHost?.showsBackgroundSettings == true) {
+                        item {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                hints.forEachIndexed { index, line ->
+                                    if (index > 0) Spacer(Modifier.height(6.dp))
+                                    Text(line, color = p.muted2, fontSize = 12.sp)
+                                }
+                                val host = networkServiceHost
+                                if (host != null && host.showsBackgroundSettings) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.CenterHorizontally)
+                                            .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
+                                            .clickable { host.openBackgroundSettings() }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Text("打开应用设置", color = p.text, fontSize = 13.sp)
+                                    }
+                                }
                             }
                         }
                     }

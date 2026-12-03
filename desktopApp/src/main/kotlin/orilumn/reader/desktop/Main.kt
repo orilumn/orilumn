@@ -262,6 +262,12 @@ internal fun lastReadBook(
  * - 设置（全局 `reader.json` + 自定义主题预设持久化）走 [ReaderView] 内的设置面板。
  */
 fun main(args: Array<String>) {
+    val headlessNetwork = args.any { it == "--network-service" || it == "--headless-network-service" }
+    if (headlessNetwork) {
+        DesktopPaths.ensure()
+        DesktopNetworkService.runHeadless()
+        return
+    }
     DesktopPaths.ensure()
     // 启动参数开书（平台层·桌面壳）：取第一个真实存在的非选项文件参数当作要打开的书
     //（Gradle `run --args="<epub路径>"` 与文件管理器双击给参同口径）；没给就进书架。
@@ -495,6 +501,10 @@ private fun DesktopRoot(
     // 书架宿主单实例：启动开书（下方 LaunchedEffect）与书架界面走同一个（导入进度一致）。
     val shelfHost = remember(store) { DesktopShelfHost(store) }
     val fileManagerHost = remember(store, shelfHost) { DesktopFileManagerHost(store, shelfHost) }
+    val networkServiceHost = remember(store, shelfHost) { DesktopNetworkServiceHost(store, shelfHost) }
+    DisposableEffect(networkServiceHost) {
+        onDispose { networkServiceHost.close() }
+    }
 
     var settings by remember { mutableStateOf(settingsStore.load()) }
     var customs by remember { mutableStateOf(emptyList<ThemePreset>()) }
@@ -612,6 +622,7 @@ private fun DesktopRoot(
                     persistSettings(settings.copy(exportRevisedEpub = enabled))
                 },
                 fileManagerHost = fileManagerHost,
+                networkServiceHost = networkServiceHost,
                 modifier = Modifier.fillMaxSize(),
             )
         } else if (readerSettingsBook != openBook!!.id) {

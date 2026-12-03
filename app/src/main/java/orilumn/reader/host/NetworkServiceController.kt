@@ -135,6 +135,16 @@ class NetworkServiceController private constructor(private val appContext: Conte
         runCatching { appContext.startActivity(intent) }
     }
 
+    override val autoStartLabel: String = "随应用启动"
+
+    override val showsBackgroundSettings: Boolean = true
+
+    override fun hintLines(): List<String> = listOf(
+        "网络服务打开后，同一局域网内所有电脑（包括本机）均可通过浏览器管理本机书库，目前仅支持上传和下载。",
+        "删除系统通知或退出 Orilumn 后，后台服务也会随之关闭。",
+        "为避免在锁屏后或把应用切换到后台时网络服务中断，请在系统的“应用设置”→“电量”中，把电池选项或后台耗电管理改为“允许后台运行”、“不限制”或“允许后台高耗电”（具体名称和位置取决于设备型号）。",
+    )
+
     /** 服务已绑定端口并可用。 */
     fun onStarted(address: String) {
         _state.update { it.copy(running = true, starting = false, address = address, error = null) }

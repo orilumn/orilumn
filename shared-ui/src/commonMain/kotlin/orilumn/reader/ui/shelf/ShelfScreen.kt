@@ -156,7 +156,7 @@ fun ShelfScreen(
     onExportRevisedEpubChange: (Boolean) -> Unit = {},
     /** 应用内文件管理器宿主；为空时导入仍退回系统文件选择器。 */
     fileManagerHost: FileManagerHost? = null,
-    /** 常驻网络服务宿主；桌面暂无该能力，传 null 时不显示设置入口。 */
+    /** 常驻网络服务宿主；不支持的平台传 null 时不显示设置入口。 */
     networkServiceHost: NetworkServiceHost? = null,
 ) {
     val p = appPalette()

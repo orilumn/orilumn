@@ -53,8 +53,13 @@ jobs:
 
       # compileSdk 37：runner 镜像不保证预装，显式安装 Platform 37。
       # SDK 包名从 API 37 起带小版本号（platforms;android-37.0，目录仍是 android-37.0）。
+      # packages: ''：跳过默认的 tools+platform-tools 安装。Google 已不再提供旧 tools 包，
+      # setup-android@v3 默认请求它会直接失败（Failed to find package 'tools'）；cmdline-tools
+      # 与 sdkmanager 由 action 本身安装并加入 PATH，无需额外包。
       - name: Install Android SDK 37
         uses: android-actions/setup-android@v3
+        with:
+          packages: ''
       - name: Install Android Platform 37
         run: sdkmanager --install "platforms;android-37.0"
 

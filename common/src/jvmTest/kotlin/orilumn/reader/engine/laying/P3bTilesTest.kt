@@ -2,6 +2,8 @@ package orilumn.reader.engine.laying
 
 import orilumn.reader.engine.css.BackgroundPosition
 import orilumn.reader.engine.css.BackgroundRepeat
+import orilumn.reader.engine.css.BackgroundSize
+import orilumn.reader.engine.css.BackgroundSizeMode
 import orilumn.reader.engine.css.ComputedStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -63,6 +65,55 @@ class P3bTilesTest {
     fun `退化守卫空表`() {
         assertTrue(BackgroundTiles.tiles(0, 0, 0, 40, 10, 10, BackgroundRepeat.REPEAT).isEmpty())
         assertTrue(BackgroundTiles.tiles(0, 0, 100, 40, 0, 10, BackgroundRepeat.REPEAT).isEmpty())
+    }
+
+    @Test
+    fun `background-size cover 等比盖满盒`() {
+        // 100x40 盒、10x10 图：cover 取 max(100/10, 40/10) = 10 → 100x100。
+        val ts = BackgroundTiles.tiles(
+            0, 0, 100, 40, 10, 10, BackgroundRepeat.NO_REPEAT,
+            BackgroundPosition(), BackgroundSize(mode = BackgroundSizeMode.COVER),
+        )
+        assertEquals(BackgroundTiles.Tile(0, 0, 100, 100), ts.single())
+    }
+
+    @Test
+    fun `background-size contain 等比装下盒`() {
+        // 100x40 盒、10x20 图：contain 取 min(10, 2) = 2 → 20x40。
+        val ts = BackgroundTiles.tiles(
+            0, 0, 100, 40, 10, 20, BackgroundRepeat.NO_REPEAT,
+            BackgroundPosition(), BackgroundSize(mode = BackgroundSizeMode.CONTAIN),
+        )
+        assertEquals(BackgroundTiles.Tile(0, 0, 20, 40), ts.single())
+    }
+
+    @Test
+    fun `background-size 百分比宽按盒宽`() {
+        // `100% auto`：宽吃满 100，高按固有比 10x20 → 200。
+        val ts = BackgroundTiles.tiles(
+            0, 0, 100, 300, 10, 20, BackgroundRepeat.NO_REPEAT,
+            BackgroundPosition(), BackgroundSize(widthPct = 1f),
+        )
+        assertEquals(BackgroundTiles.Tile(0, 0, 100, 200), ts.single())
+    }
+
+    @Test
+    fun `background-size 单值长度高按比例`() {
+        // `50px auto`：宽 50，高 50 * 20/10 = 100。
+        val ts = BackgroundTiles.tiles(
+            0, 0, 400, 300, 10, 20, BackgroundRepeat.NO_REPEAT,
+            BackgroundPosition(), BackgroundSize(widthPx = 50f),
+        )
+        assertEquals(BackgroundTiles.Tile(0, 0, 50, 100), ts.single())
+    }
+
+    @Test
+    fun `background-size 两轴显式`() {
+        val ts = BackgroundTiles.tiles(
+            0, 0, 400, 300, 10, 20, BackgroundRepeat.NO_REPEAT,
+            BackgroundPosition(), BackgroundSize(widthPx = 30f, heightPx = 40f),
+        )
+        assertEquals(BackgroundTiles.Tile(0, 0, 30, 40), ts.single())
     }
 
     @Test

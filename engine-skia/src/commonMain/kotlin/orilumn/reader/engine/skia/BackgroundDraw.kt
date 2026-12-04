@@ -20,15 +20,29 @@ import kotlin.math.roundToInt
  * - alpha 统一乘（setAlphaf）。
  *
  * P3-b: 背景图（`image` 非空且 `bg.bgSrc` 非空时）：底色之上、边框/文字之下按
- * `repeat/position` 平铺（1:1 原尺寸，见 [BackgroundTiles]），裁在盒形（圆角同形）内；
+ * `size/repeat/position` 平铺（尺寸见 [BackgroundTiles]），裁在盒形（圆角同形）内；
  * 跨页撕裂以未裁剪锚盒（`bgBoxTop/Bottom`）定原点，翻页不断纹。`image` 缺失即纯色旧路径。
  */
-fun Canvas.drawPageBackground(bg: PageBackground, xOff: Float, yOff: Float, image: Image? = null) {
+fun Canvas.drawPageBackground(
+    bg: PageBackground,
+    xOff: Float,
+    yOff: Float,
+    image: Image? = null,
+    /**
+     * 整页内容区高（画布坐标 px；-1 = 不知道，按盒几何画）。
+     *
+     * CSS 2.1 §14.2 的根元素背景传播：画布 = 视口，不是 body 那点内容高。分页后视口就是
+     * 一页，故仅当调用方知道页高时才能铺满；未知时退回盒几何（旧行为）。
+     */
+    pageH: Float = -1f,
+) {
     val argb = bg.argb
+    // 根元素背景铺满整页：竖直方向直接用画布 [0, pageH]，不再看盒上下缘（也不做 yOff 平移）。
+    val fillsPage = bg.pageFill && pageH > 0f
     val l = xOff + bg.left
-    val t = yOff + bg.yTop.toFloat()
+    val t = if (fillsPage) 0f else yOff + bg.yTop.toFloat()
     val r = xOff + bg.right
-    val b = yOff + bg.yBottom.toFloat()
+    val b = if (fillsPage) pageH else yOff + bg.yBottom.toFloat()
     if (r <= l || b <= t) return
     // 阴影先画（形下）：位移＋阶梯模糊近似。
     bg.shadow?.let { sh ->
@@ -65,21 +79,33 @@ fun Canvas.drawPageBackground(bg: PageBackground, xOff: Float, yOff: Float, imag
     }
     // P3-b: 背景图（底色之上；边框环是独立 rect，后画即在上，合规范层序）。
     if (image != null && !bg.bgSrc.isNullOrBlank() && image.width > 0 && image.height > 0) {
-        drawBgTiles(this, bg, l, t, r, b, xOff, yOff, image)
+        drawBgTiles(this, bg, l, t, r, b, xOff, yOff, image, fillsPage, pageH)
     }
 }
 
 /** P3-b: 背景图平铺（调用方已保证 image 有效；盒形裁剪内逐幅贴图）。 */
-private fun drawBgTiles(canvas: Canvas, bg: PageBackground, l: Float, t: Float, r: Float, b: Float, xOff: Float, yOff: Float, image: Image) {
-    val anchorTop = yOff + bg.bgBoxTop.toFloat()
-    val anchorBottom = yOff + bg.bgBoxBottom.toFloat()
+private fun drawBgTiles(
+    canvas: Canvas,
+    bg: PageBackground,
+    l: Float,
+    t: Float,
+    r: Float,
+    b: Float,
+    xOff: Float,
+    yOff: Float,
+    image: Image,
+    fillsPage: Boolean = false,
+    pageH: Float = -1f,
+) {
+    val anchorTop = if (fillsPage) 0f else yOff + bg.bgBoxTop.toFloat()
+    val anchorBottom = if (fillsPage) pageH else yOff + bg.bgBoxBottom.toFloat()
     // 未裁剪锚盒退化（旧 PageBackground 构造）即回落本 rect。
     val aTop = if (anchorBottom > anchorTop) anchorTop else t
     val aBottom = if (anchorBottom > anchorTop) anchorBottom else b
     val tiles = BackgroundTiles.tiles(
         (xOff + bg.left).roundToInt(), aTop.roundToInt(),
         (xOff + bg.right).roundToInt(), aBottom.roundToInt(),
-        image.width, image.height, bg.bgRepeat, bg.bgPosition,
+        image.width, image.height, bg.bgRepeat, bg.bgPosition, bg.bgSize,
     )
     if (tiles.isEmpty()) return
     val saved = canvas.save()

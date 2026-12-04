@@ -420,6 +420,9 @@ class StyleComputer(
         val minWidth = parseBoxSize(w["min-width"])
         // P3-b: background 简写一次解析（单属性优先，缺失才回落简写层）。
         val bgShort = w["background"]?.let { parseBackgroundShorthand(it, fontSize, parent.fontSizePx) }
+        // P3-b: background-size 单属性（简写里的 `/ <size>` 不在范围，见 parseBackgroundSize 注释）。
+        val bgSize = w["background-size"]?.let { parseBackgroundSize(it, fontSize, parent.fontSizePx) }
+            ?: BackgroundSize()
         // R29：边家族六兄弟在这里一次性算完（原本散在构造参数里逐个现算），
         // 这样"边"这一笔才量得全，也顺带去掉了构造参数里的求值。
         // R29 第三层：family 探针把六个家族**各计一笔**——前两层已否证
@@ -489,6 +492,7 @@ class StyleComputer(
             backgroundPosition = w["background-position"]?.let { parseBackgroundPosition(it, fontSize, parent.fontSizePx) }
                 ?: bgShort?.third
                 ?: BackgroundPosition(),
+            backgroundSize = bgSize,
             borderColors = borderColors,
             borderStyles = borderStyles,
             borderRadius = radiusPx,
@@ -895,6 +899,42 @@ class StyleComputer(
             if (!ySet) { yPct = 0.5f }
         }
         return BackgroundPosition(xPct ?: 0f, yPct ?: 0f, xPx, yPx)
+    }
+
+    /**
+     * P3-b `background-size` 解析（`auto` / `cover` / `contain` / 长度 / `%`，单值或两值）。
+     *
+     * 只处理**单独声明**的 `background-size`；`background` 简写里 `/ <size>` 这种写法
+     * （`center / cover`）不在范围，仍按旧口径忽略 —— 简写解析器把 `/` 两侧 token 当定位，
+     * 拆开反而会把定位读错。三值以上 / 任一非法 token 整条丢弃（浏览器 fail-closed）。
+     */
+    private fun parseBackgroundSize(value: String, fontSize: Float, parentFontPx: Float): BackgroundSize {
+        val toks = splitValueTokens(value.trim().lowercase())
+        if (toks.isEmpty()) return BackgroundSize()
+        if (toks.size == 1) {
+            when (toks[0]) {
+                "cover" -> return BackgroundSize(mode = BackgroundSizeMode.COVER)
+                "contain" -> return BackgroundSize(mode = BackgroundSizeMode.CONTAIN)
+                "auto" -> return BackgroundSize()
+            }
+        }
+        if (toks.size > 2) return BackgroundSize()
+
+        fun axis(tok: String): Pair<Float, Float>? {
+            if (tok == "auto") return -1f to -1f
+            val len = parseLength(tok) ?: return null
+            return if (len is Length.Percent) -1f to len.value / 100f
+            else len.devPx(fontSize, parentFontPx) to -1f
+        }
+
+        val w = axis(toks[0]) ?: return BackgroundSize()
+        val h = if (toks.size == 2) axis(toks[1]) ?: return BackgroundSize() else -1f to -1f
+        return BackgroundSize(
+            widthPx = w.first,
+            widthPct = w.second,
+            heightPx = h.first,
+            heightPct = h.second,
+        )
     }
 
     /**

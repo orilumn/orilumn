@@ -147,6 +147,31 @@ enum class EmphasisStyle { NONE, DOT, CIRCLE }
 /** CSS `background-repeat` (initial `repeat`; non-inherited). */
 enum class BackgroundRepeat { REPEAT, REPEAT_X, REPEAT_Y, NO_REPEAT }
 
+/** CSS `background-size` 的整图关键字（`auto` 时按下面各轴的显式值算）。 */
+enum class BackgroundSizeMode { AUTO, COVER, CONTAIN }
+
+/**
+ * CSS `background-size`（非继承，初值 `auto auto`）。
+ *
+ * 每个轴只会有一种显式值：长度（[widthPx]/[heightPx]，已按设备密度换算到画布 px）
+ * 或百分比（[widthPct]/[heightPct]，0..1，相对盒宽/盒高）；`-1` = `auto`。
+ * 单值写法只给宽，高留 `auto` 按固有宽高比推。`cover`/`contain` 看 [mode]，
+ * 此时四个数值字段无意义。
+ */
+@Serializable
+data class BackgroundSize(
+    val mode: BackgroundSizeMode = BackgroundSizeMode.AUTO,
+    val widthPx: Float = -1f,
+    val heightPx: Float = -1f,
+    val widthPct: Float = -1f,
+    val heightPct: Float = -1f,
+) {
+    /** 两轴都没给显式值（`auto auto` / 缺声明）。 */
+    val isAuto: Boolean
+        get() = mode == BackgroundSizeMode.AUTO &&
+            widthPx < 0f && heightPx < 0f && widthPct < 0f && heightPct < 0f
+}
+
 /**
  * CSS `background-position` (initial `0% 0%`; non-inherited). Percent axes resolve against
  * `box - image` per CSS Backgrounds §3.6 (`x = l + xPct * (bw - imgW) + xPx`); px axes resolve
@@ -279,6 +304,8 @@ data class ComputedStyle(
     val backgroundRepeat: BackgroundRepeat = BackgroundRepeat.REPEAT,
     /** CSS `background-position` (initial 0% 0%). Non-inherited. */
     val backgroundPosition: BackgroundPosition = BackgroundPosition(),
+    /** CSS `background-size` (initial `auto auto`). Non-inherited. */
+    val backgroundSize: BackgroundSize = BackgroundSize(),
     /** Per-edge resolved border colors; null edge → currentColor (text color). Null object = none
      *  declared anywhere (still falls back to currentColor when the edge has a width). */
     val borderColors: BorderColorEdges? = null,

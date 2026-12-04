@@ -287,8 +287,9 @@ class HtmlTreeConverterTest {
     }
 
     @Test
-    fun `根 body 的 class-id-bgcolor 保留进级联 style 不保留`() {
-        // 浏览器标准行为：body.foo / body#id 选择器参与匹配，body id 为 fragment 目标。
+    fun `根 body 的 class-id-bgcolor-style 全部保留进级联`() {
+        // 浏览器标准行为：body.foo / body#id 选择器参与匹配，body id 为 fragment 目标；
+        // 内联 `style` 也保留 —— EPUB 的整页背景常写在 `<body style="background:…">` 上。
         val root = converter.convert(
             "<html><body class='wrapper chapter level2' id='e.0001' bgcolor='#ffffff' " +
                 "style='margin:0'><p>正文</p></body></html>",
@@ -297,7 +298,37 @@ class HtmlTreeConverterTest {
         assertEquals("wrapper chapter level2", root.attrs["class"])
         assertEquals("e.0001", root.attrs["id"])
         assertEquals("#ffffff", root.attrs["bgcolor"])
-        assertNull(root.attrs["style"])
+        assertEquals("margin:0", root.attrs["style"])
+    }
+
+    @Test
+    fun `svg 位图封面收成块级 div 里的 img`() {
+        val root = converter.convert(
+            "<html><body><div><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1333' " +
+                "width='100%' height='100%'><image width='1000' height='1333' " +
+                "xlink:href='../Images/cover0.jpg'/></svg></div></body></html>",
+        )!!
+        val div = root.children.first { it.tag == "div" }
+        val wrapper = div.children.first { it.tag == "div" }
+        val img = wrapper.children.first { it.tag == "img" }
+        assertEquals("../Images/cover0.jpg", img.attrs["src"])
+        assertEquals("width:100%;height:auto", img.attrs["style"])
+    }
+
+    @Test
+    fun `无位图的矢量 svg 仍按未知标签脱壳`() {
+        val root = converter.convert(
+            "<html><body><p><svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>尾字</p></body></html>",
+        )!!
+        val p = root.children.first { it.tag == "p" }
+        assertTrue("svg 不产 img：${p.children.map { it.tag }}", p.children.none { it.tag == "img" })
+        val text = buildString {
+            fun walk(n: MarkupElement) {
+                if (n.isText) append(n.text) else n.children.forEach(::walk)
+            }
+            walk(p)
+        }
+        assertTrue("尾字应保留：$text", text.contains("尾字"))
     }
 
     @Test

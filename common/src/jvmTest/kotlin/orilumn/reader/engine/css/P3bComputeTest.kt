@@ -105,4 +105,23 @@ class P3bComputeTest {
         val m = styles(body, "")[body]!!
         assertEquals("body-bg.png", m.backgroundImageUrl)
     }
+
+    @Test
+    fun `background-size 关键字与百分比长度`() {
+        val p = node("p")
+        val root = node("body", children = listOf(p))
+        // 根字号 10px：1em = 10px。
+        assertEquals(BackgroundSize(mode = BackgroundSizeMode.COVER), styles(root, "p { background-size: cover }")[p]!!.backgroundSize)
+        assertEquals(BackgroundSize(mode = BackgroundSizeMode.CONTAIN), styles(root, "p { background-size: contain }")[p]!!.backgroundSize)
+        assertEquals(BackgroundSize(), styles(root, "p { background-size: auto }")[p]!!.backgroundSize)
+        // 单值 = 宽，高 auto。
+        assertEquals(BackgroundSize(widthPct = 1f), styles(root, "p { background-size: 100% }")[p]!!.backgroundSize)
+        assertEquals(BackgroundSize(widthPct = 0.6f), styles(root, "p { background-size: 60% auto }")[p]!!.backgroundSize)
+        assertEquals(BackgroundSize(widthPx = 130f), styles(root, "p { background-size: 130px auto }")[p]!!.backgroundSize)
+        // 两轴显式。
+        assertEquals(BackgroundSize(widthPx = 10f, heightPx = 10f), styles(root, "p { background-size: 1em 1em }")[p]!!.backgroundSize)
+        // 非法 token 整条丢弃（浏览器 fail-closed）。
+        assertEquals(BackgroundSize(), styles(root, "p { background-size: cover 10px 20px }")[p]!!.backgroundSize)
+        assertEquals(BackgroundSize(), styles(root, "p { background-size: big }")[p]!!.backgroundSize)
+    }
 }

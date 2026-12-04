@@ -59,7 +59,12 @@ object BoxDrawer {
     ): List<DrawRect> {
         if (bandBottom <= bandTop) return emptyList()
         val out = ArrayList<DrawRect>()
-        for (box in boxes) emit(box, out, pageStartLine, pageEndLine, bandTop, bandBottom, deviceScale = deviceScale)
+        for (box in boxes) {
+            // CSS 2.1 §14.2：根元素（这里树根恒为 `body`）的背景被传播到画布，
+            // 不再按它自己的内容盒绘制。判定就放在绘制模型这一处，渲染层无感。
+            val isRoot = box.el?.tag == "body"
+            emit(box, out, pageStartLine, pageEndLine, bandTop, bandBottom, deviceScale = deviceScale, isRoot = isRoot)
+        }
         return out
     }
 
@@ -72,6 +77,7 @@ object BoxDrawer {
         bandBottom: Int,
         parentAlpha: Float = 1f,
         deviceScale: Float = 1f,
+        isRoot: Boolean = false,
     ) {
         // Skip boxes whose lines don't intersect the target page — the block belongs entirely
         // to a different page (pushed via break-inside:avoid, or ended on a previous page).
@@ -104,7 +110,7 @@ object BoxDrawer {
         // E10：`visibility: hidden` 的盒**不画自身底色/边框**，但子树照走（后代可 `visibility: visible`
         // 翻回显形）；盒占位不受影响（layout 与绘制分离，`display:none` 才是去盒）。
         if (!box.style.visibilityHidden) {
-            emitBackground(box, out, top, bottom, alpha, clip)
+            emitBackground(box, out, top, bottom, alpha, clip, canvasFill = isRoot)
             emitBorders(box, out, top, bottom, alpha, clip, deviceScale)
         }
         for (child in box.childBoxes) {
@@ -120,15 +126,26 @@ object BoxDrawer {
     private fun shiftBand(v: Int, dy: Int): Int =
         if (dy == 0 || v == Int.MIN_VALUE || v == Int.MAX_VALUE) v else v + dy
 
-    private fun emitBackground(box: LayoutBox, out: MutableList<DrawRect>, bandTop: Int, bandBottom: Int, alpha: Float, clip: ClipRect?) {
-        if (box.contentWidth <= 0 || box.contentBottom <= box.contentTop) return
+    private fun emitBackground(
+        box: LayoutBox,
+        out: MutableList<DrawRect>,
+        top: Int,
+        bottom: Int,
+        alpha: Float,
+        clip: ClipRect?,
+        canvasFill: Boolean = false,
+    ) {
         val color = box.style.backgroundColorHex
         val shadow = box.style.boxShadow
-        // P3-b: 背景图（url 为空即无图；随盒几何走同一 DrawRect，绘制层按 repeat/position 平铺）。
+        // P3-b: 背景图（url 为空即无图；随盒几何走同一 DrawRect，绘制层按 repeat/position/size 平铺）。
         val bgImage = box.style.backgroundImageUrl?.takeIf { it.isNotBlank() }?.let {
-            BackgroundImage(it, box.style.backgroundRepeat, box.style.backgroundPosition)
+            BackgroundImage(it, box.style.backgroundRepeat, box.style.backgroundPosition, box.style.backgroundSize)
         }
         if (color == null && shadow == null && bgImage == null) return
+        // CSS 2.1 §14.2：根元素（body）的背景传播到画布 —— 由渲染层铺满整页内容区
+        // （[DrawRect.pageFill]），不按 body 那点内容高。`draw()` 的整章哨兵无从谈「整页」。
+        val fillsCanvas = canvasFill && top != Int.MIN_VALUE && bottom != Int.MAX_VALUE && bottom > top
+        if (box.contentWidth <= 0 || box.contentBottom <= box.contentTop) return
         val w = box.contentWidth
         val h = box.contentBottom - box.contentTop
         val radii = box.style.borderRadius.resolved(w, h, box.style.borderRadiusPct)
@@ -140,8 +157,8 @@ object BoxDrawer {
         val dy = box.relOffsetY
         pushRect(
             out, DrawKind.BACKGROUND, box.contentTop + dy, box.contentLeft + dx, box.contentBottom + dy, box.contentLeft + w + dx,
-            color ?: TRANSPARENT_HEX, shiftBand(bandTop, dy), shiftBand(bandBottom, dy), radii, alpha, resolvedShadow, bgImage = bgImage,
-            bgBoxTop = box.contentTop + dy, bgBoxBottom = box.contentBottom + dy, clip = clip,
+            color ?: TRANSPARENT_HEX, shiftBand(top, dy), shiftBand(bottom, dy), radii, alpha, resolvedShadow, bgImage = bgImage,
+            bgBoxTop = box.contentTop + dy, bgBoxBottom = box.contentBottom + dy, clip = clip, pageFill = fillsCanvas,
         )
     }
 
@@ -270,10 +287,11 @@ object BoxDrawer {
         bgBoxTop: Int = 0,
         bgBoxBottom: Int = 0,
         clip: ClipRect? = null,
+        pageFill: Boolean = false,
     ) {
         val t = maxOf(top, bandTop)
         val b = minOf(bottom, bandBottom)
-        if (b > t) out.add(DrawRect(kind, t, left, b, right, color, radii, alpha, shadow, strokeWidthPx, bgImage, bgBoxTop, bgBoxBottom, clip))
+        if (b > t) out.add(DrawRect(kind, t, left, b, right, color, radii, alpha, shadow, strokeWidthPx, bgImage, bgBoxTop, bgBoxBottom, clip, pageFill))
     }
 }
 

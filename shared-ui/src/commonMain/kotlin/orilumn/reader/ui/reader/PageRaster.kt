@@ -70,7 +70,7 @@ internal fun drawPageContent(
                 false
             }
             try {
-                canvas.drawPageBackground(bg, xOff, -yOff.toFloat(), bg.bgKey()?.let { bgImages[it]?.image })
+                canvas.drawPageBackground(bg, xOff, -yOff.toFloat(), bg.bgKey()?.let { bgImages[it]?.image }, pageH = h.toFloat())
             } finally {
                 if (saved) canvas.restore()
             }

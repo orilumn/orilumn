@@ -324,8 +324,10 @@ object DrawLineBuilder {
                 bgChapterHref = chapterHref,
                 bgRepeat = r.bgImage?.repeat ?: orilumn.reader.engine.css.BackgroundRepeat.REPEAT,
                 bgPosition = r.bgImage?.position ?: orilumn.reader.engine.css.BackgroundPosition(),
+                bgSize = r.bgImage?.size ?: orilumn.reader.engine.css.BackgroundSize(),
                 bgBoxTop = r.bgBoxTop,
                 bgBoxBottom = r.bgBoxBottom,
+                pageFill = r.pageFill,
                 // E11：`overflow` 祖先裁剪随指令带上（渲染层画布裁剪；null = 不裁）。
                 clip = r.clip,
             )

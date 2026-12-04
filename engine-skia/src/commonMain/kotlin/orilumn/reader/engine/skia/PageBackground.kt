@@ -35,9 +35,16 @@ data class PageBackground(
     val bgChapterHref: String = "",
     val bgRepeat: orilumn.reader.engine.css.BackgroundRepeat = orilumn.reader.engine.css.BackgroundRepeat.REPEAT,
     val bgPosition: orilumn.reader.engine.css.BackgroundPosition = orilumn.reader.engine.css.BackgroundPosition(),
+    /** P3-b: `background-size`（auto = 固有尺寸；cover/contain 按页带等比缩放）。 */
+    val bgSize: orilumn.reader.engine.css.BackgroundSize = orilumn.reader.engine.css.BackgroundSize(),
     /** P3-b: 平铺锚盒（未裁剪的盒上下缘；跨页撕裂仍以整盒原点平铺）。 */
     val bgBoxTop: Int = 0,
     val bgBoxBottom: Int = 0,
+    /**
+     * CSS 2.1 §14.2：根元素背景传播到画布。渲染层把它铺满整页内容区（页高、页宽），
+     * 平铺/定位锚点也按整页算，而不是正文行带。
+     */
+    val pageFill: Boolean = false,
     /**
      * E11：祖先链 `overflow` 裁剪（null = 不裁）；与 [left]/[yTop] 同一坐标系，
      * 渲染层 `save/clipRect/restore` 施加（不做矩形求交，圆角/阴影/平铺原点保持原样）。

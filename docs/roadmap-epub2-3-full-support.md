@@ -163,7 +163,7 @@ EPUB2 是 EPUB3 的子集基础；引擎以"一张矩阵、两列标注"方式�
 `@font-face`（family/weight/src url+format + IDPF 去混淆 + 先行入池）· `@import`（防环限深 + 媒体条件）· `@media`（全视口求值 P2-c）· `font-variant`（small-caps，P3-c 消费）/`font-stretch`（已计算）。
 
 **P3（绘制与生成内容，全交付 ✅）**
-`text-shadow` · `box-shadow` · `text-emphasis`/`-epub-text-emphasis-*` · `background-image`（url + repeat/position + HTML background 下沉）· 生成内容 `content`/`counter-reset`/`counter-increment`/`quotes` + `::before/::after`（`counter-set`/非 li list-item/容器级生成/`background-size` 明确不做）。
+`text-shadow` · `box-shadow` · `text-emphasis`/`-epub-text-emphasis-*` · `background-image`（url + repeat/position/size + HTML background 下沉）· 生成内容 `content`/`counter-reset`/`counter-increment`/`quotes` + `::before/::after`（`counter-set`/非 li list-item/容器级生成/`background` 简写的 `/ size` 明确不做）。
 
 **P4（布局扩展，全交付 ✅，v1 口径）**
 `float`/`clear`（计算层全量；消费：img 悬浮 + 紧随文本叶环绕 + 块级 clear/容器包容，双路一致；文本浮动/跨容器环绕/并排双浮动/跨窗口悬浮后续）· `ruby`（`rt` 0.6em 上标 + `rp` 隐藏；叠排后续）· 链接锚点（`id`/`name` + `href` 解析 + 双端点按导航）。

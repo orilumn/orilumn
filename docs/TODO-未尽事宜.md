@@ -1380,7 +1380,7 @@
   （需替换 `ParagraphBreaker` 接缝，见《KMP+CMP迁移方案》§6、《引擎欠账-对齐浏览器语义》E13）。
   动工前先出方案与验收矩阵，必答 `AGENTS.md` 层级边界与跨平台共享两问。
 - **标准化遗留 L2（待办：§0 例外收口）**：`flex/grid` 真实布局（现按 `block` 降级）、`list-style-image/@page/vertical writing/cursor`、脚本/表单/音视频/`canvas/iframe/object-embed`、固定版式（pre-paginated）。后续收口时先修范围定义与验收矩阵，按需逐项立项。
-- **标准化遗留 L3（待办：近似实现转精确）**：`background-size` 恒 1:1、`background-image` 只取首层、`counter-set`/非 `li` 的 `list-item` 生成内容不做、窄列悬浮退块式、latin 注音偏宽容差。后续按需逐项闭环。
+- **标准化遗留 L3（待办：近似实现转精确）**：`background-image` 只取首层、`background` 简写里的 `/ size` 不解析、`counter-set`/非 `li` 的 `list-item` 生成内容不做、窄列悬浮退块式、latin 注音偏宽容差。后续按需逐项闭环。
 - **状态栏按键焦点导航（桌面键盘，待办）**：状态栏打开时左右键不再翻页（`ReaderScreen` 已放行不消费，见代码 TODO），后续补栏按键之间的焦点切换（左/右移焦、回车触发、Esc 回阅读面），与面板内 `PanelNav` 口径对齐。
 
 - **阅读目验问题清单（2026-09-24，待办；其中 1-3 已于 `fix/legacy-patches` 闭环）**：

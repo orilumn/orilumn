@@ -72,7 +72,7 @@ points are noted. "parsed only" = computed, draw/layout consumption pending or o
 | `margin`/`padding`（含逻辑属性） | ✓ | ✓ | yes | **yes**（盒几何 + collapse；**行内元素横向 `padding` 参与断行宽度**，纵向按浏览器语义不撑高行框；`%` 按**包含块宽度**解，块流全接，表格单元格暂用旧近似） |
 | `border-width/style/color`（四边 + currentColor）/`border-radius` | ✓ | ✓ | yes | **yes**（几何 + 分段/圆角绘制；**行内元素四边边框**同样绘制且横向宽度参与断行；行内盒暂无 `border-radius`） |
 | `box-shadow` / `text-shadow` / `text-emphasis`（-epub- 前缀）/ `opacity` | — | ✓ | yes | **yes**（绘制层） |
-| `background`（色）/`background-image`+`repeat`+`position` | ✓ | ✓ | yes | **yes**（平铺几何 + 双端绘制；无 `background-size`） |
+| `background`（色）/`background-image`+`repeat`+`position`+`size` | ✓ | ✓ | yes | **yes**（平铺几何 + 双端绘制；`background-size` 支持 `auto`/长度/百分比/`cover`/`contain`，`background` 简写里的 `/ size` 仍按旧口径忽略；根元素背景铺满整页画布） |
 | `display`（block/none/list-item/table*） | ✓ | ✓ | yes | **yes**（块判定 + 整子树隐藏） |
 | `width`/`height`/`max-*`/`min-*`（px 与 % 分离）/`box-sizing` | ✓ | ✓ | yes | **yes**（布局期解 %） |
 | `list-style-type`/`position` + `list-style` 简写 | ✓ | ✓ | yes | **yes** |

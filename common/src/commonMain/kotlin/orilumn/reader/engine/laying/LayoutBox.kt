@@ -388,11 +388,12 @@ fun capFloatOf(
     return CapFloat(widthPx = w, lines = lines, endExclusive = capText.length, heightPx = capLineH)
 }
 
-/** P3-b: 盒背景图（url + 平铺 + 定位；无 `background-size`，恒 1:1 原尺寸平铺）。 */
+/** P3-b: 盒背景图（url + 平铺 + 定位 + 尺寸；`size` 为 auto 时 1:1 固有尺寸）。 */
 data class BackgroundImage(
     val url: String,
     val repeat: orilumn.reader.engine.css.BackgroundRepeat = orilumn.reader.engine.css.BackgroundRepeat.REPEAT,
     val position: orilumn.reader.engine.css.BackgroundPosition = orilumn.reader.engine.css.BackgroundPosition(),
+    val size: orilumn.reader.engine.css.BackgroundSize = orilumn.reader.engine.css.BackgroundSize(),
 )
 
 /** A single resolved geometry rectangle to draw (background fills, or one border edge band). */
@@ -427,6 +428,11 @@ data class DrawRect(
      * 求交会把圆角/阴影/背景图切出硬边（浏览器是画布裁剪，圆角与平铺原点保持原样）。
      */
     val clip: ClipRect? = null,
+    /**
+     * CSS 2.1 §14.2：根元素背景传播到画布，渲染层要把它铺满**整页内容区**（不是正文行带）。
+     * 只有根 `body` 的底色/背景图会带此标记。
+     */
+    val pageFill: Boolean = false,
 )
 
 enum class DrawKind { BACKGROUND, BORDER }

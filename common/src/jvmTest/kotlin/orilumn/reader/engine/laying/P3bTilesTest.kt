@@ -1,10 +1,12 @@
 package orilumn.reader.engine.laying
 
+import orilumn.reader.engine.css.BackgroundBox
 import orilumn.reader.engine.css.BackgroundPosition
 import orilumn.reader.engine.css.BackgroundRepeat
 import orilumn.reader.engine.css.BackgroundSize
 import orilumn.reader.engine.css.BackgroundSizeMode
 import orilumn.reader.engine.css.ComputedStyle
+import orilumn.reader.engine.css.Edges
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -129,6 +131,22 @@ class P3bTilesTest {
     }
 
     @Test
+    fun `三值定位的边偏移与百分比偏移`() {
+        // 盒 100×100，图 10×10：`right 10px bottom 20px` ⇒ (80,70)。
+        val px = BackgroundTiles.tiles(
+            0, 0, 100, 100, 10, 10, BackgroundRepeat.NO_REPEAT,
+            BackgroundPosition(xPct = 1f, yPct = 1f, xPx = -10f, yPx = -20f),
+        )
+        assertEquals(listOf(BackgroundTiles.Tile(80, 70, 90, 80)), px)
+        // `right 10% bottom 10%`：百分比按盒宽/盒高 ⇒ x = 100-10-10 = 80，y 同。
+        val pct = BackgroundTiles.tiles(
+            0, 0, 100, 100, 10, 10, BackgroundRepeat.NO_REPEAT,
+            BackgroundPosition(xPct = 1f, yPct = 1f, xOffsetPct = -0.1f, yOffsetPct = -0.1f),
+        )
+        assertEquals(listOf(BackgroundTiles.Tile(80, 80, 90, 90)), pct)
+    }
+
+    @Test
     fun `BoxDrawer 有图透明承载与锚盒`() {
         val style = ComputedStyle(
             fontSizePx = 16f, lineHeightRatio = 1.5f,
@@ -144,8 +162,60 @@ class P3bTilesTest {
         assertEquals(1, rs.size)
         assertEquals("#00000000", rs[0].colorHex)
         assertEquals(BackgroundImage("t.png", BackgroundRepeat.NO_REPEAT, BackgroundPosition(0.5f, 0.5f)), rs[0].bgImage)
-        assertEquals(10, rs[0].bgBoxTop)
-        assertEquals(50, rs[0].bgBoxBottom)
+        assertEquals(10, rs[0].bgPos?.top)
+        assertEquals(50, rs[0].bgPos?.bottom)
+        // 无边框/内边距时三个盒重合：定位区等于 border-box；绘制区默认就是本 rect（null）。
+        assertEquals(5, rs[0].bgPos?.left)
+        assertEquals(105, rs[0].bgPos?.right)
+        assertEquals(null, rs[0].bgClip)
         assertTrue(style.hasPaintedSlab())
+    }
+
+    @Test
+    fun `BoxDrawer 按 origin-clip 解出定位区与绘制区`() {
+        fun style(origin: BackgroundBox = BackgroundBox.PADDING, clip: BackgroundBox = BackgroundBox.BORDER) =
+            ComputedStyle(
+                fontSizePx = 16f, lineHeightRatio = 1.5f,
+                backgroundImageUrl = "t.png",
+                border = Edges(top = 10f, right = 10f, bottom = 10f, left = 10f),
+                padding = Edges(top = 5f, right = 5f, bottom = 5f, left = 5f),
+                backgroundOrigin = origin,
+                backgroundClip = clip,
+            )
+
+        fun rect(origin: BackgroundBox = BackgroundBox.PADDING, clip: BackgroundBox = BackgroundBox.BORDER): DrawRect {
+            val box = LayoutBox(null, style(origin, clip), contentLeft = 0, contentWidth = 200).also {
+                it.contentTop = 10
+                it.contentBottom = 110
+            }
+            return BoxDrawer.draw(listOf(box)).first { it.kind == DrawKind.BACKGROUND }
+        }
+
+        // border-box = (0,10)-(200,110)；padding-box 内缩边框 10；content-box 再内缩内边距 5。
+        val def = rect()
+        assertEquals(BgArea(10, 20, 190, 100), def.bgPos)
+        assertEquals("clip 初值 border-box ⇒ 就是本 rect", null, def.bgClip)
+
+        val contentClip = rect(clip = BackgroundBox.CONTENT)
+        assertEquals(BgArea(15, 25, 185, 95), contentClip.bgClip)
+        // origin 仍是 padding-box，不受 clip 影响。
+        assertEquals(BgArea(10, 20, 190, 100), contentClip.bgPos)
+
+        val contentOrigin = rect(origin = BackgroundBox.CONTENT)
+        assertEquals(BgArea(15, 25, 185, 95), contentOrigin.bgPos)
+
+        // 无图时不解定位区（热路径零分配），但 clip 仍生效（底色也要裁）。
+        val colorOnly = LayoutBox(
+            null,
+            ComputedStyle(
+                fontSizePx = 16f, lineHeightRatio = 1.5f,
+                backgroundColorHex = "#ff000000",
+                backgroundClip = BackgroundBox.CONTENT,
+            ),
+            contentLeft = 0, contentWidth = 200,
+        ).also { it.contentTop = 10; it.contentBottom = 110 }
+        val colorRect = BoxDrawer.draw(listOf(colorOnly)).first { it.kind == DrawKind.BACKGROUND }
+        assertEquals(null, colorRect.bgPos)
+        assertEquals(BgArea(0, 10, 200, 110), colorRect.bgClip)
     }
 }

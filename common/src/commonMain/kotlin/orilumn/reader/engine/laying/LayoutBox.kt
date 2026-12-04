@@ -396,6 +396,24 @@ data class BackgroundImage(
     val size: orilumn.reader.engine.css.BackgroundSize = orilumn.reader.engine.css.BackgroundSize(),
 )
 
+/**
+ * P3-b: 背景图的一个盒（CSS Backgrounds 3 §2.7 / §2.8），已解成绝对像素矩形。
+ *
+ * 同一个类型既承载**定位区**（`background-origin`：`background-position` 与
+ * `background-size` 的 `%` / `cover` / `contain` 的基准）也承载**绘制区**
+ * （`background-clip`：底色与背景图都裁在这里），由 [DrawRect.bgPos] / [DrawRect.bgClip] 区分。
+ *
+ * [radii] 是该盒的圆角（内层盒 = 外层圆角减去对应边框/内边距宽，钳到 0）。
+ */
+@Serializable
+data class BgArea(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val radii: orilumn.reader.engine.css.CornerRadius = orilumn.reader.engine.css.CornerRadius(),
+)
+
 /** A single resolved geometry rectangle to draw (background fills, or one border edge band). */
 data class DrawRect(
     val kind: DrawKind,
@@ -418,11 +436,15 @@ data class DrawRect(
     /** P3-b: 背景图（null＝无图旧路径；有图无色时本 rect 为透明承载，只画阴影＋图）。 */
     val bgImage: BackgroundImage? = null,
     /**
-     * P3-b: 背景图平铺锚盒（未裁剪的盒上下缘；仅 [bgImage] 非空时有效）。
-     * 跨页撕裂的块按页裁剪后仍以整盒原点平铺，翻页不断纹。
+     * P3-b: 背景**定位区**（`background-origin`，未裁剪的整盒；仅 [bgImage] 非空时有效）。
+     * 跨页撕裂的块按页裁剪后仍以整盒原点平铺，翻页不断纹。null = 本 rect 自身。
      */
-    val bgBoxTop: Int = 0,
-    val bgBoxBottom: Int = 0,
+    val bgPos: BgArea? = null,
+    /**
+     * P3-b: 背景**绘制区**（`background-clip`，底色与背景图都裁在这里）。null = 本 rect 自身
+     * （默认 border-box 的旧路径）。
+     */
+    val bgClip: BgArea? = null,
     /**
      * E11：祖先链 `overflow` 裁剪（null = 不裁）。**只交给渲染层裁剪**，不做矩形求交 ——
      * 求交会把圆角/阴影/背景图切出硬边（浏览器是画布裁剪，圆角与平铺原点保持原样）。

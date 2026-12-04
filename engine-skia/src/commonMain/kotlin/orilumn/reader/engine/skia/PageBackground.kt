@@ -37,9 +37,16 @@ data class PageBackground(
     val bgPosition: orilumn.reader.engine.css.BackgroundPosition = orilumn.reader.engine.css.BackgroundPosition(),
     /** P3-b: `background-size`（auto = 固有尺寸；cover/contain 按页带等比缩放）。 */
     val bgSize: orilumn.reader.engine.css.BackgroundSize = orilumn.reader.engine.css.BackgroundSize(),
-    /** P3-b: 平铺锚盒（未裁剪的盒上下缘；跨页撕裂仍以整盒原点平铺）。 */
-    val bgBoxTop: Int = 0,
-    val bgBoxBottom: Int = 0,
+    /**
+     * P3-b: 背景**定位区**（`background-origin` 解算结果，整盒未裁剪；跨页撕裂仍以整盒原点
+     * 平铺）。null = 与本 rect 相同（旧调用方/无图路径）。
+     */
+    val bgPos: orilumn.reader.engine.laying.BgArea? = null,
+    /**
+     * P3-b: 背景**绘制区**（`background-clip` 解算结果；底色与背景图都裁在这里）。
+     * null = 与本 rect 相同（默认 border-box 的旧路径）。
+     */
+    val bgClip: orilumn.reader.engine.laying.BgArea? = null,
     /**
      * CSS 2.1 §14.2：根元素背景传播到画布。渲染层把它铺满整页内容区（页高、页宽），
      * 平铺/定位锚点也按整页算，而不是正文行带。
@@ -56,5 +63,17 @@ data class PageBackground(
 
     /** 沿 Y 平移（页切片/离屏换算；裁剪区同步平移，漏了即错位）。 */
     fun shiftedBy(dy: Int): PageBackground =
-        if (dy == 0) this else copy(yTop = yTop + dy, yBottom = yBottom + dy, clip = clip?.shifted(dy))
+        if (dy == 0) this else copy(
+            yTop = yTop + dy,
+            yBottom = yBottom + dy,
+            // 背景图的两个盒与 yTop/yBottom 同一坐标系（章节绝对 Y），**必须同步平移**：
+            // 只移绘制带不移定位区，贴图原点就与盒相差一个 shift，图被盒形裁掉一半（真书
+            // 《茅盾文学奖》章首那枚奖章背景只剩底缘一条）。
+            bgPos = bgPos?.shifted(dy),
+            bgClip = bgClip?.shifted(dy),
+            clip = clip?.shifted(dy),
+        )
+
+    private fun orilumn.reader.engine.laying.BgArea.shifted(dy: Int): orilumn.reader.engine.laying.BgArea =
+        copy(top = top + dy, bottom = bottom + dy)
 }

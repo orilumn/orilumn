@@ -16,8 +16,12 @@ import kotlin.math.roundToInt
  * 解算（`x = l + xPct * (bw - imgW) + xPx`，`%` 在图大于盒时为负偏移，即按规范裁掉上/左），
  * `repeat` 轴整幅平铺（定位决定平铺原点：`off = (anchor - edge) mod tile`，正余数）。
  *
- * 不在范围（文档近似）：`background-attachment`、`background-origin/clip`（恒 border-box，
- * 即本盒几何）、多重背景（只取首层）。
+ * `box*` 是**定位区**（`background-origin`）：`size` 的 `%`/`cover`/`contain` 与 `position`
+ * 的百分比都以它为基准；`clip*` 是**绘制区**（`background-clip`）：平铺只铺到绘制区为止
+ * （调用方不给 `clip*` 时两者同值，旧路径逐字节不变）。
+ *
+ * 不在范围（文档近似）：`background-attachment`、多重背景（只取首层）、
+ * `repeat` 的 `space`/`round` 关键字（按 `repeat` 处理）。
  */
 object BackgroundTiles {
 
@@ -34,45 +38,52 @@ object BackgroundTiles {
         repeat: BackgroundRepeat,
         position: BackgroundPosition = BackgroundPosition(),
         size: BackgroundSize = BackgroundSize(),
+        /** 绘制区（`background-clip`）；默认 = 定位区（border-box 旧路径）。 */
+        clipLeft: Int = boxLeft,
+        clipTop: Int = boxTop,
+        clipRight: Int = boxRight,
+        clipBottom: Int = boxBottom,
     ): List<Tile> {
         val bw = boxRight - boxLeft
         val bh = boxBottom - boxTop
         if (bw <= 0 || bh <= 0 || imgW <= 0 || imgH <= 0) return emptyList()
+        if (clipRight <= clipLeft || clipBottom <= clipTop) return emptyList()
         val (tileW, tileH) = resolveSize(imgW, imgH, bw, bh, size)
         if (tileW <= 0 || tileH <= 0) return emptyList()
         // 定位锚点（规范式；图大于盒时 pct 项为负，即裁上/左）。
-        val ax = boxLeft + (position.xPct * (bw - tileW) + position.xPx).toInt()
-        val ay = boxTop + (position.yPct * (bh - tileH) + position.yPx).toInt()
+        // xOffsetPct/yOffsetPct 是三/四值写法的「相对某边偏移」，百分比按盒宽/盒高折算。
+        val ax = boxLeft + (position.xPct * (bw - tileW) + position.xOffsetPct * bw + position.xPx).toInt()
+        val ay = boxTop + (position.yPct * (bh - tileH) + position.yOffsetPct * bh + position.yPx).toInt()
         return when (repeat) {
             BackgroundRepeat.NO_REPEAT -> listOf(Tile(ax, ay, ax + tileW, ay + tileH))
             BackgroundRepeat.REPEAT_X -> {
-                val startX = boxLeft + posMod(ax - boxLeft, tileW) - tileW
+                val startX = clipLeft + posMod(ax - clipLeft, tileW) - tileW
                 val out = ArrayList<Tile>()
                 var x = startX
-                while (x < boxRight) {
+                while (x < clipRight) {
                     out.add(Tile(x, ay, x + tileW, ay + tileH))
                     x += tileW
                 }
                 out
             }
             BackgroundRepeat.REPEAT_Y -> {
-                val startY = boxTop + posMod(ay - boxTop, tileH) - tileH
+                val startY = clipTop + posMod(ay - clipTop, tileH) - tileH
                 val out = ArrayList<Tile>()
                 var y = startY
-                while (y < boxBottom) {
+                while (y < clipBottom) {
                     out.add(Tile(ax, y, ax + tileW, y + tileH))
                     y += tileH
                 }
                 out
             }
             BackgroundRepeat.REPEAT -> {
-                val startX = boxLeft + posMod(ax - boxLeft, tileW) - tileW
-                val startY = boxTop + posMod(ay - boxTop, tileH) - tileH
+                val startX = clipLeft + posMod(ax - clipLeft, tileW) - tileW
+                val startY = clipTop + posMod(ay - clipTop, tileH) - tileH
                 val out = ArrayList<Tile>()
                 var y = startY
-                while (y < boxBottom) {
+                while (y < clipBottom) {
                     var x = startX
-                    while (x < boxRight) {
+                    while (x < clipRight) {
                         out.add(Tile(x, y, x + tileW, y + tileH))
                         x += tileW
                     }

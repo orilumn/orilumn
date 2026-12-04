@@ -124,4 +124,72 @@ class P3bComputeTest {
         assertEquals(BackgroundSize(), styles(root, "p { background-size: cover 10px 20px }")[p]!!.backgroundSize)
         assertEquals(BackgroundSize(), styles(root, "p { background-size: big }")[p]!!.backgroundSize)
     }
+
+    @Test
+    fun `background-origin 与 background-clip 初值与长属性`() {
+        val p = node("p")
+        val root = node("body", children = listOf(p))
+        // 规范初值：origin = padding-box（定位区）、clip = border-box（绘制区）。
+        val init = styles(root, "")[p]!!
+        assertEquals(BackgroundBox.PADDING, init.backgroundOrigin)
+        assertEquals(BackgroundBox.BORDER, init.backgroundClip)
+        assertEquals(BackgroundBox.CONTENT, styles(root, "p { background-origin: content-box }")[p]!!.backgroundOrigin)
+        assertEquals(BackgroundBox.PADDING, styles(root, "p { background-clip: padding-box }")[p]!!.backgroundClip)
+        assertEquals(BackgroundBox.BORDER, styles(root, "p { background-clip: border-box }")[p]!!.backgroundClip)
+        // `text` 不在范围 ⇒ 按初值（不把整条丢掉，避免连带丢其它层）。
+        assertEquals(BackgroundBox.BORDER, styles(root, "p { background-clip: text }")[p]!!.backgroundClip)
+    }
+
+    @Test
+    fun `background 简写的 position 斜杠 size 与 box 关键字`() {
+        val p = node("p")
+        val root = node("body", children = listOf(p))
+        // `position / size`：斜杠后的 1–2 个 token 是 background-size（此前整条忽略）。
+        val sized = styles(root, "p { background: url(t.png) no-repeat right bottom / contain }")[p]!!
+        assertEquals("t.png", sized.backgroundImageUrl)
+        assertEquals(BackgroundRepeat.NO_REPEAT, sized.backgroundRepeat)
+        assertEquals(BackgroundPosition(1f, 1f, 0f, 0f), sized.backgroundPosition)
+        assertEquals(BackgroundSize(mode = BackgroundSizeMode.CONTAIN), sized.backgroundSize)
+        // 无空格写法 `center/cover`：斜杠前的 center 是定位，斜杠后的 cover 是尺寸。
+        val tight = styles(root, "p { background: url(t.png) center/cover }")[p]!!
+        assertEquals(BackgroundPosition(0.5f, 0.5f, 0f, 0f), tight.backgroundPosition)
+        assertEquals(BackgroundSize(mode = BackgroundSizeMode.COVER), tight.backgroundSize)
+        // `<box>`：首个 = origin，次个 = clip；只给一个时两者同值（规范 §2.10）。
+        val one = styles(root, "p { background: url(t.png) content-box }")[p]!!
+        assertEquals(BackgroundBox.CONTENT, one.backgroundOrigin)
+        assertEquals(BackgroundBox.CONTENT, one.backgroundClip)
+        val two = styles(root, "p { background: url(t.png) padding-box content-box }")[p]!!
+        assertEquals(BackgroundBox.PADDING, two.backgroundOrigin)
+        assertEquals(BackgroundBox.CONTENT, two.backgroundClip)
+        // 长属性优先于简写。
+        val over = styles(root, "p { background: url(t.png) content-box; background-clip: border-box }")[p]!!
+        assertEquals(BackgroundBox.CONTENT, over.backgroundOrigin)
+        assertEquals(BackgroundBox.BORDER, over.backgroundClip)
+    }
+
+    @Test
+    fun `position 三值与四值写法（边 + 偏移）`() {
+        val p = node("p")
+        val root = node("body", children = listOf(p))
+        // 根字号 10px：1em = 10px。偏移相对所给边（right/bottom 为负号）。
+        assertEquals(
+            BackgroundPosition(1f, 1f, -10f, -20f),
+            styles(root, "p { background-position: right 10px bottom 20px }")[p]!!.backgroundPosition,
+        )
+        // 百分比偏移相对盒宽/盒高，不是 box−image。
+        assertEquals(
+            BackgroundPosition(0f, 0f, 0f, 0f, 0.1f, 0f),
+            styles(root, "p { background-position: left 10% top }")[p]!!.backgroundPosition,
+        )
+        // 三值：缺的轴回 center。
+        assertEquals(
+            BackgroundPosition(1f, 0.5f, -10f, 0f),
+            styles(root, "p { background-position: right 10px center }")[p]!!.backgroundPosition,
+        )
+        // 语法不成立（长度开头）⇒ 交回两值解析（此处 10px = x，top = y）。
+        assertEquals(
+            BackgroundPosition(0f, 0f, 10f, 0f),
+            styles(root, "p { background-position: 10px top }")[p]!!.backgroundPosition,
+        )
+    }
 }

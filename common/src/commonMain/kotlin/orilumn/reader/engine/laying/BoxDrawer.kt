@@ -152,15 +152,81 @@ object BoxDrawer {
         val resolvedShadow = shadow?.copy(
             colorHex = shadow.colorHex ?: box.style.colorHex ?: FALLBACK_INK_HEX,
         )
+        // CSS Backgrounds 3 §2.7/§2.8：定位区（origin）与绘制区（clip）各自解成像素矩形。
+        // 底色与背景图都裁在绘制区；`background-position`/`background-size` 的基准是定位区。
+        // 默认（origin=padding-box / clip=border-box）时绘制区就是本 rect ⇒ 只有非默认
+        // clip 才解矩形，没有背景图的盒完全不解，热路径不增分配。
+        val bgPos = if (bgImage != null) bgArea(box, box.style.backgroundOrigin, radii) else null
+        val bgClip = if (box.style.backgroundClip == orilumn.reader.engine.css.BackgroundBox.BORDER) {
+            null
+        } else {
+            bgArea(box, box.style.backgroundClip, radii)
+        }
         // E12：`position: relative` 的绘制偏移 —— 盒几何与页带同平移，等价「先偏移再裁」。
         val dx = box.relOffsetX
         val dy = box.relOffsetY
         pushRect(
             out, DrawKind.BACKGROUND, box.contentTop + dy, box.contentLeft + dx, box.contentBottom + dy, box.contentLeft + w + dx,
             color ?: TRANSPARENT_HEX, shiftBand(top, dy), shiftBand(bottom, dy), radii, alpha, resolvedShadow, bgImage = bgImage,
-            bgBoxTop = box.contentTop + dy, bgBoxBottom = box.contentBottom + dy, clip = clip, pageFill = fillsCanvas,
+            bgPos = bgPos?.shifted(dx, dy), bgClip = bgClip?.shifted(dx, dy), clip = clip, pageFill = fillsCanvas,
         )
     }
+
+    /**
+     * CSS Backgrounds 3 §2.7/§2.8：把 `background-origin` / `background-clip` 的关键字解成
+     * 本盒的绝对像素矩形（border / padding / content 三选一）。
+     *
+     * 内层盒的圆角按「外层圆角 − 相邻两边内缩量」钳到 0（规范 §5.2 的内外圆角关系），
+     * 只做圆形近似（椭圆圆角已按 `min(w,h)` 折成圆）。
+     */
+    private fun bgArea(
+        box: LayoutBox,
+        which: orilumn.reader.engine.css.BackgroundBox,
+        outerRadii: orilumn.reader.engine.css.CornerRadius,
+    ): BgArea {
+        val st = box.style
+        val b = st.border
+        val p = st.padding
+        var l = box.contentLeft
+        var t = box.contentTop
+        var r = box.contentLeft + box.contentWidth
+        var bt = box.contentBottom
+        // 每边的内缩量（px，边框/内边距都按四舍五入落到整像素，与盒几何同口径）。
+        var inTop = 0f
+        var inRight = 0f
+        var inBottom = 0f
+        var inLeft = 0f
+        if (which != orilumn.reader.engine.css.BackgroundBox.BORDER) {
+            val bt2 = b.top.roundToInt()
+            val br2 = b.right.roundToInt()
+            val bb2 = b.bottom.roundToInt()
+            val bl2 = b.left.roundToInt()
+            l += bl2; t += bt2; r -= br2; bt -= bb2
+            inTop = bt2.toFloat(); inRight = br2.toFloat(); inBottom = bb2.toFloat(); inLeft = bl2.toFloat()
+        }
+        if (which == orilumn.reader.engine.css.BackgroundBox.CONTENT) {
+            val pt = p.top.roundToInt()
+            val pr = p.right.roundToInt()
+            val pb = p.bottom.roundToInt()
+            val pl = p.left.roundToInt()
+            l += pl; t += pt; r -= pr; bt -= pb
+            inTop += pt; inRight += pr; inBottom += pb; inLeft += pl
+        }
+        if (r < l) r = l
+        if (bt < t) bt = t
+        val rad = if (inTop == 0f && inRight == 0f && inBottom == 0f && inLeft == 0f) outerRadii else
+            orilumn.reader.engine.css.CornerRadius(
+                topLeft = (outerRadii.topLeft - maxOf(inTop, inLeft)).coerceAtLeast(0f),
+                topRight = (outerRadii.topRight - maxOf(inTop, inRight)).coerceAtLeast(0f),
+                bottomRight = (outerRadii.bottomRight - maxOf(inBottom, inRight)).coerceAtLeast(0f),
+                bottomLeft = (outerRadii.bottomLeft - maxOf(inBottom, inLeft)).coerceAtLeast(0f),
+            )
+        return BgArea(l, t, r, bt, rad)
+    }
+
+    /** [BgArea] 随 `position: relative` 的绘制偏移平移。 */
+    private fun BgArea.shifted(dx: Int, dy: Int): BgArea =
+        if (dx == 0 && dy == 0) this else BgArea(left + dx, top + dy, right + dx, bottom + dy, radii)
 
     /** Fallback ink for currentColor when no text color is chained (matches the theme default). */
     const val FALLBACK_INK_HEX = "#ff000000"
@@ -284,14 +350,14 @@ object BoxDrawer {
         shadow: orilumn.reader.engine.css.BoxShadow? = null,
         strokeWidthPx: Float = 0f,
         bgImage: BackgroundImage? = null,
-        bgBoxTop: Int = 0,
-        bgBoxBottom: Int = 0,
+        bgPos: BgArea? = null,
+        bgClip: BgArea? = null,
         clip: ClipRect? = null,
         pageFill: Boolean = false,
     ) {
         val t = maxOf(top, bandTop)
         val b = minOf(bottom, bandBottom)
-        if (b > t) out.add(DrawRect(kind, t, left, b, right, color, radii, alpha, shadow, strokeWidthPx, bgImage, bgBoxTop, bgBoxBottom, clip, pageFill))
+        if (b > t) out.add(DrawRect(kind, t, left, b, right, color, radii, alpha, shadow, strokeWidthPx, bgImage, bgPos, bgClip, clip, pageFill))
     }
 }
 

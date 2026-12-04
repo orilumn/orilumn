@@ -72,7 +72,7 @@ points are noted. "parsed only" = computed, draw/layout consumption pending or o
 | `margin`/`padding`（含逻辑属性） | ✓ | ✓ | yes | **yes**（盒几何 + collapse；**行内元素横向 `padding` 参与断行宽度**，纵向按浏览器语义不撑高行框；`%` 按**包含块宽度**解，块流全接，表格单元格暂用旧近似） |
 | `border-width/style/color`（四边 + currentColor）/`border-radius` | ✓ | ✓ | yes | **yes**（几何 + 分段/圆角绘制；**行内元素四边边框**同样绘制且横向宽度参与断行；行内盒暂无 `border-radius`） |
 | `box-shadow` / `text-shadow` / `text-emphasis`（-epub- 前缀）/ `opacity` | — | ✓ | yes | **yes**（绘制层） |
-| `background`（色）/`background-image`+`repeat`+`position`+`size` | ✓ | ✓ | yes | **yes**（平铺几何 + 双端绘制；`background-size` 支持 `auto`/长度/百分比/`cover`/`contain`，`background` 简写里的 `/ size` 仍按旧口径忽略；根元素背景铺满整页画布） |
+| `background`（色）/`background-image`+`repeat`+`position`+`size`/`origin`/`clip` | ✓ | ✓ | yes | **yes**（平铺几何 + 双端绘制；`background-size` 支持 `auto`/长度/百分比/`cover`/`contain`，含 `background` 简写里的 `position / size`；`background-origin`（定位区）与 `background-clip`（绘制区）按 border/padding/content 三个盒解算，底色与背景图都裁在绘制区；`background-position` 支持三/四值「边 + 偏移」（百分比按盒宽/盒高）；根元素背景铺满整页画布。仍不做的见 §5） |
 | `display`（block/none/list-item/table*） | ✓ | ✓ | yes | **yes**（块判定 + 整子树隐藏） |
 | `width`/`height`/`max-*`/`min-*`（px 与 % 分离）/`box-sizing` | ✓ | ✓ | yes | **yes**（布局期解 %） |
 | `list-style-type`/`position` + `list-style` 简写 | ✓ | ✓ | yes | **yes** |
@@ -101,7 +101,8 @@ padding-left（分页裁切沟槽补偿）, `img{max-width:100%}`（无横滚约
 1. 悬浮：窄列退回块式（保守取空隙，不重叠）。
 2. 注音：latin 注音按 0.6em/char 居中，偏宽 ≤0.4em/char 为已文档化容差；水平溢出允许（与浏览器同式，不挪邻字）；断行宽按内联全文保守预留（只宽不窄）。
 3. 链接：点按命中经字形反查（tight 字形级）；链接优先于三区，跳转后 500ms 三区防抖（手抖连点不翻走）；真机已验（internallinks 注脚跨章跳转，2026-09-21）。
-4. 其余见 §3 表 parsed-only 行与 §0 例外清单。
+4. 背景：多重背景只取首层（`background-image`/`repeat`/`position`/`size` 按单值处理，叠层只画最上层）；`background-repeat: space/round` 按 `repeat` 处理（平铺图边缘会切半格）；`background-clip: text` 按初值 `border-box` 处理（不做字形遮罩，命中时背景会铺成整块矩形）；`background-attachment` 不读（分页视口无滚动，等价 `scroll`）。
+5. 其余见 §3 表 parsed-only 行与 §0 例外清单。
 
 _This inventory is now the shipped record; each row above is covered by unit/probe tests
 except the device-pending items in §5 (P5-c)._

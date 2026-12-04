@@ -151,6 +151,16 @@ enum class BackgroundRepeat { REPEAT, REPEAT_X, REPEAT_Y, NO_REPEAT }
 enum class BackgroundSizeMode { AUTO, COVER, CONTAIN }
 
 /**
+ * CSS Backgrounds 3 `background-origin` / `background-clip` 的盒（§2.7 / §2.8）。
+ *
+ * - `BORDER`：border box；`PADDING`：padding box；`CONTENT`：content box。
+ * - `origin` 初值 `PADDING`（定位区：`position` 的百分比与 `size` 的 `%`/`cover`/`contain`
+ *   都按它解算）；`clip` 初值 `BORDER`（绘制区：底色与背景图都裁在这里）。
+ */
+@Serializable
+enum class BackgroundBox { BORDER, PADDING, CONTENT }
+
+/**
  * CSS `background-size`（非继承，初值 `auto auto`）。
  *
  * 每个轴只会有一种显式值：长度（[widthPx]/[heightPx]，已按设备密度换算到画布 px）
@@ -174,9 +184,12 @@ data class BackgroundSize(
 
 /**
  * CSS `background-position` (initial `0% 0%`; non-inherited). Percent axes resolve against
- * `box - image` per CSS Backgrounds §3.6 (`x = l + xPct * (bw - imgW) + xPx`); px axes resolve
- * at compute time (em/rem/unitless → px). Single-keyword shorthands default the other axis
- * to `center` per spec.
+ * `box - image` per CSS Backgrounds §3.6 (`x = l + xPct * (bw - imgW) + xOffsetPct * bw + xPx`);
+ * px axes resolve at compute time (em/rem/unitless → px). Single-keyword shorthands default the
+ * other axis to `center` per spec.
+ *
+ * [xOffsetPct]/[yOffsetPct] 只由**三/四值写法**产生（`right 10px bottom 20%`）：偏移量相对
+ * 该边，百分比按盒宽/盒高折算，所以与 [xPct] 的「相对 box−image」是两个不同的基准。
  */
 @Serializable
 data class BackgroundPosition(
@@ -184,6 +197,10 @@ data class BackgroundPosition(
     val yPct: Float = 0f,
     val xPx: Float = 0f,
     val yPx: Float = 0f,
+    /** 三/四值写法的百分比偏移（相对盒宽；带符号：right 边为负）。 */
+    val xOffsetPct: Float = 0f,
+    /** 三/四值写法的百分比偏移（相对盒高；带符号：bottom 边为负）。 */
+    val yOffsetPct: Float = 0f,
 )
 
 /** CSS `white-space` (parsed in the compute layer; breaking semantics consumed with the breaker). */
@@ -306,6 +323,16 @@ data class ComputedStyle(
     val backgroundPosition: BackgroundPosition = BackgroundPosition(),
     /** CSS `background-size` (initial `auto auto`). Non-inherited. */
     val backgroundSize: BackgroundSize = BackgroundSize(),
+    /**
+     * CSS `background-origin` (initial `padding-box`)：**定位区**。
+     * `background-position` 的百分比、`background-size` 的 `%`/`cover`/`contain` 都按此盒解算。
+     */
+    val backgroundOrigin: BackgroundBox = BackgroundBox.PADDING,
+    /**
+     * CSS `background-clip` (initial `border-box`)：**绘制区**。底色与背景图都裁在此盒内。
+     * `text` 关键字不在范围（按初值处理）。
+     */
+    val backgroundClip: BackgroundBox = BackgroundBox.BORDER,
     /** Per-edge resolved border colors; null edge → currentColor (text color). Null object = none
      *  declared anywhere (still falls back to currentColor when the edge has a width). */
     val borderColors: BorderColorEdges? = null,

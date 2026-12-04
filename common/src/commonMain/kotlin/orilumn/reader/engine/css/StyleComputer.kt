@@ -420,8 +420,9 @@ class StyleComputer(
         val minWidth = parseBoxSize(w["min-width"])
         // P3-b: background 简写一次解析（单属性优先，缺失才回落简写层）。
         val bgShort = w["background"]?.let { parseBackgroundShorthand(it, fontSize, parent.fontSizePx) }
-        // P3-b: background-size 单属性（简写里的 `/ <size>` 不在范围，见 parseBackgroundSize 注释）。
+        // P3-b: background-size 单属性优先，缺失才回落简写里的 `position / size`。
         val bgSize = w["background-size"]?.let { parseBackgroundSize(it, fontSize, parent.fontSizePx) }
+            ?: bgShort?.size
             ?: BackgroundSize()
         // R29：边家族六兄弟在这里一次性算完（原本散在构造参数里逐个现算），
         // 这样"边"这一笔才量得全，也顺带去掉了构造参数里的求值。
@@ -485,14 +486,20 @@ class StyleComputer(
                 ?: w["background"]?.let { extractColorToken(it) },
             // ---- P3-b: background-image / repeat / position (non-inherited; null = none) ----
             backgroundImageUrl = w["background-image"]?.let { extractUrlOrNone(it) }
-                ?: bgShort?.first,
+                ?: bgShort?.url,
             backgroundRepeat = w["background-repeat"]?.let { parseBackgroundRepeat(it) }
-                ?: bgShort?.second
+                ?: bgShort?.repeat
                 ?: BackgroundRepeat.REPEAT,
             backgroundPosition = w["background-position"]?.let { parseBackgroundPosition(it, fontSize, parent.fontSizePx) }
-                ?: bgShort?.third
+                ?: bgShort?.position
                 ?: BackgroundPosition(),
             backgroundSize = bgSize,
+            backgroundOrigin = w["background-origin"]?.let(::parseBackgroundBox)
+                ?: bgShort?.origin
+                ?: BackgroundBox.PADDING,
+            backgroundClip = w["background-clip"]?.let(::parseBackgroundBox)
+                ?: bgShort?.clip
+                ?: BackgroundBox.BORDER,
             borderColors = borderColors,
             borderStyles = borderStyles,
             borderRadius = radiusPx,
@@ -856,11 +863,14 @@ class StyleComputer(
 
     /**
      * P3-b `background-position` 解析（关键字 left/center/right/top/bottom、`%`、长度 px/em/rem；
-     * 单值另一轴按规范回 `center`；`top left` 类双关键字自动归轴；三值以上偏移语法不支持，
-     * 只取前两个位置 token）。
+     * 单值另一轴按规范回 `center`；`top left` 类双关键字自动归轴；三/四值「边 + 偏移」写法见
+     * [parseEdgeOffsetPosition]）。
      */
     private fun parseBackgroundPosition(value: String, fontSize: Float, parentFontPx: Float): BackgroundPosition {
-        val toks = splitValueTokens(value).take(3)
+        val toks = splitValueTokens(value).map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        // 三/四值写法（CSS Backgrounds 3 §3.6）：`<edge> <offset>` 对，缺的轴回 center。
+        if (toks.size >= 3) parseEdgeOffsetPosition(toks, fontSize, parentFontPx)?.let { return it }
+        val take = toks.take(3)
         var xPct: Float? = null
         var yPct: Float? = null
         var xPx = 0f
@@ -868,7 +878,7 @@ class StyleComputer(
         var xSet = false
         var ySet = false
         var count = 0
-        for (tok in toks) {
+        for (tok in take) {
             val t = tok.trim().lowercase()
             if (t.isEmpty() || count >= 2) continue
             when {
@@ -902,11 +912,74 @@ class StyleComputer(
     }
 
     /**
+     * CSS Backgrounds 3 §3.6 的三/四值 `background-position`：`right 10px bottom 20%`。
+     *
+     * 每个偏移都必须紧跟在**边关键字**之后（`left`/`right` 定 X，`top`/`bottom` 定 Y）；
+     * 省略偏移即 0，缺的轴回 `center`。百分比偏移相对**盒宽/盒高**（不是 box−image），
+     * 所以单独存进 [BackgroundPosition.xOffsetPct]/[BackgroundPosition.yOffsetPct]。
+     * 语法不成立（长度开头、同轴重复、center 带偏移、超过四值）返回 null，交回旧的两值解析。
+     */
+    private fun parseEdgeOffsetPosition(
+        toks: List<String>,
+        fontSize: Float,
+        parentFontPx: Float,
+    ): BackgroundPosition? {
+        if (toks.size > 4) return null
+        var xPct: Float? = null
+        var yPct: Float? = null
+        var xPx = 0f
+        var yPx = 0f
+        var xOffPct = 0f
+        var yOffPct = 0f
+        var i = 0
+        while (i < toks.size) {
+            val t = toks[i]
+            val isX = t == "left" || t == "right"
+            val isY = t == "top" || t == "bottom"
+            if (!isX && !isY && t != "center") return null
+            var offPct: Float? = null
+            var offPx: Float? = null
+            if (i + 1 < toks.size) {
+                val len = parseLength(toks[i + 1])
+                if (len != null) {
+                    if (len is Length.Percent) offPct = len.value / 100f
+                    else offPx = len.devPx(fontSize, parentFontPx)
+                    i++
+                }
+            }
+            when {
+                isX -> {
+                    if (xPct != null) return null
+                    val fromRight = t == "right"
+                    xPct = if (fromRight) 1f else 0f
+                    val sign = if (fromRight) -1f else 1f
+                    if (offPct != null) xOffPct = sign * offPct
+                    if (offPx != null) xPx = sign * offPx
+                }
+                isY -> {
+                    if (yPct != null) return null
+                    val fromBottom = t == "bottom"
+                    yPct = if (fromBottom) 1f else 0f
+                    val sign = if (fromBottom) -1f else 1f
+                    if (offPct != null) yOffPct = sign * offPct
+                    if (offPx != null) yPx = sign * offPx
+                }
+                else -> {
+                    // `center` 不带偏移，占尚未指定的那个轴。
+                    if (offPct != null || offPx != null) return null
+                    if (xPct == null) xPct = 0.5f else if (yPct == null) yPct = 0.5f else return null
+                }
+            }
+            i++
+        }
+        return BackgroundPosition(xPct ?: 0.5f, yPct ?: 0.5f, xPx, yPx, xOffPct, yOffPct)
+    }
+
+    /**
      * P3-b `background-size` 解析（`auto` / `cover` / `contain` / 长度 / `%`，单值或两值）。
      *
-     * 只处理**单独声明**的 `background-size`；`background` 简写里 `/ <size>` 这种写法
-     * （`center / cover`）不在范围，仍按旧口径忽略 —— 简写解析器把 `/` 两侧 token 当定位，
-     * 拆开反而会把定位读错。三值以上 / 任一非法 token 整条丢弃（浏览器 fail-closed）。
+     * 单独声明与 `background` 简写里的 `position / size` 共用本函数（简写侧先把 `/` 之后的
+     * 1–2 个 token 切出来）。三值以上 / 任一非法 token 整条丢弃（浏览器 fail-closed）。
      */
     private fun parseBackgroundSize(value: String, fontSize: Float, parentFontPx: Float): BackgroundSize {
         val toks = splitValueTokens(value.trim().lowercase())
@@ -938,21 +1011,32 @@ class StyleComputer(
     }
 
     /**
-     * P3-b `background` 简写扫描：首个 `url()` 为图层；repeat 关键字（1–2 个）为平铺；
-     * 颜色 token 跳过（`background-color` 侧已提）；其余位置类 token（关键字/`%`/长度）
-     * 前两个为定位；`scroll`/`border-box`/`cover` 等不支持项忽略。
+     * P3-b `background` 简写扫描（CSS Backgrounds 3 §2.10 `<bg-layer>`）：
+     * 首个 `url()` 为图层；repeat 关键字（1–2 个）为平铺；颜色 token 跳过
+     * （`background-color` 侧已提）；`/` 之后的 1–2 个 token 为 `background-size`；
+     * `<box>` 关键字按规范顺序**首个 origin、次个 clip**（只给一个时两者同值）；
+     * `scroll`/`fixed`/`local`（`background-attachment`）不在范围，忽略。
      */
-    private fun parseBackgroundShorthand(value: String, fontSize: Float, parentFontPx: Float): Triple<String?, BackgroundRepeat?, BackgroundPosition?> {
-        if (value.trim().equals("none", ignoreCase = true)) return Triple(null, null, null)
+    private fun parseBackgroundShorthand(value: String, fontSize: Float, parentFontPx: Float): BgShorthand {
+        if (value.trim().equals("none", ignoreCase = true)) return BgShorthand()
         val url = extractUrl(value)
-        val toks = splitValueTokens(value)
+        val slash = topLevelSlash(value)
+        val head = if (slash >= 0) value.substring(0, slash) else value
+        val tail = if (slash >= 0) value.substring(slash + 1) else ""
+        val toks = splitValueTokens(head)
         val repeats = ArrayList<String>()
         val poss = ArrayList<String>()
+        val boxes = ArrayList<BackgroundBox>()
         for (tok in toks) {
             val t = tok.trim().lowercase()
             if (t.isEmpty() || t.contains("url(", ignoreCase = true)) continue
             if (t in setOf("repeat", "no-repeat", "repeat-x", "repeat-y")) {
                 repeats.add(t)
+                continue
+            }
+            val box = boxKeyword(t)
+            if (box != null) {
+                boxes.add(box)
                 continue
             }
             if (t in setOf("left", "center", "right", "top", "bottom")) {
@@ -961,12 +1045,59 @@ class StyleComputer(
             }
             if (parseCssColor(tok) != null) continue // 颜色归 background-color 侧
             if (parseLength(t) != null) poss.add(tok)
-            // 其余（scroll/fixed/cover/contain/border-box/…）忽略
+            // 其余（scroll/fixed/local 等）忽略
         }
         val rep = repeats.takeIf { it.isNotEmpty() }?.let { parseBackgroundRepeat(it.joinToString(" ")) }
         val pos = poss.takeIf { it.isNotEmpty() }?.let { parseBackgroundPosition(it.joinToString(" "), fontSize, parentFontPx) }
-        return Triple(url, rep, pos)
+        // 斜杠后的 1–2 个 token 是 `background-size`；`url(...)` 是图层、不是尺寸（`center/cover url(x)`）。
+        val sizeToks = splitValueTokens(tail)
+            .filter { it.isNotBlank() && !it.contains("url(", ignoreCase = true) }
+            .take(2)
+        val size = sizeToks.takeIf { it.isNotEmpty() }?.let { parseBackgroundSize(it.joinToString(" "), fontSize, parentFontPx) }
+        // `<box>`：首个 = origin，次个 = clip；只给一个时两者同值（规范 §2.10）。
+        val origin = boxes.getOrNull(0)
+        val clip = boxes.getOrNull(1) ?: origin
+        return BgShorthand(url, rep, pos, size, origin, clip)
     }
+
+    /** 简写里的 `<box>` 关键字（`border-box` / `padding-box` / `content-box`）。 */
+    private fun boxKeyword(t: String): BackgroundBox? = when (t) {
+        "border-box" -> BackgroundBox.BORDER
+        "padding-box" -> BackgroundBox.PADDING
+        "content-box" -> BackgroundBox.CONTENT
+        else -> null
+    }
+
+    /** `background-origin` / `background-clip` 长属性：只认三个盒关键字（`text` 不在范围）。 */
+    private fun parseBackgroundBox(value: String): BackgroundBox? =
+        boxKeyword(value.trim().lowercase())
+
+    /** 顶层（括号/引号之外）第一个 `/` 的下标（`background` 简写的 `position / size` 分隔）。 */
+    private fun topLevelSlash(value: String): Int {
+        var depth = 0
+        var quote = '\u0000'
+        for (i in value.indices) {
+            val c = value[i]
+            when {
+                quote != '\u0000' -> if (c == quote) quote = '\u0000'
+                c == '\'' || c == '"' -> quote = c
+                c == '(' -> depth++
+                c == ')' -> if (depth > 0) depth--
+                c == '/' && depth == 0 -> return i
+            }
+        }
+        return -1
+    }
+
+    /** `background` 简写的解析结果（单属性优先、缺失才回落到这里）。 */
+    private class BgShorthand(
+        val url: String? = null,
+        val repeat: BackgroundRepeat? = null,
+        val position: BackgroundPosition? = null,
+        val size: BackgroundSize? = null,
+        val origin: BackgroundBox? = null,
+        val clip: BackgroundBox? = null,
+    )
 
     /**
      * P3-c `content` 解析（`none`/`normal` 即 null；字符串/attr()/counter()/counters()/

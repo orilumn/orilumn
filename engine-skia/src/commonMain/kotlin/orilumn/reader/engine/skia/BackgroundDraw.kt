@@ -20,8 +20,9 @@ import kotlin.math.roundToInt
  * - alpha 统一乘（setAlphaf）。
  *
  * P3-b: 背景图（`image` 非空且 `bg.bgSrc` 非空时）：底色之上、边框/文字之下按
- * `size/repeat/position` 平铺（尺寸见 [BackgroundTiles]），裁在盒形（圆角同形）内；
- * 跨页撕裂以未裁剪锚盒（`bgBoxTop/Bottom`）定原点，翻页不断纹。`image` 缺失即纯色旧路径。
+ * `size/repeat/position` 平铺（尺寸见 [BackgroundTiles]），裁在**绘制区**（`background-clip`，
+ * 默认 border-box）内；平铺原点取**定位区**（`background-origin`，未裁剪整盒），
+ * 跨页撕裂也按整盒原点，翻页不断纹。`image` 缺失即纯色旧路径。
  */
 fun Canvas.drawPageBackground(
     bg: PageBackground,
@@ -44,6 +45,14 @@ fun Canvas.drawPageBackground(
     val r = xOff + bg.right
     val b = if (fillsPage) pageH else yOff + bg.yBottom.toFloat()
     if (r <= l || b <= t) return
+    // CSS Backgrounds 3 §2.8：底色与背景图都画在**绘制区**（background-clip）内，
+    // 默认 border-box 时与本 rect 重合（旧路径零变化）；阴影仍按 border-box 画。
+    val clipArea = if (fillsPage) null else bg.bgClip
+    val pl = xOff + (clipArea?.left ?: bg.left)
+    val pr = xOff + (clipArea?.right ?: bg.right)
+    val pt = if (clipArea != null) maxOf(t, yOff + clipArea.top) else t
+    val pb = if (clipArea != null) minOf(b, yOff + clipArea.bottom) else b
+    val paintRadii = clipArea?.radii ?: bg.radii
     // 阴影先画（形下）：位移＋阶梯模糊近似。
     bg.shadow?.let { sh ->
         val sc = sh.colorHex?.let(::cssHexToArgb) ?: return@let
@@ -75,15 +84,15 @@ fun Canvas.drawPageBackground(
         if (r - inset <= l + inset || b - inset <= t + inset) return
         drawShape(paint, l + inset, t + inset, r - inset, b - inset, bg.radii.grown(-inset), 0f)
     } else {
-        drawShape(paint, l, t, r, b, bg.radii.skiaArray(), 0f)
+        drawShape(paint, pl, pt, pr, pb, paintRadii.skiaArray(), 0f)
     }
     // P3-b: 背景图（底色之上；边框环是独立 rect，后画即在上，合规范层序）。
     if (image != null && !bg.bgSrc.isNullOrBlank() && image.width > 0 && image.height > 0) {
-        drawBgTiles(this, bg, l, t, r, b, xOff, yOff, image, fillsPage, pageH)
+        drawBgTiles(this, bg, pl, pt, pr, pb, paintRadii, xOff, yOff, image, fillsPage, pageH)
     }
 }
 
-/** P3-b: 背景图平铺（调用方已保证 image 有效；盒形裁剪内逐幅贴图）。 */
+/** P3-b: 背景图平铺（调用方已保证 image 有效；绘制区内逐幅贴图）。 */
 private fun drawBgTiles(
     canvas: Canvas,
     bg: PageBackground,
@@ -91,30 +100,38 @@ private fun drawBgTiles(
     t: Float,
     r: Float,
     b: Float,
+    radii: orilumn.reader.engine.css.CornerRadius,
     xOff: Float,
     yOff: Float,
     image: Image,
     fillsPage: Boolean = false,
     pageH: Float = -1f,
 ) {
-    val anchorTop = if (fillsPage) 0f else yOff + bg.bgBoxTop.toFloat()
-    val anchorBottom = if (fillsPage) pageH else yOff + bg.bgBoxBottom.toFloat()
-    // 未裁剪锚盒退化（旧 PageBackground 构造）即回落本 rect。
+    // 定位区（background-origin）：平铺原点与 size 的 % 都以它为基准，未裁剪、跨页连续。
+    val pos = bg.bgPos
+    val aLeft = xOff + (pos?.left ?: bg.left)
+    val aRight = xOff + (pos?.right ?: bg.right)
+    val anchorTop = if (fillsPage) 0f else yOff + (pos?.top ?: bg.yTop).toFloat()
+    val anchorBottom = if (fillsPage) pageH else yOff + (pos?.bottom ?: bg.yBottom).toFloat()
+    // 退化（旧 PageBackground 构造）即回落本 rect。
     val aTop = if (anchorBottom > anchorTop) anchorTop else t
     val aBottom = if (anchorBottom > anchorTop) anchorBottom else b
     val tiles = BackgroundTiles.tiles(
-        (xOff + bg.left).roundToInt(), aTop.roundToInt(),
-        (xOff + bg.right).roundToInt(), aBottom.roundToInt(),
+        aLeft.roundToInt(), aTop.roundToInt(),
+        aRight.roundToInt(), aBottom.roundToInt(),
         image.width, image.height, bg.bgRepeat, bg.bgPosition, bg.bgSize,
+        // 绘制区（background-clip）：平铺只铺到这里。
+        clipLeft = l.roundToInt(), clipTop = t.roundToInt(),
+        clipRight = r.roundToInt(), clipBottom = b.roundToInt(),
     )
     if (tiles.isEmpty()) return
     val saved = canvas.save()
     try {
-        val radii = bg.radii.skiaArray()
-        if (radii.all { it == 0f }) {
+        val skRadii = radii.skiaArray()
+        if (skRadii.all { it == 0f }) {
             canvas.clipRect(Rect.makeLTRB(l, t, r, b))
         } else {
-            canvas.clipRRect(RRect.makeComplexLTRB(l, t, r, b, radii), true)
+            canvas.clipRRect(RRect.makeComplexLTRB(l, t, r, b, skRadii), true)
         }
         val paint = Paint().apply { alpha = (255f * bg.alpha).roundToInt().coerceIn(0, 255) }
         val src = Rect.makeWH(image.width.toFloat(), image.height.toFloat())

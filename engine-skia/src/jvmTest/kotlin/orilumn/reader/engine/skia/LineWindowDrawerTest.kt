@@ -547,9 +547,38 @@ class LineWindowDrawerTest {
         val line = sampleLine("alpha", TextAlign.LEFT).copy(listMarker = mk)
         val r = LineWindowDrawer().markerRects(listOf(line), 0, 0 until line.text.length).single()
         val w = ListMarkers.shapeMarkerWidthPx(16f)
+        // xLeft=0：沟槽整个在内容区外 ⇒ 落墨被钉在左缘（0..w），占位矩形跟着走。
+        assertEquals(0f, r.left, 0.01f)
+        assertEquals(w.toFloat(), r.right, 0.01f)
+    }
+
+    @Test
+    fun outsideMarkerClippedByContentEdgeIsPinnedToIt() {
+        // 书的负 margin 把列表拉出内容区：悬垂 marker 不再被页面裁剪切掉半个字形，
+        // 而是钉在画布左缘落墨（默认 contentLeft=0 时即内容区左缘），占位矩形同步。
+        val mk = ListMarkers.ListMarker(ListMarkers.Kind.CIRCLE, "○", ListMarkers.Position.OUTSIDE, 1, 1)
+        val w = ListMarkers.shapeMarkerWidthPx(16f)
         val gap = ListMarkers.markerGapPx(16f)
-        assertEquals((-w - gap).toFloat(), r.left, 0.01f)
-        assertEquals(0f, r.right, 0.01f)
+        val margin = (w + gap) / 2
+        val line = sampleLine("alpha", TextAlign.LEFT).copy(listMarker = mk, xLeft = margin)
+        val r = LineWindowDrawer().markerRects(listOf(line), 0, 0 until line.text.length).single()
+        assertEquals(0f, r.left, 0.01f)
+        assertEquals(margin.toFloat(), r.right, 0.01f)
+        assertTrue("沟槽不足时 marker 原本会越出内容区", margin < w + gap)
+    }
+
+    @Test
+    fun outsideMarkerRectClampsInContentCoordinates() {
+        // 落墨侧钉在画布左缘（页面坐标 0），markerRects 返回内容区相对坐标：
+        // 钳制位置 = -contentLeft，旁注避让框才和画出来的位置一致。
+        val mk = ListMarkers.ListMarker(ListMarkers.Kind.CIRCLE, "○", ListMarkers.Position.OUTSIDE, 1, 1)
+        val w = ListMarkers.shapeMarkerWidthPx(16f)
+        val line = sampleLine("alpha", TextAlign.LEFT).copy(listMarker = mk, xLeft = 0)
+        val r = LineWindowDrawer()
+            .markerRects(listOf(line), 0, 0 until line.text.length, contentLeft = 5f)
+            .single()
+        assertEquals(-5f, r.left, 0.01f)
+        assertEquals((w - 5).toFloat(), r.right, 0.01f)
     }
 
     @Test

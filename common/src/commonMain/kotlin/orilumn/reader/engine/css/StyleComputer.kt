@@ -1570,6 +1570,8 @@ class StyleComputer(
         "middle" -> VerticalAlign.MIDDLE
         "top" -> VerticalAlign.TOP
         "bottom" -> VerticalAlign.BOTTOM
+        "text-top" -> VerticalAlign.TEXT_TOP
+        "text-bottom" -> VerticalAlign.TEXT_BOTTOM
         else -> VerticalAlign.BASELINE
     }
 

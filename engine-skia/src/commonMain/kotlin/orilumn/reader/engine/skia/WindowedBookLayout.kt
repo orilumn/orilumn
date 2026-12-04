@@ -326,8 +326,14 @@ abstract class WindowedBookLayout : PagedLayout, BreakAwareBookLayout {
                         if (slot !in placed.xs.indices) continue
                         val h = used.second
                         val yTop = when (st.verticalAlign) {
-                            orilumn.reader.engine.css.VerticalAlign.TOP -> line.yTop
-                            orilumn.reader.engine.css.VerticalAlign.BOTTOM -> line.yBottom - h
+                            // `text-top`/`text-bottom` 对齐父级行内盒内容区的顶/底。行内盒的
+                            // 绝对内容区在布局层拿不到（字体度量在渲染层），取行盒顶/底：
+                            // 上标注释图标（`sup img{vertical-align:text-top}`）实测与浏览器
+                            // 一致（Chrome 里图顶与标题内容区顶边重合），不再行盒居中。
+                            orilumn.reader.engine.css.VerticalAlign.TOP,
+                            orilumn.reader.engine.css.VerticalAlign.TEXT_TOP -> line.yTop
+                            orilumn.reader.engine.css.VerticalAlign.BOTTOM,
+                            orilumn.reader.engine.css.VerticalAlign.TEXT_BOTTOM -> line.yBottom - h
                             // BASELINE/MIDDLE/SUB/SUPER：行盒内居中。CSS 的 middle 是「基线 + 半 x-height」，
                             // 与行盒居中在常规字体度量下差 <1px；行高已被塑形期按图高抬过（§10.8），
                             // 高图自然贴行顶。绝对基线值在布局层拿不到（字体度量在渲染层）。

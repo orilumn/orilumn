@@ -216,7 +216,7 @@ enum class ClearSide { NONE, LEFT, RIGHT, BOTH }
 enum class TextTransform { NONE, UPPERCASE, LOWERCASE, CAPITALIZE }
 
 /** CSS `vertical-align` keyword (inline baseline offset; "现只有字号缩放" 的消费缺口). */
-enum class VerticalAlign { BASELINE, SUB, SUPER, MIDDLE, TOP, BOTTOM }
+enum class VerticalAlign { BASELINE, SUB, SUPER, MIDDLE, TOP, BOTTOM, TEXT_TOP, TEXT_BOTTOM }
 
 /** CSS `box-sizing`. */
 enum class BoxSizing { CONTENT_BOX, BORDER_BOX }

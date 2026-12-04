@@ -67,7 +67,7 @@ points are noted. "parsed only" = computed, draw/layout consumption pending or o
 | `letter-spacing`（作者） / `word-spacing` | ✓ | ✓ | yes | **yes** |
 | `text-transform` | ✓ | ✓ | yes | **yes**（字符流级，大小写 1:1） |
 | `white-space` | ✓ | ✓ | yes | **yes**（断行单源 + 制表符展开） |
-| `vertical-align`（sub/super/middle/top/bottom） | ✓ | ✓ | yes | **yes**（行内基线偏移 run） |
+| `vertical-align`（sub/super/middle/top/bottom/text-top/text-bottom） | ✓ | ✓ | yes | **yes**（行内基线偏移 run；`text-top`/`text-bottom` 行内图按行盒顶/底落位） |
 | `overflow-wrap` / `word-break` | — | ✓ | yes | **yes**（断行） |
 | `margin`/`padding`（含逻辑属性） | ✓ | ✓ | yes | **yes**（盒几何 + collapse；**行内元素横向 `padding` 参与断行宽度**，纵向按浏览器语义不撑高行框；`%` 按**包含块宽度**解，块流全接，表格单元格暂用旧近似） |
 | `border-width/style/color`（四边 + currentColor）/`border-radius` | ✓ | ✓ | yes | **yes**（几何 + 分段/圆角绘制；**行内元素四边边框**同样绘制且横向宽度参与断行；行内盒暂无 `border-radius`） |
@@ -80,7 +80,7 @@ points are noted. "parsed only" = computed, draw/layout consumption pending or o
 | `border-collapse`/`border-spacing`/`caption-side`/`empty-cells`/`table-layout` | ✓ | ✓ | yes | **yes**（2D 消费） |
 | `content`/`counter-reset`/`counter-increment`/`quotes` + `::before/::after` | — | ✓ | yes | **yes**（字符流级；无 `counter-set`） |
 | `::first-letter`（含 `float:left` 下沉） | — | ✓ | yes | **yes**（首字取自己的计算样式；`float:left` 按**出流浮动盒**排版：正文自第 2 行起收窄右移、首行行框不被撑高，落墨在首行行框内按盒居中；E20） |
-| `@font-face`（ttf/otf/woff/woff2 + IDPF 去混淆）/`@import`/`@media`（全视口） | — | ✓ | yes | **yes**（先行入池，双端） |
+| `@font-face`（ttf/otf/woff/woff2 + IDPF 去混淆）/`@import`/`@media`（全视口） | — | ✓ | yes | **yes**（先行入池，双端；`src` 语法无效——如括号不配对——按浏览器整条丢弃） |
 | `float` / `clear` | ✓ | ✓ | yes | **yes**：文本/img 悬浮 + 双侧跨度并排 + 跨容器环绕 + 真 clear + 窗口 carry-in + 右悬浮绘制（双路一致） |
 | `visibility` | ✓ | ✓ | yes | **yes**（隐藏不落墨、占位照旧，含祖先继承与行内盒；E10） |
 | `overflow`（祖先裁剪） | ✓ | ✓ | yes | **yes**（祖先 `overflow` 裁到 padding box，行/块/盒底一致；E11） |

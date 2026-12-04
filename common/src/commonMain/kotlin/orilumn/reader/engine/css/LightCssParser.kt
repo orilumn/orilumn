@@ -233,7 +233,7 @@ class LightCssParser : CssParser {
                 "font-family" -> family = unquote(d.value.substringBefore(',').trim()).takeIf { it.isNotEmpty() }
                 "font-weight" -> weight = parseFaceWeight(d.value)
                 "font-style" -> italic = parseFaceStyle(d.value)
-                "src" -> sources = parseFaceSrc(d.value)
+                "src" -> sources = if (isWellFormedCssValue(d.value)) parseFaceSrc(d.value) else emptyList()
             }
         }
         if (family != null && sources.isNotEmpty()) faces.add(CssFontFace(family, weight, italic, sources))
@@ -341,6 +341,57 @@ class LightCssParser : CssParser {
             "normal" -> false
             else -> null
         }
+    }
+
+    /**
+     * `src` 值本身的语法闸门：括号/引号必须配对。书的 `@font-face` 常见笔误是
+     * `url(font.ttf));` 多一个右括号——浏览器按无效声明处理（整条 `src` 丢弃 ⇒ 字体不加载），
+     * 我们若只从字符串里抠 `url(...)` 就会“宽容”地加载出浏览器不认的字体。
+     *
+     * 只用于 `@font-face src`；普通属性值的容错路径保持不变。
+     */
+    private fun isWellFormedCssValue(value: String): Boolean {
+        var depth = 0
+        var quote = '\u0000'
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
+            if (quote != '\u0000') {
+                when {
+                    c == '\\' -> {
+                        if (i + 1 >= value.length) return false
+                        i += 2
+                    }
+                    c == quote -> { quote = '\u0000'; i++ }
+                    else -> i++
+                }
+                continue
+            }
+            when (c) {
+                '"', '\'' -> { quote = c; i++ }
+                '\\' -> {
+                    if (i + 1 >= value.length) return false
+                    i += 2
+                }
+                '(' -> { depth++; i++ }
+                ')' -> {
+                    depth--
+                    if (depth < 0) return false
+                    i++
+                }
+                '/' -> {
+                    if (i + 1 < value.length && value[i + 1] == '*') {
+                        val end = value.indexOf("*/", i + 2)
+                        if (end < 0) return false
+                        i = end + 2
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
+        return quote == '\u0000' && depth == 0
     }
 
     /** `src` 逗号列表 → url 源（`local(...)` 跳过，无 url 即空）。 */

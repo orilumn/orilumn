@@ -353,7 +353,9 @@ class LineWindowDrawer(
                             // C1-0 重构搬运；字形 "•/○" 在 CJK 字库下一大一小即此回归）。
                             val markerW = ListMarkers.shapeMarkerWidthPx(line.fontSizePx)
                             val x = if (marker.position == ListMarkers.Position.INSIDE) textX
-                            else textX - markerW - gap
+                            // 书把列表左移出内容区（负 margin）时，悬垂 marker 会落到页面画布
+                            // 之外被裁掉半个字形；钉在画布左缘，宁可沟槽窄一点也不画残缺符号。
+                            else (textX - markerW - gap).coerceAtLeast(0f)
                             drawShapeMarker(
                                 canvas, marker.kind, x, (line.yTop + line.yBottom) / 2f,
                                 line.fontSizePx * ListMarkers.SHAPE_MARKER_EM,
@@ -366,7 +368,11 @@ class LineWindowDrawer(
                             when (marker.position) {
                                 // OUTSIDE：marker 在沟槽悬垂（文本左缘左侧 markerW+gap），文本位置不变.
                                 ListMarkers.Position.OUTSIDE -> {
-                                    paintText(canvas, style, markerString, textX - markerW - gap, line, collection)
+                                    paintText(
+                                        canvas, style, markerString,
+                                        (textX - markerW - gap).coerceAtLeast(0f),
+                                        line, collection,
+                                    )
                                 }
                                 // INSIDE：marker 行首内嵌，文本向右让 markerW+gap（近似平板 LeadingMarginSpan）.
                                 ListMarkers.Position.INSIDE -> {
@@ -654,7 +660,13 @@ class LineWindowDrawer(
      * 用同一 `paragraphStyle` 实测（[measureMarkerWidth]），不是另估一个 em 值。
      */
     @Suppress("UNUSED_PARAMETER")
-    fun markerRects(lines: List<DrawLine>, chapter: Int, range: IntRange): List<Rect> {
+    fun markerRects(
+        lines: List<DrawLine>,
+        chapter: Int,
+        range: IntRange,
+        /** 内容区左缘（页面坐标）；与 [drawLines] 同一入参，用于把被画布裁掉的 marker 钳回原位。 */
+        contentLeft: Float = 0f,
+    ): List<Rect> {
         if (range.isEmpty()) return emptyList()
         val queryStart = range.first
         val queryEnd = range.last + 1
@@ -670,7 +682,7 @@ class LineWindowDrawer(
             if (minOf(queryEnd, lineEnd) <= maxOf(queryStart, lineStart)) continue
             val gap = ListMarkers.markerGapPx(line.fontSizePx)
             val markerW = if (marker.isShapeKind) {
-                ListMarkers.shapeMarkerWidthPx(line.fontSizePx)
+                ListMarkers.shapeMarkerWidthPx(line.fontSizePx).toFloat()
             } else {
                 val fc = collection ?: collections().also { collection = it }
                 val style = SkParagraphFactory.paragraphStyle(
@@ -686,12 +698,15 @@ class LineWindowDrawer(
                     inkColor = withAlpha(line.inkColor, line.alpha),
                     forceStrut = line.baselineShifts.isNotEmpty(),
                 )
-                measureMarkerWidth(style, ListMarkers.markerText(marker.kind, marker.order), fc)
+                measureMarkerWidth(style, ListMarkers.markerText(marker.kind, marker.order), fc).toFloat()
             }
             val (left, right) = if (marker.position == ListMarkers.Position.INSIDE) {
-                line.xLeft.toFloat() to (line.xLeft + markerW + gap).toFloat()
+                line.xLeft.toFloat() to line.xLeft + markerW + gap
             } else {
-                (line.xLeft - markerW - gap).toFloat() to line.xLeft.toFloat()
+                // 与落墨同源：绘制侧把悬垂出画布的 marker 钉在画布左缘，这里换算成内容区坐标
+                // 同样钳制（内容区相对 -contentLeft），否则旁注会按「看不见的 marker」避让。
+                val clampedLeft = maxOf(-contentLeft, line.xLeft - markerW - gap)
+                clampedLeft to maxOf(line.xLeft.toFloat(), clampedLeft + markerW)
             }
             if (right > left) {
                 out += Rect.makeLTRB(left, line.yTop.toFloat(), right, line.yBottom.toFloat())

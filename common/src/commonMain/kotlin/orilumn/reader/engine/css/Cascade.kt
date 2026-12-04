@@ -274,6 +274,12 @@ class Cascade(
         /** Logical shorthand that expands into a top/bottom (block) or left/right (inline) pair. */
         private data class PhysicalTwoWay(val topOrLeft: String, val bottomOrRight: String)
 
+        /** `list-style` 简写能识别的 `list-style-type` 关键字（与 StyleComputer 同一张表）。 */
+        private val LIST_STYLE_TYPE_KEYWORDS = setOf(
+            "disc", "circle", "square",
+            "decimal", "decimal-leading-zero", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman",
+        )
+
         /** CSS Logical → Physical property alias map (LTR horizontal). Covers margin/padding
          *  block/inline single-edge names and 1–2-token shorthands, border (shorthand + width/color/
          *  style single-edge), and border-radius corner names. Used by [expandLogical] which runs
@@ -471,31 +477,113 @@ class Cascade(
         if (src.isEmpty()) return src
         var touched = false
         val out = ArrayList<Declaration>(src.size + 2)
+        fun add(d: Declaration) {
+            // padding 的非法值必须整条丢弃：`padding: 0 auto` 是书里常见的笔误（`ol` 规则），
+            // 浏览器丢掉整条声明后 UA 的 `padding-left: 2em` 继续生效；若把 `auto` 当 0 展开，
+            // 作者层会压掉 UA，列表就整体左移、首字被裁。
+            if (isPaddingLonghand(d.property) && !isValidPaddingValue(d.value)) {
+                touched = true
+                return
+            }
+            out += d
+        }
         for (d in src) {
+            if (d.property == "list-style") {
+                val expanded = expandListStyle(d.value)
+                if (expanded != null) {
+                    for ((prop, vv) in expanded) out += Declaration(prop, vv, d.important)
+                }
+                // 非法/纯 image 值：整条丢弃（与浏览器一致；本引擎不消费 list-style-image）。
+                touched = true
+                continue
+            }
             if (d.property == "margin" || d.property == "padding") {
                 val expanded = expandBoxShorthand(d.property, d.value) ?: emptyList()
                 if (expanded.isNotEmpty()) {
-                    for ((prop, vv) in expanded) out += Declaration(prop, vv, d.important)
+                    for ((prop, vv) in expanded) add(Declaration(prop, vv, d.important))
                     touched = true
                 } else {
-                    // Invalid shorthand (>4 tokens / blank): dropped. Downstream would have
-                    // zeroed it anyway (missing keys read as 0), so the outcome is identical.
+                    // Invalid shorthand (>4 tokens / blank / illegal padding value): dropped.
+                    // Downstream would have zeroed it anyway (missing keys read as 0), so the
+                    // outcome is identical.
                     touched = true
                 }
                 continue
             }
             when (val action = LOGICAL_MAP[d.property]) {
-                is PhysicalAlias -> out += Declaration(action.physical, d.value, d.important).also { touched = true }
-                is PhysicalTwoWay -> {
-                    val split = splitTwoValue(d.value)
-                    out += Declaration(action.topOrLeft, split.first, d.important)
-                    out += Declaration(action.bottomOrRight, split.second, d.important)
+                is PhysicalAlias -> {
+                    add(Declaration(action.physical, d.value, d.important))
                     touched = true
                 }
-                null -> out += d
+                is PhysicalTwoWay -> {
+                    val split = splitTwoValue(d.value)
+                    add(Declaration(action.topOrLeft, split.first, d.important))
+                    add(Declaration(action.bottomOrRight, split.second, d.important))
+                    touched = true
+                }
+                null -> add(d)
             }
         }
         return if (touched) out else src
+    }
+
+    /** Physical `padding-*` longhands (logical aliases are already mapped to these). */
+    private fun isPaddingLonghand(property: String): Boolean =
+        property == "padding-top" || property == "padding-right" ||
+            property == "padding-bottom" || property == "padding-left"
+
+    /**
+     * CSS 2.1 §8.4: `padding` only accepts non-negative `<length-percentage>`; `auto` is invalid.
+     * CSS-wide keywords are valid (their downstream resolution is unchanged). Values this engine
+     * cannot parse (`calc(...)` etc.) keep the historical lenient path — only explicit `auto` and
+     * negative lengths are rejected here.
+     */
+    private fun isValidPaddingValue(value: String): Boolean {
+        val t = value.trim().lowercase()
+        if (t.isEmpty() || t == "auto") return false
+        if (t == "inherit" || t == "initial" || t == "unset") return true
+        val len = parseLength(t) ?: return true
+        val v = when (len) {
+            is Length.Px -> len.value
+            is Length.Em -> len.value
+            is Length.Rem -> len.value
+            is Length.Percent -> len.value
+        }
+        return v >= 0f
+    }
+
+    /**
+     * `list-style` 简写 → `list-style-type` / `list-style-position` 长属性（同 origin、同特异度）。
+     *
+     * 简写在 CSS 里**就是它的长属性**：`.toc3{list-style:circle outside}` 与
+     * `ol{list-style-type:decimal}` 争的是同一个 `list-style-type`，前者特异度更高必须赢。
+     * 若不拆开，两条声明作为不同属性并存，下游「先读长属性、再读简写」会让低特异度的
+     * 长属性压掉高特异度的简写（本书的列表因此画成数字而不是圆圈）。
+     *
+     * 返回 null = 值非法（未知关键字、空值、CSS-wide 关键字），整条声明丢弃。
+     */
+    private fun expandListStyle(value: String): List<Pair<String, String>>? {
+        val toks = value.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (toks.isEmpty()) return null
+        var type: String? = null
+        var position: String? = null
+        for (t in toks) {
+            when {
+                t == "inside" || t == "outside" -> position = t
+                t == "none" -> type = "none"
+                t in LIST_STYLE_TYPE_KEYWORDS -> type = t
+                // 图片类 token 合法但本引擎不消费（list-style-image 无绘制），忽略即可。
+                t.startsWith("url(") || t.startsWith("image(") || t.startsWith("image-set(") -> Unit
+                // CSS-wide 关键字不展开（本引擎对这两个属性本来就不支持 inherit/initial），
+                // 未知关键字 = 整条非法 —— 两者都按丢弃处理。
+                else -> return null
+            }
+        }
+        if (type == null && position == null) return null
+        val out = ArrayList<Pair<String, String>>(2)
+        type?.let { out += "list-style-type" to it }
+        position?.let { out += "list-style-position" to it }
+        return out
     }
 
     /** Splits a single logical shorthand value (1 or 2 whitespace-separated tokens) into an
@@ -523,6 +611,8 @@ class Cascade(
         }
         val toks = value.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (toks.isEmpty() || toks.size > 4) return emptyList()
+        // padding 不允许 auto / 负数：一个 token 非法 ⇒ 整条简写作废（其余槽位也不能留下）。
+        if (prop == "padding" && toks.any { !isValidPaddingValue(it) }) return emptyList()
         val (top, right, bottom, left) = when (toks.size) {
             1 -> listOf(toks[0], toks[0], toks[0], toks[0])
             2 -> listOf(toks[0], toks[1], toks[0], toks[1])

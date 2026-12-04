@@ -2498,10 +2498,11 @@ class BoxChapterLayouter(
         val firstIdx = shapes.indexOfFirst { it.lineCount > 0 }
         if (firstIdx < 0) return 0
         val leaf = prepare.block(blockLo + firstIdx)
-        // 章头起：v3 不变（章首段前距不与页边距合并，另加首块自身 `margin-top`）。
-        if (blockLo == 0) return ownTopEdges(leaf) + ownMarginTop(leaf)
-        val el = leaf.el ?: return ownTopEdges(leaf)
-        return NormalFlowLayout.pageTopLead(el, prepare::resolveStyle)
+        // 章头起与磁盘表同判据（v4「可见外沿盒」+ 章首「段前距不与页边距合并」的例外）。
+        // 只量叶自身边（v3）会漏掉外沿盒的 border/padding：真书《制作说明》页的圆角卡片容器
+        // 顶边落在帧顶之上，临时页（首开/大章）的顶边框与圆角被栅格整条裁掉，而磁盘表页正常。
+        val el = leaf.el ?: return ownTopEdges(leaf) + if (blockLo == 0) ownMarginTop(leaf) else 0
+        return NormalFlowLayout.pageTopLead(el, prepare::resolveStyle, chapterHead = blockLo == 0)
     }
 
     private fun rebuildLocalLines(
@@ -4243,6 +4244,24 @@ class BoxChapterLayouter(
             borderBox.lastLineExclusive = band.hi
             borderBox.clipRect = borderBox.inheritedClip(clip::get)
             out.add(borderBox)
+        }
+        // CSS 2.1 §14.2：根元素（`body`）的背景传播到画布 —— 叶→背景属主的映射刻意止步于
+        // `body`（`backgroundOwnerElement` 的 `tag != "body"` 守卫），故这里单独补一条整页填充：
+        // 盒上带 `body`，`BoxDrawer` 认它为根、渲染层按整页铺开（`PageBackground.pageFill`）。
+        // 少了它，轻路径（临时页 / 增量页）整页背景色与背景图全无，只有磁盘表页才看得见。
+        val rootEl = prepare.markup.takeIf { it.tag == "body" && !aggTop.containsKey(it) }
+        if (rootEl != null) {
+            val rootStyle = prepare.resolveStyle(rootEl)
+            if (rootStyle.hasBackground()) {
+                val box = ownerBackgroundBox(rootEl, prepare)
+                box.contentTop = 0
+                box.contentBottom = maxOf(lines.lastOrNull()?.yBottom ?: 1, 1)
+                // 整页填充与分页无关：任何一页都算「本页内」。
+                box.firstLineIndex = 0
+                box.lastLineExclusive = lines.size
+                box.clipRect = null
+                out.add(box)
+            }
         }
         val depthCache = HashMap<MarkupElement, Int>()
         fun depthOf(el: MarkupElement): Int = depthCache.getOrPut(el) {

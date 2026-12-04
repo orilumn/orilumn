@@ -7,6 +7,7 @@ import orilumn.reader.engine.html.MarkupElement
 import orilumn.reader.engine.laying.BoxBookLayout
 import orilumn.reader.engine.paging.BookLayout
 import orilumn.reader.engine.paging.PageSlice
+import orilumn.reader.engine.skia.PagedLayout
 import orilumn.reader.engine.text.TypographicProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -428,6 +429,58 @@ class PageFrameTilingTest {
         val card = rects.firstOrNull { it.kind == orilumn.reader.engine.laying.DrawKind.BORDER }
         assertTrue("卡片没有边框绘制矩形 ⇒ 用例没量到东西", card != null)
         assertEquals("卡片边框矩形顶必须落在页首 0", 0, card!!.top)
+
+        // ---- 轻路径（临时页 / 首开大章）：同一页首缺口，卡片顶边框同样整条画在帧内 ----
+        val light = layouter.prepareLight(markup, cssCard, profile, contentW, ChapterStructureCache(), 1200)
+        val fwd = layouter.shapeTempPageForward(light, profile, contentW, 1200, 0, cache = null, startLine = 0)!!
+        val ts = fwd.page.slice
+        val tl = fwd.page.layout as PagedLayout
+        assertEquals(
+            "临时页章首缺口必须与磁盘表同值（只量叶自身边时缺外沿盒的 3+5，顶边框被栅格裁掉）",
+            26, tl.getLineTop(ts.firstLine) - tl.getPageFrameTop(ts.firstLine),
+        )
+        // 卡片顶边框（4 条独立的直边，圆角在 `.shadow` 上，故不能按「整圈描边」找）。
+        val cardBg = tl.pageBackgrounds(ts.firstLine, ts.lastLineExclusive)
+            .firstOrNull { it.border && it.yTop == tl.getPageFrameTop(ts.firstLine) && it.right - it.left > 3 }
+        assertTrue("临时页没有卡片边框 ⇒ 用例没量到东西", cardBg != null)
+        assertEquals(
+            "临时页卡片边框顶必须落在帧顶（否则页首一侧的边框与圆角被裁）",
+            tl.getPageFrameTop(ts.firstLine), cardBg!!.yTop,
+        )
+    }
+
+    /**
+     * 轻路径（临时页 / 增量页）必须画整页背景：根元素（`body`）的背景传播到画布
+     * （CSS 2.1 §14.2），与磁盘表页共用同一条整页填充入口。
+     *
+     * 真书现场（`制作说明` 页）：`body` 上写着整页背景图 + 底色。轻路径的「叶 → 背景属主」
+     * 映射刻意止步于 `body`，于是临时页只剩阅读器底色 —— 首屏整页背景图/背景色全无，
+     * 翻回章首命中磁盘表才突然出现。
+     */
+    @Test
+    fun `temp path paints the root background as a page fill`() {
+        val cssPage = CssBundle(
+            listOf(
+                """
+                body { margin: 0; font-size: 16px; line-height: 1.5;
+                       background: #123456 url(bg.png) no-repeat bottom right; background-size: cover; }
+                p { margin: 16px 0; }
+                """.trimIndent(),
+            ),
+        )
+        val markup = converter.convert(
+            "<html><body><p>正文。${"正文内容。".repeat(30)}</p></body></html>",
+        )!!
+        val light = layouter.prepareLight(markup, cssPage, profile, contentW, ChapterStructureCache(), 600)
+        val fwd = layouter.shapeTempPageForward(light, profile, contentW, 600, 0, cache = null, startLine = 0)!!
+        val s = fwd.page.slice
+        val fill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
+            .firstOrNull { it.pageFill }
+        assertTrue("临时页没有整页背景填充 ⇒ 首屏丢整页底色与背景图", fill != null)
+        assertEquals("整页背景色取书里 body 的底色", 0xFF123456.toInt(), fill!!.argb)
+        assertEquals("整页背景图取书里 body 的 url", "bg.png", fill.bgSrc)
+        assertEquals("整页填充横向铺满版心（左缘）", 0, fill.left)
+        assertEquals("整页填充横向铺满版心（右缘）", contentW, fill.right)
     }
 
     /** 首个带 [cls] 的元素（fixture 定位用；不依赖实现式）。 */

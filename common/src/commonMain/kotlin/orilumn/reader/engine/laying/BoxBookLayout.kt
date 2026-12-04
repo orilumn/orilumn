@@ -140,17 +140,20 @@ class BoxBookLayout(
     }
 
     /**
-     * [BookLayout.getPageTopLead]：章首（i == 0）叶自身 top 边 + 首叶自身 `margin-top`（v3 口径，
-     * 章首段前距不与页边距合并）；其余页首按 [NormalFlowLayout.pageTopLead]（v4：可见外沿盒的边框
-     * 顶到叶首行行顶，外沿盒**以下**一切保留，其上折叠 margin 并入页边距）。样式缺项（盒树上无该
-     * 元素的盒）时退回叶自身边。
+     * [BookLayout.getPageTopLead]：章首（i == 0）与其余页首同走 [NormalFlowLayout.pageTopLead]
+     * （v4：**可见外沿盒**的边框顶到叶首行行顶，外沿盒**以下**一切保留），章首另加「段前距不并入
+     * 页边距」的例外（[NormalFlowLayout.pageTopLead] 的 `chapterHead`）。
+     *
+     * 章首曾只按叶自身边（v3）+ 叶自身 `margin-top`：外沿盒（真书 `制作说明` 页的圆角卡片容器）
+     * 的 border/padding 全部落在帧顶之上，被栅格裁掉 —— 卡片顶边框整条消失。
+     * 样式缺项（盒树上无该元素的盒）时退回叶自身边。
      */
     override fun getPageTopLead(i: Int): Int {
         if (i !in 0 until lineCount) return 0
         val edges = leafTopEdgesByFirstLine[i]
-        if (i == 0) return edges + chapterHeadMarginTop
-        val el = leafElementByFirstLine[i] ?: return edges
-        return NormalFlowLayout.pageTopLead(el) { e -> styleByElement[e] }
+        val el = leafElementByFirstLine[i] ?: return if (i == 0) edges + chapterHeadMarginTop else edges
+        if (i == 0 && styleByElement[el] == null) return edges + chapterHeadMarginTop
+        return NormalFlowLayout.pageTopLead(el, { e -> styleByElement[e] }, chapterHead = i == 0)
     }
 
     /**

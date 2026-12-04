@@ -257,6 +257,19 @@ data class ComputedStyle(
     val marginRightAuto: Boolean = false,
     /** Inner padding between the border and the content box. */
     val padding: Edges = Edges(),
+    /**
+     * `margin` 里的 `%` 分量（每边 0..1，`0f` = 该边不是百分比口径）；null = 整条外边距无 `%`。
+     *
+     * **为什么分开存**：CSS 2.1 §8.3 规定百分比的 margin **四个方向都按包含块的宽度**解析，
+     * 而包含块宽要到排版递归里才知道。级联期拿不到它，只能把百分比原样带到排版层
+     * （与 `widthPct` 同一个理由），由 [withResolvedEdges] 在知道包含块宽时换成 px。
+     *
+     * 与 [margin] 的关系：`%` 边在 [margin] 里仍留着旧的「按字号」近似值，只为兼容尚未
+     * 接入 [withResolvedEdges] 的路径（表格单元格等）；解析后的值**替换**该边而不是相加。
+     */
+    val marginPct: Edges? = null,
+    /** `padding` 里的 `%` 分量；语义同 [marginPct]（CSS 2.1 §8.4：四方向也按包含块**宽度**）。 */
+    val paddingPct: Edges? = null,
     /** Border widths; colors via [borderColors] / currentColor, styles via [borderStyles]. */
     val border: Edges = Edges(),
     val backgroundColorHex: String? = null,
@@ -430,4 +443,29 @@ data class ComputedStyle(
                 italic.takeIf { it }?.let { "italic" },
                 decoration.lines.takeIf { it.isNotEmpty() }?.joinToString(",") { it.name.lowercase() },
             ).joinToString(" ", " [", "]")
+}
+
+/**
+ * 把 [ComputedStyle.marginPct] / [ComputedStyle.paddingPct] 按包含块宽度解成像素
+ * （CSS 2.1 §8.3 / §8.4：百分比外边距与内边距的**四个方向**都取包含块的**宽度**）。
+ *
+ * 无 `%` 分量时**原样返回同一个实例**（热路径零分配，非百分比书的每一处遍历都不受影响）。
+ * 有 `%` 的边**替换**旧近似值，不与 [ComputedStyle.margin] 里按字号折出的旧值相加。
+ *
+ * 调用方：排版递归里知道包含块宽的那一层（[orilumn.reader.engine.laying.NormalFlowLayout] 的
+ * 容器分支与自根向下折叠）。尚未接线的路径（表格单元格等）继续用旧近似，见各字段注释。
+ */
+fun ComputedStyle.withResolvedEdges(cbWidth: Int): ComputedStyle {
+    val mp = marginPct
+    val pp = paddingPct
+    if (mp == null && pp == null) return this
+    val w = cbWidth.toFloat()
+    fun edge(px: Float, pct: Float): Float = if (pct != 0f) pct * w else px
+    val m = if (mp != null) {
+        Edges(edge(margin.top, mp.top), edge(margin.right, mp.right), edge(margin.bottom, mp.bottom), edge(margin.left, mp.left))
+    } else margin
+    val p = if (pp != null) {
+        Edges(edge(padding.top, pp.top), edge(padding.right, pp.right), edge(padding.bottom, pp.bottom), edge(padding.left, pp.left))
+    } else padding
+    return copy(margin = m, padding = p, marginPct = null, paddingPct = null)
 }

@@ -165,18 +165,18 @@ abstract class WindowedBookLayout : PagedLayout, BreakAwareBookLayout {
     }
 
     /**
-     * [BookLayout.getPageTopLead]：章首（i == 0）叶自身 top 边 + 首叶自身 `margin-top`（章首段前距
-     * 不与页边距合并）；其余页首按 [NormalFlowLayout.pageTopLead]（v4：**可见外沿盒**的边框顶到叶
-     * 首行行顶，外沿盒**以下**一切保留，其上折叠 `margin-top` 并入页边距）。无样式源或样式缺项时
+     * [BookLayout.getPageTopLead]：章首（i == 0）与其余页首同走 [NormalFlowLayout.pageTopLead]
+     * （v4：**可见外沿盒**的边框顶到叶首行行顶，外沿盒以下一切保留；章首另加「段前距不并入页边距」
+     * 的例外），与重路径 [orilumn.reader.engine.laying.BoxBookLayout] 同判据 —— 章首只量叶自身边
+     * 会漏掉外沿盒的 border/padding（真书 `制作说明` 的卡片顶边框被栅格裁掉）。无样式源或样式缺项时
      * 退回叶自身 top 边（v3 口径）。
      */
     override fun getPageTopLead(i: Int): Int {
         if (i !in 0 until lineCount) return 0
         val edges = leafTopEdgesByFirstLine[i]
-        if (i == 0) return edges + chapterHeadMarginTop
-        val el = leafElementByFirstLine[i] ?: return edges
-        if (elementStyle(el) == null) return edges
-        return NormalFlowLayout.pageTopLead(el, ::elementStyle)
+        val el = leafElementByFirstLine[i] ?: return if (i == 0) edges + chapterHeadMarginTop else edges
+        if (i == 0 && elementStyle(el) == null) return edges + chapterHeadMarginTop
+        return NormalFlowLayout.pageTopLead(el, ::elementStyle, chapterHead = i == 0)
     }
 
     override fun tableCellLines(firstLine: Int, lastLineExclusive: Int): List<DrawLine> {

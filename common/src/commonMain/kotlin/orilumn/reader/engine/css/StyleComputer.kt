@@ -403,15 +403,17 @@ class StyleComputer(
         val isParagraph = tag.lowercase() in PARAGRAPH_TAGS
         val margin = when {
             // 段间距：绝对值（em × 本元素字号）直接定 p/li 的上下外边距，不看书原来写多少。
-            isParagraph && paragraphEm != null -> rawMargin.copy(
+            isParagraph && paragraphEm != null -> rawMargin.px.copy(
                 top = paragraphEm * fontSize,
                 bottom = paragraphEm * fontSize,
             )
-            isParagraph -> rawMargin
+            isParagraph -> rawMargin.px
             // 疏密：p/li 之外的块仍按比例缩放（书 / UA 的节奏保留，只调倍率）。
-            gapScale != 1f -> rawMargin.copy(top = rawMargin.top * gapScale, bottom = rawMargin.bottom * gapScale)
-            else -> rawMargin
+            gapScale != 1f -> rawMargin.px.copy(top = rawMargin.px.top * gapScale, bottom = rawMargin.px.bottom * gapScale)
+            else -> rawMargin.px
         }
+        // 段间距/疏密只改 px 分量；`%` 分量原样进入排版层（CSS 2.1 §8.3 按包含块宽解）。
+        val marginPct = rawMargin.pct
 
         val width = parseBoxSize(w["width"])
         val maxWidth = parseBoxSize(w["max-width"])
@@ -470,9 +472,11 @@ class StyleComputer(
             decoration = parseTextDecoration(w, fontSize, parent.fontSizePx),
             textIndentPx = w["text-indent"]?.let { v -> parseLength(v)?.devPx(fontSize, parent.fontSizePx) } ?: 0f,
             margin = margin,
+            marginPct = marginPct,
             marginLeftAuto = isMarginAuto(w, left = true),
             marginRightAuto = isMarginAuto(w, left = false),
-            padding = padding,
+            padding = padding.px,
+            paddingPct = padding.pct,
             border = borderEdges,
             backgroundColorHex = w["background-color"]?.let { parseCssColor(it) }
                 ?: w["background"]?.let { extractColorToken(it) },
@@ -1258,38 +1262,57 @@ class StyleComputer(
         return sh.getOrNull(slot)?.lowercase() == "auto"
     }
 
+    /** [parseEdges] 的产物：像素分量 + 可选百分比分量（见 [ComputedStyle.marginPct]。 */
+    private class ParsedEdges(val px: Edges, val pct: Edges?)
+
     private fun parseEdges(
         w: Map<String, String>,
         shorthand: String,
         topProp: String, rightProp: String, bottomProp: String, leftProp: String,
         fontSize: Float, parentFontPx: Float,
-    ): Edges {
+    ): ParsedEdges {
         val split = w[shorthand]
             ?.let { value ->
-                val slots = splitWsLimit4(value).map { normalizeEdge(it, fontSize, parentFontPx) }
+                val slots = splitWsLimit4(value).map { normalizeEdgePair(it, fontSize, parentFontPx) }
                 when (slots.size) {
-                    1 -> Edges(slots[0], slots[0], slots[0], slots[0])
-                    2 -> Edges(slots[0], slots[1], slots[0], slots[1])
-                    3 -> Edges(slots[0], slots[1], slots[2], slots[1])
-                    4 -> Edges(slots[0], slots[1], slots[2], slots[3])
+                    1 -> listOf(slots[0], slots[0], slots[0], slots[0])
+                    2 -> listOf(slots[0], slots[1], slots[0], slots[1])
+                    3 -> listOf(slots[0], slots[1], slots[2], slots[1])
+                    4 -> slots
                     else -> null
                 }
             }
-        val base = split ?: Edges()
-        fun slot(prop: String, from: Float): Float =
-            w[prop]?.let { v -> normalizeEdge(v, fontSize, parentFontPx) } ?: from
-        return Edges(
-            slot(topProp, base.top),
-            slot(rightProp, base.right),
-            slot(bottomProp, base.bottom),
-            slot(leftProp, base.left),
-        )
+        val base = split ?: List(4) { 0f to 0f }
+        fun slot(prop: String, from: Pair<Float, Float>): Pair<Float, Float> =
+            w[prop]?.let { v -> normalizeEdgePair(v, fontSize, parentFontPx) } ?: from
+        val t = slot(topProp, base[0])
+        val r = slot(rightProp, base[1])
+        val b = slot(bottomProp, base[2])
+        val l = slot(leftProp, base[3])
+        val px = Edges(t.first, r.first, b.first, l.first)
+        val pct = if (t.second != 0f || r.second != 0f || b.second != 0f || l.second != 0f) {
+            Edges(t.second, r.second, b.second, l.second)
+        } else {
+            null
+        }
+        return ParsedEdges(px, pct)
     }
 
-    private fun normalizeEdge(value: String, fontSize: Float, parentFontPx: Float): Float {
+    /**
+     * 一条边值的两个分量：`(px, pct)`。
+     *
+     * `%` 的 px 分量是**旧的按字号近似**（`pct × 本元素字号`，与改动前逐值一致），只为兼容
+     * 尚未接 [`ComputedStyle.withResolvedEdges`] 的路径保留；pct 分量（0..1）才是标准口径，
+     * 由排版层按包含块宽度解。
+     */
+    private fun normalizeEdgePair(value: String, fontSize: Float, parentFontPx: Float): Pair<Float, Float> {
         val v = value.trim().lowercase()
-        if (v == "auto" || v == "inherit" || v == "initial") return 0f
-        return parseLength(v)?.devPx(fontSize, parentFontPx) ?: 0f
+        if (v == "auto" || v == "inherit" || v == "initial") return 0f to 0f
+        if (v.endsWith("%")) {
+            val pct = v.removeSuffix("%").trim().toFloatOrNull()?.div(100f) ?: 0f
+            return (pct * fontSize) to pct
+        }
+        return (parseLength(v)?.devPx(fontSize, parentFontPx) ?: 0f) to 0f
     }
 
     private fun parseTextAlign(value: String): TextAlign = when (value.trim().lowercase()) {

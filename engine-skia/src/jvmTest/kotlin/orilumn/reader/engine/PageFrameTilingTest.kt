@@ -386,6 +386,50 @@ class PageFrameTilingTest {
         assertTrue("从未出现段中开页 ⇒ 用例空跑", sawMidBlock > 0)
     }
 
+    /**
+     * 章首页首的**可见外沿盒**（卡片容器）自身 `border-top`/`padding-top` 必须留在帧内。
+     *
+     * 真书现场（`制作说明` 页）：`<div class="shadow"><div class="oval"><h1>…</h1>`，`.oval`
+     * 有 `border:3px` + `padding:5px`、`h1` 有 `padding-top:15px`；章首曾只量**叶自身边**
+     * （v3），外沿盒的 8px 全落在帧顶之上被栅格裁掉 —— 卡片顶边框整条消失。
+     * 页首缺口必须等于「外沿盒 border+padding + 中间容器 margin/边 + 叶自身 margin/边」。
+     */
+    @Test
+    fun `chapter head keeps painted owner top edges`() {
+        val cssCard = CssBundle(
+            listOf(
+                """
+                body { font-size: 16px; line-height: 1.5; margin: 0; }
+                .shadow { padding: 0; margin: 0 40% 0 0; background: #888; border-radius: 11px; }
+                .oval { padding: 5px; margin: 0 1px 1px 0; border: 3px solid #ccc; background: #333; }
+                h1 { font-size: 16px; margin: 3px; padding: 15px 0 14px 0; }
+                p { margin: 16px 0; }
+                """.trimIndent(),
+            ),
+        )
+        val markup = converter.convert(
+            """
+            <html><body>
+              <div class="shadow"><div class="oval">
+                <h1>制作说明</h1>
+                <p>正文内容。${"正文内容。".repeat(20)}</p>
+              </div></div>
+            </body></html>
+            """.trimIndent(),
+        )!!
+        val heavy = layouter.prepare(markup, cssCard, profile, contentW, 1200)
+        val book = BoxBookLayout(heavy.structure)
+        // 外沿盒（.shadow）border-box 顶 = 章首内容顶 0；首行行顶 = 3 + 5 + 3(h1 margin) + 15。
+        val lead = book.getLineTop(0) - book.getPageFrameTop(0)
+        assertEquals("章首帧顶必须回到外沿盒边框顶（26 = .oval 3+5 + h1 3+15）", 26, lead)
+        assertEquals("章首帧顶 = 0（卡片顶边框整个画在页内）", 0, book.getPageFrameTop(0))
+        // 卡片边框/底色的绘制矩形也从 0 起（重路径 BoxDrawer 页带口径）。
+        val rects = orilumn.reader.engine.laying.BoxDrawer.draw(heavy.structure.boxes)
+        val card = rects.firstOrNull { it.kind == orilumn.reader.engine.laying.DrawKind.BORDER }
+        assertTrue("卡片没有边框绘制矩形 ⇒ 用例没量到东西", card != null)
+        assertEquals("卡片边框矩形顶必须落在页首 0", 0, card!!.top)
+    }
+
     /** 首个带 [cls] 的元素（fixture 定位用；不依赖实现式）。 */
     private fun findByClass(root: MarkupElement, cls: String): MarkupElement? {
         if (root.attrs["class"]?.split(' ')?.contains(cls) == true) return root

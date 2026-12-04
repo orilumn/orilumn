@@ -77,18 +77,10 @@ class BoxSharedGeometryTest {
         assertEquals(236, leafBox.contentWidth)
         assertEquals(32, leafBox.contentLeft) // 5(div.ml)+12(div.左边)+8(section.左边)+7(p.ml)
         assertEquals(268, leafBox.contentLeft + leafBox.contentWidth) // 右缘不越 300 版心
-        val sharedW = NormalFlowLayout.descendContentWidth(
-            p, 300,
-            { e ->
-                val s = compute(styleMap, e)
-                (s.padding.horizontal + s.border.horizontal).roundToInt()
-            },
-            { e ->
-                val s = compute(styleMap, e)
-                // 与重路径逐值同式：左右**各自取整**再相加（不先加后取整）。
-                s.margin.left.roundToInt() + s.margin.right.roundToInt()
-            },
-        )
+        val sharedW = NormalFlowLayout.descendContentBox(
+            p, 300, 0,
+            { e -> compute(styleMap, e) },
+        ).contentWidth
         assertEquals(leafBox.contentWidth, sharedW)
     }
 

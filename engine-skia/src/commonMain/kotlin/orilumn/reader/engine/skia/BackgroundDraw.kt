@@ -51,7 +51,18 @@ fun Canvas.drawPageBackground(bg: PageBackground, xOff: Float, yOff: Float, imag
             strokeWidth = bg.strokeWidthPx.coerceAtLeast(1f)
         }
     }
-    drawShape(paint, l, t, r, b, bg.radii.skiaArray(), bg.strokeWidthPx)
+    if (bg.strokeWidthPx > 0f) {
+        // 渲染层·圆角均匀边框：CSS 的边框整条落在 border-box 内侧（环带 [r−w, r]），
+        // 而 Skia 的 STROKE 以路径为中线、两侧各画 w/2。故路径内缩 w/2、半径同步 −w/2，
+        // 与行内盒 `LineWindowDrawer.uniformRing` 同一口径。
+        // 反例（真书《制作说明》卡片）：路径压在 border-box 外沿时，页首一侧的半条边
+        // 落在栅格外被裁掉，顶边框只剩一半宽，圆角也缺一段弧。
+        val inset = bg.strokeWidthPx / 2f
+        if (r - inset <= l + inset || b - inset <= t + inset) return
+        drawShape(paint, l + inset, t + inset, r - inset, b - inset, bg.radii.grown(-inset), 0f)
+    } else {
+        drawShape(paint, l, t, r, b, bg.radii.skiaArray(), 0f)
+    }
     // P3-b: 背景图（底色之上；边框环是独立 rect，后画即在上，合规范层序）。
     if (image != null && !bg.bgSrc.isNullOrBlank() && image.width > 0 && image.height > 0) {
         drawBgTiles(this, bg, l, t, r, b, xOff, yOff, image)

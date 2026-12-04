@@ -69,7 +69,7 @@ points are noted. "parsed only" = computed, draw/layout consumption pending or o
 | `white-space` | ✓ | ✓ | yes | **yes**（断行单源 + 制表符展开） |
 | `vertical-align`（sub/super/middle/top/bottom） | ✓ | ✓ | yes | **yes**（行内基线偏移 run） |
 | `overflow-wrap` / `word-break` | — | ✓ | yes | **yes**（断行） |
-| `margin`/`padding`（含逻辑属性） | ✓ | ✓ | yes | **yes**（盒几何 + collapse；**行内元素横向 `padding` 参与断行宽度**，纵向按浏览器语义不撑高行框） |
+| `margin`/`padding`（含逻辑属性） | ✓ | ✓ | yes | **yes**（盒几何 + collapse；**行内元素横向 `padding` 参与断行宽度**，纵向按浏览器语义不撑高行框；`%` 按**包含块宽度**解，块流全接，表格单元格暂用旧近似） |
 | `border-width/style/color`（四边 + currentColor）/`border-radius` | ✓ | ✓ | yes | **yes**（几何 + 分段/圆角绘制；**行内元素四边边框**同样绘制且横向宽度参与断行；行内盒暂无 `border-radius`） |
 | `box-shadow` / `text-shadow` / `text-emphasis`（-epub- 前缀）/ `opacity` | — | ✓ | yes | **yes**（绘制层） |
 | `background`（色）/`background-image`+`repeat`+`position` | ✓ | ✓ | yes | **yes**（平铺几何 + 双端绘制；无 `background-size`） |

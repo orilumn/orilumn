@@ -12,6 +12,7 @@ import orilumn.reader.io.Logger
 import orilumn.reader.engine.css.WhiteSpace
 import orilumn.reader.engine.css.WhiteSpaceNormalize
 import orilumn.reader.engine.css.cssHexToArgb
+import orilumn.reader.engine.css.withResolvedEdges
 import orilumn.reader.engine.css.usedReplacedSize
 import orilumn.reader.engine.html.MarkupElement
 import orilumn.reader.engine.layout.ListMarkers
@@ -77,7 +78,11 @@ object NormalFlowLayout {
          */
         contentH: Int = 0,
     ): BoxLayoutResult {
-        val boxes = buildBoxTree(root, styles, breaker, widthPx, left = 0, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf)
+        // 根（body）自己的 `%` 边按版心宽（= 根内容的包含块）解；无 `%` 时原样返回同一实例。
+        val rootBase = styles[root]
+        val rootStyle = rootBase?.withResolvedEdges(widthPx)
+        val rootStyles = if (rootStyle != null && rootStyle !== rootBase) styles + (root to rootStyle) else styles
+        val boxes = buildBoxTree(root, rootStyles, breaker, widthPx, left = 0, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf)
         val lines = ArrayList<FlowedLine>()
         flowBoxes(boxes, lines)
         if (contentH > 0) applyReplacedFit(boxes, lines, styles, contentH, imageLoader, chapterHref, density)
@@ -691,7 +696,11 @@ object NormalFlowLayout {
             val rows = buildTableRows(el, styles, breaker, innerW, rowLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf)
             val cap = TableGridModel.build(el).caption
             val capBoxes = if (cap != null && !hidden.isHidden(cap)) {
-                buildBoxTree(cap, styles, breaker, innerW, rowLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf, pending)
+                // caption 的包含块是表的内容盒：`%` 边同样按 innerW 解（CSS 2.1 §8.3）。
+                val capBase = styles[cap]
+                val capStyle = capBase?.withResolvedEdges(innerW)
+                val capStyles = if (capStyle != null && capStyle !== capBase) StyleOverlay(styles, cap, capStyle) else styles
+                buildBoxTree(cap, capStyles, breaker, innerW, rowLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf, pending)
             } else emptyList()
             val children = if (capBoxes.isNotEmpty() && captionIsBottom(el) { styles[it] }) rows + capBoxes else capBoxes + rows
             listOf(LayoutBox(el, style, g.tableLeft, g.outerW, emptyList(), 0, emptyList(), children))
@@ -904,23 +913,32 @@ object NormalFlowLayout {
             // border-box left + its left border/padding + the child's own left margin.
             val edgesL = (style.border.left + style.padding.left).roundToInt()
             val children = flowChildren(el, classify, hidden).flatMap { ch ->
-                val childEdges = if (ch.tag == "#text") null else styles[ch]?.margin
+                // CSS 2.1 §8.3/§8.4：`%` 外边距按**本容器内容宽**（= 子元素的包含块宽）解；
+                // 解析后的样式经一层覆盖表传给子树，子树里任何读 `styles[...]` 的地方都拿到同一份值。
+                val childBase = if (ch.tag == "#text") null else styles[ch]
+                val childStyle = childBase?.withResolvedEdges(innerW)
+                val childStyles = if (childStyle != null && childStyle !== childBase) {
+                    StyleOverlay(styles, ch, childStyle)
+                } else {
+                    styles
+                }
+                val childEdges = childStyle?.margin
                 val marginL = childEdges?.left?.roundToInt() ?: 0
                 val marginR = childEdges?.right?.roundToInt() ?: 0
                 val childLeft = left + edgesL + marginL
                 // CSS 2.1 §10.3.3：块级 auto 宽 = 包含块内容宽 − **自身横向外边距**，右缘不越包含块。
                 // 少这一步只右移不缩宽 ⇒ 行尾越出版心的字被页面裁掉（丢内容，不是不好看）；
-                // 轻路径 [descendContentWidth] 必须同式（重轻两路逐字节一致）。
+                // 轻路径 [descendContentBox] 必须同式（重轻两路逐字节一致）。
                 val childW = (innerW - marginL - marginR).coerceAtLeast(1)
                 if (ch.tag == "#text") {
                     // P6-a: 匿名 run 不环绕（v1 规则保留），但高度回记账（Y 记账不漂移）。
                     // E19: 匿名 run 的样式取**母节点**（容器、或断开的行内包装）——与轻路径
                     // `blockStyleFor`「`#text` 叶取父级样式」同式，字形/行高随行内链不变；
                     // 容器直挂的匿名 run 此处 `styles[el] === style`，与旧行为逐值同。
-                    buildAnonymousTextLeaf(ch, styles[ch.parent ?: el] ?: style, breaker, childW, childLeft).also { bs ->
+                    buildAnonymousTextLeaf(ch, childStyles[ch.parent ?: el] ?: style, breaker, childW, childLeft).also { bs ->
                         pending.consume(bs.sumOf { it.lineHeights.sum() })
                     }
-                } else buildBoxTree(ch, styles, breaker, childW, childLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf, pending)
+                } else buildBoxTree(ch, childStyles, breaker, childW, childLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf, pending)
             }
             if (keptSpans != null) pending.restoreGeometry(keptSpans)
             // P6-a: 容器自身纵向边（border+padding 永不折叠；margin 会折叠，已由子女记账）回记账。
@@ -2061,30 +2079,51 @@ object NormalFlowLayout {
         else (ownerTop - ownerEdgesTop) to (ownerBottom + ownerEdgesBottom)
 
     /**
-     * The border-box (content) width [el] receives during box layout: the reader width [rootW] reduced
-     * by the horizontal padding+border of every ancestor container down to (but not including) [el],
-     * **and by [el]'s own horizontal margins** (CSS 2.1 §10.3.3: 块级 auto 宽 = 包含块内容宽 − 自身横向
-     * 外边距 ⇒ 右缘不越包含块；[marginsOf] 供**左+右各自取整后求和**，与重路径
-     * [`buildBoxTree`] 的 `innerW - marginL - marginR` 逐字节同式)。
+     * 轻路径的盒几何单源：自根**向下**折叠一次，给出 [el] 的内容宽与内容左缘。
      *
-     * 少扣外边距的后果不是「不好看」：盒只被右移而不缩宽，行尾越出版心的字被页面裁掉（丢内容）。
-     * This is byte-identical to the recursive descent [buildBoxTree] performs top-down, and is what the
-     * light (lazy-cascade) path uses instead of re-deriving it locally. [edgesOf] supplies each
-     * element's horizontal padding+border in px (heavy passes the cascade map; light passes its lazy
-     * style resolver).
+     * 与重路径 [buildBoxTree] 逐字节同式：
+     *  - 内容宽 = 包含块内容宽 − 祖先横向 padding/border − **自身横向外边距**（CSS 2.1 §10.3.3）；
+     *  - 内容左缘 = 祖先横向 border+padding 累加 + 自身 margin-left；
+     *  - `%` 边一律按**包含块宽度**解（CSS 2.1 §8.3/§8.4），见 [ComputedStyle.withResolvedEdges]。
+     *
+     * 之所以是「自根向下」而不是旧的「自叶向上」：百分比边距要用包含块宽，而向上递归时调用者
+     * 并不知道上层元素自己的包含块宽。折叠一次同时给出宽与左缘，调用方也不用再走两遍。
      */
-    fun descendContentWidth(
+    class DescendedBox(val contentWidth: Int, val contentLeft: Int)
+
+    fun descendContentBox(
         el: MarkupElement,
         rootW: Int,
-        edgesOf: (MarkupElement) -> Int,
-        marginsOf: (MarkupElement) -> Int,
+        rootLeft: Int = 0,
         styleOf: (MarkupElement) -> ComputedStyle? = { null },
-    ): Int {
-        val p = el.parent ?: return lightSpecifiedWidth(el, rootW, styleOf) ?: rootW
-        val parentW = descendContentWidth(p, rootW, edgesOf, marginsOf, styleOf)
-        val ownMargin = if (el.tag == "#text") 0 else marginsOf(el)
-        val avail = innerFromEdges(edgesOf(p) + ownMargin, parentW)
-        return lightSpecifiedWidth(el, avail, styleOf) ?: avail
+    ): DescendedBox {
+        // 元素 → 祖先链（根在前），一次分配；深度通常 < 10。
+        val path = ArrayList<MarkupElement>(8)
+        var n: MarkupElement? = el
+        while (n != null) {
+            path.add(n)
+            n = n.parent
+        }
+        path.reverse()
+        // 根：内容宽 = 指定宽或版心；其包含块宽按版心（与原实现同口径，不扣根自身边距）。
+        var cbW = rootW
+        var width = lightSpecifiedWidth(path[0], rootW, styleOf(path[0])?.withResolvedEdges(rootW)) ?: rootW
+        var left = rootLeft
+        for (i in 1 until path.size) {
+            val e = path[i]
+            val pe = path[i - 1]
+            val ps = styleOf(pe)?.withResolvedEdges(cbW)
+            val es = if (e.tag == "#text") null else styleOf(e)?.withResolvedEdges(width)
+            val ownMargin = es?.let { it.margin.left.roundToInt() + it.margin.right.roundToInt() } ?: 0
+            val avail = innerFromEdges((ps?.let { (it.padding.horizontal + it.border.horizontal).roundToInt() } ?: 0) + ownMargin, width)
+            // 指定宽读**已解 `%`** 的样式：`width:50%; padding:10%` 时内容宽要用按包含块宽解的
+            // padding，与重路径（先 `withResolvedEdges` 再 `specifiedBorderBoxWidth`）同式。
+            val childW = lightSpecifiedWidth(e, avail, es) ?: avail
+            left += (ps?.let { (it.border.left + it.padding.left).roundToInt() } ?: 0) + (es?.margin?.left?.roundToInt() ?: 0)
+            cbW = width
+            width = childW
+        }
+        return DescendedBox(width, left)
     }
 
     /**
@@ -2093,37 +2132,19 @@ object NormalFlowLayout {
      *
      * 不在此消费（宽度另有归属）：`table` 与 `tr`/`td`/`th`（表格网格）、替换元素
      * （`img` 的 `usedReplacedSize`）、浮动元素（浮动排位模型）。逐条与 `buildBoxTree` 对齐。
+     *
+     * [style] 由调用方给出（descendant 折叠里已按包含块宽解过 `%` 边，见
+     * [ComputedStyle.withResolvedEdges]），不在此重复解析。
      */
     private fun lightSpecifiedWidth(
         el: MarkupElement,
         availBorderBoxW: Int,
-        styleOf: (MarkupElement) -> ComputedStyle?,
+        style: ComputedStyle?,
     ): Int? {
         if (el.tag == "table" || el.tag == "tr" || el.tag == "td" || el.tag == "th" || isReplaceable(el)) return null
-        val s = styleOf(el) ?: return null
-        if (s.floatSide != orilumn.reader.engine.css.FloatSide.NONE) return null
-        return specifiedBorderBoxWidth(s, availBorderBoxW)
-    }
-
-    /**
-     * The border-box left x [el] receives in block flow (0-based content coordinates): the accumulated
-     * left border+padding of every ancestor container plus each node's own left margin — byte-identical
-     * to the recursive descent `buildBoxTree` performs top-down (`childLeft = left + edgesL + marginL`).
-     * This is what the light (lazy-cascade) path uses instead of re-deriving it locally, so heavy and
-     * light agree on every leaf's horizontal position. rootLeft is the top-level starting x (0).
-     *
-     * A `#text` leaf has no box of its own: its margin-left is 0 (matching the heavy path).
-     */
-    fun descendContentLeft(
-        el: MarkupElement,
-        rootLeft: Int,
-        leftEdgesOf: (MarkupElement) -> Int,
-        marginLeftOf: (MarkupElement) -> Int,
-    ): Int {
-        val p = el.parent ?: return rootLeft
-        val parentLeft = descendContentLeft(p, rootLeft, leftEdgesOf, marginLeftOf)
-        val ownMargin = if (el.tag == "#text") 0 else marginLeftOf(el)
-        return parentLeft + leftEdgesOf(p) + ownMargin
+        if (style == null) return null
+        if (style.floatSide != orilumn.reader.engine.css.FloatSide.NONE) return null
+        return specifiedBorderBoxWidth(style, availBorderBoxW)
     }
 
     /**
@@ -2346,15 +2367,27 @@ object NormalFlowLayout {
      *
      * 文本叶（匿名块）自身盒属性按重路径约定清零（`emit` 给文本叶盒清零盒属性；轻路径
      * `ownTopEdges` 对 `isText` 同样清零）。
+     *
+     * [chapterHead] = true 时用于**章首**（行 0）：章首段前距不与页边距合并
+     * （[BookLayout.getPageTopLead] 的章首例外），所以当外沿盒链不存在 / 外沿盒就是叶自身时，
+     * 叶自己的 `margin-top` 也要算进来。走到外沿盒时该 margin 已在 [firstChildDescentTop] 里，
+     * 不重复加。
      */
-    fun pageTopLead(leaf: MarkupElement, styleOf: (MarkupElement) -> ComputedStyle?): Int {
+    fun pageTopLead(
+        leaf: MarkupElement,
+        styleOf: (MarkupElement) -> ComputedStyle?,
+        chapterHead: Boolean = false,
+    ): Int {
         val leafStyle = styleOf(leaf)
         val leafEdges =
             if (leaf.isText || leafStyle == null) 0
             else (leafStyle.border.top + leafStyle.padding.top).roundToInt()
-        val owner = pageStartOwner(leaf, styleOf) ?: return leafEdges
-        if (owner === leaf) return leafEdges
-        val ownerStyle = styleOf(owner) ?: return leafEdges
+        // 章首：外沿盒不存在 / 就是叶自身时，段前距照常画在页首（v3 章首例外）。
+        val headMargin =
+            if (chapterHead && !leaf.isText) (leafStyle?.margin?.top?.roundToInt() ?: 0) else 0
+        val owner = pageStartOwner(leaf, styleOf) ?: return leafEdges + headMargin
+        if (owner === leaf) return leafEdges + headMargin
+        val ownerStyle = styleOf(owner) ?: return leafEdges + headMargin
         val ownerEdges = (ownerStyle.border.top + ownerStyle.padding.top).roundToInt()
         // 走到 owner 的整条链在上面上溯时都已取到非空样式，这里的兜底实际不可达。
         // 文本叶：末一步不计宿主 margin（`resolveStyle(#text)` 与盒树上文本叶盒的样式都无 margin，
@@ -2860,4 +2893,22 @@ object NormalFlowLayout {
         "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "dl", "dt", "dd", "address", "hr",
         "main", "hgroup", "details", "summary",
     )
+}
+/**
+ * 只把一个元素换成「`%` 边已按包含块宽解好的副本」的样式表视图。
+ *
+ * 为什么用覆盖表而不是逐层复制整张 `Map`：章节的样式表动辄上千项，而带 `%` 边距的元素
+ * 通常只有几个。覆盖表让 99% 的子树继续共用同一份基础表（零拷贝），只有真正带 `%` 的那条
+ * 祖先链多一层间接——`get` 沿链回溯，深度 = 链上带 `%` 的层数。
+ *
+ * 语义上它必须**透明**：除该元素外，任何键的取值都与基础表逐值相同（`getValue` 走 `get`，
+ * 所以「缺键即抛」的纪律不变）。
+ */
+internal class StyleOverlay(
+    private val base: Map<MarkupElement, ComputedStyle>,
+    private val key: MarkupElement,
+    private val value: ComputedStyle,
+) : Map<MarkupElement, ComputedStyle> by base {
+    override fun get(key: MarkupElement): ComputedStyle? =
+        if (key === this.key) value else base[key]
 }

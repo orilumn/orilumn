@@ -4287,21 +4287,9 @@ class BoxChapterLayouter(
     /** Builds a [LayoutBox] for a background owner: its resolved style + horizontal box geometry. */
     private fun ownerBackgroundBox(el: MarkupElement, prepare: LightPrepare): LayoutBox {
         val style = prepare.resolveStyle(el)
-        val contentWidth = NormalFlowLayout.descendContentWidth(el, prepare.layoutContentWidth,
-            { e ->
-                val s = prepare.resolveStyle(e)
-                (s.padding.horizontal + s.border.horizontal).roundToInt()
-            },
-            { e ->
-                val s = prepare.resolveStyle(e)
-                s.margin.left.roundToInt() + s.margin.right.roundToInt()
-            },
-            { e -> prepare.resolveStyle(e) },
-        ).coerceAtLeast(1)
-        val contentLeft = NormalFlowLayout.descendContentLeft(el, 0,
-            leftEdgesOf = { e -> val s = prepare.resolveStyle(e); (s.border.left + s.padding.left).roundToInt() },
-            marginLeftOf = { e -> val s = prepare.resolveStyle(e); s.margin.left.roundToInt() },
-        )
+        val geomb = NormalFlowLayout.descendContentBox(el, prepare.layoutContentWidth, 0) { e -> prepare.resolveStyle(e) }
+        val contentWidth = geomb.contentWidth.coerceAtLeast(1)
+        val contentLeft = geomb.contentLeft
         // E23-b：悬浮叶的画盒几何走 eager 表的实际落点与自身宽（否则浮动底盒会画成满宽，
         // 与重路径（`LayoutBox` 的 boxLeft/boxW = 悬浮盒自身）分叉）。
         prepare.floatBoxOf(el)?.let { (x, w) ->
@@ -4860,17 +4848,8 @@ class LightPrepare(
                 a = a.parent
             }
             val style = blockStyleFor(el)
-            val cw = NormalFlowLayout.descendContentWidth(el, contentW,
-                { e ->
-                    val s = styleComputer().resolve(e, styleCache)
-                    (s.padding.horizontal + s.border.horizontal).roundToInt()
-                },
-                { e ->
-                    val s = styleComputer().resolve(e, styleCache)
-                    s.margin.left.roundToInt() + s.margin.right.roundToInt()
-                },
-                { e -> styleComputer().resolve(e, styleCache) },
-            ).coerceAtLeast(1)
+            val cw = NormalFlowLayout.descendContentBox(el, contentW, 0) { e -> styleComputer().resolve(e, styleCache) }
+                .contentWidth.coerceAtLeast(1)
             if (el.tag == "table" || el.tag == "tr" || el.tag == "#text") {
                 // 表格分支清零（重路径 table 分支同式）；合成匿名恒空（重路径匿名分支同式）。
                 if (el.tag != "#text") pending.dropAll()
@@ -5163,23 +5142,11 @@ class LightPrepare(
         val el = markupLeaves[i]
         val style = blockStyleFor(el)
         if (sink != null) m0 = orilumn.reader.time.platformNowMs() - tBlk0
-        val contentWidth = NormalFlowLayout.descendContentWidth(el, contentW,
-            { e ->
-                val s = styleComputer().resolve(e, styleCache)
-                (s.padding.horizontal + s.border.horizontal).roundToInt()
-            },
-            { e ->
-                val s = styleComputer().resolve(e, styleCache)
-                s.margin.left.roundToInt() + s.margin.right.roundToInt()
-            },
-            { e -> styleComputer().resolve(e, styleCache) },
-        )
+        val geom = NormalFlowLayout.descendContentBox(el, contentW, 0) { e -> styleComputer().resolve(e, styleCache) }
+        val contentWidth = geom.contentWidth
         // Horizontal position = the accumulated block left edges (mirrors the heavy path's descent).
         val tW = if (sink != null) orilumn.reader.time.platformNowMs() else 0L
-        val contentLeft = NormalFlowLayout.descendContentLeft(el, 0,
-            leftEdgesOf = { e -> val s = styleComputer().resolve(e, styleCache); (s.border.left + s.padding.left).roundToInt() },
-            marginLeftOf = { e -> val s = styleComputer().resolve(e, styleCache); s.margin.left.roundToInt() },
-        )
+        val contentLeft = geom.contentLeft
         if (sink != null) { m1 = orilumn.reader.time.platformNowMs() - tW; m2 = m1 }
         val replaceable = NormalFlowLayout.isReplaceable(el)
         val isTr = el.tag == "tr"
@@ -5298,10 +5265,7 @@ class LightPrepare(
         val gapH = spH.coerceAtLeast(0f).roundToInt()
         // The row's border-box left (accumulated block edges) so cell x matches the heavy path's
         // column layout (both absolutely positioned in content coordinates).
-        val rowLeftBase = NormalFlowLayout.descendContentLeft(trEl, 0,
-            leftEdgesOf = { e -> val s = styleComputer().resolve(e, styleCache); (s.border.left + s.padding.left).roundToInt() },
-            marginLeftOf = { e -> val s = styleComputer().resolve(e, styleCache); s.margin.left.roundToInt() },
-        )
+        val rowLeftBase = NormalFlowLayout.descendContentBox(trEl, contentW, 0) { e -> styleComputer().resolve(e, styleCache) }.contentLeft
         // 同表各行列宽一致：按表缓存（同 prepare 内同表同宽；宽/位变化即重算）。
         // P1-2 表外盒：与重路径同单源 [TableGridModel.tableOuterGeometry]（指定宽/margin auto）；
         // light 的 contentWidth 即表内容宽（旧全宽口径），反推容器域后与重路径同算。

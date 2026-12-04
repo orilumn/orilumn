@@ -183,6 +183,34 @@ class PageRasterContentTest {
             argbNear(px[30][20], pageBg))
     }
 
+    /**
+     * 回归锁（桌面真书《制作说明》）：圆角均匀边框的描边路径必须**内缩半个描边宽**，
+     * 使整条边框落在 border-box 内。否则环带一半落在盒外，贴栅格顶/贴页边时被裁掉半条边
+     * ——卡片顶边框只剩一半宽，圆角也缺一段弧（浏览器里不会出现）。
+     */
+    @Test
+    fun `圆角均匀边框贴栅格顶也整条可见且不出盒`() {
+        val ring = 0xFF00A000.toInt()
+        val bg = orilumn.reader.engine.skia.PageBackground(
+            left = 20, yTop = 0, yBottom = 60, right = 120,
+            argb = ring, border = true,
+            radii = orilumn.reader.engine.css.CornerRadius(8f, 8f, 8f, 8f),
+            strokeWidthPx = 6f,
+        )
+        val px = raster(backgrounds = listOf(bg))
+        // 顶边中心：内缩后半宽 3 ⇒ y=0..5 全是边框色（修复前只有 y=3..5）。
+        for (y in 0 until 6) {
+            assertTrue("顶边框 y=$y 被裁：${Integer.toHexString(px[y][70])}", argbNear(px[y][70], ring))
+        }
+        // 左边框同理（x=20..25）。
+        for (x in 20 until 26) {
+            assertTrue("左边框 x=$x 被裁：${Integer.toHexString(px[30][x])}", argbNear(px[30][x], ring))
+        }
+        // 边框不得越出 border-box：外沿一格仍是底色；盒内（描边环中心以外）也不该被填满。
+        assertTrue("边框溢出盒外：${Integer.toHexString(px[30][19])}", argbNear(px[30][19], pageBg))
+        assertTrue("盒内只该有环带：${Integer.toHexString(px[30][70])}", argbNear(px[30][70], pageBg))
+    }
+
     @Test
     fun `混合缺口与已解出——缺口仍是灰块不被跳过`() {
         val red = solidImage(0xFFFF0000.toInt(), 8, 8)

@@ -164,7 +164,18 @@ fun rememberPageContent(
     }
 
     // P3-b 背景图：按 url 跨页缓存（同上）；失败项直接缺席（該幅只留底色），不入库。
-    var bgImages by remember(pos, contentRevision, hostRevision) { mutableStateOf<Map<String, DecodedImage>>(emptyMap()) }
+    // 首帧与插图同口径：**先按缓存直接摆出**。初始成空表时，回访页（翻回去/动画结束）会先
+    // 按纯底色栅格一帧，等下面的 effect 把缓存里的位图塞进来再整页重栅格 —— 屏幕上就是
+    // 「先出现背景色，随后才盖上底图」，而预栅格那条路（直接读缓存）此刻还因指纹不等而打不中。
+    var bgImages by remember(pos, contentRevision, hostRevision) {
+        mutableStateOf(
+            pageBackgrounds?.mapNotNull { bg ->
+                bg.bgSrc?.takeIf { it.isNotBlank() }?.let { bg.bgChapterHref to it }
+            }?.distinct()?.mapNotNull { ref ->
+                bgCache.get(bgKeyOf(ref.first, ref.second))?.let { bgKeyOf(ref.first, ref.second) to it }
+            }?.toMap(LinkedHashMap()) ?: emptyMap(),
+        )
+    }
     LaunchedEffect(pos, contentRevision, hostRevision, pageBackgrounds) {
         val refs = pageBackgrounds?.mapNotNull { bg ->
             bg.bgSrc?.takeIf { it.isNotBlank() }?.let { bg.bgChapterHref to it }

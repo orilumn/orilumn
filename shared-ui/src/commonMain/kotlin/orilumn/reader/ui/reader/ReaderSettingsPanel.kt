@@ -1152,9 +1152,9 @@ private fun ThemePage(
         // 三个按钮都按目标模式重置本书排版参数（字号、字体、行距、字距、段距、缩进），但四向页边距
         // 属于读者设置：切换主题不改它，读者仍可在「间距」页调整，当前值（默认或调过的）原样保留。
         // 全局项不动；再次点击当前模式不予理睬（不重置、不提交）。见 `docs/设置模型整改计划.md` §3.5。
-        item { ThemeOpt("原书设置", s.layoutTheme == "original", keys[0].onEnter, p, nav = nav, index = 0) }
-        item { ThemeOpt("现代模式", s.layoutTheme == "modern", keys[1].onEnter, p, nav = nav, index = 1) }
-        item { ThemeOpt("传统模式", s.layoutTheme == "traditional", keys[2].onEnter, p, nav = nav, index = 2) }
+        item { ThemeOpt("原书", s.layoutTheme == "original", keys[0].onEnter, p, nav = nav, index = 0) }
+        item { ThemeOpt("现代", s.layoutTheme == "modern", keys[1].onEnter, p, nav = nav, index = 1) }
+        item { ThemeOpt("传统", s.layoutTheme == "traditional", keys[2].onEnter, p, nav = nav, index = 2) }
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
 }

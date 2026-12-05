@@ -74,9 +74,9 @@ object ReaderThemeMath {
         (BUILTIN_THEMES + customs).firstOrNull { it.bg == s.bgOverride && it.fg == s.fgOverride }?.label ?: "自定义"
 
     fun layoutThemeLabel(v: String) = when (v) {
-        "modern" -> "现代模式"
-        "traditional" -> "传统模式"
-        else -> "原书设置"
+        "modern" -> "现代"
+        "traditional" -> "传统"
+        else -> "原书"
     }
 
     fun pageAnimationModeLabel(v: String) = when (v) {

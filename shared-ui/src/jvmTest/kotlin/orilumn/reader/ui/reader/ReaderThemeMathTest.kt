@@ -88,9 +88,9 @@ class ReaderThemeMathTest {
 
     @Test
     fun labels() {
-        assertEquals("现代模式", ReaderThemeMath.layoutThemeLabel("modern"))
-        assertEquals("传统模式", ReaderThemeMath.layoutThemeLabel("traditional"))
-        assertEquals("原书设置", ReaderThemeMath.layoutThemeLabel("original"))
+        assertEquals("现代", ReaderThemeMath.layoutThemeLabel("modern"))
+        assertEquals("传统", ReaderThemeMath.layoutThemeLabel("traditional"))
+        assertEquals("原书", ReaderThemeMath.layoutThemeLabel("original"))
         assertEquals("卷曲", ReaderThemeMath.pageAnimationModeLabel("curl"))
         assertEquals("滑动", ReaderThemeMath.pageAnimationModeLabel("slide"))
         assertEquals("无动画", ReaderThemeMath.pageAnimationModeLabel("none"))

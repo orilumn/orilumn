@@ -16,6 +16,7 @@ import orilumn.reader.engine.css.StyleSheet
 import orilumn.reader.engine.css.collectFontDemand
 import orilumn.reader.engine.css.themeSheetFromProfile
 import orilumn.reader.engine.css.uaSheetFromProfile
+import orilumn.reader.engine.css.withResolvedEdges
 import orilumn.reader.engine.html.BLOCK_TAGS
 import orilumn.reader.engine.html.MarkupElement
 import orilumn.reader.engine.layout.ListMarkers
@@ -4770,6 +4771,15 @@ class LightPrepare(
     private val materialized = MutableList<LayoutBox?>(totalBlocks) { null }
     private val styleCache = HashMap<MarkupElement, orilumn.reader.engine.css.ComputedStyle>()
     private val inlineMaps = HashMap<Int, Map<MarkupElement, orilumn.reader.engine.css.ComputedStyle>>()
+    /**
+     * 父元素 → **其内容宽**（= 子女 `%` 边距的解析基准，CSS 2.1 §8.3/§8.4）。
+     *
+     * 与 [NormalFlowLayout.descendContentBox] 的同一次「自根向下折叠」同口径：元素自己的内容宽
+     * 就是它的子女的包含块宽（根按版心宽）。只在这里补一条竖向消费需要的宽度查询——轻路径
+     * 此前只在横向折叠里解 `%` 边，`resolveStyle` 拿到的仍是级联期的「按字号」旧近似，
+     * 于是章首段前距、块间间距在临时页/增量窗上按错的（小得多的）值算。
+     */
+    private val contentWidthCache = HashMap<MarkupElement, Int>()
 
     /** Leaf whose range contains [charOffset]; clamps to 0..last. Mirrors `ChapterPrepareResult.blockIndexForChar`. */
     fun blockIndexForChar(charOffset: Int): Int {
@@ -5376,9 +5386,9 @@ class LightPrepare(
     private fun blockStyleFor(el: MarkupElement): orilumn.reader.engine.css.ComputedStyle {
         if (el.tag == "#text") {
             val p = el.parent
-            if (p != null) return styleComputer().resolve(p, styleCache)
+            if (p != null) return resolveStyle(p)
         }
-        return styleComputer().resolve(el, styleCache)
+        return resolveStyle(el)
     }
 
     /** A small, lazily-resolved style map covering [markupLeaves[i]]'s paragraph-inline subtree, exactly the
@@ -5399,8 +5409,48 @@ class LightPrepare(
 
     private fun styleComputer(): StyleComputer = engine
 
-    /** Lazily resolves any element's computed style along its ancestor chain (containers included). */
-    fun resolveStyle(el: MarkupElement): orilumn.reader.engine.css.ComputedStyle = styleComputer().resolve(el, styleCache)
+    /** Lazily resolves any element's computed style along its ancestor chain (containers included).
+     *
+     *  `margin` / `padding` 的 `%` 分量在这里按**包含块内容宽**换成像素（CSS 2.1 §8.3/§8.4），
+     *  与重路径盒树对每个子元素做的 `withResolvedEdges(innerW)` 同一口径。轻路径的竖向消费
+     *  （页首缺口 [orilumn.reader.engine.laying.NormalFlowLayout.pageTopLead]、块间落差
+     *  [orilumn.reader.engine.laying.NormalFlowLayout.consecutiveLeafAdvance]）都只拿到这个
+     *  样式源，若停在级联期的「按字号」近似，临时页/增量窗的标题段前距会明显缩水。
+     *
+     *  包含块宽走 [contentWidthOf]，与横向折叠 [NormalFlowLayout.descendContentBox] 的单源同式
+     *  （根按版心宽，元素内容宽即其子女的包含块宽）。
+     */
+    fun resolveStyle(el: MarkupElement): orilumn.reader.engine.css.ComputedStyle {
+        val cached = styleCache[el]
+        if (cached != null && cached.marginPct == null && cached.paddingPct == null) return cached
+        val base = styleComputer().resolve(el, styleCache)
+        if (base.marginPct == null && base.paddingPct == null) return base
+        val resolved = base.withResolvedEdges(contentWidthOf(el))
+        // 解过的样式写回同一缓存：后续 resolve/descendContentBox 拿到的是同一份（再解是幂等空操作）。
+        styleCache[el] = resolved
+        return resolved
+    }
+
+    /**
+     * [el] 的**包含块**内容宽（`%` 边的解析基准）= 父元素的内容宽。
+     *
+     * 非根元素直接复用横向折叠 [orilumn.reader.engine.laying.NormalFlowLayout.descendContentBox]
+     * 的同一份结果（它返回的正是「该元素的内容宽 = 其子女的包含块宽」）；根元素（[markup]）的
+     * 内容宽按版心宽扣掉自身横向 padding/border —— 与折叠循环给根之子女算 `avail` 的一步同式。
+     */
+    private fun contentWidthOf(el: MarkupElement): Int {
+        val p = el.parent ?: return contentW
+        contentWidthCache[p]?.let { return it }
+        val w = if (p === markup) {
+            val ps = resolveStyle(markup)
+            contentW - (ps.padding.horizontal + ps.border.horizontal).roundToInt()
+        } else {
+            orilumn.reader.engine.laying.NormalFlowLayout
+                .descendContentBox(p, contentW, 0) { e -> resolveStyle(e) }.contentWidth
+        }
+        contentWidthCache[p] = w
+        return w
+    }
 
     /** 诊断：本 prepare 已经过级联的元素数（用于判断整章投影的级联规模）。 */
     internal val resolvedStyleCount: Int get() = styleCache.size

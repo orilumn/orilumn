@@ -1193,8 +1193,8 @@ private fun followSubtitleOf(key: String): String = when (key) {
     "fontSerif" -> "使用系统衬线候选字体"
     "fontSans" -> "使用系统无衬线候选字体"
     "fontCode" -> "使用系统等宽候选字体"
-    "noteFont" -> "采用正文当前字体（原书设置时用系统默认）"
-    else -> "跟随当前阅读主题（原书设置时随书）"
+    "noteFont" -> "采用正文当前字体（原书时用系统默认）"
+    else -> "跟随当前阅读主题（原书时随书）"
 }
 
 /**

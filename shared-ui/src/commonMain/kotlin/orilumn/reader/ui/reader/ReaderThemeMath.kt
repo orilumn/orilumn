@@ -23,7 +23,7 @@ object ReaderThemeMath {
     private val READER_DEFAULT_BG_ARGB: Int = (0xFF000000L or DEFAULT_BG.removePrefix("#").toLong(16)).toInt()
 
     val BUILTIN_THEMES: List<ThemePreset> = listOf(
-        ThemePreset("原书设置", "", ""), ThemePreset("精白", "#ffffff", "#222222"), ThemePreset("象牙白", "#fffbf0", "#222222"),
+        ThemePreset("原书", "", ""), ThemePreset("精白", "#ffffff", "#222222"), ThemePreset("象牙白", "#fffbf0", "#222222"),
         ThemePreset("霜色", "#eaecee", "#222222"), ThemePreset("缃色", "#f2ecde", "#222222"),
         ThemePreset("鸭卵青", "#e0eee8", "#222222"), ThemePreset("月白", "#d6ecf0", "#222222"),
         ThemePreset("粉白", "#fbeff2", "#222222"), ThemePreset("丁香", "#e8e0f0", "#222222"),

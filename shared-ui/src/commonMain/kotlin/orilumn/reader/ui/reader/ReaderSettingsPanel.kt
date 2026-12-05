@@ -924,7 +924,7 @@ fun ReaderSettingsPanel(
 
 private enum class Sub(val title: String) {
     Home("设置"), Text("文字"), TextFont("字体管理"), WeightPicker("字重"), Spacing("间距"),
-    Theme("排版主题"), ReadingTheme("阅读主题"), ThemePresetMgr("预设管理"),
+    Theme("排版风格"), ReadingTheme("阅读主题"), ThemePresetMgr("预设管理"),
     Brightness("亮度"), AnimMode("翻页模式"), AnnotationColors("笔记"), Toolbar("工具栏"),
 }
 
@@ -984,7 +984,7 @@ private fun HomePage(
     showBrightness: Boolean = true,
 ) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
-        item { SetRow("排版主题", ReaderThemeMath.layoutThemeLabel(s.layoutTheme), keys[0].onEnter, p, nav = nav, index = 0) }
+        item { SetRow("排版风格", ReaderThemeMath.layoutThemeLabel(s.layoutTheme), keys[0].onEnter, p, nav = nav, index = 0) }
         item { SetRow("间距", onTap = keys[1].onEnter, p = p, nav = nav, index = 1) }
         item { SetRow("文字", onTap = keys[2].onEnter, p = p, nav = nav, index = 2) }
         item { SetRow("笔记", onTap = keys[3].onEnter, p = p, nav = nav, index = 3) }

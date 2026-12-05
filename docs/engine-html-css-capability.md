@@ -92,7 +92,8 @@ points are noted. "parsed only" = computed, draw/layout consumption pending or o
 ## 4. UA baseline (`common/.../resources/css/ua.css`, frozen by P5-a)
 
 Shipped defaults beyond raw browser UA (paginated-reader extensions): `ul/ol` 2em
-padding-left（分页裁切沟槽补偿）, `img{max-width:100%}`（无横滚约束）, `q::before/after`
+padding-left（分页裁切沟槽补偿；垂直 `1em` 上下外边距同浏览器 UA，脚注分隔线与脚注之间
+的段距即来自它）, `img{max-width:100%}`（无横滚约束）, `q::before/after`
 引号补丁, `sub/sup` 字号+位移, `rp{display:none}` + `rt` 0.6em（叠排字号/行高同源）+ `rbc/rtc/rb/ruby` 透明行内, 标题/代码/强调兜底.
 `__LINK_COLOR__` is the only theme token, substituted per profile at load.
 

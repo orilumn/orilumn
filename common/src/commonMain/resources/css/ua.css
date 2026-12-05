@@ -61,7 +61,14 @@ u { text-decoration: underline; }
  * 浏览器 UA 默认给 ul/ol 约 40px 左内边距，list-style-position:outside 的圆点就挂
  * 在这个沟槽里。本引擎是分页裁切（页面 clip 从 contentLeft=0 开始）: 沟槽
  * <= markerW+gap（≈1.15em）时圆点会被裁没、列表也毫无缩进。这里固定 2em 左内边距
- * （嵌套列表每层 +2em，跟随浏览器），书自己写 padding-left/margin-left 的仍按书走。 */
+ * （嵌套列表每层 +2em，跟随浏览器），书自己写 padding-left/margin-left 的仍按书走。
+ *
+ * 纵边距同浏览器 UA 的 `margin-block: 1em`：列表与前后内容、以及列表首项与列表顶边
+ * 之间都应有一条段距。此前这里只写左内边距，ol 的上下 margin 恒为 0 —— 书里用空
+ * `<ol class="hr">` 画脚注分隔线、紧跟脚注列表时（真书《茅盾文学奖全集》），红线与
+ * 脚注之间只剩行首行距，看起来像「红线压着脚注」。作者写了 margin 的仍按书走
+ * （该书 `ol { margin-bottom: 0 }` ⇒ 下边贴齐，上边保留 1em）。 */
+ul, ol { margin: 1em 0; }
 ul, ol { padding-left: 2em; }
 ul { list-style-type: disc; }
 ol { list-style-type: decimal; }

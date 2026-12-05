@@ -138,6 +138,18 @@ data class TypographicProfile(
             return out
         }
 
+    /**
+     * 行首全角空格（U+3000）是否量成零宽 —— **排版策略，单源在本属性**。
+     *
+     * - 现代 / 传统：`true`。缩进只由 CSS `text-indent` 决定，书里手打在段首的 `　　` 不再叠加；
+     * - 原书：`false`。书没写 `text-indent` 时，手打的 `　　` **就是**它的缩进，吃掉等于改书。
+     *
+     * 渲染层只提供机制（`SkiaRunMeasurer.advances` / `LineAligner` 的同名形参），不认主题；
+     * 排版层（[orilumn.reader.engine.BoxChapterLayouter] 一族）读本属性，把判定随断行器与
+     * `DrawLine` 一起下发，保证量画同源。
+     */
+    val ignoreLeadingFullWidthSpace: Boolean get() = !useOriginalStyle
+
     companion object {
         /** 「原书」书没写背景色时的页面底色：白纸。 */
         private const val WHITE_PAGE_BG: Int = 0xFFFFFFFF.toInt()

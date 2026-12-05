@@ -84,6 +84,12 @@ internal class KerningClusterTable(
          * 空 = 无。
          */
         inlineBoxRuns: List<InlineBoxRun> = emptyList(),
+        /**
+         * 行首全角空格（U+3000）零宽 —— 与 [LineAligner]/断行侧同一个排版策略
+         * （生产侧取自 [DrawLine.ignoreLeadingFullWidthSpace]）。本轨只在「换面段交界字」处
+         * 取 advance，仍须同源，否则段间串接宽度与量宽侧差一个全角宽。
+         */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): FloatArray? {
         val n = endExcl - start
         if (n <= 0) return null
@@ -142,6 +148,7 @@ internal class KerningClusterTable(
                 text, segSize, letterSpacingEm, r?.tag ?: tag, segFam,
                 r?.weight ?: weight, r?.italic ?: italic, r?.monospace ?: monospace,
                 emptyList(),
+                ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
             )
             cursorX = out[e - 1 - start] + adv[e - 1]
         }

@@ -66,6 +66,12 @@ object DrawLineBuilder {
          */
         imageLoader: ImageBoundsReader? = null,
         chapterHref: String = "",
+        /**
+         * 行首全角空格（U+3000）是否量成零宽 —— **排版层下发的策略**（调用方喂
+         * `TypographicProfile.ignoreLeadingFullWidthSpace`：现代 / 传统开、原书关）。
+         * 本投影只把判定写进每行 [DrawLine]；断行侧必须用同一个值（否则量画失配）。
+         */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): Map<Int, DrawLine> {
         val out = HashMap<Int, DrawLine>()
         val leaves = ArrayList<LayoutBox>()
@@ -222,6 +228,7 @@ object DrawLineBuilder {
                     clip = contentClip,
                     // 旁注布点按块序号判「本段 / 相邻段」（方案 §1.5）：一叶即一块，文档序 0 起。
                     blockId = leafIndex,
+                    ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
                 )
             }
         }

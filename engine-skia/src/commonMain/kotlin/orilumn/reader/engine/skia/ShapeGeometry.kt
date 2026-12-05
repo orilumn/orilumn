@@ -139,7 +139,11 @@ fun shapeGeometry(
     // Whole-paragraph single-style break (canonical semantics): code-like mono 解析走
     // 级联 monospace 标志（与盒流 `style.monospace || tag == "pre"` 同式）。
     // 正文断行单源（与 BoxChapterLayouter 的两处接线同口）。
-    val bodyBreaker = bodyParagraphBreaker(letterSpacingEm, profile.cjkLatinSpacingEm)
+    val bodyBreaker = bodyParagraphBreaker(
+        letterSpacingEm, profile.cjkLatinSpacingEm,
+        // 与重路径断行器同一个排版策略（现代 / 传统吃掉行首全角空格，原书保留）。
+        ignoreLeadingFullWidthSpace = profile.ignoreLeadingFullWidthSpace,
+    )
     // E21 残留修复：`::first-letter{float:left}` 首字下沉（与盒流 `NormalFlowLayout` 同一份推算）。
     val capFloat = if (el.isText) {
         null

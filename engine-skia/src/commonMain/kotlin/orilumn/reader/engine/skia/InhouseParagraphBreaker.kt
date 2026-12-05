@@ -36,8 +36,9 @@ import orilumn.reader.engine.text.preprocess.CjkLatinSpacing
  *     实测「3 汉字 + 3 空格」@350 断在 `[0,6)`，即那 3 个空格入了行区间却只按 300 判定。
  *  2. **无空白折叠 / 无行首裁剪**：`"a  b"` 自然宽 = `"a b"` + 1 个空格宽；行首空格照算。
  *     SkParagraph 不做浏览器那套空白处理（实测锁死），故本类也不做。
- *     唯一例外是行首的 **U+3000 全角空格**：产品口径「缩进只由 CSS 决定」，其 advance 在
- *     [SkiaRunMeasurer.advances] 出口置 0（字符仍在文本里），见该方法的 KDoc。
+ *     唯一例外是行首的 **U+3000 全角空格**：**现代 / 传统**排版风格下其 advance 在
+ *     [SkiaRunMeasurer.advances] 出口置 0（缩进只由 CSS 决定；字符仍在文本里），**原书**下照常
+ *     占宽（书没写 `text-indent` 时它就是缩进）。是否开启由 [bodyParagraphBreaker] 的调用方决定。
  *  3. **`\n` 硬断**：行区间不含 `\n`（归一化沿用旧 SkParagraph 断行器口径），行首若「预领」了
  *     `\n` 则跳过。**连续空行保留为真实行盒**（CSS 口径，`"a\n\nb"` 得 3 行；Q16 修复），
  *     但末尾一个未终结的换行不产幻影行。
@@ -72,6 +73,17 @@ class InhouseParagraphBreaker(
      * **不可能超出版心**。
      */
     private val punctuationSqueezeMaxEm: Float = PunctuationSqueeze.DEFAULT_MAX_EM,
+    /**
+     * **行首全角空格（U+3000）不占宽**（默认关 = 照常占宽）。
+     *
+     * 由排版层按当前排版风格决定：[bodyParagraphBreaker] 的调用方在**现代 / 传统**传 `true`
+     * （缩进只由 CSS `text-indent` 决定，手打的 `　　` 不叠加），**原书**传 `false`
+     * （书没写 `text-indent` 时手打空格就是缩进）。见 [SkiaRunMeasurer.advances] 的同名形参。
+     *
+     * ⚠ 必须与绘制侧同一个值（绘制侧读 [DrawLine.ignoreLeadingFullWidthSpace]）：
+     * 断行按零宽预留而绘制照宽落墨会右溢。
+     */
+    private val ignoreLeadingFullWidthSpace: Boolean = false,
     private val measurer: SkiaRunMeasurer = SkiaRunMeasurer(),
     /** 断点增强器（顺序无关，S2(b) 冻结的形状）。本轮只接禁则表一个 source；S7 只加 source。 */
     private val breakSources: List<BreakOpportunitySource> = listOf(KinsokuBreakSource),
@@ -273,6 +285,7 @@ class InhouseParagraphBreaker(
         val edges = inlineBoxEdges(text.length, inlineBoxRuns)
         val adv = measurer.advances(
             text, fontSizePx, letterSpacingEm, null, families, weight, italic, monospace, fontRuns, gaps, edges,
+            ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
         )
         var sum = inlineBoxLeadInsetPx(inlineBoxRuns)
         for (a in adv) sum += a
@@ -372,6 +385,7 @@ class InhouseParagraphBreaker(
         val adv = measurer.advances(
             text, fontSizePx, letterSpacingEm, tag, families, weight, italic, monospace, fontRuns, gaps,
             inlineBoxEdges,
+            ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
         )
         // 首行可用宽直接扣缩进 —— 旧 SkParagraph 实现那段「TextIndent 整段单行快捷路径」的
         // R1 补偿在新实现下自然消失（本类没有那条快捷路径，首行从一开始就按 CSS 语义排）。

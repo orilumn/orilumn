@@ -212,6 +212,18 @@ data class DrawLine(
      * 用户层按它分组，不参与排版、分页与落墨。默认 0（旧构造 / 纯几何测试行为不变）。
      */
     val blockId: Int = 0,
+    /**
+     * **本行的行首全角空格（U+3000）是否量成零宽** —— 排版层随行下发的判定，绘制/命中照办。
+     *
+     * 判据在排版层（[orilumn.reader.engine.BoxChapterLayouter] 等 DrawLine 生产者）：
+     * 现代 / 传统 → `true`（缩进只由 CSS `text-indent` 决定，书里手打的 `　　` 不叠加）；
+     * 原书 → `false`（书没写 `text-indent` 时手打的空格就是缩进，吃掉等于改书）。
+     *
+     * ⚠ 必须与断行侧同一个值（[InhouseParagraphBreaker] 的同名构造参数）：断行按零宽预留、
+     * 落墨照宽会右溢；反过来只是行短一点。渲染层（[LineAligner] / [SkiaRunMeasurer]）只认
+     * 这个字段，不自己判「哪种风格」——策略不下沉到几何测量。
+     */
+    val ignoreLeadingFullWidthSpace: Boolean = false,
 ) {
     /** 沿 Y 平移（页切片/离屏换算；裁剪区同步平移，漏了即错位）。 */
     fun shiftedBy(dy: Int): DrawLine =
@@ -2433,6 +2445,8 @@ internal fun linePlacement(
     cjkLatinSpacingEm = line.cjkLatinSpacingEm,
     // 行内盒横向推进：与断行侧同一份（同 `cjkLatinSpacingEm` 的理由 —— 量画同源）。
     inlineBoxRuns = line.inlineBoxRuns,
+    // 行首全角空格：排版层随行下发的判定（现代/传统开、原书关），与断行侧同一个值。
+    ignoreLeadingFullWidthSpace = line.ignoreLeadingFullWidthSpace,
 )
 
 

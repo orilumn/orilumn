@@ -233,7 +233,11 @@ class BoxChapterLayouter(
     ): orilumn.reader.engine.laying.ParagraphBreaker {
         val key = BreakerKey(profile, letterSpacingEm)
         cachedBreaker?.let { if (it.first == key) return it.second }
-        val made = orilumn.reader.engine.skia.bodyParagraphBreaker(letterSpacingEm, profile.cjkLatinSpacingEm)
+        val made = orilumn.reader.engine.skia.bodyParagraphBreaker(
+            letterSpacingEm, profile.cjkLatinSpacingEm,
+            // 排版策略：现代 / 传统吃掉行首全角空格，原书保留（书没写 text-indent 时它就是缩进）。
+            ignoreLeadingFullWidthSpace = profile.ignoreLeadingFullWidthSpace,
+        )
         cachedBreaker = key to made
         return made
     }
@@ -1582,6 +1586,8 @@ class BoxChapterLayouter(
             // 行内图占位隐藏判据（缺 loader/href 时保留占位字形）。
             imageLoader = imageLoader,
             chapterHref = prepare.chapterHref,
+            // 排版策略随行下发（现代 / 传统吃掉行首全角空格，原书保留）。
+            ignoreLeadingFullWidthSpace = profile.ignoreLeadingFullWidthSpace,
         )
         val drawable = run {
             // 表格行展开进窗口（Compose 面随行窗绘制单元格文本 + 边框；legacy drawTableRow 不动）。
@@ -1606,6 +1612,7 @@ class BoxChapterLayouter(
             val tableWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
                 frames, { prepare.styleMap[it] }, prepare.letterSpacingEm, profile.fgColor,
                 imageLoader, prepare.chapterHref, profile.cjkLatinSpacingEm, profile.density,
+                profile.ignoreLeadingFullWidthSpace,
             )
             BoxDrawableLayout(
                 BoxLayoutResult(lines, prepare.structure.boxes), shapes,
@@ -1739,6 +1746,8 @@ class BoxChapterLayouter(
         clipOf: (MarkupElement) -> ClipRect? = { null },
         /** 显示密度（只影响虚线边框的段/隙比例，见 [orilumn.reader.engine.skia.DrawLine.deviceScale]）。 */
         deviceScale: Float = 1f,
+        /** 行首全角空格零宽（排版策略：现代 / 传统开、原书关；见 `TypographicProfile`）。 */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): Map<Int, orilumn.reader.engine.skia.DrawLine>? {
         val out = HashMap<Int, orilumn.reader.engine.skia.DrawLine>()
         for (i in leafList.indices) {
@@ -1873,6 +1882,8 @@ class BoxChapterLayouter(
                     charBase = shapeBase,
                     // E11：`overflow` 祖先裁剪（与 canonical `DrawLineBuilder` 同源：同为叶级闭包）。
                     clip = leafClip,
+                    // 行首全角空格零宽：与断行侧（shapeGeometry）同一个排版策略。
+                    ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
                 )
             }
         }
@@ -2039,7 +2050,12 @@ class BoxChapterLayouter(
         val tBox1 = orilumn.reader.time.platformNowMs()
         val clipOf: (MarkupElement) -> ClipRect? = { boxes.clip[it] }
         val tSkia0 = orilumn.reader.time.platformNowMs()
-        val skiaLines = buildPartialSkiaWindow(prepare, leavesForDraw, localFirst, localShapes, localLines, prepare.letterSpacingEm, profile.cjkLatinSpacingEm, profile.fgColor, clipOf, deviceScale = profile.density)
+        val skiaLines = buildPartialSkiaWindow(
+            prepare, leavesForDraw, localFirst, localShapes, localLines,
+            prepare.letterSpacingEm, profile.cjkLatinSpacingEm, profile.fgColor, clipOf,
+            deviceScale = profile.density,
+            ignoreLeadingFullWidthSpace = profile.ignoreLeadingFullWidthSpace,
+        )
         val tSkia1 = orilumn.reader.time.platformNowMs()
         // 表格行展开进窗口（与 canonical/临时页同源 helper；行顶/行首取本窗 FlowedLine，char 章内；
         // 相邻同表行成组，rowspan 格边框跨行）。
@@ -2067,6 +2083,7 @@ class BoxChapterLayouter(
         val incrWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
             incrFrames, prepare::resolveStyle, prepare.letterSpacingEm, profile.fgColor,
             imageLoader, prepare.chapterHref, profile.cjkLatinSpacingEm, profile.density,
+            profile.ignoreLeadingFullWidthSpace,
         )
         val tTbl1 = orilumn.reader.time.platformNowMs()
         val frameLeadTop = windowLeadTop(prepare, blockLo, localShapes)
@@ -3647,7 +3664,12 @@ class BoxChapterLayouter(
         val clipOf: (MarkupElement) -> ClipRect? = { boxes.clip[it] }
         // Q1-b：临时页同样投影 skia 窗口（页内局部行序，行 y 已归一化到页首行 = 0）——
         // ReaderScreen 合流绘制，不再回落旧 StaticLayout 画法。
-        val skiaLines = buildPartialSkiaWindow(prepare, leavesForDraw, localFirst, shapes, lines, prepare.letterSpacingEm, prepare.profile.cjkLatinSpacingEm, prepare.profile.fgColor, clipOf, deviceScale = prepare.profile.density)
+        val skiaLines = buildPartialSkiaWindow(
+            prepare, leavesForDraw, localFirst, shapes, lines,
+            prepare.letterSpacingEm, prepare.profile.cjkLatinSpacingEm, prepare.profile.fgColor, clipOf,
+            deviceScale = prepare.profile.density,
+            ignoreLeadingFullWidthSpace = prepare.profile.ignoreLeadingFullWidthSpace,
+        )
         // 表格行展开进窗口（与 canonical 同源 helper；行顶/行首取本窗 FlowedLine，char 章内；
         // 相邻同表行成组，rowspan 格边框跨行）。
         val tempFrames = ArrayList<orilumn.reader.engine.skia.TableCellLines.RowFrame>()
@@ -3672,6 +3694,7 @@ class BoxChapterLayouter(
         val tempWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
             tempFrames, prepare::resolveStyle, prepare.letterSpacingEm, prepare.profile.fgColor,
             imageLoader, prepare.chapterHref, prepare.profile.cjkLatinSpacingEm, prepare.profile.density,
+            prepare.profile.ignoreLeadingFullWidthSpace,
         )
         val tempEdgeGaps = windowLeadTop(prepare, blockStart, shapes)
         val layout = PartialDrawableLayout(
@@ -4887,7 +4910,10 @@ class LightPrepare(
         }
         if (!anyFloat) return FloatEager(List(n) { null }, List(n) { null }, List(n) { 0 }, List(n) { true })
         // 与重路径同一单源（浮动 lead 的宽度决定其宿主块宽，必须与正文同一套度量）。
-        val breaker = orilumn.reader.engine.skia.bodyParagraphBreaker(letterSpacingEm, profile.cjkLatinSpacingEm)
+        val breaker = orilumn.reader.engine.skia.bodyParagraphBreaker(
+            letterSpacingEm, profile.cjkLatinSpacingEm,
+            ignoreLeadingFullWidthSpace = profile.ignoreLeadingFullWidthSpace,
+        )
         val pending = NormalFlowLayout.FloatPending()
         val out = ArrayList<orilumn.reader.engine.laying.FloatLead?>(n)
         val widths = ArrayList<Int?>(n)

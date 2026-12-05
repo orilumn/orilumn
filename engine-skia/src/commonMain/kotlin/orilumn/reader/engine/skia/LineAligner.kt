@@ -174,6 +174,12 @@ internal class LineAligner(
          * 内部按 [range] 切片（切出 `slice` 语义：续片段无左边框/内边距）。空 = 无。
          */
         inlineBoxRuns: List<InlineBoxRun> = emptyList(),
+        /**
+         * **本行行首全角空格（U+3000）量成零宽** —— 生产侧原样取自
+         * [DrawLine.ignoreLeadingFullWidthSpace]（排版层随行下发的判定，见该字段 KDoc）。
+         * 必须与断行侧同一个值（[InhouseParagraphBreaker]）：断行按零宽预留、这里照宽落墨会右溢。
+         */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): Placement {
         val start = range.first.coerceIn(0, text.length)
         val endExcl = (range.last + 1).coerceIn(start, text.length)
@@ -216,6 +222,7 @@ internal class LineAligner(
         val adv = measurer.advances(
             line, fontSizePx, letterSpacingEm, tag, families,
             weight, italic, monospace, lineRuns, cjkGaps, lineBoxEdges,
+            ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
         )
         // 标点挤压：**按比例收窄收尾类标点的字位**（渲染层·几何测量，[PunctuationSqueeze]）。
         //

@@ -297,6 +297,21 @@ class TypographicProfileThemeTest {
     }
 
     @Test
+    fun `leading full-width space is ignored only outside original`() {
+        // 原书：手打的段首全角空格就是书的缩进，必须保留。
+        assertFalse(TypographicProfile.build(ReaderSettings.DEFAULT).ignoreLeadingFullWidthSpace)
+        // 现代 / 传统：缩进只由 CSS text-indent 决定，手打空格不叠加。
+        assertTrue(
+            TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "modern"))
+                .ignoreLeadingFullWidthSpace,
+        )
+        assertTrue(
+            TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "traditional"))
+                .ignoreLeadingFullWidthSpace,
+        )
+    }
+
+    @Test
     fun `book page color follows the reading theme, not the layout theme`() {
         // 阅读主题 = 原书（默认、白天）⇒ 听书的 body 底色。
         assertTrue(TypographicProfile.build(ReaderSettings.DEFAULT).useBookPageColor)

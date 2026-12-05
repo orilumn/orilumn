@@ -607,6 +607,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             val prepare = bc.prepareLight(
                 markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
                 onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                href = chapterHrefOf(unit),
             )
             // 段数变了（并段 / 拆段）⇒ 块下标整体错位，表一个字符偏移都不能按「平移」算。
             if (prepare.totalBlocks != table.totalBlocks) {
@@ -2291,7 +2292,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         unit.revisionReplayTried = true
         val t0 = platformNowMs()
         val blocks = runCatching {
-            bc.prepareLight(tree, bundle, profile, contentW, unit.structureCache, contentH).totalBlocks
+            bc.prepareLight(tree, bundle, profile, contentW, unit.structureCache, contentH, href = chapterHrefOf(unit)).totalBlocks
         }.getOrElse {
             Logger.w(logTag, "revision: ch=${unit.chapterIndex} structure build FAILED ${it::class.simpleName}")
             0
@@ -3117,6 +3118,17 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         (layouter as? BoxChapterLayouter)?.bindChapterContext(href)
     }
 
+    /**
+     * 本章 spine href：`<img src>` / 背景图 url 的解析基准。
+     *
+     * **必须显式传给排版器**（`prepare` / `prepareLight` 的 `href` 形参），不能只靠
+     * [bindChapterFor] 绑定可变字段：后台预排（B1/B2、文本投影）随时会把字段改成别的章，
+     * 而本章的塑形/取图可能发生在其后（磁盘表增量页、临时页、翻页补塑形）。
+     * 真机症状：图片按他章 href 解析到不存在的文件 ⇒ 灰占位、分页按 2:1 兜底尺寸算错。
+     */
+    private fun chapterHrefOf(unit: ChapterUnit): String =
+        book?.spine?.getOrNull(unit.chapterIndex)?.href.orEmpty()
+
     /** Persists a freshly computed chapter structure so the next cold open relinks instead of
      *  re-walking the whole tree (`computeStructure` costs seconds on large chapters). Called with
      *  the cssHash + the viewport the cascade ran at; media-affected chapters are stored tagged
@@ -3362,7 +3374,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 val bundle = unit.cssBundle
                 val bc = layouter as? BoxChapterLayouter ?: return@launch
                 val t0 = platformNowMs()
-                val light = bc.prepareLight(markup, bundle, profile, contentW, unit.structureCache, contentH)
+                val light = bc.prepareLight(markup, bundle, profile, contentW, unit.structureCache, contentH, href = chapterHrefOf(unit))
                 val projection = light.chapterTextProjection()
                 if (unit.layoutEpoch == epoch && unit.chapterTextCache == null) unit.putTextProjection(projection)
                 Logger.d(logTag, "text projection bg ch=${unit.chapterIndex} t=${platformNowMs() - t0}ms chars=${projection.text.length}")
@@ -3495,7 +3507,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
         val t0 = platformNowMs()
-        val prepare = boxLayouter.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+        val prepare = boxLayouter.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
         // 整章文本投影转后台：翻页路径更不能为长按选区这一笔（大章 ~5s）让读者等。
         scheduleChapterTextProjection(unit, profile, contentWidth, contentHeight)
         val tPrep = platformNowMs()
@@ -3642,7 +3654,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     }
                     // Light prepare only (box tree, no shaping) — the table tells us which blocks to shape.
                     // 审阅切换（短章）已经量过章大小（probe），直接复用，不重复建盒树。
-                    val prep = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                    val prep = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                     val sp = platformNowMs()
                     val product = boxLayouter.incrementalLayoutForPage(
                         prepare = prep,
@@ -3679,7 +3691,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     // shaping). A large chapter's foreground threads only the current page's blocks
                     // through the temp table — never a full-chapter line-level layout.
                     // 审阅切换已经量过章大小（probe），直接复用，不重复建盒树。
-                    val light = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                    val light = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                     // 选区用的整章文本投影转后台（见 scheduleChapterTextProjection）：此刻最要紧的是
                     // 锚页流，整章级联（大章 ~5s）不该挡在这里。临时表在途用的是 `light` 自己的懒缓存，
                     // 后台另建一个轻 prepare 算，互不共享。
@@ -4074,7 +4086,7 @@ private fun dispatchB1(
         // observe this task's cancellation even inside the nested runCatching/inner lambdas.
         val ctx = currentCoroutineContext()
         runCatching {
-            val heavy = unit.markup?.let { bc.prepare(it, unit.cssBundle, profile, contentW, contentH, genStrings = boundGenStrings(unit)) }
+            val heavy = unit.markup?.let { bc.prepare(it, unit.cssBundle, profile, contentW, contentH, genStrings = boundGenStrings(unit), href = chapterHrefOf(unit)) }
             // P1: chunk workers deleted (P13) — background canonical shapes sequentially;
             // per-block P7 checkpoints keep abandonment at block granularity, and the
             // scheduler pool (not intra-task fan-out) owns all parallelism now.
@@ -4451,7 +4463,7 @@ private fun prepareFor(
     paramHash: Long,
 ): ChapterPrepareResult {
     unit.prepareResult?.let { if (unit.paramHash == paramHash) return it }
-    return box.prepare(markup, unit.cssBundle, profile, contentWidth, contentHeight, genStrings = boundGenStrings(unit)).also { unit.bindPrepare(it, paramHash) }
+    return box.prepare(markup, unit.cssBundle, profile, contentWidth, contentHeight, genStrings = boundGenStrings(unit), href = chapterHrefOf(unit)).also { unit.bindPrepare(it, paramHash) }
 }
 
 /** P3: already-bound generated-content strings for heavy-prepare reuse. Valid only while the CSS
@@ -5254,10 +5266,10 @@ private suspend fun prefillPageTask(
     // 组装用的第二次 prepareLight 与此处同参，一并复用（原代码重复计算）。
     val prepKey = WindowPrepKey(chapterIdx, hash, chapterContentRev(chapterIdx), profileSnap)
     val lp = if (isolated) {
-        bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) })
+        bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) }, href = chapterHrefOf(u0))
     } else {
         windowPrepCache?.takeIf { it.first == prepKey }?.second
-            ?: bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) })
+            ?: bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) }, href = chapterHrefOf(u0))
                 .also { windowPrepCache = prepKey to it }
     }
     val local = HashMap<Int, ParagraphShapeRef>()
@@ -6112,7 +6124,7 @@ private fun finishCanonicalBackground(
             val bc = layouter as? BoxChapterLayouter
             if (bc != null) {
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                 val tLight = platformNowMs()
                 if (light.totalBlocks > SMALL_CHAPTER_BLOCKS) {
                     startAnchorStream(unit, anchorChar, light, bc, paramHash, contentWidth, contentHeight, headLift = false)
@@ -6181,7 +6193,7 @@ private fun finishCanonicalBackground(
             val bc = layouter as? BoxChapterLayouter
             if (bc != null) {
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                 val tLight = platformNowMs()
                 if (light.totalBlocks > SMALL_CHAPTER_BLOCKS) {
                     // Large chapter (or any chapter above the threshold): anchor-anchored immediate
@@ -6612,7 +6624,7 @@ private fun finishCanonicalBackground(
                     ensureMarkup(index)
                     val bc = layouter as? BoxChapterLayouter
                     if (bc != null && unit.markup != null) {
-                        bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                        bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                     }
                     preflightReadiness[index] = paramHash
                 } catch (_: CancellationException) {
@@ -6677,7 +6689,7 @@ private fun finishCanonicalBackground(
                 val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
                 if (contentHeight <= 16) return // viewport not laid out yet — nothing meaningful to warm
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val prepLight = bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                val prepLight = bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                 preflightReadiness[index] = paramHash
                 // Disk table ready under the current params → bind + pre-shape the FIRST page window so
                 // the first screen is served without re-parsing/re-paginating (P10 "promote the full
@@ -7766,7 +7778,7 @@ private fun finishCanonicalBackground(
         if (viewW <= 0 || viewH <= 0) return null
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
-        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
         if (prepare.totalBlocks <= 0) return null
         val idx = prepare.blockIndexForChar(charOffset.coerceAtLeast(0))
         // 同一 prepare 的块表自查：blockIndexForChar 给出的 idx 必在 globalCharStarts 内；
@@ -7820,7 +7832,7 @@ private fun finishCanonicalBackground(
         if (viewW <= 0 || viewH <= 0) return null
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
-        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
         return prepare.takeIf { it.totalBlocks > 0 }
     }
 

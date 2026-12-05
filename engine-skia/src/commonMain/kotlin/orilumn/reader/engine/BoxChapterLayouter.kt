@@ -128,6 +128,15 @@ data class ChapterPrepareResult(
     val firstLetterOf: ((MarkupElement) -> orilumn.reader.engine.css.ComputedStyle?)? = null,
     /** 本章实际生效的字间距（em）：断行、塑形、绘制、命中四处共用的唯一值。 */
     val letterSpacingEm: Float = 0f,
+    /**
+     * 本章 spine href（`<img src>` / 背景图 url 的解析基准），**在本章 prepare 时定格**。
+     *
+     * 不能改读 [BoxChapterLayouter.chapterHref]：那是一个被全书共用的可变字段，后台预排
+     * 会把别的章 href 绑上去；塑形/取图晚于 prepare（磁盘表增量页、临时页、翻页时补塑形）
+     * 时再读就成了他章 href ⇒ 相对路径解析到不存在的文件、图变灰占位，分页也按 2:1 兜底
+     * 尺寸算错。href 跟着本章的 prepare 走，产品自身永远自洽。
+     */
+    val chapterHref: String = "",
 ) {
     /** Locates the block index that contains the given chapter-wide char offset. */
     fun blockIndexForChar(charOffset: Int): Int {
@@ -266,6 +275,9 @@ class BoxChapterLayouter(
         /** P3: 已绑定的生成内容字符串（结构缓存/持久化，同 CSS 下与现算恒等）：跳过整树求值，
          *  只做门控复核 + 伪样式新鲜装配。Null = 现算（首触/含 media 章）。 */
         genStrings: Map<MarkupElement, Pair<String?, String?>>? = null,
+        /** 本章 spine href（相对图片地址的解析基准）。默认取可变字段只为兼容直调/测试；
+         *  生产调用方必须显式传本章 href —— 字段会被后台预排改成别的章。 */
+        href: String = chapterHref,
     ): ChapterPrepareResult {
         // P2: 与轻路径同视口的 @media 求值，重轻规则恒一致。
         val authorSheets = parseAuthorSheets(cssBundle, orilumn.reader.engine.css.CssViewport(contentW.coerceAtLeast(1), contentH.coerceAtLeast(1)))
@@ -291,9 +303,9 @@ class BoxChapterLayouter(
             ?: genOfFor(markup, authorSheets, { styleMap[it] }, engine, hidden)
         // `::first-letter`：章节无该伪规则即 null（塑形与断行侧零开销）；命中则按叶根懒解＋缓存。
         val firstLetterOf = firstLetterOfFor(engine) { styleMap[it] }
-        val structure = boxLayouter.layoutBoxes(markup, contentW, styleMap, classify, imageLoader, chapterHref, genOf = genOf, firstLetterOf = firstLetterOf, contentH = contentH)
+        val structure = boxLayouter.layoutBoxes(markup, contentW, styleMap, classify, imageLoader, href, genOf = genOf, firstLetterOf = firstLetterOf, contentH = contentH)
         val leaves = collectLeaves(structure.boxes)
-        return buildPrepareResult(markup, styleMap, structure, leaves, classify, hidden, genOf, firstLetterOf, letterSpacingEm)
+        return buildPrepareResult(markup, styleMap, structure, leaves, classify, hidden, genOf, firstLetterOf, letterSpacingEm, chapterHref = href)
     }
 
     /**
@@ -403,6 +415,9 @@ class BoxChapterLayouter(
         /** Fires only when the cascade actually ran (first touch per CSS): the caller persists the
          *  result (with the viewport it was evaluated at) for later reuse. Null = no persistence. */
         onStructureComputed: ((cssHash: Long, contentW: Int, contentH: Int) -> Unit)? = null,
+        /** 本章 spine href（相对图片地址的解析基准）。默认取可变字段只为兼容直调/测试；
+         *  生产调用方必须显式传本章 href —— 字段会被后台预排改成别的章。 */
+        href: String = chapterHref,
     ): LightPrepare = structure.lock.withLock {
         // prepareLight runs concurrently for the same chapter's cache: the open thread's DISK/ANCHOR
         // pass races prewarmForOpen (backgroundDispatcher) and the canonical pass. `key` and
@@ -454,7 +469,7 @@ class BoxChapterLayouter(
         // 字间距：读者没配时按书的正文段落（与重路径、面板读数同一边取样）。
         val letterStyleCache = HashMap<MarkupElement, orilumn.reader.engine.css.ComputedStyle>()
         val letterSpacingEm = chapterLetterSpacingEm(profile, markup) { engine.resolve(it, letterStyleCache) }
-        val prepare = LightPrepare(markup, profile, contentW, engine, structure.leaves, structure.globalCharStarts, hidden, imageLoader, chapterHref, structure.leafToBackgroundOwner, structure.leafToBreakInsideAvoidOwner, structure.genStrings, structure.anyFloat, breakerFor(profile, letterSpacingEm), contentH, letterSpacingEm = letterSpacingEm)
+        val prepare = LightPrepare(markup, profile, contentW, engine, structure.leaves, structure.globalCharStarts, hidden, imageLoader, href, structure.leafToBackgroundOwner, structure.leafToBreakInsideAvoidOwner, structure.genStrings, structure.anyFloat, breakerFor(profile, letterSpacingEm), contentH, letterSpacingEm = letterSpacingEm)
         // P3：预算的测量回调（块自身 border-box 高）。预算定在塑形之前，故这里量出的自然尺寸
         // 不会被后续按预算的塑形污染（见 `LightPrepare.clusterBlockOwnHeight`）。
         prepare.clusterBlockOwnHeight = { i -> clusterBlockOwnHeight(prepare, i) }
@@ -1484,6 +1499,8 @@ class BoxChapterLayouter(
         /** 本章实际生效的字距（em）：断行/塑形/绘制/命中同源，见 [chapterLetterSpacingEm]。
          *  生产唯一调用点 [prepare] 必传；默认 0 只给不带字距的测试/直调。 */
         letterSpacingEm: Float = 0f,
+        /** 本章 spine href：随 prepare 定格，下游塑形/取图不再读可变字段（见 [ChapterPrepareResult.chapterHref]）。 */
+        chapterHref: String = "",
     ): ChapterPrepareResult {
         // Compute global char start for each leaf by walking in chapter order and accumulating textLength.
         val starts = NormalFlowLayout.accumulateCharStarts(leaves.map { it.textLength.toLong() })
@@ -1500,6 +1517,7 @@ class BoxChapterLayouter(
             genOf = genOf,
             firstLetterOf = firstLetterOf,
             letterSpacingEm = letterSpacingEm,
+            chapterHref = chapterHref,
         )
     }
 
@@ -1531,7 +1549,8 @@ class BoxChapterLayouter(
                 floatLead = leaf.floatLead, classify = prepare.classify, hidden = prepare.hidden,
                 // P3：重路径的预算已写在盒上（含量画同值）。
                 replaceableFitH = leaf.replaceableFitH,
-                letterSpacingEm = prepare.letterSpacingEm)
+                letterSpacingEm = prepare.letterSpacingEm,
+                chapterHref = prepare.chapterHref)
         }
         return completeFullLayout(prepare, shapes, contentH, profile)
     }
@@ -1562,7 +1581,7 @@ class BoxChapterLayouter(
             deviceScale = profile.density,
             // 行内图占位隐藏判据（缺 loader/href 时保留占位字形）。
             imageLoader = imageLoader,
-            chapterHref = chapterHref,
+            chapterHref = prepare.chapterHref,
         )
         val drawable = run {
             // 表格行展开进窗口（Compose 面随行窗绘制单元格文本 + 边框；legacy drawTableRow 不动）。
@@ -1586,11 +1605,11 @@ class BoxChapterLayouter(
             }
             val tableWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
                 frames, { prepare.styleMap[it] }, prepare.letterSpacingEm, profile.fgColor,
-                imageLoader, chapterHref, profile.cjkLatinSpacingEm, profile.density,
+                imageLoader, prepare.chapterHref, profile.cjkLatinSpacingEm, profile.density,
             )
             BoxDrawableLayout(
                 BoxLayoutResult(lines, prepare.structure.boxes), shapes,
-                imageLoader, chapterHref, skiaLines = skiaLines,
+                imageLoader, prepare.chapterHref, skiaLines = skiaLines,
                 tableCells = tableWin.lines, tableCellImages = tableWin.images, tableBorders = tableWin.borders,
                 density = profile.density,
                 // 行内图样式源（盒表里没有行内 `<img>` 的盒）。
@@ -1840,7 +1859,7 @@ class BoxChapterLayouter(
                             imgPositions, s until e, inlineImgs,
                             styleOf = { prepare.resolveStyle(it) }, leafStyle = style,
                             breakW = w,
-                            imageLoader = imageLoader, chapterHref = chapterHref,
+                            imageLoader = imageLoader, chapterHref = prepare.chapterHref,
                             density = deviceScale,
                         ),
                     // **Q20**：断词收尾随行读 **shape**（增量/临时页手里没有 `LayoutBox`；值与盒流
@@ -2047,7 +2066,7 @@ class BoxChapterLayouter(
         val tTbl0 = orilumn.reader.time.platformNowMs()
         val incrWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
             incrFrames, prepare::resolveStyle, prepare.letterSpacingEm, profile.fgColor,
-            imageLoader, chapterHref, profile.cjkLatinSpacingEm, profile.density,
+            imageLoader, prepare.chapterHref, profile.cjkLatinSpacingEm, profile.density,
         )
         val tTbl1 = orilumn.reader.time.platformNowMs()
         val frameLeadTop = windowLeadTop(prepare, blockLo, localShapes)
@@ -2059,7 +2078,7 @@ class BoxChapterLayouter(
             localLast = localLast,
             boxes = boxes.boxes,
             loader = imageLoader,
-            href = chapterHref,
+            href = prepare.chapterHref,
             avoidOwnerMap = prepare.avoidOwnerMap,
             avoidTailOpen = tail.avoidRangeOpen,
             skiaLinesSource = skiaLines,
@@ -3412,6 +3431,7 @@ class BoxChapterLayouter(
         replaceableFitH = leaf.replaceableFitH,
         // 字间距与轻路径断行器同值（读者没配 ⇒ 按书），否则量宽与断点分叉。
         letterSpacingEm = prepare.letterSpacingEm,
+        chapterHref = prepare.chapterHref,
     )
 
     /** 无 [classify] 时的块判据回退（与 [shapeLeaf] 的 `BLOCK_TAGS` 同规则）。 */
@@ -3440,6 +3460,8 @@ class BoxChapterLayouter(
         firstLetterOf: ((MarkupElement) -> orilumn.reader.engine.css.ComputedStyle?)? = null,
         /** 本章实际生效的字间距（em）：与盒流、绘制同值（见 `chapterLetterSpacingEm`）。 */
         letterSpacingEm: Float = profile.letterSpacingEm ?: 0f,
+        /** 本章 spine href（格内 `<img>` 的解析基准；随 prepare 定格，不读可变字段）。 */
+        chapterHref: String = "",
     ): Int {
         // 行高只取本行「rowspan==1」格的最大外高：跨行格的高度由其跨越的各行**分摊**
         // （[TableGridModel.resolveRowHeights]，浏览器实测口径），故此处不把跨行格整体压进
@@ -3503,10 +3525,12 @@ class BoxChapterLayouter(
         firstLetterOf: ((MarkupElement) -> orilumn.reader.engine.css.ComputedStyle?)? = null,
         /** 本章实际生效的字间距（em）：与盒流、绘制同值（见 `chapterLetterSpacingEm`）。 */
         letterSpacingEm: Float = profile.letterSpacingEm ?: 0f,
+        /** 本章 spine href（`<img>` 解析基准）。默认空 = 不探图（测试/无图路径）。 */
+        chapterHref: String = "",
     ): ParagraphShapeRef {
         val t = leaf.table
         if (t != null) {
-            val rowH = fillTableRowCells(t = t, leaf = leaf, styles = styles, profile = profile, ancestorStyleOf = ancestorStyleOf, genOf = genOf, classify = classify, hidden = hidden, firstLetterOf = firstLetterOf, letterSpacingEm = letterSpacingEm)
+            val rowH = fillTableRowCells(t = t, leaf = leaf, styles = styles, profile = profile, ancestorStyleOf = ancestorStyleOf, genOf = genOf, classify = classify, hidden = hidden, firstLetterOf = firstLetterOf, letterSpacingEm = letterSpacingEm, chapterHref = chapterHref)
             return ShapedGeometry(isReplaceable = true, replaceableBottom = rowH.coerceAtLeast(1), replaceableCharEnd = leaf.textLength.coerceAtLeast(1))
         }
         return shapeGeometry(
@@ -3562,7 +3586,7 @@ class BoxChapterLayouter(
             val leaf = prepare.block(i)
             val t = leaf.table
             if (t != null) {
-                fillTableRowCells(t = t, leaf = leaf, styles = prepare.inlineStyles(i), profile = profile, ancestorStyleOf = prepare::resolveStyle, genOf = prepare.genOf, classify = prepare.lightClassify(), hidden = prepare.hidden, firstLetterOf = prepare.firstLetterOf, letterSpacingEm = prepare.letterSpacingEm)
+                fillTableRowCells(t = t, leaf = leaf, styles = prepare.inlineStyles(i), profile = profile, ancestorStyleOf = prepare::resolveStyle, genOf = prepare.genOf, classify = prepare.lightClassify(), hidden = prepare.hidden, firstLetterOf = prepare.firstLetterOf, letterSpacingEm = prepare.letterSpacingEm, chapterHref = prepare.chapterHref)
             }
             return hit
         }
@@ -3647,7 +3671,7 @@ class BoxChapterLayouter(
         }
         val tempWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
             tempFrames, prepare::resolveStyle, prepare.letterSpacingEm, prepare.profile.fgColor,
-            imageLoader, chapterHref, prepare.profile.cjkLatinSpacingEm, prepare.profile.density,
+            imageLoader, prepare.chapterHref, prepare.profile.cjkLatinSpacingEm, prepare.profile.density,
         )
         val tempEdgeGaps = windowLeadTop(prepare, blockStart, shapes)
         val layout = PartialDrawableLayout(
@@ -3661,7 +3685,7 @@ class BoxChapterLayouter(
             localLast = localLast,
             boxes = boxes.boxes,
             loader = imageLoader,
-            href = chapterHref,
+            href = prepare.chapterHref,
             // P4d：临时页的绘制布局也带上 `break-inside: avoid` 属主图 —— 临时/磁盘两条路径的
             // `avoidSplitRanges` / `forbiddenCutLines` 因此同源（临时页填充另经
             // `Paginator.resolveAvoidCut` 走同一条判据）。
@@ -4592,7 +4616,9 @@ class LightPrepare(
     /** display:none check, shared with the heavy path's styleMap-derived hidden-ness. */
     internal val hidden: orilumn.reader.engine.laying.HiddenCheck = orilumn.reader.engine.laying.HIDDEN_NONE,
     private val imageLoader: ImageLoader? = null,
-    private val chapterHref: String = "",
+    /** 本章 spine href（图片地址解析基准），在 [BoxChapterLayouter.prepareLight] 时定格；
+     *  塑形/取图读它，不再读全书共用的可变字段（见 [ChapterPrepareResult.chapterHref]）。 */
+    val chapterHref: String = "",
     internal val backgroundOwnerMap: Map<MarkupElement, MarkupElement> = emptyMap(),
     internal val avoidOwnerMap: Map<MarkupElement, MarkupElement> = emptyMap(),
     /** P3-c 生成内容字符串（结构缓存恒有效；伪样式本 prepare 按新鲜级联懒解）。 */

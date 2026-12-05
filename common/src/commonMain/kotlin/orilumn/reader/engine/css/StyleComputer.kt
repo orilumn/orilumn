@@ -317,10 +317,40 @@ class StyleComputer(
         val inline = cascade.parseInline(el.attrs["style"])
         if (probe != null) parseMs = orilumn.reader.time.platformNowMs() - tP
         val winners = cascade.winningDeclarations(el, ancestors, inline)
+        // 书把 <p> 当标题用（显式居中 / 靠右，或处在书的居中容器里）时，段间距 / 主题段距 /
+        // 首行缩进不应接管 —— 这些是版面结构，不是正文流。真书《茅盾文学奖全集》的
+        // `<p class="intitle">第 N 届…</p>`（1.7em / 1.2em 上下边距 + 居中）即此例；
+        // 传统主题的段间距 0 此前把它的边距清零，现代主题的 1em 也盖掉了书值，首行缩进
+        // 还把居中标题推向右半行。只对书显式 center / right（含 `align` 表示属性）生效；
+        // 书显式 left / justify 的段落仍按正文流走。
+        val ownAuthorAlign = cascade.authorTextAlign(el, ancestors, inline)?.let { parseTextAlign(it) }
+        val headingParagraph = el.tag.lowercase() in PARAGRAPH_TAGS && when (ownAuthorAlign) {
+            null -> parent.textAlign == TextAlign.CENTER || parent.textAlign == TextAlign.RIGHT
+            else -> ownAuthorAlign == TextAlign.CENTER || ownAuthorAlign == TextAlign.RIGHT
+        }
+        val authorVerticalMargins: Map<String, String> = if (headingParagraph) {
+            val m = HashMap<String, String>(3)
+            // 简写 + 单边一起带上：`parseEdges` 先按简写铺四边、再用单边盖对应槽位，
+            // 与 CSS 的「单边胜过简写」同序。只有简写、没有单边的书（如 `.bigtitle`）也听书。
+            cascade.authorDeclaration(el, ancestors, inline, "margin")?.let { m["margin"] = it }
+            cascade.authorDeclaration(el, ancestors, inline, "margin-top")?.let { m["margin-top"] = it }
+            cascade.authorDeclaration(el, ancestors, inline, "margin-bottom")?.let { m["margin-bottom"] = it }
+            m
+        } else {
+            emptyMap()
+        }
+        val authorTextIndent = if (headingParagraph) {
+            cascade.authorDeclaration(el, ancestors, inline, "text-indent")
+        } else {
+            null
+        }
         val tB = if (probe != null) orilumn.reader.time.platformNowMs() else 0L
         val style = computeStyle(
             winners, parent, el.tag, normalizeLang(el.attrs["lang"]),
             isPreformatted(el, ancestors),
+            headingParagraph = headingParagraph,
+            authorVerticalMargins = authorVerticalMargins,
+            authorTextIndent = authorTextIndent,
         )
         if (probe != null) buildMs = orilumn.reader.time.platformNowMs() - tB
         // 主题的裸通用名（serif / sans-serif）胜出时的**等宽意图**合并：主题字族说了算，只有
@@ -363,10 +393,11 @@ class StyleComputer(
         if (result.textAlign == TextAlign.JUSTIFY) {
             val tier = cascade.winningTier(el, ancestors, inline, "text-align")
             if (tier != null && cascade.isThemeTier(tier)) {
-                val own = cascade.authorTextAlign(el, ancestors, inline)?.let { parseTextAlign(it) }
-                val decorative = when {
-                    own == TextAlign.CENTER || own == TextAlign.RIGHT -> own
-                    parent.textAlign == TextAlign.CENTER || parent.textAlign == TextAlign.RIGHT -> parent.textAlign
+                // 书对**本元素**的显式对齐优先于容器的装饰性对齐（center/right 才保留；
+                // 书显式 left / justify 仍按正文流交给主题）。
+                val decorative = when (ownAuthorAlign) {
+                    TextAlign.CENTER, TextAlign.RIGHT -> ownAuthorAlign
+                    null -> parent.textAlign.takeIf { it == TextAlign.CENTER || it == TextAlign.RIGHT }
                     else -> null
                 }
                 if (decorative != null) result = result.copy(textAlign = decorative)
@@ -393,6 +424,12 @@ class StyleComputer(
         tag: String,
         lang: String?,
         inPreformatted: Boolean,
+        /** 书当作标题用的段落：保留书的上下边距，段间距 / 主题段距不接管。 */
+        headingParagraph: Boolean = false,
+        /** 标题式段落的作者层上下边距原始值（含 `margin` 简写与单边；书没声明的边不填）。 */
+        authorVerticalMargins: Map<String, String> = emptyMap(),
+        /** 标题式段落的作者层 `text-indent` 原始值（书没写时缩进归零）。 */
+        authorTextIndent: String? = null,
     ): ComputedStyle {
         // 1) font-size first (em/% boxes resolve against this final value)
         val fontSize = resolveFontSize(w["font-size"], parent.fontSizePx)
@@ -415,13 +452,17 @@ class StyleComputer(
         // 见 CascadeProbe 的 KDoc——"153 行逐字段解析"不足以指导改动，得先量。
         val split = CascadeProbe.splitSink
         val tE = if (split != null) orilumn.reader.time.platformNowMs() else 0L
-        val rawMargin = parseEdges(w, "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", fontSize, parent.fontSizePx)
+        val rawMargin = parseEdges(
+            if (authorVerticalMargins.isEmpty()) w else w + authorVerticalMargins,
+            "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", fontSize, parent.fontSizePx,
+        )
         // 段间距 (spacingScale): 调节语义 —— 在 cascade 结果之上按比例缩放 (作者 css / UA 默认值保留, 不替换).
         // 只动垂直 (top/bottom)；p/li 吃段间距，其余吃疏密。
         val isParagraph = tag.lowercase() in PARAGRAPH_TAGS
         val margin = when {
-            // 段间距：绝对值（em × 本元素字号）直接定 p/li 的上下外边距，不看书原来写多少。
-            isParagraph && paragraphEm != null -> rawMargin.px.copy(
+            // 段间距：绝对值（em × 本元素字号）直接定正文 p/li 的上下外边距，不看书原来写多少。
+            // **书当作标题用的段落例外**：用作者层的上下边距（见 computeOne），段间距不接管。
+            isParagraph && paragraphEm != null && !headingParagraph -> rawMargin.px.copy(
                 top = paragraphEm * fontSize,
                 bottom = paragraphEm * fontSize,
             )
@@ -492,7 +533,13 @@ class StyleComputer(
             bold = w["font-weight"]?.let { parseFontWeightBold(it) } ?: parent.bold,
             italic = w["font-style"]?.let { parseFontStyleItalic(it) } ?: parent.italic,
             decoration = parseTextDecoration(w, fontSize, parent.fontSizePx),
-            textIndentPx = w["text-indent"]?.let { v -> parseLength(v)?.devPx(fontSize, parent.fontSizePx) } ?: 0f,
+            textIndentPx = when {
+                // 标题式段落：缩进听书（书没写就归零），主题 / UI 的正文首行缩进不接管。
+                headingParagraph && authorTextIndent != null ->
+                    parseLength(authorTextIndent)?.devPx(fontSize, parent.fontSizePx) ?: 0f
+                headingParagraph -> 0f
+                else -> w["text-indent"]?.let { v -> parseLength(v)?.devPx(fontSize, parent.fontSizePx) } ?: 0f
+            },
             margin = margin,
             marginPct = marginPct,
             marginLeftAuto = isMarginAuto(w, left = true),

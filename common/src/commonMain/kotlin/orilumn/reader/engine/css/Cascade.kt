@@ -80,15 +80,22 @@ class Cascade(
         out
     }
 
-    /** 含 font-family 声明的作者层规则（[authorFontFamily] 专用，构造后惰性过滤）。 */
-    private val fontFamilyMatchers: List<Matcher> by lazy { authorMatchersOf("font-family") }
-
-    /** 含 text-align 声明的作者层规则（[authorTextAlign] 专用）。 */
-    private val textAlignMatchers: List<Matcher> by lazy { authorMatchersOf("text-align") }
-
-    /** 作者侧（tier < [READER_TIER_MIN]）声明了 [property] 的规则。 */
-    private fun authorMatchersOf(property: String): List<Matcher> =
-        matchers.filter { m -> m.tierNormal < READER_TIER_MIN && m.declarations.any { it.property == property } }
+    /**
+     * 作者侧（tier < [READER_TIER_MIN]）属性 → 声明了该属性的规则。
+     *
+     * 给 [authorValue] 的「语义合并」按需取用：等宽意图、装饰性对齐、标题式段落的书边距。
+     * 构造后惰性建一次；只收作者/UA 规则，读者三层不参与。
+     */
+    private val authorMatchersByProp: Map<String, List<Matcher>> by lazy {
+        val map = HashMap<String, MutableList<Matcher>>()
+        for (m in matchers) {
+            if (m.tierNormal >= READER_TIER_MIN) continue
+            val props = HashSet<String>()
+            for (d in m.declarations) props.add(d.property)
+            for (p in props) map.getOrPut(p) { ArrayList(2) }.add(m)
+        }
+        map
+    }
 
     /** [winningTier] 用：属性 → 声明了它的全部规则（含读者上层）。 */
     private val matchersByProp: Map<String, List<Matcher>> by lazy {
@@ -374,13 +381,12 @@ class Cascade(
      */
     private fun authorValue(
         property: String,
-        matchers: List<Matcher>,
         el: MarkupElement,
         ancestors: List<MarkupElement>,
         inlineDecls: List<Declaration>,
     ): String? {
         var best: Winner? = null
-        for (m in matchers) {
+        for (m in authorMatchersByProp[property].orEmpty()) {
             if (!m.anyTag && el.tag !in m.rightTags) continue
             var matched: Selector? = null
             for (sel in m.matchers) {
@@ -421,16 +427,29 @@ class Cascade(
      * 除等宽外全无衬线」做不到。
      */
     fun authorFontFamily(el: MarkupElement, ancestors: List<MarkupElement>, inlineDecls: List<Declaration>): String? =
-        authorValue("font-family", fontFamilyMatchers, el, ancestors, inlineDecls)
+        authorValue("font-family", el, ancestors, inlineDecls)
 
     /**
      * 作者层胜出的 `text-align` 原始值（含 `align` 表示属性；「装饰性对齐保留」用）。
      *
      * 主题层的两端对齐只接管正文流（left / justify）；书显式写 center / right（书名页、作者署名、
-     * 落款、图注）是在表达版面位置，不是正文排版偏好，见 [StyleComputer.computeOne]。
+     * 落款、图注）是在表达版面位置，不是正文排版偏好。同一判据也用来识别「标题式段落」，
+     * 让它们保留书的上下边距与首行缩进，见 [StyleComputer.computeOne]。
      */
     fun authorTextAlign(el: MarkupElement, ancestors: List<MarkupElement>, inlineDecls: List<Declaration>): String? =
-        authorValue("text-align", textAlignMatchers, el, ancestors, inlineDecls)
+        authorValue("text-align", el, ancestors, inlineDecls)
+
+    /**
+     * 作者层胜出的 [property] 原始值（样式表 + 表示型属性 + 内联；读者层不参与）。
+     *
+     * 供 [StyleComputer] 的「标题式段落听书」合并按需取边距 / 缩进等书值。
+     */
+    fun authorDeclaration(
+        el: MarkupElement,
+        ancestors: List<MarkupElement>,
+        inlineDecls: List<Declaration>,
+        property: String,
+    ): String? = authorValue(property, el, ancestors, inlineDecls)
 
     /**
      * [property] 在完整级联里的胜者 tier；没有任何声明时返回 null。

@@ -16,6 +16,10 @@ import com.fleeksoft.ksoup.nodes.TextNode
  * "de-shelled" — only their child nodes pass through and the tag's own attributes are dropped,
  * eliminating messy-book interfering styles at the source. Layout-relevant style info is kept in
  * [MarkupElement.attrs]'s inline `style` value for later parsing by the CSS cascade.
+ *
+ * **改了这里的树形语义（标签映射 / 属性取舍 / 文本切分）必须同步 bump
+ * [orilumn.reader.engine.ChapterStructureCodec.TREE_VERSION]**：开书会优先复用导入时落盘的
+ * 结构缓存，版本不动的改动对已有书完全无效（SVG 封面图整章空白就是这么来的）。
  */
 class HtmlTreeConverter(
     /**

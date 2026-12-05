@@ -60,8 +60,10 @@ object ChapterStructureCodec {
      * post-process contract the relink paths assume. Same manual discipline as [STRUCTURE_VERSION].
      * 2: `ChapterPreprocessor` 退役 —— 持久化的树不再带 `orilumn-fullwidth-image` 类。
      * 3: `body` 直接子级的文字也进树（不再只取元素子节点）。
+     * 4: SVG 内嵌位图收成块级 `img`、`body` 内联样式保留（封面章不再空白）。
+     *    上一个版本改转换器时漏了 bump，旧结构缓存继续被复用，整章图片叶丢失。
      */
-    const val TREE_VERSION = 3
+    const val TREE_VERSION = 4
 
     /** Stable hash over a chapter's flattened CSS texts (`CssBundle.cssTexts`, post-`@import`
      *  resolution — the exact list sheets are parsed from and structures are keyed on). */

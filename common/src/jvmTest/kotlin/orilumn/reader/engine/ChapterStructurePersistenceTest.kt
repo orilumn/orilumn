@@ -140,4 +140,15 @@ class ChapterStructurePersistenceTest {
         // v1 structure-only bytes are rejected by the file gate (recomputed on demand).
         assertNull(ChapterStructureCodec.decodeFile(ChapterStructureCodec.encode(sample())))
     }
+
+    @Test
+    fun `file codec rejects a tree written under an older tree version`() {
+        val file = PersistedChapterFile(7, 42L, listOf(1L), listOf("a"), MarkupElement("body"), sample().copy(chapterIndex = 7, cssHash = 42L))
+        val bytes = ChapterStructureCodec.encodeFile(file)
+        assertNotNull(ChapterStructureCodec.decodeFile(bytes))
+        // [MAGIC][VERSION_V2][TREE_VERSION]… —— 把第三个数改成上一版，必须整份作废重算。
+        Buffer().apply { writeInt(ChapterStructureCodec.TREE_VERSION - 1) }.readByteArray()
+            .copyInto(bytes, 8)
+        assertNull(ChapterStructureCodec.decodeFile(bytes))
+    }
 }

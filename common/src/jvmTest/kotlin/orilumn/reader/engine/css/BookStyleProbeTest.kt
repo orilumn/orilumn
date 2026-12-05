@@ -99,6 +99,24 @@ class BookStyleProbeTest {
         assertEquals(CssDefaults.DEFAULT_LINE_HEIGHT.toDouble(), s.lineSpacing, 1e-9)
     }
 
+    /**
+     * 首行缩进读数可以带上排版主题层：主题的 `p{text-indent}` 才是读者没拖滑条时的生效值
+     * （主题刻意不把它写进 `ReaderSettings`）。其余三项必须仍读书自己的级联，不能被主题层的
+     * `margin` / `line-height` 污染成滑块回声。
+     */
+    @Test
+    fun `首行缩进读数带主题层而其余读数仍读书`() {
+        val root = converter.convert("<html><body><p>一</p><p>二</p></body></html>")!!
+        val author = listOf(LightCssParser().parse("p { text-indent: 0; margin: 0.5em 0 }"))
+        val base = StyleComputer(18f, ua, author).compute(root)
+        val theme = LightCssParser().parse("p { text-indent: 2em; margin: 1em 0 }")
+        val themed = StyleComputer(18f, ua, author, theme = theme).compute(root)
+
+        val s = BookStyleProbe.snapshot(base, root = root, indentStyles = themed)
+        assertEquals("主题层的 2em 是实际生效缩进", 2.0, s.firstLineIndent, 1e-9)
+        assertEquals("段距仍读书自己的 0.5em，不被主题层污染", 0.5, s.paragraphSpacing, 1e-9)
+    }
+
     @Test
     fun `行高只写在正文容器上 段落靠继承也读得到`() {
         // §3.3 点名的九本书正是这种写法：line-height 只声明在 body/容器，段落靠继承。

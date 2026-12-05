@@ -100,9 +100,50 @@ class SkiaRunMeasurer(
         val mgrs = managers()
         val segs = segments(text, n, fontSizePx, letterSpacingEm, tag, families, weight, italic, monospace, fontRuns, mgrs)
         for (s in segs) measure(text, s.from, s.to, s, out)
+        // 行首全角空格零宽（产品口径：缩进只由 CSS `text-indent` 决定，手打的全角空格不算缩进）。
+        // 施加在 gaps / inlineBoxEdges **之前**：前者的左侧字不可能是空格（间隙两侧须是文字），
+        // 后者的左边距挂在本行首字位上，不能被这次置零顺带抹掉。
+        trimLeadingIdeographicSpaces(text, out)
         if (cjkGaps.isNotEmpty()) applyCjkLatinGaps(fontRuns, fontSizePx, cjkGaps, out)
         if (inlineBoxEdges.isNotEmpty()) applyInlineBoxEdges(inlineBoxEdges, out)
         return out
+    }
+
+    /**
+     * **行首全角空格（U+3000）画成零宽**（渲染层·几何测量）。
+     *
+     * ## 为什么在这里、且只在这里
+     *
+     * 断行、对齐、簇位轨三条路都经本方法取 `adv`（量画同源，教训 ⑩）：
+     * - [InhouseParagraphBreaker] 传**整段**文本 ⇒ `i == 0` 是段首；
+     * - [LineAligner] / 簇位轨传**本行子串** ⇒ `i == 0` 是行首；
+     * - `preferredWidth` / `naturalWidth` 也用同一出口。
+     *
+     * 故「把行首 U+3000 的 advance 置 0」在这里一次就覆盖全部路径，且绘制侧（`placement.xs`）
+     * 与断行侧量到的是同一份宽度。字符本身仍留在文本模型里（选中 / 复制 / 检索 / 标注偏移不变），
+     * 只是不占版面 —— 与 [CjkLatinSpacing] 把接缝空格画成零宽是同一手法。
+     *
+     * ## 语义
+     *
+     * 中文书常把 `　　`（两个全角空格）直接敲在段落开头当缩进，而书自己的 CSS 又写了
+     * `text-indent: 0`，两边一叠加，读者看到的是「CSS 缩进 + 手打缩进」的双份缩进，面板上的
+     * 首行缩进却只读 CSS（显示 0）。产品裁决：**行首的全角空格一律忽略**，缩进完全交给
+     * `text-indent`（书 / 排版主题 / 读者滑条三层级联）。
+     *
+     * 只处理 U+3000（中文语境里的「全角空格」）；普通空格由 CSS 空白归一化在叶级收尾时裁掉，
+     * 其余 Unicode 空格不在本条口径内。`\n` 是 `<br>` / `pre` 的硬换行，其后的行首同享本条规则。
+     */
+    private fun trimLeadingIdeographicSpaces(text: CharSequence, adv: FloatArray) {
+        val n = adv.size
+        var atLineStart = true
+        for (i in 0 until n) {
+            val c = text[i]
+            if (atLineStart && c == '\u3000') {
+                adv[i] = 0f
+                continue
+            }
+            atLineStart = c == '\n'
+        }
     }
 
     /** 行内盒横向推进的施加点（与 [applyCjkLatinGaps] 同级、同为出口单点；`index` 越界即忽略）。 */

@@ -15,6 +15,7 @@ import orilumn.reader.engine.css.CssBundle
 import orilumn.reader.engine.css.LightCssParser
 import orilumn.reader.engine.css.StyleComputer
 import orilumn.reader.engine.css.StyleSheet
+import orilumn.reader.engine.css.themeSheetFromProfile
 import orilumn.reader.engine.css.uaSheetFromProfile
 import orilumn.reader.engine.html.HEADING_TAGS
 import orilumn.reader.engine.html.HtmlTreeConverter
@@ -2030,7 +2031,10 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
      * 成本书的显式值。开书路径零测量 —— 开书探针已退役（§3.7），「每本书先读原书」靠
      * 「没配就不发声明」让级联自己读，不靠量出来再回填。
      *
-     * 读数口径是**书自己的**（UA + 作者样式裸级联），不含读者 UI 层与主题层，探测失败原样返回。
+     * 读数口径是**书自己的**（UA + 作者样式裸级联），不含读者 UI 层；**首行缩进一项额外带上排版
+     * 主题层**——传统/现代的 `p{text-indent}` 是「读者没拖缩进滑条时实际生效」的那一份，主题
+     * 又刻意不把它写进 `ReaderSettings`（§3.4），只读裸级联会显示 0 而正文却有缩进。行距 / 段距 /
+     * 字距仍只读书（主题层的行高由阅读参数另行覆盖，混进来会变成滑块回声）。探测失败原样返回。
      * 段间距读数含 UA 基线（`p { margin: 1em 0 }`）：书没写 margin 时引擎实际用的就是这 1em。
      */
     fun bookStyleReadings(
@@ -2048,14 +2052,23 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         )
     }
 
-    /** 原书排版快照（缩进/行距/段距）：UA+作者裸级联；失败回 null（调用方回退 base）。 */
+    /** 原书排版快照（缩进/行距/段距）：UA+作者裸级联；缩进额外带排版主题层。失败回 null。 */
     private fun snapshotTypography(chapter: Int, bodyPx: Float, density: Float): BookStyleProbe.Snapshot? = runCatching {
         val unit = unitAt(chapter) ?: return@runCatching null
         val markup = unit.markup ?: return@runCatching null
         val sheets = (unit.cssBundle?.cssTexts ?: emptyList()).map { LightCssParser().parse(it) }
         // UA 层必须真加载：段间距读的是「引擎实际生效的段距」，书没写 margin 时生效值来自 UA 的 1em。
-        val styles = StyleComputer(bodyPx, uaSheetFromProfile(profile), sheets, pxScale = density).compute(markup)
-        BookStyleProbe.snapshot(styles, root = markup)
+        val ua = uaSheetFromProfile(profile)
+        val styles = StyleComputer(bodyPx, ua, sheets, pxScale = density).compute(markup)
+        // 首行缩进要读**实际生效值**：主题层（传统 2em / 现代 0）压过书的作者声明，而它不写进
+        // ReaderSettings，所以只在缩进这一项上再跑一次带主题层的级联；其余三项仍取上面那份。
+        val theme = themeSheetFromProfile(profile)
+        val indentStyles = if (theme == null) {
+            styles
+        } else {
+            StyleComputer(bodyPx, ua, sheets, theme = theme, pxScale = density).compute(markup)
+        }
+        BookStyleProbe.snapshot(styles, root = markup, indentStyles = indentStyles)
     }.onFailure { Logger.w(logTag, "bookStyleReadings FAIL ch=$chapter ${it.message} → 回退 base") }
         .getOrNull()
 

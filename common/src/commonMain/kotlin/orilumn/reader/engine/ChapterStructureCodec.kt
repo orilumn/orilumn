@@ -62,8 +62,9 @@ object ChapterStructureCodec {
      * 3: `body` 直接子级的文字也进树（不再只取元素子节点）。
      * 4: SVG 内嵌位图收成块级 `img`、`body` 内联样式保留（封面章不再空白）。
      *    上一个版本改转换器时漏了 bump，旧结构缓存继续被复用，整章图片叶丢失。
+     * 5: 根节点记下 `<html>` 属性，`body` 没写背景时按 CSS 2.1 §14.2 用 html 的整页底色/背景图。
      */
-    const val TREE_VERSION = 4
+    const val TREE_VERSION = 5
 
     /** Stable hash over a chapter's flattened CSS texts (`CssBundle.cssTexts`, post-`@import`
      *  resolution — the exact list sheets are parsed from and structures are keyed on). */

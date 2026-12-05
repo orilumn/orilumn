@@ -302,6 +302,21 @@ class HtmlTreeConverterTest {
     }
 
     @Test
+    fun `根 html 的背景属性记在根节点上`() {
+        // html 不建盒（多一层会改全书版面），但它的属性要留给级联做根背景传播。
+        val root = converter.convert(
+            "<html class='page' style='background:#f0e6d2 url(pg.png)' bgcolor='#f0e6d2'>" +
+                "<body><p>正文</p></body></html>",
+        )!!
+        assertEquals("body", root.tag)
+        assertEquals("page", root.htmlAttrs["class"])
+        assertEquals("background:#f0e6d2 url(pg.png)", root.htmlAttrs["style"])
+        assertEquals("#f0e6d2", root.htmlAttrs["bgcolor"])
+        // 没有 html 属性时保持空表，旧树逐字一致。
+        assertEquals(emptyMap<String, String>(), converter.convert("<html><body><p>正文</p></body></html>")!!.htmlAttrs)
+    }
+
+    @Test
     fun `svg 位图封面收成块级 div 里的 img`() {
         val root = converter.convert(
             "<html><body><div><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1333' " +

@@ -25,8 +25,23 @@ class ReaderThemeMathTest {
 
     @Test
     fun parseHexFallback() {
-        assertEquals(0xFFF4F2EC.toInt(), ReaderThemeMath.parseHex("bogus"))
-        assertEquals(0xFFF4F2EC.toInt(), ReaderThemeMath.parseHex(""))
+        assertEquals(0xFFFFFFFF.toInt(), ReaderThemeMath.parseHex("bogus"))
+        assertEquals(0xFFFFFFFF.toInt(), ReaderThemeMath.parseHex(""))
+    }
+
+    @Test
+    fun effectiveColorsFollowTheOriginalSwitch() {
+        // 原书只听书：色彩槽不参与，书没写就白底黑字。
+        val original = ReaderSettings.DEFAULT.copy(bgOverride = "#fffbf0", fgOverride = "#222222")
+        assertEquals("#ffffff", ReaderThemeMath.effectiveBg(original))
+        assertEquals("#000000", ReaderThemeMath.effectiveFg(original))
+        // 具体主题用色彩槽；槽为空时同样落到白底黑字。
+        val explicit = original.copy(readingThemeOriginal = false)
+        assertEquals("#fffbf0", ReaderThemeMath.effectiveBg(explicit))
+        assertEquals("#222222", ReaderThemeMath.effectiveFg(explicit))
+        val bare = ReaderSettings.DEFAULT.copy(readingThemeOriginal = false)
+        assertEquals("#ffffff", ReaderThemeMath.effectiveBg(bare))
+        assertEquals("#000000", ReaderThemeMath.effectiveFg(bare))
     }
 
     @Test
@@ -40,6 +55,7 @@ class ReaderThemeMathTest {
         val s = ReaderSettings(bgOverride = "#112233")
         val out = ReaderThemeMath.applyBg(s, 0xFF112233.toInt(), 0xFFFFFF.toInt(), 0, 200.0)
         assertTrue(out.bgOverride.startsWith("#c8"))
+        assertFalse("显式配色即离开原书", out.readingThemeOriginal)
     }
 
     @Test
@@ -56,11 +72,23 @@ class ReaderThemeMathTest {
 
     @Test
     fun themeNameMatchesCustom() {
-        val s = ReaderSettings(bgOverride = "#f2ecde", fgOverride = "#222222")
+        val s = ReaderSettings(bgOverride = "#f2ecde", fgOverride = "#222222", readingThemeOriginal = false)
         assertEquals("缃色", ReaderThemeMath.themeName(s, emptyList()))
-        val custom = ReaderSettings().copy(bgOverride = "#ff0000", fgOverride = "#00ff00")
+        val custom = ReaderSettings().copy(bgOverride = "#ff0000", fgOverride = "#00ff00", readingThemeOriginal = false)
         assertEquals("自定义", ReaderThemeMath.themeName(custom, emptyList()))
         assertEquals("我的主题", ReaderThemeMath.themeName(custom, listOf(ThemePreset("我的主题", "#ff0000", "#00ff00"))))
+    }
+
+    @Test
+    fun defaultReadingThemeIsOriginal() {
+        // 出厂即原书：底色 / 文字都为空，行标签不再显示「自定义」。
+        assertEquals("原书", ReaderThemeMath.themeName(ReaderSettings.DEFAULT, emptyList()))
+        assertEquals("原书", ReaderThemeMath.themeName(ReaderSettings.DEFAULT.copy(bgOverride = "#ffffff"), emptyList()))
+        // 显式主题（开关已关）按颜色匹配。
+        val explicit = ReaderSettings.DEFAULT.copy(
+            bgOverride = "#ffffff", fgOverride = "#222222", readingThemeOriginal = false,
+        )
+        assertEquals("精白", ReaderThemeMath.themeName(explicit, emptyList()))
     }
 
     @Test
@@ -137,7 +165,7 @@ class ReaderThemeMathTest {
         for (p in presets) {
             val bg = ReaderThemeMath.parseHex(p.bg)
             assertFalse("内置主题「${p.label}」(${p.bg}) 不该被判成暗色", TypographicProfile.isDarkBackground(bg))
-            val s = ReaderSettings.DEFAULT.copy(scheme = "day", bgOverride = p.bg)
+            val s = ReaderSettings.DEFAULT.copy(scheme = "day", bgOverride = p.bg, readingThemeOriginal = false)
             assertTrue(
                 "内置主题「${p.label}」(${p.bg}) 是浅底，必须仍要深色图标（与旧判据一致）",
                 TypographicProfile.wantsLightBarIcons(s),

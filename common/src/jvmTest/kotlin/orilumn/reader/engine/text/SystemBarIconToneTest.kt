@@ -85,14 +85,14 @@ class SystemBarIconToneTest {
      */
     @Test
     fun `dark background under day scheme asks for light icons`() {
-        val s = ReaderSettings.DEFAULT.copy(scheme = "day", bgOverride = "#111111")
+        val s = ReaderSettings.DEFAULT.copy(scheme = "day", bgOverride = "#111111", readingThemeOriginal = false)
         assertFalse("深底必须用浅色图标（旧判据在这里错给 true）", TypographicProfile.wantsLightBarIcons(s))
     }
 
     /** 对称情形：夜间 + 浅色 bgOverride。夜间底色会被 nightBackgroundOf 反转成暗色，故仍是浅色图标。 */
     @Test
     fun `night scheme keeps light icons even when a light background override is stored`() {
-        val s = ReaderSettings.DEFAULT.copy(scheme = "night", bgOverride = "#ffffff")
+        val s = ReaderSettings.DEFAULT.copy(scheme = "night", bgOverride = "#ffffff", readingThemeOriginal = false)
         assertFalse("夜间底色必暗（nightBackgroundOf 会反转），故用浅色图标", TypographicProfile.wantsLightBarIcons(s))
     }
 
@@ -106,7 +106,7 @@ class SystemBarIconToneTest {
     @Test
     fun `every light day-scheme background keeps the pre-existing behaviour`() {
         for (hex in listOf("#f4f2ec", "#ffffff", "#fffbf0", "#eaecee", "#f2ecde", "#e0eee8", "#d6ecf0", "#fbeff2", "#e8e0f0")) {
-            val s = ReaderSettings.DEFAULT.copy(scheme = "day", bgOverride = hex)
+            val s = ReaderSettings.DEFAULT.copy(scheme = "day", bgOverride = hex, readingThemeOriginal = false)
             assertTrue(
                 "$hex 是浅底，必须仍要深色图标（与旧判据 scheme!=night 一致）",
                 TypographicProfile.wantsLightBarIcons(s),

@@ -14,9 +14,9 @@ import kotlin.math.roundToInt
  * foreground/background colors, reading margins, three font aliases and reader-specific
  * typography flags. Consumed by [orilumn.reader.engine.BoxChapterLayouter] and related engine code.
  *
- * Color scheme: composed from the background scheme [fitscheme] (day/night) overridable by
- * [fitbgOverride]/[fitfgOverride]; when any override is empty, fall back to the defaults for the
- * corresponding scheme.
+ * Color scheme: composed from [ReaderSettings.scheme] (day/night). Day: 「原书」= 白底黑字
+ * （书里写了的整页底色 / 正文 `color` 由回读层与级联覆盖），具体主题 = [ReaderSettings.bgOverride]
+ * / [ReaderSettings.fgOverride]，空则白底 / 黑字；夜间由白天底色与墨色推导。
  */
 data class TypographicProfile(
     /** Body font size (px), = fontSize base x fontScale relative factor. */
@@ -93,10 +93,11 @@ data class TypographicProfile(
      */
     val density: Float = 1f,
     /**
-     * 是否画书里 `body` 的整页**底色**（阅读主题 = 原书设置，且不是夜间模式）。
+     * 是否画书里 `body` 的整页**底色**（阅读主题 = 原书，且不是夜间模式）。
      *
      * 背景**图**不受此开关影响，始终传播到整页（见 `BoxDrawer.drawOnPage`）；只有底色受控：
-     *  - 阅读主题 = 原书设置（[ReaderSettings.bgOverride] 为空）⇒ 听书，画出书的 `body` 底色；
+     *  - 阅读主题 = 原书（[ReaderSettings.readingThemeOriginal]）⇒ 听书，画出书的 `body` 底色；
+     *    书没写底色时页面就是白纸（读者色彩槽此时不参与，见 [build] 的 `colors`）；
      *  - 读者选了具体阅读主题（精白 / 象牙白 / 自定义…）⇒ 页面底色归阅读主题，书底色不画；
      *  - 夜间模式是读者显式选择 ⇒ 一律不画书的亮色底。
      *
@@ -138,6 +139,12 @@ data class TypographicProfile(
         }
 
     companion object {
+        /** 「原书」书没写背景色时的页面底色：白纸。 */
+        private const val WHITE_PAGE_BG: Int = 0xFFFFFFFF.toInt()
+
+        /** 「原书」书没写文字色时的正文字色：纯黑。 */
+        private const val BLACK_TEXT_FG: Int = 0xFF000000.toInt()
+
         /**
          * 现代主题的默认行距。
          *
@@ -202,8 +209,8 @@ data class TypographicProfile(
                 letterSpacingEm = s.letterSpacing?.let { Math.round(it.coerceIn(-100.0, 100.0)) / 500f },
                 cjkLatinSpacingEm = (s.cjkLatinSpacing.coerceIn(0.0, 100.0) / 100f).toFloat(),
                 density = density,
-                // 阅读主题 = 原书设置（bgOverride 空）才听书的 body 底色；夜间是显式选择，一律让位。
-                useBookPageColor = s.bgOverride.isBlank() && s.scheme != "night",
+                // 阅读主题 = 原书才听书的 body 底色；夜间是显式选择，一律让位。
+                useBookPageColor = s.readingThemeOriginal && s.scheme != "night",
             )
         }
 
@@ -227,8 +234,10 @@ data class TypographicProfile(
          *   疏密 100；缩进 / 字族由 `modern.css` 声明。
          * - 原书设置：排版项回到「不声明」，书的 CSS 重新说了算；页边距仍保持读者的现值。
          *
-         * **全局项一律不碰**：`fontSerif` / `fontSans` / `fontCode`、亮度、阅读主题、笔记族、
-         * 开关族都不在此范围。三个全局槽只挑字族，字重由排版主题决定。
+         * **全局项不碰（唯一例外：切回原书时阅读主题也回到原书）**：`fontSerif` / `fontSans` /
+         * `fontCode`、亮度、笔记族、开关族都不在此范围；阅读主题只有 `readingThemeOriginal`
+         * 在切到原书时置真（现代 / 传统不动它），读者上一次选的底色 / 墨色原样保留给具体主题。
+         * 三个全局槽只挑字族，字重由排版主题决定。
          *
          * 重新点击当前模式直接返回原设置（不重置、不提交），见调用方同一判断。
          */
@@ -244,6 +253,9 @@ data class TypographicProfile(
             }
             return s.copy(
                 layoutTheme = theme,
+                // 切回原书：阅读主题也回到原书（书的整页底色/文字色才跟着回来）；
+                // 现代 / 传统不碰阅读主题——我们没有为它们保留单独的颜色设置。
+                readingThemeOriginal = if (theme == "original") true else s.readingThemeOriginal,
                 // 字体：正文 / 标题回到该模式自己的字族来源（主题层或书），按槽字重一并清掉。
                 fontBody = "",
                 fontTitle = "",
@@ -283,23 +295,24 @@ data class TypographicProfile(
          * and lightness, keep original hue; this preserves the base color's temperature.
          */
         private fun colors(s: ReaderSettings): Triple<Int, Int, Int> {
+            // 「原书」只听书：读者色彩槽（[ReaderSettings.bgOverride] / [ReaderSettings.fgOverride]）
+            // 是给具体阅读主题的，原书一概不消费 —— 否则切一次别的主题再切回原书，页面还带着
+            // 那个主题的颜色（「原书跟着其他主题变」）。书里的整页底色由回读层画，书里的正文
+            // `color` 由级联给；书没写背景/文字色时落到白底黑字。
+            val original = s.readingThemeOriginal
+            val dayBg = if (original) WHITE_PAGE_BG
+            else s.bgOverride.takeIf { it.isNotBlank() }?.let(::parseColor) ?: WHITE_PAGE_BG
+            val dayFg = if (original) BLACK_TEXT_FG
+            else s.fgOverride.takeIf { it.isNotBlank() }?.let(::parseColor) ?: BLACK_TEXT_FG
             return when (s.scheme) {
                 "night" -> {
-                    val dayBg = s.bgOverride.takeIf { it.isNotBlank() }?.let(::parseColor)
-                        ?: 0xFFF4F2EC.toInt()
                     val nightBg = if (dayBg != 0) nightBackgroundOf(dayBg) else 0xFF121212.toInt()
-                    val dayFg = s.fgOverride.takeIf { it.isNotBlank() }?.let(::parseColor) ?: 0xFF2B2B2B.toInt()
                     // Text is handled independently of the background: mirror the day ink's luminance
                     // (day concentrates to #222222, night dilutes to #DDDDDD); no HSL hue transform for text.
                     val nightFg = nightForegroundOf(dayFg)
                     Triple(nightBg, nightFg, withAlpha(nightFg, 0.72f))
                 }
-                else -> {
-                    val dayBg = s.bgOverride.takeIf { it.isNotBlank() }?.let(::parseColor) ?: 0xFFF4F2EC.toInt()
-                    val defaultFg = 0xFF2B2B2B.toInt()
-                    val dayFg = s.fgOverride.takeIf { it.isNotBlank() }?.let(::parseColor) ?: defaultFg
-                    Triple(dayBg, dayFg, withAlpha(dayFg, 0.72f))
-                }
+                else -> Triple(dayBg, dayFg, withAlpha(dayFg, 0.72f))
             }
         }
 
@@ -378,8 +391,9 @@ data class TypographicProfile(
          * true = 「状态栏底色是亮的」⇒ 系统画深色图标。
          *
          * **为什么不看 `scheme`**：夜间模式下 [colors] 必给暗底（[nightBackgroundOf] 保证），
-         * 所以 `scheme != "night"` 在**夜间**一直是对的；但 `day` 分支的底色就是 [ReaderSettings.bgOverride]
-         * 原值，用户可以用滑块调深、可以存深色自定义预设 —— 那时底色是暗的而 `scheme` 仍是 `day`，
+         * 所以 `scheme != "night"` 在**夜间**一直是对的；但 `day` 分支的底色是白纸或
+         * [ReaderSettings.bgOverride] 原值，用户可以用滑块调深、可以存深色自定义预设 ——
+         * 那时底色是暗的而 `scheme` 仍是 `day`，
          * 判「深色图标」就画在暗底上，**看不见**。故必须按**实际底色**判。
          *
          * ⚠ **边界**：书中 CSS 自带的背景图会铺在底色之上。本函数只看纯色底色，

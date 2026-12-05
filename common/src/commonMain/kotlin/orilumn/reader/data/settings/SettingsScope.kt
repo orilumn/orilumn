@@ -5,7 +5,7 @@ package orilumn.reader.data.settings
  *
  * 两级模型（2026-10-29 定口，见 `docs/设置模型整改计划.md`）：
  * - **全局**（`settings/reader.json`，唯一全局区）：与某本书无关的阅读环境与读者印记
- *   —— 亮度族、阅读主题（`scheme`/`bgOverride`/`fgOverride`）、笔记族（色槽/默认格/
+ *   —— 亮度族、阅读主题（`scheme`/`bgOverride`/`fgOverride`/`readingThemeOriginal`）、笔记族（色槽/默认格/
  *   上次类别线型/批注字体字号）、续读开关、页码开关、字体列表隐藏过滤、
  *   字体（代码槽 + 衬线/无衬线通用族及其字重）、持久化元数据；
  * - **私有**（`settings/books/{bookId}.json`，一本书一份）：读者能针对一本书配的一切
@@ -32,8 +32,8 @@ object SettingsScope {
         "shelfCoverSize",
         // 导出/下载书籍时是否写入读者修订（只影响产物，不碰书库原件）。
         "exportRevisedEpub",
-        // 阅读主题：白天/夜间，背景与墨色覆盖。
-        "scheme", "bgOverride", "fgOverride",
+        // 阅读主题：白天/夜间，背景与墨色覆盖；「原书」开关（底色听书 / 用读者色兜底）。
+        "scheme", "bgOverride", "fgOverride", "readingThemeOriginal",
         // 亮度族：物理背光 / 遮罩 / 手势，与书无关。
         "brightness", "brightnessFollowSystem", "brightnessOffset", "eyeProtectionLevel",
         "brightnessGestureLeft", "brightnessGestureRight", "brightnessGestureTwo",
@@ -150,6 +150,7 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     scheme = next.scheme,
     bgOverride = next.bgOverride,
     fgOverride = next.fgOverride,
+    readingThemeOriginal = next.readingThemeOriginal,
     brightness = next.brightness,
     brightnessFollowSystem = next.brightnessFollowSystem,
     brightnessOffset = next.brightnessOffset,

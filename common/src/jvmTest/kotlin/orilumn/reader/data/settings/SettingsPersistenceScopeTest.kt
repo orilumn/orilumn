@@ -261,6 +261,7 @@ class SettingsPersistenceScopeTest {
         "scheme" -> s.copy(scheme = if (s.scheme == "day") "night" else "day")
         "bgOverride" -> s.copy(bgOverride = "#101010")
         "fgOverride" -> s.copy(fgOverride = "#eeeeee")
+        "readingThemeOriginal" -> s.copy(readingThemeOriginal = !s.readingThemeOriginal)
         "brightness" -> s.copy(brightness = if (s.brightness == 100) 42 else 100)
         "brightnessFollowSystem" -> s.copy(brightnessFollowSystem = !s.brightnessFollowSystem)
         "brightnessOffset" -> s.copy(brightnessOffset = s.brightnessOffset + 13)

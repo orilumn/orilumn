@@ -107,6 +107,73 @@ class P3bComputeTest {
     }
 
     @Test
+    fun `html background feeds the body page fill when body has none`() {
+        // CSS 2.1 §14.2：树以 body 为根，html 不建盒；body 没写背景时用 html 的整页背景。
+        val p = node("p")
+        val root = node("body", children = listOf(p))
+        val m = styles(root, "html { background: url(page.png) no-repeat center #112233 }")[root]!!
+        assertEquals("page.png", m.backgroundImageUrl)
+        assertEquals(BackgroundRepeat.NO_REPEAT, m.backgroundRepeat)
+        assertEquals("#ff112233", m.backgroundColorHex)
+
+        // body 自己写了任一背景 ⇒ 维持 body（不拼接两步）。
+        val bodyOwn = styles(root, "html { background-color:#111111 } body { background-color:#222222 }")[root]!!
+        assertEquals("#ff222222", bodyOwn.backgroundColorHex)
+        assertNull(bodyOwn.backgroundImageUrl)
+    }
+
+    @Test
+    fun `html root selectors and attributes feed the page fill`() {
+        // `:root` / `html.class` 与内联 style 都能命中虚拟 html。
+        val p1 = node("p")
+        val root = node("body", children = listOf(p1))
+        val viaRoot = styles(root, ":root { background-color: #334455 }")[root]!!
+        assertEquals("#ff334455", viaRoot.backgroundColorHex)
+
+        val p2 = node("p")
+        val styled = MarkupElement(
+            "body",
+            children = listOf(p2),
+            htmlAttrs = mapOf("class" to "cover", "style" to "background-color:#667788"),
+        ).also { p2.parent = it }
+        assertEquals("#ff667788", styles(styled, ".cover { background-color:#aabbcc }")[styled]!!.backgroundColorHex)
+
+        // 表示属性 `bgcolor` 同样下沉。
+        val p3 = node("p")
+        val bgcolor = MarkupElement(
+            "body",
+            children = listOf(p3),
+            htmlAttrs = mapOf("bgcolor" to "#123456"),
+        ).also { p3.parent = it }
+        assertEquals("#ff123456", styles(bgcolor, "")[bgcolor]!!.backgroundColorHex)
+    }
+
+    @Test
+    fun `html color and legacy text attribute reach body when body declares none`() {
+        // `color` 是继承属性：html 上写的文字色本该落到 body，树断在 body 处，故补上。
+        val p1 = node("p")
+        val root = node("body", children = listOf(p1))
+        assertEquals("#ffff0000", styles(root, "html { color: #ff0000 }")[root]!!.colorHex)
+        // body 自己声明了 color ⇒ 书的 body 值胜出（不叠两层）。
+        assertEquals(
+            "#ff00ff00",
+            styles(root, "html { color:#ff0000 } body { color:#00ff00 }")[root]!!.colorHex,
+        )
+        // HTML4 遗留 `<body text="…">` 直透为 color。
+        val p2 = node("p")
+        val legacy = node("body", attrs = mapOf("text" to "#0000ff"), children = listOf(p2))
+        assertEquals("#ff0000ff", styles(legacy, "")[legacy]!!.colorHex)
+        // html 上的 text 属性同样参与（老 EPUB2 会把整页底色/字色写在外层）。
+        val p3 = node("p")
+        val viaHtml = MarkupElement(
+            "body",
+            children = listOf(p3),
+            htmlAttrs = mapOf("text" to "#008800"),
+        ).also { p3.parent = it }
+        assertEquals("#ff008800", styles(viaHtml, "")[viaHtml]!!.colorHex)
+    }
+
+    @Test
     fun `background-size 关键字与百分比长度`() {
         val p = node("p")
         val root = node("body", children = listOf(p))

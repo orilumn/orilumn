@@ -175,10 +175,27 @@ data class ReaderSettings(
     val colorTheme: String = "system",
     /** [Style system] Day/night full color scheme: day | night. */
     val scheme: String = "day",
-    /** [Style system] Independent background override (hex like "#f4f2ec"); empty string = follow [scheme] default background. */
+    /**
+     * [Style system] 具体阅读主题的页面底色（hex like "#f4f2ec"）；空串 = 白底。
+     *
+     * **「原书」阅读主题不消费本字段**：原书听书的整页底色，书没写就是白纸。
+     * 选「原书」不清掉读者上一次明确选的颜色，切回具体主题时原样复用。
+     */
     val bgOverride: String = "",
-    /** [Style system] Independent body text-color override (hex like "#2b2b2b"); empty string = follow [scheme] default text color. */
-    val fgOverride: String = "#000000",
+    /**
+     * [Style system] 具体阅读主题的正文字色（hex like "#000000"）；空串 = 纯黑。
+     *
+     * 书里写了的 `color` 始终优先；原书主题下本字段不参与（书没写就是纯黑）。
+     */
+    val fgOverride: String = "",
+    /**
+     * [Style system] 阅读主题是否为「原书」：true = 整页底色与文字色都听书 —— 书里写了就用
+     * 书里的，没写就白底黑字（读者色彩槽 [bgOverride] / [fgOverride] 此时不参与）。
+     *
+     * 与色彩槽**分开存**：选「原书」不清掉读者上一次明确选的颜色，切回具体主题时接着用。
+     * 缺键的旧档按 `bgOverride` 是否为空推导，见 [fromJson]。
+     */
+    val readingThemeOriginal: Boolean = true,
     /** [Style system] Layout theme: original (book settings) | modern | traditional. */
     val layoutTheme: String = "original",
     /** Reader brightness level -50..100: 100 = follow system; 0..100 writes the physical system backlight; -50..0 dims to system darkest then overlays a mask to darken further. */
@@ -472,9 +489,9 @@ data class ReaderSettings(
     companion object {
         /**
          * 当前持久化结构版本。每有一处**只对新语义成立**的一次性迁移就 +1，
-         * 并在 [fromJson] 里补一段 `if (stored < N) …`。
+         * 并在 [fromJson] 里补一段 `if (stored < N) …`（按旧档缺键判定也算一次迁移）。
          */
-        const val CURRENT_SCHEMA_VERSION = 4
+        const val CURRENT_SCHEMA_VERSION = 5
 
         /** 标注色槽数量（高亮 / 划线各自一组）。 */
         const val ANNOTATION_COLOR_SLOT_COUNT = 5
@@ -621,6 +638,14 @@ data class ReaderSettings(
                     legacyTheme == "sepia" -> "#f4f2ec"
                     else -> d.bgOverride
                 }
+                // v5：阅读主题「原书」独立成键（不再用「底色为空」兼任）。旧档没有这个键——
+                // 底色为空即老语义的原书；显式选过颜色（bgOverride 非空）的存档保持具体主题，
+                // 升级前后外观不变。
+                val readingThemeOriginal = if (o.containsKey("readingThemeOriginal")) {
+                    SettingsJson.optBoolean(o, "readingThemeOriginal", d.readingThemeOriginal)
+                } else {
+                    bgOverride.isBlank()
+                }
                 // Old-set migration: old margin(compact/normal/wide) line-width presets → new per-direction independent px (compact = large margin, wide = small margin)
                 val hasMargin = o.containsKey("marginTop") || o.containsKey("marginBottom") || o.containsKey("marginLeft") || o.containsKey("marginRight")
                 val legacyMargin = SettingsJson.optString(o, "margin", "")
@@ -687,6 +712,7 @@ data class ReaderSettings(
                     scheme = scheme,
                     bgOverride = bgOverride,
                     fgOverride = SettingsJson.optString(o, "fgOverride", d.fgOverride),
+                    readingThemeOriginal = readingThemeOriginal,
                     // `useOriginalStyle` 已退役（P2）：旧档 true 等价于「原书设置」，直接折进 layoutTheme。
                     layoutTheme = if (SettingsJson.optBoolean(o, "useOriginalStyle", false)) "original"
                     else SettingsJson.optString(o, "layoutTheme", d.layoutTheme),

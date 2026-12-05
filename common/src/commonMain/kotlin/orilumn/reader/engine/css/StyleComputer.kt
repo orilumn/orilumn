@@ -404,11 +404,67 @@ class StyleComputer(
             }
         }
         if (probe != null) CascadeProbe.hit(0L, parseMs, buildMs, secondPassMs)
+        // CSS 2.1 §14.2：根元素（书里是 `html`）的背景传播到画布。树以 `body` 为根，
+        // html 不建盒；这里在 body 自己没写任何背景时，用 html 的声明补整页底色/背景图。
+        if (el.parent == null) {
+            result = result.withHtmlCanvasBackground(
+                el.htmlAttrs,
+                declaredBackground = winners.containsKey("background-color") ||
+                    winners.containsKey("background-image") ||
+                    winners.containsKey("background"),
+                declaredColor = winners.containsKey("color"),
+            )
+        }
         // 通用族替换放在等宽意图合并**之后**：合并靠「族栈只有一项通用名」识别裸预设，
         // 先展开会让它失效（书的等宽声明被主题字族抹掉）。
         // 继承来的族栈不再展开一次：父级已经展开过（`serif` 前面已缀上读者族），
         // 每层再展开会逐层重复缀同一个族名。
         return if (result.fontFamilies === parent.fontFamilies) result else applyFontFamilyAliases(result)
+    }
+
+    /**
+     * CSS 2.1 §14.2 根元素传播：树以 `body` 为根，`html` 不建盒，于是根上声明的东西在这里补回。
+     *
+     * - **背景**：`body` 自己没声明任何背景时，用 `<html>` 的级联结果铺画布（根背景传播）。
+     * - **文字色**：`color` 在浏览器里继承自 `html`，继承链在 body 断掉，故 body 没声明时补上。
+     *
+     * 两件事都只在 body **没写**时接管。这里用 html 的属性造一个虚拟元素参与同一套级联 ——
+     * `html { … }`、`:root { … }`、`html.class` 与内联 `style` / `bgcolor` / `text` /
+     * `background` 都能命中；`body` 的选择器不会误中。
+     */
+    private fun ComputedStyle.withHtmlCanvasBackground(
+        htmlAttrs: Map<String, String>,
+        declaredBackground: Boolean,
+        declaredColor: Boolean,
+    ): ComputedStyle {
+        // 即使没有 html 属性也要跑一次 html 选择器：`html { … }` / `:root { … }` 不依赖属性。
+        val html = MarkupElement("html", htmlAttrs)
+        val inline = cascade.parseInline(htmlAttrs["style"])
+        val winners = cascade.winningDeclarations(html, emptyList(), inline)
+        if (winners.isEmpty()) return this
+        val htmlStyle = computeStyle(
+            winners,
+            ComputedStyle(fontSizePx = rootFontPx, lineHeightRatio = CssDefaults.DEFAULT_LINE_HEIGHT),
+            "html", null, false,
+        )
+        var out = this
+        if (!declaredBackground &&
+            (htmlStyle.backgroundColorHex != null || htmlStyle.backgroundImageUrl != null)
+        ) {
+            out = out.copy(
+                backgroundColorHex = htmlStyle.backgroundColorHex,
+                backgroundImageUrl = htmlStyle.backgroundImageUrl,
+                backgroundRepeat = htmlStyle.backgroundRepeat,
+                backgroundPosition = htmlStyle.backgroundPosition,
+                backgroundSize = htmlStyle.backgroundSize,
+                backgroundOrigin = htmlStyle.backgroundOrigin,
+                backgroundClip = htmlStyle.backgroundClip,
+            )
+        }
+        // `color` 在浏览器里是继承属性：html 上写的文字色本来就该落到 body。
+        // 树以 body 为根，继承断在这里，故 body 自己没声明时补上。
+        if (!declaredColor && htmlStyle.colorHex != null) out = out.copy(colorHex = htmlStyle.colorHex)
+        return out
     }
 
     /**

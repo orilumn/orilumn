@@ -84,19 +84,23 @@ class HtmlTreeConverter(
 
     private fun bodyTree(doc: com.fleeksoft.ksoup.nodes.Document): MarkupElement? {
         val body = doc.body()
+        val html = doc.children().firstOrNull { it.tagName().equals("html", ignoreCase = true) }
         return MarkupElement(
             "body",
             // 根 body 的 class/id 保留进级联（`body.xxx …` 选择器与 body id 锚点，浏览器标准行为；
             // 无属性即与旧 tree 逐字一致）。`style` 也保留：EPUB 里大量整页背景
             // （`<body style="background:url(...)...">`）就写在这里，丢掉等于整页背景消失；
             // 体级其它内联声明按作者层正常参与级联（浏览器同式）。
-            attribs(body, "class", "id", "bgcolor", "background", "style"),
+            attribs(body, "class", "id", "bgcolor", "background", "style", "text"),
             // 直接挂在 body 下的文字（`<body>零散文字<p>…</p></body>`）也要进来：只取 `children()`
             // 等于把这几截文字整段丢掉——书里看得见的位置突然什么都不剩，更谈不上选中、修改。
             // `childNodesInOrder` 与块级分支同一口径（文本按文档序、`<style>` 之类照旧跳过）。
             children = childNodesInOrder(body),
             sourceTag = sourceTagOf("body"),
             sourceAttrs = rawAttrs(body),
+            // `<html>` 不进盒树（会多一层盒、改变全书版面）；只把它的属性记在根上，
+            // 供级联按 CSS 2.1 §14.2 在 `body` 没写背景时补整页底色/背景图。
+            htmlAttrs = html?.let { attribs(it, "class", "id", "bgcolor", "background", "style", "text") }.orEmpty(),
         )
     }
 

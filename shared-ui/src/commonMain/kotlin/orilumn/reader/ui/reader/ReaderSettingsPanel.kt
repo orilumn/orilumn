@@ -544,7 +544,21 @@ fun ReaderSettingsPanel(
                 val n = allThemes.size
                 allThemes.forEach { t ->
                     add(ItemKey(
-                        onEnter = { onCommitTypography(s.copy(bgOverride = t.bg, fgOverride = t.fg)) },
+                        onEnter = {
+                            onCommitTypography(
+                                if (ReaderThemeMath.isOriginalPreset(t)) {
+                                    // 「原书」只听书：书没写就白底黑字，读者色彩槽不参与。
+                                    // 不清掉上次明确选的颜色，切回具体主题时接着用。
+                                    s.copy(readingThemeOriginal = true)
+                                } else {
+                                    s.copy(
+                                        bgOverride = t.bg,
+                                        fgOverride = t.fg,
+                                        readingThemeOriginal = false,
+                                    )
+                                },
+                            )
+                        },
                         // 网格内 ←→ 按格走（不出网格，上下才跨段）。
                         onLeft = { nav.move(-1, 1, n, { true }) { scope.ensureListVisible(listState, listPosOf(it), -1) } },
                         onRight = { nav.move(1, 1, n, { true }) { scope.ensureListVisible(listState, listPosOf(it), 1) } },
@@ -557,8 +571,8 @@ fun ReaderSettingsPanel(
                 add(ItemKey(onEnter = { stack.add(Sub.ThemePresetMgr) }))
             }
             Sub.ThemePresetMgr -> {
-                val bgHex = if (s.bgOverride.isNullOrBlank()) ReaderThemeMath.DEFAULT_BG else s.bgOverride
-                val fgHex = if (s.fgOverride.isNullOrBlank()) ReaderThemeMath.DEFAULT_FG else s.fgOverride
+                val bgHex = ReaderThemeMath.effectiveBg(s)
+                val fgHex = ReaderThemeMath.effectiveFg(s)
                 val bg = ReaderThemeMath.parseHex(bgHex)
                 val fg = ReaderThemeMath.parseHex(fgHex)
                 listOf(
@@ -1340,19 +1354,27 @@ private fun ReadingThemePage(
                 chunks[r].forEachIndexed { c, t ->
                     val idx = r * GridCols + c
                     val night = s.scheme == "night"
+                    val original = ReaderThemeMath.isOriginalPreset(t)
                     // In night mode show each card as its auto-generated night counterpart so the
                     // swatches preview how the background/text will actually look while reading.
-                    val dayBg = ReaderThemeMath.parseHex(t.bg.ifBlank { ReaderThemeMath.DEFAULT_BG })
+                    // 「原书」卡片显示书没写背景/文字色时的兜底：白底黑字（读者色彩槽不参与）。
+                    val dayBg = ReaderThemeMath.parseHex(
+                        if (original) ReaderThemeMath.DEFAULT_BG
+                        else t.bg.ifBlank { ReaderThemeMath.DEFAULT_BG },
+                    )
                     val cellBg = if (night) TypographicProfile.nightBackgroundOf(dayBg) else dayBg
-                    val dayFg = ReaderThemeMath.parseHex(t.fg.ifBlank { ReaderThemeMath.DEFAULT_FG })
+                    val dayFg = ReaderThemeMath.parseHex(
+                        if (original) ReaderThemeMath.DEFAULT_FG
+                        else t.fg.ifBlank { ReaderThemeMath.DEFAULT_FG },
+                    )
                     val cellFg = if (night) TypographicProfile.nightForegroundOf(dayFg) else dayFg
                     PresetCell(
                         label = t.label, bg = Color(0xFF000000.toInt() or cellBg),
                         fg = Color(0xFF000000.toInt() or cellFg),
-                        // Built-in themes share the same deep-ink foreground, and any custom preset whose
-                        // background equals a built-in one is already filtered out of the grid, so a match on
-                        // background alone is sufficient and also covers legacy presets that kept the old fg.
-                        selected = (s.bgOverride == t.bg),
+                        // 原书由独立开关表示（底色空也可能是「原书 + 上次颜色兜底」）；
+                        // 其余预设比背景即可（自定义预设复用内置底色时该格不重复出现在网格里）。
+                        selected = if (original) s.readingThemeOriginal
+                        else !s.readingThemeOriginal && s.bgOverride == t.bg,
                         p = p,
                         onClick = keys[idx].onEnter,
                         nav = nav,
@@ -1396,8 +1418,8 @@ private fun ThemePresetManagerPage(
     onDeleteTheme: (ThemePreset) -> Unit,
     p: Palette,
 ) {
-    val bgHex = if (s.bgOverride.isNullOrBlank()) ReaderThemeMath.DEFAULT_BG else s.bgOverride
-    val fgHex = if (s.fgOverride.isNullOrBlank()) ReaderThemeMath.DEFAULT_FG else s.fgOverride
+    val bgHex = ReaderThemeMath.effectiveBg(s)
+    val fgHex = ReaderThemeMath.effectiveFg(s)
     val bg = ReaderThemeMath.parseHex(bgHex)
     val fg = ReaderThemeMath.parseHex(fgHex)
     val labelW = sliderLabelWidth(listOf("红", "绿", "蓝", "灰度"), p)

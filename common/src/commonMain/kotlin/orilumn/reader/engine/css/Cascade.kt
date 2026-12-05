@@ -258,6 +258,8 @@ class Cascade(
                 }
             },
             PresentationAttr("bgcolor", "background-color") { v -> v.trim().takeIf { it.isNotEmpty() } },
+            // HTML4 遗留 `<body text="…">`（EPUB2 老书常见）：直透为 `color`。
+            PresentationAttr("text", "color", setOf("body", "html")) { v -> v.trim().takeIf { it.isNotEmpty() } },
             // P3-b: HTML `background` 下沉为低层级 `background-image`（同路径复用 img url 解码；
             // 已是 url() 形态的原样透传，避免双重包裹）。
             PresentationAttr("background", "background-image") { v ->

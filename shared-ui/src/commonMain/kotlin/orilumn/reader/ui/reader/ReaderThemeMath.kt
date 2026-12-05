@@ -17,10 +17,23 @@ public data class ThemePreset(
 )
 
 object ReaderThemeMath {
-    const val DEFAULT_BG = "#f4f2ec"
-    const val DEFAULT_FG = "#262626"
+    /** 书没写背景色时的页面底色：白纸（原书与「无读者配色」同一口径）。 */
+    const val DEFAULT_BG = "#ffffff"
+    /** 书没写文字色时的正文字色：纯黑。 */
+    const val DEFAULT_FG = "#000000"
 
     private val READER_DEFAULT_BG_ARGB: Int = (0xFF000000L or DEFAULT_BG.removePrefix("#").toLong(16)).toInt()
+
+    /** 实际生效的阅读底色：原书不听读者色彩槽（书没写就是白纸），具体主题才用覆盖值。 */
+    fun effectiveBg(s: ReaderSettings): String =
+        if (s.readingThemeOriginal) DEFAULT_BG else s.bgOverride.ifBlank { DEFAULT_BG }
+
+    /** 实际生效的正文字色：口径同 [effectiveBg]。 */
+    fun effectiveFg(s: ReaderSettings): String =
+        if (s.readingThemeOriginal) DEFAULT_FG else s.fgOverride.ifBlank { DEFAULT_FG }
+
+    /** 「原书」= 背景与文字都不覆盖（书里写了就听书）。 */
+    fun isOriginalPreset(t: ThemePreset): Boolean = t.bg.isBlank() && t.fg.isBlank()
 
     val BUILTIN_THEMES: List<ThemePreset> = listOf(
         ThemePreset("原书", "", ""), ThemePreset("精白", "#ffffff", "#222222"), ThemePreset("象牙白", "#fffbf0", "#222222"),
@@ -29,7 +42,7 @@ object ReaderThemeMath {
         ThemePreset("粉白", "#fbeff2", "#222222"), ThemePreset("丁香", "#e8e0f0", "#222222"),
     )
 
-    /** "#RRGGBB"（补 FF alpha） / "#AARRGGBB" → ARGB Int；解析失败回退 DEFAULT_BG（0xFFF4F2EC）。 */
+    /** "#RRGGBB"（补 FF alpha） / "#AARRGGBB" → ARGB Int；解析失败回退 DEFAULT_BG（白）。 */
     fun parseHex(hex: String): Int {
         val h = hex.removePrefix("#")
         return runCatching {
@@ -55,23 +68,39 @@ object ReaderThemeMath {
         return 0xFF000000.toInt() or (r shl 16) or (g shl 8) or b
     }
 
-    /** 预设管理：改背景某通道（红=0/绿=1/蓝=2），前景跟随（空则取当前 fg）。 */
+    /** 预设管理：改背景某通道（红=0/绿=1/蓝=2），前景跟随当前显示值。显式配色即离开原书。 */
     fun applyBg(s: ReaderSettings, bg: Int, fg: Int, ch: Int, v: Double): ReaderSettings {
         val c = setChannel(bg, ch, v.roundToInt())
-        return s.copy(bgOverride = hexOf(c), fgOverride = if (s.fgOverride.isNullOrBlank()) hexOf(fg) else s.fgOverride)
+        return s.copy(
+            bgOverride = hexOf(c),
+            fgOverride = hexOf(fg),
+            readingThemeOriginal = false,
+        )
     }
 
-    /** 预设管理：改前景灰度（三通道同值）。 */
+    /** 预设管理：改前景灰度（三通道同值）。显式配色即离开原书。 */
     fun applyFg(s: ReaderSettings, fg: Int, v: Double): ReaderSettings {
         val gray = v.roundToInt().coerceIn(0, 255)
-        return s.copy(fgOverride = hexOf(0xFF000000.toInt() or (gray shl 16) or (gray shl 8) or gray))
+        return s.copy(
+            fgOverride = hexOf(0xFF000000.toInt() or (gray shl 16) or (gray shl 8) or gray),
+            readingThemeOriginal = false,
+        )
     }
 
     fun grayOf(c: Int): Double = (r(c) + g(c) + b(c)) / 3.0
 
-    /** 阅读主题行标签：bg/fg 命中内置或自定义预设 → 预设名，否则 "自定义"。 */
+    /**
+     * 阅读主题行标签：原书开关为真 → 「原书」；否则 bg/fg 命中内置或自定义预设 → 预设名，
+     * 都不命中即 "自定义"。
+     */
     fun themeName(s: ReaderSettings, customs: List<ThemePreset>): String =
-        (BUILTIN_THEMES + customs).firstOrNull { it.bg == s.bgOverride && it.fg == s.fgOverride }?.label ?: "自定义"
+        if (s.readingThemeOriginal) {
+            BUILTIN_THEMES.first { isOriginalPreset(it) }.label
+        } else {
+            (BUILTIN_THEMES + customs)
+                .firstOrNull { !isOriginalPreset(it) && it.bg == s.bgOverride && it.fg == s.fgOverride }
+                ?.label ?: "自定义"
+        }
 
     fun layoutThemeLabel(v: String) = when (v) {
         "modern" -> "现代"

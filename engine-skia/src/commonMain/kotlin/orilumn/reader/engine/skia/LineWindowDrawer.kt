@@ -357,7 +357,8 @@ class LineWindowDrawer(
                             // 之外被裁掉半个字形；钉在画布左缘，宁可沟槽窄一点也不画残缺符号。
                             else (textX - markerW - gap).coerceAtLeast(0f)
                             drawShapeMarker(
-                                canvas, marker.kind, x, (line.yTop + line.yBottom) / 2f,
+                                canvas, marker.kind, x,
+                                shapeMarkerMidY(line, line.range.first.coerceIn(0, line.text.length)),
                                 line.fontSizePx * ListMarkers.SHAPE_MARKER_EM,
                                 withAlpha(line.inkColor, line.alpha),
                             )
@@ -521,9 +522,7 @@ class LineWindowDrawer(
             val track = glyphTrack(line, placement, start, endExcl)?.xs ?: placement.xs
             val (left, right) = spanOn(track, placement.advs, ps, pe) ?: continue
             if (right <= left) continue
-            val lineExtra = line.rubyRuns
-                .filter { it.start < endExcl && it.endExclusive > start }
-                .maxOfOrNull { it.extraHeightPx() } ?: 0
+            val lineExtra = rubyExtra(line, start, endExcl)
             val baseY = baselineY(line, lineExtra, start, endExcl)
             val thickness = (line.fontSizePx * ANNOTATION_UNDERLINE_THICKNESS_EM).coerceAtLeast(1f)
             val centerY = baseY + line.fontSizePx * offsetEm
@@ -582,9 +581,7 @@ class LineWindowDrawer(
             }
             val placement = placementFor(line, start, endExcl)
             val xs = glyphTrack(line, placement, start, endExcl)?.xs ?: placement.xs
-            val lineExtra = line.rubyRuns
-                .filter { it.start < endExcl && it.endExclusive > start }
-                .maxOfOrNull { it.extraHeightPx() } ?: 0
+            val lineExtra = rubyExtra(line, start, endExcl)
             val baseY = baselineY(line, lineExtra, start, endExcl)
             val capRange = line.capFloat
                 ?.takeIf { line.range.first == 0 }
@@ -790,7 +787,7 @@ class LineWindowDrawer(
             for (r in hiddenRuns) if (from >= r.first && to <= r.last + 1) return true
             return false
         }
-        val lineExtra = rubyHits.maxOfOrNull { it.extraHeightPx() } ?: 0
+        val lineExtra = rubyExtra(line, start, endExcl)
         // 文本装饰：行区间相交段（叶坐标）。CSS 标准是整段传播，故按区间并集画，不逐字跳。
         // E10：隐藏字符的装饰线与字形同隐 —— 从装饰段里挖掉 visHidden 区间（无隐藏时空转零开销）。
         val decRuns = line.decorationRuns.mapNotNull { r ->
@@ -1144,6 +1141,53 @@ class LineWindowDrawer(
             if (o > offset) offset = o
         }
         return line.yTop + lineExtra + offset
+    }
+
+    /** 本行相交的注音段抬高的行盒量（px）；无注音恒 0。度量/落墨/marker 三处同源。 */
+    private fun rubyExtra(line: DrawLine, start: Int, endExcl: Int): Int =
+        line.rubyRuns
+            .filter { it.start < endExcl && it.endExclusive > start }
+            .maxOfOrNull { it.extraHeightPx() } ?: 0
+
+    /**
+     * `text-shadow` 的落墨色：声明了颜色就用它；没声明＝CSS 的 `currentColor`，即正文墨色。
+     *
+     * **绝不能回落成黑色**：阴影常写成几乎看不见的浅色（如 `0 1px 1px #eff`），一旦解不出就按黑
+     * 画，会在字下方压一层黑重影，整行看起来凭空变粗 —— 曾被误判成「标题字重不对」。
+     * 颜色在解析层已归一成 `#aarrggbb`，所以这里取不到只可能是「压根没写颜色」。
+     */
+    private fun shadowArgb(colorHex: String?, ink: Int): Int =
+        colorHex?.let(::cssHexToArgb) ?: ink
+
+    /**
+     * 形状 marker（圆点 / 圈 / 方块）的**墨迹中线**（页内 Y）。
+     *
+     * 浏览器把 marker 当**行内字形**画：中线跟着**首字字形**走，与行高无关 —— Chrome 实测
+     * `line-height:1` 与 `3` 时圆点中线都钉在基线 −0.36em 的同一位置。此前用行盒中线
+     * `(yTop + yBottom) / 2`：行盒高度按**主字面**（族栈里先命中的拉丁字体）的 ascent/descent
+     * 算，CJK 字形却由回退面出，两者的墨迹中心能差 0.05–0.09em（思源黑体最大）⇒ 圆点看起来偏下。
+     *
+     * 取首字（跳过空白 / 软连字符）字形的真实 `getBounds`：与逐字落墨同一个取面出口
+     * （[GlyphPainter.baseGlyphStyle]），量画同源。字形无边界时退回 CJK 行框中线经验值。
+     */
+    private fun shapeMarkerMidY(line: DrawLine, start: Int): Float {
+        val endExcl = (line.range.last + 1).coerceIn(start, line.text.length)
+        val baseY = baselineY(line, rubyExtra(line, start, endExcl), start, endExcl)
+        var i = start
+        var at = if (i < endExcl) codePointAt(line.text, i) else null
+        while (at != null && (isBlankGlyph(at.cp) || at.cp == SOFT_HYPHEN.code) && i + at.units < endExcl) {
+            i += at.units
+            at = codePointAt(line.text, i)
+        }
+        if (at == null || at.isLowSurrogateTail) return (line.yTop + line.yBottom) / 2f
+        val font = glyphPainter.baseGlyphStyle(
+            line.fontSizePx, line.families, line.weight, line.italic, line.monospace,
+            line.inkColor, at.cp, line.tag,
+        ).font
+        val gid = font.getUTF32Glyph(at.cp)
+        val b = if (gid.toInt() != 0) font.getBounds(shortArrayOf(gid)).firstOrNull() else null
+        return if (b != null && b.bottom > b.top) baseY + (b.top + b.bottom) / 2f
+        else baseY - 0.35f * line.fontSizePx
     }
 
     /**
@@ -1662,7 +1706,7 @@ class LineWindowDrawer(
         val bands = mergeBands(line, start, endExcl)
         // 先画阴影层（偏移同色），再画正字 —— CSS text-shadow 的常规两层近似。
         if (shadow != null) {
-            val sc = shadow.colorHex?.let(::cssHexToArgb) ?: 0xFF000000.toInt()
+            val sc = shadowArgb(shadow.colorHex, line.inkColor)
             drawGlyphPass(canvas, line, placement, paintX, baseY, start, endExcl, isHidden, shadow.dx, shadow.dy, sc, true, fonts, xs, bands, relDx, relDy, capRange, capDy)
         }
         drawGlyphPass(canvas, line, placement, paintX, baseY, start, endExcl, isHidden, 0f, 0f, 0, false, fonts, xs, bands, relDx, relDy, capRange, capDy)
@@ -1709,7 +1753,7 @@ class LineWindowDrawer(
                 // 阴影层同样要补一个，否则带 text-shadow 的行连字符没有影。
                 if (shadow != null) {
                     val sp = org.jetbrains.skia.Paint().apply {
-                        color = withAlpha(shadow.colorHex?.let(::cssHexToArgb) ?: 0xFF000000.toInt(), line.alpha)
+                        color = withAlpha(shadowArgb(shadow.colorHex, line.inkColor), line.alpha)
                     }
                     drawOblique(canvas, y + shadow.dy, gs.oblique) {
                         canvas.drawString(HYPHEN_GLYPH.toString(), paintX + hxK + shadow.dx, y + shadow.dy, font, sp)

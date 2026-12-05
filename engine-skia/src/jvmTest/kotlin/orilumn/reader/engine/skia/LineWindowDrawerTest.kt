@@ -1,6 +1,7 @@
 package orilumn.reader.engine.skia
 
 import orilumn.reader.engine.css.TextAlign
+import orilumn.reader.engine.css.TextShadow
 import orilumn.reader.engine.layout.ListMarkers
 import orilumn.reader.engine.skia.SkParagraphFactory
 import org.jetbrains.skia.Bitmap
@@ -28,6 +29,7 @@ class LineWindowDrawerTest {
         width: Int = 400,
         height: Int = 200,
         clip: Rect? = null,
+        contentLeft: Float = this.contentLeft,
     ): Bitmap {
         // 说明：本机 awt runtimes 里 SkParagraph 的 _nPaint 对 Surface 的 raster canvas 是空操作
         //（probe 验证过：同一段落画到 Bitmap 背衬 canvas 即有墨）；软件栅格化走 Bitmap→Canvas
@@ -38,6 +40,34 @@ class LineWindowDrawerTest {
         canvas.clear(Color.WHITE)
         LineWindowDrawer().drawLines(canvas, contentLeft, lines, clip)
         return bitmap
+    }
+
+    /** 整张位图里**深色**（亮度 < 128）的像素数：浅色阴影不算，只数看得见的墨。 */
+    private fun darkInk(bmp: Bitmap): Int {
+        val px = requireNotNull(bmp.peekPixels())
+        var n = 0
+        for (y in 0 until bmp.height) {
+            for (x in 0 until bmp.width) {
+                val c = px.getColor(x, y)
+                val lum = ((c shr 16 and 0xFF) + (c shr 8 and 0xFF) + (c and 0xFF)) / 3
+                if (lum < 128) n++
+            }
+        }
+        return n
+    }
+
+    /** 位图里最暗像素的亮度（0..255）：用来区分「按 currentColor 落墨」与「误用黑色」。 */
+    private fun minLuminance(bmp: Bitmap): Int {
+        val px = requireNotNull(bmp.peekPixels())
+        var min = 255
+        for (y in 0 until bmp.height) {
+            for (x in 0 until bmp.width) {
+                val c = px.getColor(x, y)
+                val lum = ((c shr 16 and 0xFF) + (c shr 8 and 0xFF) + (c and 0xFF)) / 3
+                if (lum < min) min = lum
+            }
+        }
+        return min
     }
 
     /** 在内容区横向条带 [xLo,xHi) 内有墨的 y 行序。 */
@@ -540,6 +570,42 @@ class LineWindowDrawerTest {
         assertEquals(line.yBottom.toFloat(), r.bottom, 0.01f)
     }
 
+    /**
+     * 锁：**浅色 `text-shadow` 不能被画成黑重影**。
+     *
+     * 书里常写 `text-shadow: 0 1px 1px #eff`（几乎看不见的浅色阴影）。颜色解码器只认 6/8 位
+     * 十六进制，三位简写 `#eff` 解不出时会**回落成黑色**，在字下方压一层黑重影 ⇒ 整行凭空变粗。
+     * 这个缺陷曾被误判成「标题字重不对」，去改字体解析（实际字体与浏览器逐像素一致）。
+     *
+     * 判据：浅色阴影的深色像素数与**无阴影**持平；不写颜色（`currentColor`＝墨色）才应该变多。
+     */
+    @Test
+    fun lightTextShadowIsNotPaintedBlack() {
+        // 墨色故意不用纯黑：这样「未声明颜色」时若误用黑色，能被下面的最暗亮度判据抓到。
+        val base = sampleLine("国国国", TextAlign.LEFT).copy(inkColor = 0xFF453E31.toInt())
+        val light = base.copy(textShadow = TextShadow(0f, 1f, 1f, "#ffeeffff"))
+        val current = base.copy(textShadow = TextShadow(0f, 1f, 1f, null))
+
+        val noShadow = darkInk(drawAndScan(listOf(base), height = 120))
+        val withLight = darkInk(drawAndScan(listOf(light), height = 120))
+        val withCurrent = darkInk(drawAndScan(listOf(current), height = 120))
+
+        assertTrue(
+            "浅色阴影被画成了深色重影：有阴影 $withLight，无阴影 $noShadow",
+            withLight <= noShadow + 3,
+        )
+        assertTrue(
+            "未声明颜色时应按 currentColor 落墨：$withCurrent vs $noShadow",
+            withCurrent > noShadow,
+        )
+        // 墨色 #453E31 的亮度约 60；一旦阴影误用黑色，会出现亮度 0 的像素。
+        val darkest = minLuminance(drawAndScan(listOf(current), height = 120))
+        assertTrue(
+            "未声明颜色时阴影必须用 currentColor（墨色），不能回落成纯黑：最暗亮度 $darkest",
+            darkest >= 40,
+        )
+    }
+
     @Test
     fun shapeMarkerRectUsesTheVectorWidth() {
         // 矢量圆点的占位宽跟着 shapeMarkerWidthPx，不跟字库 "•" 的字形宽走（量画同源）。
@@ -550,6 +616,57 @@ class LineWindowDrawerTest {
         // xLeft=0：沟槽整个在内容区外 ⇒ 落墨被钉在左缘（0..w），占位矩形跟着走。
         assertEquals(0f, r.left, 0.01f)
         assertEquals(w.toFloat(), r.right, 0.01f)
+    }
+
+    /**
+     * 锁：**形状 marker 与首字墨迹同中线，且不随行高漂移**。
+     *
+     * 浏览器把 marker 当行内字形画：Chrome 实测 `line-height:1` 与 `3` 时圆点中线都钉在
+     * 基线 −0.36em（与行高无关）。旧实现取行盒中线 `(yTop+yBottom)/2`：行盒按主字面（族栈里
+     * 先命中的拉丁字体）的 ascent/descent 算，CJK 字形却由回退面出 ⇒ 圆点偏下，行高越大越明显。
+     *
+     * 判据取**同一行里 marker 墨迹中线与首字墨迹中线之差**：两个墨迹都来自同一次栅格化，
+     * 与字体、字号、栅格化差异无关；再对 `line-height` 1 与 2 各测一次，差值必须一致。
+     */
+    @Test
+    fun shapeMarkerSharesFirstGlyphInkCenterAtAnyLineHeight() {
+        fun centers(ratio: Float): Pair<Float, Float> {
+            val text = "周克芹"
+            // 字号放大到 40px：行盒中线与 CJK 墨迹中线的差（0.05–0.09em）放大成 3px 量级，
+            // 不再是栅格化取整能淹没的量。族栈落到通用 sans-serif（拉丁面出 ascent/descent），
+            // CJK 字形由回退面出 —— 这正是旧实现（行盒中线）偏移的来源。
+            val fs = 40f
+            val left = 120f
+            val line = sampleLine(text, TextAlign.LEFT).copy(
+                fontSizePx = fs,
+                // 行顶下移：字号 40 时 CJK 墨迹会高出 y=0 被画布裁掉，墨迹中线随之偏下（假偏移）。
+                yTop = 60,
+                yBottom = 60 + lineHeightPx(fs, ratio),
+                lineHeightRatio = ratio,
+                families = listOf("sans-serif"),
+                listMarker = ListMarkers.ListMarker(
+                    ListMarkers.Kind.CIRCLE, "○", ListMarkers.Position.OUTSIDE, 1, 1,
+                ),
+            )
+            val bmp = drawAndScan(listOf(line), height = 260, contentLeft = left)
+            val w = ListMarkers.shapeMarkerWidthPx(fs)
+            val gap = ListMarkers.markerGapPx(fs)
+            // 沟槽够宽（left 远大于 markerW+gap），marker 不会被钉到画布左缘。
+            val markerX = (left - w - gap).toInt()
+            fun center(rows: Set<Int>) = (rows.min() + rows.max()) / 2f
+            val marker = center(inkRows(bmp, markerX, markerX + w, 260))
+            val glyph = center(inkRows(bmp, left.toInt() + 1, left.toInt() + 100, 260))
+            return marker to glyph
+        }
+
+        val (m1, g1) = centers(1f)
+        val (m2, g2) = centers(2f)
+        assertTrue(
+            "marker 中线必须贴首字墨迹中线：marker=$m1 glyph=$g1",
+            kotlin.math.abs(m1 - g1) <= 1.5f,
+        )
+        // 行盒高度取整到整 px（16 / 32），中线允许 1px 的取整差；旧实现这里是 8px 级的漂移。
+        assertEquals("行高变化不应让 marker 相对文字漂移", m1 - g1, m2 - g2, 1.0f)
     }
 
     @Test

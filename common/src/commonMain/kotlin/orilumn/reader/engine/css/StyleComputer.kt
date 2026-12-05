@@ -1336,7 +1336,8 @@ class StyleComputer(
     /**
      * P3-a `box-shadow`/`text-shadow` 解析：`[inset?] dx dy [blur] [spread?] [color]`。
      * `inset`/spread 不支持（内阴影无简单绘制口径）→ 整个声明丢弃；
-     * 颜色只认 `#hex`（其余回 currentColor＝null，由绘制点按文本色解）。
+     * 颜色认 `#hex`（三位/六位/八位，落盘前归一成 `#aarrggbb`）；没写颜色 ⇒ `null`＝
+     * `currentColor`，由绘制点按文本色解；写了但解不出 ⇒ 整条声明丢弃（CSS 口径）。
      */
     private fun parseShadow(value: String, fontSize: Float, parentFontPx: Float, allowInset: Boolean): BoxShadowParts? {
         val toks = splitWs(value.trim()).filter { it.isNotBlank() }
@@ -1347,7 +1348,11 @@ class StyleComputer(
         var color: String? = null
         for (t in toks) {
             if (t.startsWith("#") && color == null) {
-                color = t
+                // 颜色**立即归一**成 `#aarrggbb`（`parseCssColor` 认 #rgb/#rrggbb/#rrggbbaa 与命名色）。
+                // 曾经原样存 `#eff` 这类三位简写，落墨侧的解码器只认 6/8 位 ⇒ 解不出就回落成黑色，
+                // 于是「几乎看不见的浅色阴影」被画成黑色重影，标题凭空变粗。
+                // 解不出 ⇒ 整条声明无效（CSS 口径），丢弃而不是带着坏颜色落墨。
+                color = parseCssColor(t) ?: return null
                 continue
             }
             val len = parseLength(t.lowercase()) ?: return null // 未知 token 即整声明丢弃

@@ -208,7 +208,7 @@ class P5bEpub3FixtureTest {
         val note = findAll(root, "p").first { it.attrs["class"] == "note" }
         val s = styles[note]!!
         assertEquals(8f, s.borderRadius.topLeft, 1e-4f)
-        assertEquals(BoxShadow(2f, 3f, 4f, "#112233"), s.boxShadow)
+        assertEquals(BoxShadow(2f, 3f, 4f, "#ff112233"), s.boxShadow)
         assertEquals(TextShadow(1f, 1f, 0f, null), s.textShadow)
         assertEquals(0.5f, s.opacity, 1e-4f)
         assertEquals("bg.png", s.backgroundImageUrl)

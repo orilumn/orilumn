@@ -220,14 +220,16 @@ object ChapterStructureCodec {
 
     // ── v2 chapter file: post-process tree + sheet refs + nested v1 structure ──
     //
-    // Layout: [MAGIC][VERSION=2][TREE_VERSION][chapterIndex][cssHash]
+    // Layout: [MAGIC][VERSION=3][TREE_VERSION][chapterIndex][cssHash]
     //         [sheetCount][sheetHash…][baseHrefCount][baseHref…]
     //         [tree nodes pre-order][v1-structure-bytes]
+    // v3: 每个节点带上 `htmlAttrs`（章根记下的 `<html>` 属性）。漏写它 = 重开书后
+    //     整页底色/背景图静默消失，而树本身看起来「没变」，最难查。
     // The nested v1 section reuses [encode]/[decode] verbatim (its own header re-validates magic,
     // schema, cascade semantics, chapter and cssHash). v1 files (VERSION=1 right after MAGIC) are
     // rejected at the version gate and recomputed.
 
-    private const val VERSION_V2 = 2
+    private const val VERSION_V2 = 3
     private const val MAX_TREE_NODES = 500_000
     private const val MAX_TREE_DEPTH = 256
     private const val MAX_TAG_LEN = 256
@@ -293,6 +295,13 @@ object ChapterStructureCodec {
             writeUtf(buf, k, MAX_ATTR_KEY_LEN)
             writeUtf(buf, v, MAX_ATTR_VALUE_LEN)
         }
+        // v3：章根记下的 `<html>` 属性（CSS 2.1 §14.2 根背景传播的输入）。
+        if (node.htmlAttrs.size > MAX_ATTRS) throw IllegalArgumentException("html-attrs")
+        buf.writeInt(node.htmlAttrs.size)
+        for ((k, v) in node.htmlAttrs) {
+            writeUtf(buf, k, MAX_ATTR_KEY_LEN)
+            writeUtf(buf, v, MAX_ATTR_VALUE_LEN)
+        }
         writeUtf(buf, node.text, MAX_TEXT_LEN)
         if (node.children.size > MAX_TREE_NODES) throw IllegalArgumentException("children")
         buf.writeInt(node.children.size)
@@ -310,6 +319,14 @@ object ChapterStructureCodec {
             val v = readUtf(buf, MAX_ATTR_VALUE_LEN) ?: return null
             attrs[k] = v
         }
+        val htmlAttrCount = buf.readInt()
+        if (htmlAttrCount < 0 || htmlAttrCount > MAX_ATTRS) return null
+        val htmlAttrs = HashMap<String, String>(htmlAttrCount)
+        repeat(htmlAttrCount) {
+            val k = readUtf(buf, MAX_ATTR_KEY_LEN) ?: return null
+            val v = readUtf(buf, MAX_ATTR_VALUE_LEN) ?: return null
+            htmlAttrs[k] = v
+        }
         val text = readUtf(buf, MAX_TEXT_LEN) ?: return null
         val childCount = buf.readInt()
         if (childCount < 0 || childCount > MAX_TREE_NODES) return null
@@ -317,7 +334,7 @@ object ChapterStructureCodec {
         repeat(childCount) {
             children.add(readTree(buf, depth + 1) ?: return null)
         }
-        return MarkupElement(tag, attrs, children, text)
+        return MarkupElement(tag, attrs, children, text, htmlAttrs = htmlAttrs)
     }
 
     private fun writeUtf(buf: Buffer, s: String, maxLen: Int) {

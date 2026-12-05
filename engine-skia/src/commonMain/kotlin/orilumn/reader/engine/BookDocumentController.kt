@@ -1552,6 +1552,9 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     var startChar: Int = 0
         private set
 
+    /** True when [startChapter] came from saved progress (not the chapter-0 default). */
+    private var startFromSaved = false
+
     private var viewW = 0
     private var viewH = 0
 
@@ -1943,6 +1946,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         // Restore progress (equal chapter weights)
         if (bookId >= 0 && saved != null) parseLocator(saved.locator)?.let { (ch, char) ->
             startChapter = ch.coerceIn(0, chapterCount - 1)
+            startFromSaved = true
             // 存档的锚点是**原书空间**；排版 / 落位要的是应用修订后的渲染空间
             // （审阅视图下这份空间还要再换一次，由 renderedOffset 一并处理）。
             val original = char.coerceAtLeast(0)
@@ -2085,7 +2089,13 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             val unit = ensureChapterLayout(ch, char, headLift = false)
             val markup = unit?.markup
             if (unit != null && markup != null) {
-                val hasContent = markup.hasSignificantText()
+                // 续读位可能是整页插图章（卷封面/图版）：它是读者上次真正停留的一页，
+                // 不能按「无正文」跳过去。只有从书首扫描时才跳过插图页，落在首个正文章。
+                val hasContent = if (startFromSaved && ch == startChapter) {
+                    markup.hasVisibleContent()
+                } else {
+                    markup.hasSignificantText()
+                }
                 Logger.w(logTag, "locateStart: try ch=$ch ${ctx(unit)} hasContent=$hasContent char=$char")
                 if (hasContent) {
                     // Anchor temp streaming: the anchor page is the current temp page.
@@ -5729,7 +5739,8 @@ fun finalizeOnLeave(chapter: Int) {
 
 /** Cross-chapter flip landing (shared by the temp-exhausted and the normal pageSlices paths): walks
  *  [direction] from [fromChapter] to the first content-bearing chapter and returns its ENTRY page —
- *  first page forward, LAST page backward ([backwardEntryAnchorChar]). Skips blank/opening chapters.
+ *  first page forward, LAST page backward ([backwardEntryAnchorChar]). Skips chapters with neither
+ *  text nor an illustration (volume covers and plate pages are real content, not empty chapters).
  *  The target's markup is parsed BEFORE its first layout so the backward tail anchor can be computed
  *  ahead of building (no more head-anchored first build). */
 private suspend fun crossChapterLanding(fromChapter: Int, direction: Int): Pair<Int, PageSlice>? {
@@ -5746,7 +5757,7 @@ private suspend fun crossChapterLanding(fromChapter: Int, direction: Int): Pair<
         val markup = if (unit != null) ensureMarkup(next) else null
         if (unit == null || markup == null) { skipped.add(next); next += direction; continue }
         if (unit.inProgress == null) unit.invalidateForParam(currentHash)
-        if (!markup.hasSignificantText()) { skipped.add(next); next += direction; continue }
+        if (!markup.hasVisibleContent()) { skipped.add(next); next += direction; continue }
         val anchorChar = if (direction > 0) 0 else backwardEntryAnchorChar(unit, markup)
         ensureChapterLayout(next, anchorChar)
         var page = if (direction > 0) unit.pageSlices.firstOrNull() ?: unit.inProgress?.currentSlice
@@ -7504,7 +7515,7 @@ private fun finishCanonicalBackground(
         var landed: Int? = null
         for (c in listOf(target) + orderRemainingChapters(n, target, flipDir)) {
             val m = ensureMarkup(c) ?: continue
-            if (m.hasSignificantText()) { landed = c; break }
+            if (m.hasVisibleContent()) { landed = c; break }
         }
         val c = landed ?: run {
             Logger.w(logTag, "seek NULL: no landed chapter (fraction=$fraction target=$target)")
@@ -7557,7 +7568,7 @@ private fun finishCanonicalBackground(
             if (c !in 0 until chapters.size) return null
             val u = ensureChapterLayout(c) ?: continue
             val m = u.markup ?: continue
-            if (m.hasSignificantText()) {
+            if (m.hasVisibleContent()) {
                 val p = u.firstPage() ?: u.inProgress?.currentSlice ?: run {
                     Logger.w(logTag, "neighbor NULL: ch=$c no page (slices=${u.pageSlices.size} temp=${u.inProgress != null})")
                     continue
@@ -7594,27 +7605,45 @@ private fun finishCanonicalBackground(
         landed?.let { schedulePageSnapshot(chapter, it.charStart) }
     }
 
-    /** Locates the first content page of (or after) [index], skipping blank/cover chapters.
- *  Used by the TOC panel to jump to an arbitrary chapter. */
-    suspend fun openChapterStart(index: Int): Pair<Int, PageSlice>? {
+    /** Locates the first page of (or after) [index], skipping chapters that cannot show anything
+ *  (no text and no image). Used by the TOC panel to jump to an arbitrary chapter.
+ *
+ *  [textOnly] keeps the old "first reading page" semantics for `bookStart()`: an illustration-only
+ *  chapter (volume cover, plate) is a real page for TOC/flip navigation, but the reader still opens
+ *  a fresh book on the first chapter with text. If the whole book has no text (picture book), it
+ *  falls back to the first illustration page instead of returning null. */
+    suspend fun openChapterStart(index: Int, textOnly: Boolean = false): Pair<Int, PageSlice>? {
         clearFlipDir("chapter-start")
         preemptForNavigation()
         if (chapters.isEmpty()) return null
         var ch = index.coerceIn(0, chapters.size - 1)
+        // textOnly 的回退：整本书没有正文（画册）时不能回 null（封面页内前进会变成死键），
+        // 退到第一个「有插图」的章——它同样是一页能画出来的内容。
+        var imageFallback: Pair<Int, PageSlice>? = null
         while (ch < chapters.size) {
             val unit = ensureChapterLayout(ch)
             val m = unit?.markup
-            if (unit != null && m != null && m.hasSignificantText()) {
-                val page = unit.inProgress?.currentSlice ?: unit.firstPage()
-                if (page != null) {
-                    logJumpLanding("toc", ch)
-                    evictFarChapters(keep = ch)
-                    return ch to page
-                } else {
+            if (unit != null && m != null) {
+                val hasText = m.hasSignificantText()
+                val hasContent = if (textOnly) hasText else m.hasVisibleContent()
+                if (hasContent) {
+                    val page = unit.inProgress?.currentSlice ?: unit.firstPage()
+                    if (page != null) {
+                        logJumpLanding("toc", ch)
+                        evictFarChapters(keep = ch)
+                        return ch to page
+                    }
                     Logger.w(logTag, "toc NULL: ch=$ch no page (slices=${unit.pageSlices.size} temp=${unit.inProgress != null})")
+                } else if (textOnly && imageFallback == null && m.hasVisibleContent()) {
+                    (unit.inProgress?.currentSlice ?: unit.firstPage())?.let { imageFallback = ch to it }
                 }
             }
             ch++
+        }
+        imageFallback?.let { (c, page) ->
+            logJumpLanding("toc", c)
+            evictFarChapters(keep = c)
+            return c to page
         }
         return null
     }
@@ -7995,7 +8024,7 @@ private fun finishCanonicalBackground(
      * 只查「已经装配好的东西」，三处都不碰：不推进任何游标/指针、不 `ensureMarkup` 解析、
      * 不塑形/绑版式、不发 `notifyFlip()`。判据逐条对齐落位链（[crossChapterLanding] 与
      * [buildLayout]），这样预栅格备好的像素与真实翻页画的是同一页：
-     *  - 空章跳过与 `crossChapterLanding` 同口径（[hasSignificantText]），但**只在解析态已在时**判
+     *  - 空章跳过与 `crossChapterLanding` 同口径（[hasVisibleContent]），但**只在解析态已在时**判
      *    ——为了判空章去解析一章，是投机活不该付的代价；解析态未知就按有内容试，落位自会跳过；
      *  - 分页表必须与**当前版式参数**新鲜（`paramHash` + `contentRev`，与 [buildLayout] 同源）；
      *  - 这一页必须有绘制源：已绑窗口覆盖它，或 `pageCache` 里有装配产物。两者皆无 ⇒ null
@@ -8011,7 +8040,7 @@ private fun finishCanonicalBackground(
         while (index in 0 until chapters.size && hops < PEEK_EDGE_MAX_HOPS) {
             val u = unitAt(index) ?: return null
             if (u.inProgress != null) return null
-            if (u.markup?.hasSignificantText() == false) {
+            if (u.markup?.hasVisibleContent() == false) {
                 index += direction
                 hops++
                 continue

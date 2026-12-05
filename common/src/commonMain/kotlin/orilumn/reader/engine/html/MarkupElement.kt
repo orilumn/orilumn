@@ -87,6 +87,21 @@ class MarkupElement(
         return anyVisible(this)
     }
 
+    /**
+     * 章节是否至少能画出一页：有正文，**或有插图**（`<img>` 可替换块）。
+     *
+     * 用于跳转/翻页的空章判定：整页插图章（卷封面、图版、作者像）没有文本，但它是
+     * 读者该看到的一页，不能按「空章」跳过。书首仍然是正文先行——`bookStart()` 用
+     * [hasSignificantText] 单独判。
+     */
+    fun hasVisibleContent(): Boolean = hasSignificantText() || anyReplaceable(this)
+
+    private fun anyReplaceable(el: MarkupElement): Boolean {
+        if (el.tag == "img") return true
+        for (c in el.children) if (anyReplaceable(c)) return true
+        return false
+    }
+
     /** Walks from this node to the root (inclusive), nearest first. */
     val ancestorsOrRoot: Sequence<MarkupElement> get() = generateSequence(this) { it.parent }
 

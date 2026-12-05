@@ -30,4 +30,19 @@ class MarkupElementSignificantTest {
             ).hasSignificantText(),
         )
     }
+
+    @Test
+    fun `整页插图章算有内容`() {
+        // 章根 > div > img（svg 封面/图版转换后的形状）：没有文本，但这是读者要看的一页。
+        val plate = MarkupElement(
+            "body",
+            children = listOf(
+                MarkupElement("div", children = listOf(MarkupElement("img"))),
+            ),
+        )
+        assertFalse("no text", plate.hasSignificantText())
+        assertTrue("an illustration is visible content", plate.hasVisibleContent())
+        // 真正空白的章（无文本、无图）仍然判空。
+        assertFalse(MarkupElement("body", children = listOf(MarkupElement("div"))).hasVisibleContent())
+    }
 }

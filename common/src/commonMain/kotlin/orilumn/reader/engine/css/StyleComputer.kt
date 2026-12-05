@@ -354,6 +354,24 @@ class StyleComputer(
                 if (probe != null) secondPassMs = orilumn.reader.time.platformNowMs() - tS
             }
         }
+        // 主题的「正文两端对齐」只接管正文流，不接管**装饰性对齐**：书显式写 center / right
+        //（书名页、作者署名、落款、图注）是在表达版面位置，与「正文用什么对齐」是两根轴。
+        // 与等宽意图合并同型：主题决定默认长什么样，书对同一元素表达了另一根轴的明确意图时保留。
+        // 只在胜者是主题层时触发 —— 将来 UI / 自定义样式提供对齐设置时，读者显式值仍优先。
+        // 容器上的 center/right 经 parent 继承下来：中间层即使被主题的 justify 命中，也被父值
+        // 拦住（见 computeOne 的递归口径），因此 `<div class="center"><p>` 也能保持居中。
+        if (result.textAlign == TextAlign.JUSTIFY) {
+            val tier = cascade.winningTier(el, ancestors, inline, "text-align")
+            if (tier != null && cascade.isThemeTier(tier)) {
+                val own = cascade.authorTextAlign(el, ancestors, inline)?.let { parseTextAlign(it) }
+                val decorative = when {
+                    own == TextAlign.CENTER || own == TextAlign.RIGHT -> own
+                    parent.textAlign == TextAlign.CENTER || parent.textAlign == TextAlign.RIGHT -> parent.textAlign
+                    else -> null
+                }
+                if (decorative != null) result = result.copy(textAlign = decorative)
+            }
+        }
         if (probe != null) CascadeProbe.hit(0L, parseMs, buildMs, secondPassMs)
         // 通用族替换放在等宽意图合并**之后**：合并靠「族栈只有一项通用名」识别裸预设，
         // 先展开会让它失效（书的等宽声明被主题字族抹掉）。

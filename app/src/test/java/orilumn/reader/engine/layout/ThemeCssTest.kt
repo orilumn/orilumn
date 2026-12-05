@@ -144,13 +144,13 @@ class ThemeCssTest {
     }
 
     /**
-     * 层叠代价的诚实边界：theme=42 高于作者层全部声明（`Winner.beats` 先比 tier 再比特异度），
-     * 所以本条会盖掉书自己在 `<p>` 上写的居中。若要「书显式声明则从书、沉默才兜底」，得把这几行
-     * 挪到 `ua.css`（tier 10，作者层 20 压得过）—— 代价是原书设置也会跟着兜底，与「原书听书作者」
-     * 冲突。此断言把现状钉住，便于日后决策。
+     * 装饰性对齐保留：theme=42 在层叠上仍高于作者层全部声明（`Winner.beats` 先比 tier 再比特异度），
+     * 但「正文两端对齐」只接管正文流；书显式写的 center / right（书名页、作者署名、落款、图注）
+     * 由 `StyleComputer` 的「装饰性对齐合并」保留 —— 真书《茅盾文学奖全集》标题页的 `.type` 即此例。
+     * 作者写 left 仍由主题接管（正文排版偏好），详见 `ThemeAlignmentTest`。
      */
     @Test
-    fun `theme justify overrides author align on p because tier beats specificity`() {
+    fun `theme justify keeps book decorative center`() {
         val el = node("p", mapOf("class" to "copyrightbody"), listOf(MarkupElement("#text", text = "正文")))
         val root = node("body", children = listOf(el))
         val prof = profile("modern")
@@ -159,6 +159,6 @@ class ThemeCssTest {
             prof.bodyPx, StyleSheet(emptyList()), listOf(author),
             CssLayouter(prof).themeSheetFromProfile(prof),
         )
-        assertEquals(TextAlign.JUSTIFY, engine.compute(root)[el]!!.textAlign)
+        assertEquals(TextAlign.CENTER, engine.compute(root)[el]!!.textAlign)
     }
 }

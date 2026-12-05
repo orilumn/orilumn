@@ -81,10 +81,24 @@ class Cascade(
     }
 
     /** 含 font-family 声明的作者层规则（[authorFontFamily] 专用，构造后惰性过滤）。 */
-    private val fontFamilyMatchers: List<Matcher> by lazy {
-        matchers.filter { m ->
-            m.tierNormal < READER_TIER_MIN && m.declarations.any { d -> d.property == "font-family" }
+    private val fontFamilyMatchers: List<Matcher> by lazy { authorMatchersOf("font-family") }
+
+    /** 含 text-align 声明的作者层规则（[authorTextAlign] 专用）。 */
+    private val textAlignMatchers: List<Matcher> by lazy { authorMatchersOf("text-align") }
+
+    /** 作者侧（tier < [READER_TIER_MIN]）声明了 [property] 的规则。 */
+    private fun authorMatchersOf(property: String): List<Matcher> =
+        matchers.filter { m -> m.tierNormal < READER_TIER_MIN && m.declarations.any { it.property == property } }
+
+    /** [winningTier] 用：属性 → 声明了它的全部规则（含读者上层）。 */
+    private val matchersByProp: Map<String, List<Matcher>> by lazy {
+        val map = HashMap<String, MutableList<Matcher>>()
+        for (m in matchers) {
+            val props = HashSet<String>()
+            for (d in m.declarations) props.add(d.property)
+            for (p in props) map.getOrPut(p) { ArrayList(2) }.add(m)
         }
+        map
     }
 
     init {
@@ -352,16 +366,21 @@ class Cascade(
     }
 
     /**
-     * 作者层（sheets + 内联，tiers 见 [READER_TIER_MIN] 以下）胜出的 `font-family` 原始值；
+     * 作者层（样式表 + 表示型属性 + 内联，tiers 在 [READER_TIER_MIN] 以下）对 [property] 的最终
+     * 原始值。读者三层（主题 / UI / 自定义样式）不参与 —— 读者显式设置始终优先。
      *
-     * 给「等宽意图合并」用：主题层写 `serif`/`sans-serif` 时，只有书把同一元素声明成
-     * `monospace`（这段是代码）才需要把它并回栈首；书的**具名字族不再前置**——主题（读者的
-     * 全局字体）接管字族，否则「现代模式除等宽外全无衬线」做不到。
-     * 只走含 font-family 声明的作者规则（构造时预过滤），元素级开销可忽略。
+     * 给「语义合并」用（等宽意图、装饰性对齐）：主题层接管某个属性的默认值后，书如果对同一元素
+     * 表达了**另一根轴**的明确意图，仍应保留。只走含该属性声明的作者规则（构造时预过滤）。
      */
-    fun authorFontFamily(el: MarkupElement, ancestors: List<MarkupElement>, inlineDecls: List<Declaration>): String? {
+    private fun authorValue(
+        property: String,
+        matchers: List<Matcher>,
+        el: MarkupElement,
+        ancestors: List<MarkupElement>,
+        inlineDecls: List<Declaration>,
+    ): String? {
         var best: Winner? = null
-        for (m in fontFamilyMatchers) {
+        for (m in matchers) {
             if (!m.anyTag && el.tag !in m.rightTags) continue
             var matched: Selector? = null
             for (sel in m.matchers) {
@@ -369,15 +388,22 @@ class Cascade(
             }
             if (matched == null) continue
             for (d in m.declarations) {
-                if (d.property != "font-family") continue
+                if (d.property != property) continue
                 val tier = if (d.important) m.tierImportant else m.tierNormal
                 val cand = Winner(d.value, d.important, tier, matched, m.order)
                 if (cand.beats(best)) best = cand
             }
         }
+        // HTML 表示型属性（`align="center"` 等，tier 15）同样是书作者的意图。
+        for (p in PRESENTATION_ATTRS) {
+            if (p.property != property) continue
+            val v = htmlAttrOrigin(el, p) ?: continue
+            val cand = Winner(v, false, 15, null, 0)
+            if (cand.beats(best)) best = cand
+        }
         var inlineOrder = 10
         for (d in inlineDecls) {
-            if (d.property == "font-family") {
+            if (d.property == property) {
                 val tier = if (d.important) 41 else 30
                 val cand = Winner(d.value, d.important, tier, null, inlineOrder)
                 if (cand.beats(best)) best = cand
@@ -386,6 +412,73 @@ class Cascade(
         }
         return best?.value
     }
+
+    /**
+     * 作者层胜出的 `font-family` 原始值（「等宽意图合并」用）。
+     *
+     * 主题层写 `serif`/`sans-serif` 时，只有书把同一元素声明成 `monospace`（这段是代码）才需要
+     * 把它并回栈首；书的**具名字族不再前置**——主题（读者的全局字体）接管字族，否则「现代模式
+     * 除等宽外全无衬线」做不到。
+     */
+    fun authorFontFamily(el: MarkupElement, ancestors: List<MarkupElement>, inlineDecls: List<Declaration>): String? =
+        authorValue("font-family", fontFamilyMatchers, el, ancestors, inlineDecls)
+
+    /**
+     * 作者层胜出的 `text-align` 原始值（含 `align` 表示属性；「装饰性对齐保留」用）。
+     *
+     * 主题层的两端对齐只接管正文流（left / justify）；书显式写 center / right（书名页、作者署名、
+     * 落款、图注）是在表达版面位置，不是正文排版偏好，见 [StyleComputer.computeOne]。
+     */
+    fun authorTextAlign(el: MarkupElement, ancestors: List<MarkupElement>, inlineDecls: List<Declaration>): String? =
+        authorValue("text-align", textAlignMatchers, el, ancestors, inlineDecls)
+
+    /**
+     * [property] 在完整级联里的胜者 tier；没有任何声明时返回 null。
+     *
+     * [StyleComputer] 用它区分「这条值来自主题基线」还是「读者在 UI / 自定义样式里显式覆盖」：
+     * 只有主题基线才允许被书的语义意图替换。只扫描声明了该属性的规则，元素级开销可忽略。
+     */
+    fun winningTier(
+        el: MarkupElement,
+        ancestors: List<MarkupElement>,
+        inlineDecls: List<Declaration>,
+        property: String,
+    ): Int? {
+        var best: Winner? = null
+        for (m in matchersByProp[property].orEmpty()) {
+            if (!m.anyTag && el.tag !in m.rightTags) continue
+            var matched: Selector? = null
+            for (sel in m.matchers) {
+                if (sel.matches(el, ancestors)) { matched = sel; break }
+            }
+            if (matched == null) continue
+            for (d in m.declarations) {
+                if (d.property != property) continue
+                val tier = if (d.important) m.tierImportant else m.tierNormal
+                val cand = Winner(d.value, d.important, tier, matched, m.order)
+                if (cand.beats(best)) best = cand
+            }
+        }
+        for (p in PRESENTATION_ATTRS) {
+            if (p.property != property) continue
+            val v = htmlAttrOrigin(el, p) ?: continue
+            val cand = Winner(v, false, 15, null, 0)
+            if (cand.beats(best)) best = cand
+        }
+        var inlineOrder = 10
+        for (d in inlineDecls) {
+            if (d.property == property) {
+                val tier = if (d.important) 41 else 30
+                val cand = Winner(d.value, d.important, tier, null, inlineOrder)
+                if (cand.beats(best)) best = cand
+            }
+            inlineOrder++
+        }
+        return best?.tier
+    }
+
+    /** 该 tier 是否属于排版主题层（theme 42/46；UI 44/48 与自定义样式 45/49 不算）。 */
+    fun isThemeTier(tier: Int): Boolean = tier == themeTier.first || tier == themeTier.second
 
     /** Parses a bare inline `style` string into [Declaration]s (property/value + !important) and
      *  immediately expands any CSS logical-property aliases to physical names (LTR horizontal). */

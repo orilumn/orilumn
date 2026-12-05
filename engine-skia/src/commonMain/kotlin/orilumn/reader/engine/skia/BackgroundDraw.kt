@@ -30,26 +30,29 @@ fun Canvas.drawPageBackground(
     yOff: Float,
     image: Image? = null,
     /**
-     * 整页内容区高（画布坐标 px；-1 = 不知道，按盒几何画）。
+     * 整页高（画布坐标 px，**含页边距**；-1 = 不知道，按盒几何画）。
      *
-     * CSS 2.1 §14.2 的根元素背景传播：画布 = 视口，不是 body 那点内容高。分页后视口就是
-     * 一页，故仅当调用方知道页高时才能铺满；未知时退回盒几何（旧行为）。
+     * CSS 2.1 §14.2 的根元素背景传播：画布 = 视口，不是 body 那点内容框。分页后视口就是
+     * 一整页（含页边距），故仅当调用方知道页尺寸时才铺满；未知时退回盒几何（旧行为）。
      */
     pageH: Float = -1f,
+    /** 整页宽（画布坐标 px，含页边距；≤0 = 未知，横向退回盒几何）。 */
+    pageW: Float = -1f,
 ) {
     val argb = bg.argb
-    // 根元素背景铺满整页：竖直方向直接用画布 [0, pageH]，不再看盒上下缘（也不做 yOff 平移）。
+    // 根元素背景铺满整页：直接用画布 [0, pageW] × [0, pageH]，不再看盒四缘
+    //（也不做 xOff/yOff 平移）。页边距属于「画布」，不属于 body 的盒。
     val fillsPage = bg.pageFill && pageH > 0f
-    val l = xOff + bg.left
+    val l = if (fillsPage) 0f else xOff + bg.left
     val t = if (fillsPage) 0f else yOff + bg.yTop.toFloat()
-    val r = xOff + bg.right
+    val r = if (fillsPage && pageW > 0f) pageW else xOff + bg.right
     val b = if (fillsPage) pageH else yOff + bg.yBottom.toFloat()
     if (r <= l || b <= t) return
     // CSS Backgrounds 3 §2.8：底色与背景图都画在**绘制区**（background-clip）内，
     // 默认 border-box 时与本 rect 重合（旧路径零变化）；阴影仍按 border-box 画。
     val clipArea = if (fillsPage) null else bg.bgClip
-    val pl = xOff + (clipArea?.left ?: bg.left)
-    val pr = xOff + (clipArea?.right ?: bg.right)
+    val pl = if (fillsPage) 0f else xOff + (clipArea?.left ?: bg.left)
+    val pr = if (fillsPage && pageW > 0f) pageW else xOff + (clipArea?.right ?: bg.right)
     val pt = if (clipArea != null) maxOf(t, yOff + clipArea.top) else t
     val pb = if (clipArea != null) minOf(b, yOff + clipArea.bottom) else b
     val paintRadii = clipArea?.radii ?: bg.radii
@@ -88,7 +91,7 @@ fun Canvas.drawPageBackground(
     }
     // P3-b: 背景图（底色之上；边框环是独立 rect，后画即在上，合规范层序）。
     if (image != null && !bg.bgSrc.isNullOrBlank() && image.width > 0 && image.height > 0) {
-        drawBgTiles(this, bg, pl, pt, pr, pb, paintRadii, xOff, yOff, image, fillsPage, pageH)
+        drawBgTiles(this, bg, pl, pt, pr, pb, paintRadii, xOff, yOff, image, fillsPage, pageH, pageW)
     }
 }
 
@@ -106,11 +109,14 @@ private fun drawBgTiles(
     image: Image,
     fillsPage: Boolean = false,
     pageH: Float = -1f,
+    pageW: Float = -1f,
 ) {
     // 定位区（background-origin）：平铺原点与 size 的 % 都以它为基准，未裁剪、跨页连续。
+    // 根元素背景传播到画布时，定位区就是整页（含页边距）：作者写 `100% auto; center bottom`
+    // 想的是「这一页」，页边距是读者的，不该拿去缩作者的图。
     val pos = bg.bgPos
-    val aLeft = xOff + (pos?.left ?: bg.left)
-    val aRight = xOff + (pos?.right ?: bg.right)
+    val aLeft = if (fillsPage) 0f else xOff + (pos?.left ?: bg.left)
+    val aRight = if (fillsPage && pageW > 0f) pageW else xOff + (pos?.right ?: bg.right)
     val anchorTop = if (fillsPage) 0f else yOff + (pos?.top ?: bg.yTop).toFloat()
     val anchorBottom = if (fillsPage) pageH else yOff + (pos?.bottom ?: bg.yBottom).toFloat()
     // 退化（旧 PageBackground 构造）即回落本 rect。

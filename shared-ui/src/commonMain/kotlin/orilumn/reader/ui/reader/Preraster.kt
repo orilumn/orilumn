@@ -68,6 +68,9 @@ fun PrerasterOnPrefill(
     contentTop: Float,
     contentRight: Float,
     contentBottom: Float,
+    /** 整页尺寸（含页边距）；栅格与绘制路径同口径，否则指纹不等、首帧仍要重栅。 */
+    pageWidthPx: Float,
+    pageHeightPx: Float,
     pageBg: Int,
     inkColor: Int,
     contentRevision: Int,
@@ -121,7 +124,10 @@ fun PrerasterOnPrefill(
     }
 
     // 几何/颜色随设置与视口变化，重建即重挂信号订阅。
-    LaunchedEffect(contentLeft, contentTop, contentRight, contentBottom, pageBg, inkColor, contentRevision, hostRevision) {
+    LaunchedEffect(
+        contentLeft, contentTop, contentRight, contentBottom,
+        pageWidthPx, pageHeightPx, pageBg, inkColor, contentRevision, hostRevision,
+    ) {
         val hostNow = hostRef.value
         val rendererNow = rendererRef.value
         val imgCacheNow = imgCacheRef.value
@@ -182,6 +188,8 @@ fun PrerasterOnPrefill(
                             contentTop = contentTop,
                             contentRight = contentRight,
                             contentBottom = contentBottom,
+                            pageWidthPx = pageWidthPx,
+                            pageHeightPx = pageHeightPx,
                             pageBg = pageBg,
                             inkColor = inkColor,
                             contentRevision = contentRevision,
@@ -239,6 +247,8 @@ internal suspend fun prerasterPage(
     contentTop: Float,
     contentRight: Float,
     contentBottom: Float,
+    pageWidthPx: Float,
+    pageHeightPx: Float,
     pageBg: Int,
     inkColor: Int,
     contentRevision: Int,
@@ -325,8 +335,9 @@ internal suspend fun prerasterPage(
         chapter = pos.chapter,
         charStart = pos.slice.charStart,
         charEnd = pos.slice.charEnd,
-        widthPx = (contentRight - contentLeft).toInt(),
-        heightPx = (contentBottom - contentTop).toInt(),
+        // 与 `rememberPageContent` 同口径：按**整页**（含页边距）记尺寸。
+        widthPx = pageWidthPx.toInt(),
+        heightPx = pageHeightPx.toInt(),
         contentRevision = contentRevision,
         bgColor = pageBg,
         inkColor = inkColor,
@@ -337,10 +348,11 @@ internal suspend fun prerasterPage(
         renderer.preraster(
             lines = inked,
             contentLeft = contentLeft,
-            contentRectLeft = contentLeft,
-            contentRectTop = contentTop,
-            contentRectRight = contentRight,
-            contentRectBottom = contentBottom,
+            // 栅格是整页（含页边距）：原点 (0,0)。
+            pageRectLeft = 0f,
+            pageRectTop = 0f,
+            pageRectRight = pageWidthPx,
+            pageRectBottom = pageHeightPx,
             pageBg = pageBg,
             backgrounds = bgs,
             bgImages = bgImages,

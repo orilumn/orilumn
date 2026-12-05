@@ -24,11 +24,13 @@ import orilumn.reader.engine.skia.drawPageBackground
  *
  * 坐标约定（与 `ReaderPageCanvas` 同款，勿改）：
  *  - 调用方传入的 [lines]/[backgrounds]/[images] 一律是**页坐标系**（章节绝对 Y 已减去 shift）；
- *  - 本函数**自己**把屏幕坐标换算到离屏画布（原点 = 内容区左上）：X 减 `contentRectLeft`、
- *    Y 减 `contentRectTop`——三类元素统一在这里做，**不许各 actual 各自平移**。
+ *  - 本函数**自己**把屏幕坐标换算到离屏画布（原点 = 页左上角）：X 减 `pageRectLeft`、
+ *    Y 减 `pageRectTop`——三类元素统一在这里做，**不许各 actual 各自平移**。
  *    （P0a 教训：Android actual 起初只平移了 lines/backgrounds 而漏了 images，插图整体下移
  *    一个上边距，肉眼可见；像素 A/B 逮到。故把换算收进本函数，让"漏一类"不可表达。）
- *  - 裁剪区恒为整块内容区 `[0,0,w,h]`。
+ *  - 栅格覆盖**整页**（含页边距，`[0,0,w,h]`），不再是版心：根元素背景（`pageFill`）要铺到
+ *    页边距，翻页卷曲拿到的也必须是整页一张不透明图。
+ *  - 裁剪区恒为整页 `[0,0,w,h]`。
  *
  * 绘制顺序（**改这里等于改屏幕像素**，顺序有物理含义：底 → 盒背景 → 文字 → 插图）：
  *  1. `clear(pageBg)`：页面底色打底（卷曲时页背不能透明）；
@@ -39,8 +41,9 @@ import orilumn.reader.engine.skia.drawPageBackground
 internal fun drawPageContent(
     canvas: Canvas,
     contentLeft: Float,
-    contentRectLeft: Float,
-    contentRectTop: Float,
+    /** 页左上角在屏幕坐标系里的位置（阅读面恒为 0,0；放大镜/测试可控）。 */
+    pageRectLeft: Float,
+    pageRectTop: Float,
     lines: List<DrawLine>,
     backgrounds: List<PageBackground>,
     bgImages: Map<String, orilumn.reader.engine.skia.DecodedImage>,
@@ -51,8 +54,8 @@ internal fun drawPageContent(
     drawer: LineWindowDrawer,
 ) {
     canvas.clear(pageBg)
-    val xOff = contentLeft - contentRectLeft
-    val yOff = contentRectTop.roundToInt()
+    val xOff = contentLeft - pageRectLeft
+    val yOff = pageRectTop.roundToInt()
     if (backgrounds.isNotEmpty()) {
         for (bg in backgrounds) {
             // E11：`overflow` 祖先裁剪 —— 画布裁剪（不做矩形求交：圆角/阴影/背景图平铺原点保持原样）。
@@ -70,7 +73,10 @@ internal fun drawPageContent(
                 false
             }
             try {
-                canvas.drawPageBackground(bg, xOff, -yOff.toFloat(), bg.bgKey()?.let { bgImages[it]?.image }, pageH = h.toFloat())
+                canvas.drawPageBackground(
+                    bg, xOff, -yOff.toFloat(), bg.bgKey()?.let { bgImages[it]?.image },
+                    pageH = h.toFloat(), pageW = w.toFloat(),
+                )
             } finally {
                 if (saved) canvas.restore()
             }

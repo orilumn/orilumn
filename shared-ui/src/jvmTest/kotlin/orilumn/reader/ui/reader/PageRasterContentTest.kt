@@ -45,20 +45,21 @@ class PageRasterContentTest {
     private fun raster(
         pageBg: Int = this.pageBg,
         backgrounds: List<orilumn.reader.engine.skia.PageBackground> = emptyList(),
+        bgImages: Map<String, orilumn.reader.engine.skia.DecodedImage> = emptyMap(),
         images: List<PageImageSlot> = emptyList(),
         contentLeft: Float = 0f,
-        contentRectLeft: Float = 0f,
-        contentRectTop: Float = 0f,
+        pageRectLeft: Float = 0f,
+        pageRectTop: Float = 0f,
     ): Array<IntArray> {
         val s = Surface.makeRasterN32Premul(w, h)
         drawPageContent(
             canvas = s.canvas,
             contentLeft = contentLeft,
-            contentRectLeft = contentRectLeft,
-            contentRectTop = contentRectTop,
+            pageRectLeft = pageRectLeft,
+            pageRectTop = pageRectTop,
             lines = emptyList(),
             backgrounds = backgrounds,
-            bgImages = emptyMap(),
+            bgImages = bgImages,
             images = images,
             pageBg = pageBg,
             w = w,
@@ -152,32 +153,30 @@ class PageRasterContentTest {
     }
 
     /**
-     * 回归锁（P0a 真机像素 A/B 逮到的 bug）：`contentRectTop != 0` 时（真实阅读面永远如此——
-     * 上边距 100px 起），**三类元素必须统一减去它**。初版 actual 只平移了 lines/backgrounds，
-     * 插图整体下移一个上边距，肉眼可见「图压着文字/图文错位」。
+     * 回归锁（P0a 真机像素 A/B 逮到的 bug）：`pageRectTop != 0` 时（离屏画布原点不是页左上角时），
+     * **三类元素必须统一减去它**。初版 actual 只平移了 lines/backgrounds，
+     * 插图整体下移一个页原点，肉眼可见「图压着文字/图文错位」。
      */
     @Test
-    fun `contentRectTop 非零时插图与文字同样被归一`() {
+    fun `pageRectTop 非零时插图与文字同样被归一`() {
         val red = solidImage(0xFFFF0000.toInt(), 8, 8)
-        // 页坐标 yTop=90（栅格高 120，上边距 100 ⇒ 40 仍可见），离屏原点=内容区左上 ⇒ 落在 y=-10 不可见，
-        // 故取 yTop=150 会被裁掉；改用 yTop=90/2：见下——真正要锁的是「减了 yOff」。
-        // 用 yTop=130、height=40：归一后 y=30..70 可见。
+        // 真正要锁的是「减了 yOff」：页坐标 yTop=130、height=40，页原点 100 ⇒ 归一后 y=30..70 可见。
         val slot = PageImageSlot(img(20, 130, 60, 40), red)
-        val px = raster(images = listOf(slot), contentRectTop = 100f)
-        assertTrue("图未随 contentRectTop 上移：${Integer.toHexString(px[30][20])}",
+        val px = raster(images = listOf(slot), pageRectTop = 100f)
+        assertTrue("图未随 pageRectTop 上移：${Integer.toHexString(px[30][20])}",
             argbNear(px[30][20], 0xFFFF0000.toInt()))
         assertTrue("图心不对：${Integer.toHexString(px[50][50])}", argbNear(px[50][50], 0xFFFF0000.toInt()))
         assertTrue("归一后下沿不该溢出：${Integer.toHexString(px[75][50])}", argbNear(px[75][50], pageBg))
     }
 
-    /** 同样锁 X：`contentLeft - contentRectLeft` 才是离屏 X 原点。 */
+    /** 同样锁 X：`contentLeft - pageRectLeft` 才是离屏 X 原点。 */
     @Test
-    fun `contentRectLeft 非零时插图 X 归一`() {
+    fun `pageRectLeft 非零时插图 X 归一`() {
         val red = solidImage(0xFFFF0000.toInt(), 8, 8)
         val slot = PageImageSlot(img(20, 20, 40, 40), red)
-        // 画布原点 = 内容区左边（contentRectLeft=0），内容区左缘在屏幕 60 ⇒ xOff=60 ⇒ 图落 x=80
-        val px = raster(images = listOf(slot), contentLeft = 60f, contentRectLeft = 0f)
-        assertTrue("X 未按 contentLeft-contentRectLeft 归一：${Integer.toHexString(px[30][80])}",
+        // 画布原点 = 页左边（pageRectLeft=0），版心左缘在页坐标 60 ⇒ xOff=60 ⇒ 图落 x=80
+        val px = raster(images = listOf(slot), contentLeft = 60f, pageRectLeft = 0f)
+        assertTrue("X 未按 contentLeft-pageRectLeft 归一：${Integer.toHexString(px[30][80])}",
             argbNear(px[30][80], 0xFFFF0000.toInt()))
         assertTrue("未归一时会落在这里（应为底色）：${Integer.toHexString(px[30][20])}",
             argbNear(px[30][20], pageBg))
@@ -222,5 +221,47 @@ class PageRasterContentTest {
         )
         assertTrue("已解出那张丢了", argbNear(px[20][20], 0xFFFF0000.toInt()))
         assertTrue("未解出那张没画占位：${Integer.toHexString(px[80][120])}", argbNear(px[80][120], 0xFFDDDDDD.toInt()))
+    }
+
+    /**
+     * CSS 2.1 §14.2：根元素背景传播到**画布**（= 整页，含页边距），不是 body 的盒。
+     * 这里 body 的盒只有版心 [40,160]，但整页 200×120 都必须被它的底色盖住。
+     */
+    @Test
+    fun `根元素底色铺到页边距而不是只铺版心`() {
+        val bg = orilumn.reader.engine.skia.PageBackground(
+            left = 40, yTop = 10, yBottom = 110, right = 160,
+            argb = 0xFF336699.toInt(), pageFill = true,
+        )
+        val px = raster(backgrounds = listOf(bg))
+        assertTrue("左侧页边距没被书的底色盖住", argbNear(px[60][5], bg.argb))
+        assertTrue("右上页边距没被书的底色盖住", argbNear(px[5][195], bg.argb))
+        assertTrue("版心内应是书的底色", argbNear(px[60][100], bg.argb))
+    }
+
+    /**
+     * 背景图的定位区同样是**整页**（M2）：`background-size: 20px 20px; position: right bottom`
+     * 落在 180..200 × 100..120（页右下角），而不是版心 40..160 的右下角。
+     */
+    @Test
+    fun `根元素背景图按整页定位而不是按版心定位`() {
+        val img = solidImage(0xFF00FF00.toInt(), 10, 10)
+        val bg = orilumn.reader.engine.skia.PageBackground(
+            left = 40, yTop = 10, yBottom = 110, right = 160,
+            argb = 0, pageFill = true,
+            bgSrc = "bg.png", bgChapterHref = "ch.xhtml",
+            bgRepeat = orilumn.reader.engine.css.BackgroundRepeat.NO_REPEAT,
+            bgPosition = orilumn.reader.engine.css.BackgroundPosition(xPct = 1f, yPct = 1f),
+            bgSize = orilumn.reader.engine.css.BackgroundSize(widthPx = 20f, heightPx = 20f),
+        )
+        val px = raster(backgrounds = listOf(bg), bgImages = mapOf("ch.xhtml|bg.png" to img))
+        assertTrue(
+            "图未落在页右下角：${Integer.toHexString(px[105][185])}",
+            argbNear(px[105][185], 0xFF00FF00.toInt()),
+        )
+        assertTrue(
+            "图被按版心右下角定位了（定位基准错）",
+            argbNear(px[109][145], pageBg),
+        )
     }
 }

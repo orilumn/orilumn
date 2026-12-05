@@ -66,7 +66,8 @@ data class PageContent(
  * 首帧只有几何、位图后到。把它藏进一个 composable 后，调用方不必知道「哪些字段是同步的、
  * 哪些会晚一帧」，也不会漏抄 `remember` 键——这类漏抄的后果是静默的旧像素。
  *
- * @param contentWidthPx/HeightPx 栅格尺寸（内容区），进 [PageRasterKey]：视口变了像素就得重画。
+ * @param pageWidthPx/pageHeightPx 栅格尺寸（**整页**，含页边距），进 [PageRasterKey]：
+ *   视口变了像素就得重画。
  */
 @Composable
 fun rememberPageContent(
@@ -74,8 +75,8 @@ fun rememberPageContent(
     pos: ReaderPos?,
     contentRevision: Int,
     hostRevision: Int,
-    contentWidthPx: Int,
-    contentHeightPx: Int,
+    pageWidthPx: Int,
+    pageHeightPx: Int,
     bgColor: Int,
     inkColor: Int,
     imgCache: PageImageCache<DecodedImage>,
@@ -207,14 +208,15 @@ fun rememberPageContent(
 
     // P0b 页身份键：页 + 视口 + 修订号 + 主题色 → 渲染器多页位图缓存的下标。
     // 少任何一项都会静默复用旧像素（视口变、字重变、换色都必须重画）。
-    val rasterKey = remember(pos, contentRevision, hostRevision, contentWidthPx, contentHeightPx, bgColor, inkColor) {
+    // 尺寸按**整页**记（含页边距），与 `PageRasterSpec` 的栅格尺寸同口径。
+    val rasterKey = remember(pos, contentRevision, hostRevision, pageWidthPx, pageHeightPx, bgColor, inkColor) {
         pos?.let {
             PageRasterKey(
                 chapter = it.chapter,
                 charStart = it.slice.charStart,
                 charEnd = it.slice.charEnd,
-                widthPx = contentWidthPx,
-                heightPx = contentHeightPx,
+                widthPx = pageWidthPx,
+                heightPx = pageHeightPx,
                 contentRevision = contentRevision,
                 bgColor = bgColor,
                 inkColor = inkColor,
@@ -239,3 +241,12 @@ fun rememberPageContent(
         pageFrameLead = pageFrameLead,
     )
 }
+
+/**
+ * 本页是否带书的**整页背景图**（`body` 的 `background-image` 传播到画布）。
+ *
+ * 页脚页码在**有整页背景图**的页上不画：页码落在这里会直接压在插图上看不清，也不该盖住
+ * 作者排的整页画面。只有底色（无图）时照常显示页码。
+ */
+internal fun List<PageBackground>?.hasBookPageImage(): Boolean =
+    this?.any { it.pageFill && !it.bgSrc.isNullOrBlank() } == true

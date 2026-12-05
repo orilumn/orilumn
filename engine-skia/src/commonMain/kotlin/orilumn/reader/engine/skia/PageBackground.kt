@@ -48,8 +48,8 @@ data class PageBackground(
      */
     val bgClip: orilumn.reader.engine.laying.BgArea? = null,
     /**
-     * CSS 2.1 §14.2：根元素背景传播到画布。渲染层把它铺满整页内容区（页高、页宽），
-     * 平铺/定位锚点也按整页算，而不是正文行带。
+     * CSS 2.1 §14.2：根元素背景传播到画布。渲染层把它铺满**整页**（含页边距，页宽 × 页高），
+     * 平铺/定位锚点也按整页算，而不是正文行带或 body 的盒宽。
      */
     val pageFill: Boolean = false,
     /**

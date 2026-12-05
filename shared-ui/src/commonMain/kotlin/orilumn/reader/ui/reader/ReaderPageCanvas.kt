@@ -16,8 +16,8 @@ import kotlin.math.roundToInt
  * 断行与字体集合）画到 CMP Canvas 上，替换掉旧 Android `BodyPageView` 的 StaticLayout 渲染。
  *
  * 几何约定：宿主行是**章节绝对 Y**，本画布按窗口首行 ([ReaderMath.shiftToPageFrame]) 平移到内容区顶部，
- * 再落位到物理内容区（[contentLeft/Top]）；[contentRectLeft/Top/Right/Bottom] 为可视内容区边界，
- * 窗口外行由裁剪丢弃。文字墨色以 [inkColor] 为准：行数据是 `remember(pos)` 锁死的，换主题色常常不触发
+ * 再落位到物理页坐标（[contentLeft/Top] 是版心位置）；[pageRectLeft/Top/Right/Bottom] 是**整页**
+ * （含页边距）边界，窗口外行由裁剪丢弃。文字墨色以 [inkColor] 为准：行数据是 `remember(pos)` 锁死的，换主题色常常不触发
  * 重排版（分页键故意排除颜色），绘制时盖章是唯一与重排/缓存路径无关的落墨点；[DrawLine.inkColor]
  * 只做版式侧回退（旧直绘路径）。底色由 [pageBg] 打底（Android 离屏 surface / 桌面 Compose 背景同色）。
  *
@@ -32,10 +32,10 @@ internal fun ReaderPageCanvas(
     content: PageContent?,
     contentLeft: Float,
     contentTop: Float,
-    contentRectLeft: Float,
-    contentRectTop: Float,
-    contentRectRight: Float,
-    contentRectBottom: Float,
+    pageRectLeft: Float,
+    pageRectTop: Float,
+    pageRectRight: Float,
+    pageRectBottom: Float,
     pageBg: Int,
     /** 文本墨色（ARGB Int，调用方喂主题 fgColor）：逐帧盖章，与行数据的版式缓存无关。 */
     inkColor: Int = 0xFF000000.toInt(),
@@ -158,10 +158,10 @@ internal fun ReaderPageCanvas(
                 canvas = publishOnlyCanvas ?: drawContext.canvas,
                 contentLeft = contentLeft,
                 lines = inked,
-                contentRectLeft = contentRectLeft,
-                contentRectTop = contentRectTop,
-                contentRectRight = contentRectRight,
-                contentRectBottom = contentRectBottom,
+                pageRectLeft = pageRectLeft,
+                pageRectTop = pageRectTop,
+                pageRectRight = pageRectRight,
+                pageRectBottom = pageRectBottom,
                 pageBg = pageBg,
                 backgrounds = bgs,
                 bgImages = content?.bgImages ?: emptyMap(),
@@ -175,8 +175,8 @@ internal fun ReaderPageCanvas(
         val overlayTexture = if (overlay != null && overlayLayer != null &&
             overlayTextMeasurer != null && !overlay.isEmpty
         ) {
-            val ow = if (overlayWidthPx > 0) overlayWidthPx else (contentRectRight - contentRectLeft).toInt()
-            val oh = if (overlayHeightPx > 0) overlayHeightPx else (contentRectBottom - contentRectTop).toInt()
+            val ow = if (overlayWidthPx > 0) overlayWidthPx else (pageRectRight - pageRectLeft).toInt()
+            val oh = if (overlayHeightPx > 0) overlayHeightPx else (pageRectBottom - pageRectTop).toInt()
             overlayLayer.obtain(
                 key = listOf(overlay, ow, oh, density),
                 widthPx = ow,

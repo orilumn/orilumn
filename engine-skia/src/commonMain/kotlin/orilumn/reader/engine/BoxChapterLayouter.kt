@@ -4245,10 +4245,11 @@ class BoxChapterLayouter(
             borderBox.clipRect = borderBox.inheritedClip(clip::get)
             out.add(borderBox)
         }
-        // CSS 2.1 §14.2：根元素（`body`）的背景传播到画布 —— 叶→背景属主的映射刻意止步于
+        // CSS 2.1 §14.2：根元素（`body`）的背景图传播到画布 —— 叶→背景属主的映射刻意止步于
         // `body`（`backgroundOwnerElement` 的 `tag != "body"` 守卫），故这里单独补一条整页填充：
-        // 盒上带 `body`，`BoxDrawer` 认它为根、渲染层按整页铺开（`PageBackground.pageFill`）。
-        // 少了它，轻路径（临时页 / 增量页）整页背景色与背景图全无，只有磁盘表页才看得见。
+        // 盒上带 `body`，`BoxDrawer` 认它为根、渲染层按整页铺开（`PageBackground.pageFill`），
+        // 底色则由 `BoxDrawer` 丢弃、让位给阅读主题。少了它，轻路径（临时页 / 增量页）的
+        // 整页背景图全无，只有磁盘表页才看得见。
         val rootEl = prepare.markup.takeIf { it.tag == "body" && !aggTop.containsKey(it) }
         if (rootEl != null) {
             val rootStyle = prepare.resolveStyle(rootEl)

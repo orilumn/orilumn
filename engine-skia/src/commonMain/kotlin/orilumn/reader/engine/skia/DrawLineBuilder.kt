@@ -307,7 +307,9 @@ object DrawLineBuilder {
         val bandTop = result.lines[firstLine].yTop
         val bandBottom = result.lines[pageEnd - 1].yBottom
         if (bandBottom <= bandTop) return emptyList()
-        return BoxDrawer.drawOnPage(result.boxes, firstLine, pageEnd, bandTop, bandBottom, density).mapNotNull { r ->
+        return BoxDrawer.drawOnPage(
+            result.boxes, firstLine, pageEnd, bandTop, bandBottom, density,
+        ).mapNotNull { r ->
             val argb = cssHexToArgb(r.colorHex) ?: return@mapNotNull null
             PageBackground(
                 left = r.left,

@@ -476,11 +476,40 @@ class PageFrameTilingTest {
         val s = fwd.page.slice
         val fill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
             .firstOrNull { it.pageFill }
-        assertTrue("临时页没有整页背景填充 ⇒ 首屏丢整页底色与背景图", fill != null)
-        assertEquals("整页背景色取书里 body 的底色", 0xFF123456.toInt(), fill!!.argb)
+        assertTrue("临时页没有整页背景填充 ⇒ 首屏丢整页背景图", fill != null)
+        assertEquals("页面底色归阅读主题，不画书里 body 的底色", 0, fill!!.argb)
         assertEquals("整页背景图取书里 body 的 url", "bg.png", fill.bgSrc)
         assertEquals("整页填充横向铺满版心（左缘）", 0, fill.left)
         assertEquals("整页填充横向铺满版心（右缘）", contentW, fill.right)
+    }
+
+    /**
+     * 现代 / 传统等阅读主题只接管页面**底色**（`profile.bgColor`）：书里 `body` 的
+     * `background-color` 不画，但背景图照旧传播为整页填充（与阅读主题无关）。
+     */
+    @Test
+    fun `reader theme keeps the book body image but drops its color`() {
+        val cssPage = CssBundle(
+            listOf(
+                """
+                body { margin: 0; font-size: 16px; line-height: 1.5;
+                       background: #123456 url(bg.png) no-repeat bottom right; background-size: cover; }
+                p { margin: 16px 0; }
+                """.trimIndent(),
+            ),
+        )
+        val markup = converter.convert(
+            "<html><body><p>正文。${"正文内容。".repeat(30)}</p></body></html>",
+        )!!
+        val modern = TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "modern"))
+        val light = layouter.prepareLight(markup, cssPage, modern, contentW, ChapterStructureCache(), 600)
+        val fwd = layouter.shapeTempPageForward(light, modern, contentW, 600, 0, cache = null, startLine = 0)!!
+        val s = fwd.page.slice
+        val fill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
+            .firstOrNull { it.pageFill }
+        assertTrue("现代主题也必须画书里 body 的背景图", fill != null)
+        assertEquals("页面底色归阅读主题，不画书里 body 的底色", 0, fill!!.argb)
+        assertEquals("整页背景图取书里 body 的 url", "bg.png", fill.bgSrc)
     }
 
     /** 首个带 [cls] 的元素（fixture 定位用；不依赖实现式）。 */

@@ -48,6 +48,11 @@ object BoxDrawer {
      * @param pageEndLine exclusive last line index of the page.
      * @param bandTop the first line's top (layout y) — the page's visual top edge.
      * @param bandBottom the last line's bottom (layout y) — the page's visual bottom edge.
+     *
+     * 根元素（`body`）的背景按 CSS 2.1 §14.2 传播到整页画布，但**只传播背景图**：
+     * 页面底色永远由阅读器自己的阅读主题决定（`profile.bgColor`），书里 `body` 的
+     * `background-color` 一律不画 —— 否则透明底的书页插图会把书写的灰底透出来，
+     * 压过读者的阅读主题。其他元素的背景色/图照旧，只动 `body` 自身。
      */
     fun drawOnPage(
         boxes: List<LayoutBox>,
@@ -60,10 +65,16 @@ object BoxDrawer {
         if (bandBottom <= bandTop) return emptyList()
         val out = ArrayList<DrawRect>()
         for (box in boxes) {
-            // CSS 2.1 §14.2：根元素（这里树根恒为 `body`）的背景被传播到画布，
+            val isBody = box.el?.tag == "body"
+            // CSS 2.1 §14.2：根元素（这里树根恒为 `body`）的背景图被传播到画布，
             // 不再按它自己的内容盒绘制。判定就放在绘制模型这一处，渲染层无感。
-            val isRoot = box.el?.tag == "body"
-            emit(box, out, pageStartLine, pageEndLine, bandTop, bandBottom, deviceScale = deviceScale, isRoot = isRoot)
+            emit(
+                box, out, pageStartLine, pageEndLine, bandTop, bandBottom,
+                deviceScale = deviceScale, isRoot = isBody,
+                // 页面底色归阅读主题：body 自己的 background-color 不画（不降级成普通盒底，
+                // 否则仍会盖住阅读器背景）。背景图照画。
+                dropOwnColor = isBody,
+            )
         }
         return out
     }
@@ -78,6 +89,7 @@ object BoxDrawer {
         parentAlpha: Float = 1f,
         deviceScale: Float = 1f,
         isRoot: Boolean = false,
+        dropOwnColor: Boolean = false,
     ) {
         // Skip boxes whose lines don't intersect the target page — the block belongs entirely
         // to a different page (pushed via break-inside:avoid, or ended on a previous page).
@@ -110,7 +122,7 @@ object BoxDrawer {
         // E10：`visibility: hidden` 的盒**不画自身底色/边框**，但子树照走（后代可 `visibility: visible`
         // 翻回显形）；盒占位不受影响（layout 与绘制分离，`display:none` 才是去盒）。
         if (!box.style.visibilityHidden) {
-            emitBackground(box, out, top, bottom, alpha, clip, canvasFill = isRoot)
+            emitBackground(box, out, top, bottom, alpha, clip, canvasFill = isRoot, dropOwnColor = dropOwnColor)
             emitBorders(box, out, top, bottom, alpha, clip, deviceScale)
         }
         for (child in box.childBoxes) {
@@ -134,8 +146,10 @@ object BoxDrawer {
         alpha: Float,
         clip: ClipRect?,
         canvasFill: Boolean = false,
+        /** 根元素 `body`：只把背景图铺到整页，`background-color` 让位给阅读主题。 */
+        dropOwnColor: Boolean = false,
     ) {
-        val color = box.style.backgroundColorHex
+        val color = if (dropOwnColor) null else box.style.backgroundColorHex
         val shadow = box.style.boxShadow
         // P3-b: 背景图（url 为空即无图；随盒几何走同一 DrawRect，绘制层按 repeat/position/size 平铺）。
         val bgImage = box.style.backgroundImageUrl?.takeIf { it.isNotBlank() }?.let {

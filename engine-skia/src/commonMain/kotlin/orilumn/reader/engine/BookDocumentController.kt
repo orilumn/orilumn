@@ -50,6 +50,7 @@ import orilumn.reader.engine.paging.chapterStartPagesOf
 import orilumn.reader.engine.paging.Paginator
 import orilumn.reader.engine.skia.DrawLine
 import orilumn.reader.engine.skia.PagedLayout
+import orilumn.reader.engine.skia.withReaderPageColor
 import orilumn.reader.engine.text.LayoutParamKey
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.engine.laying.ParagraphShapeRef
@@ -7414,7 +7415,9 @@ private fun finishCanonicalBackground(
         if (slice.kind != PageSlice.Kind.TEXT) return null
         val (layout, s) = readbackFor(unit, slice) ?: return null
         if (s.firstLine < 0) return null
-        return layout.pageBackgrounds(s.firstLine, s.lastLineExclusive).ifEmpty { null }
+        val backgrounds = layout.pageBackgrounds(s.firstLine, s.lastLineExclusive).ifEmpty { null }
+        // 书的整页底色是否画，归阅读主题决定（颜色不进分页键，换主题不重排、只重栅格）。
+        return backgrounds?.withReaderPageColor(profile.useBookPageColor)
     }
 
     /** 按 [PageImage] 取原字节（直解用，不经 skia 缩放/PNG 往返）；缺失回 null。 */

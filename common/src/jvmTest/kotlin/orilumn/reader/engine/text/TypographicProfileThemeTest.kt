@@ -243,6 +243,19 @@ class TypographicProfileThemeTest {
     }
 
     @Test
+    fun `book page color follows the reading theme, not the layout theme`() {
+        // 阅读主题 = 原书设置（bgOverride 空、白天）⇒ 听书的 body 底色。
+        assertTrue(TypographicProfile.build(ReaderSettings.DEFAULT).useBookPageColor)
+        // 与排版主题无关：现代 / 传统下仍是原书设置，就仍听书。
+        assertTrue(TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "modern")).useBookPageColor)
+        assertTrue(TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "traditional")).useBookPageColor)
+        // 读者选了具体阅读主题 ⇒ 页面底色归阅读主题，书底色不画。
+        assertFalse(TypographicProfile.build(ReaderSettings.DEFAULT.copy(bgOverride = "#ffffff")).useBookPageColor)
+        // 夜间是显式选择 ⇒ 即使 bgOverride 为空也不画书的亮色底。
+        assertFalse(TypographicProfile.build(ReaderSettings.DEFAULT.copy(scheme = "night")).useBookPageColor)
+    }
+
+    @Test
     fun `original preset clears book-local typography overrides without touching margins`() {
         val dirty = ReaderSettings.DEFAULT.copy(
             layoutTheme = "modern",

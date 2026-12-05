@@ -77,3 +77,17 @@ data class PageBackground(
     private fun orilumn.reader.engine.laying.BgArea.shifted(dy: Int): orilumn.reader.engine.laying.BgArea =
         copy(top = top + dy, bottom = bottom + dy)
 }
+
+/**
+ * 阅读主题对整页底色的取舍（回读层，与绘制模型/分页快照解耦）。
+ *
+ * 绘制模型（`BoxDrawer.drawOnPage`）总是把 `body` 的底色与背景图一起传播成 [pageFill]，
+ * 与主题无关，分页快照因此能跨阅读主题复用。这里再按读者的阅读主题决定是否真的画书的底色：
+ *  - [useBookPageColor] = true（阅读主题 = 原书设置）⇒ 原样保留书的 `body` 底色；
+ *  - false（读者选了具体阅读主题 / 夜间）⇒ 把 [pageFill] 的填充色清零，让阅读器底色透出来。
+ *
+ * 背景图（[bgSrc]）不受影响，始终保留；非整页填充（普通盒背景）一律不动。
+ */
+fun List<PageBackground>.withReaderPageColor(useBookPageColor: Boolean): List<PageBackground> =
+    if (useBookPageColor) this
+    else map { if (it.pageFill && it.argb != 0) it.copy(argb = 0) else it }

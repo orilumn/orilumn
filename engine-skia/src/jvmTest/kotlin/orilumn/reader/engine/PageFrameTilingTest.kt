@@ -8,6 +8,7 @@ import orilumn.reader.engine.laying.BoxBookLayout
 import orilumn.reader.engine.paging.BookLayout
 import orilumn.reader.engine.paging.PageSlice
 import orilumn.reader.engine.skia.PagedLayout
+import orilumn.reader.engine.skia.withReaderPageColor
 import orilumn.reader.engine.text.TypographicProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -477,15 +478,16 @@ class PageFrameTilingTest {
         val fill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
             .firstOrNull { it.pageFill }
         assertTrue("临时页没有整页背景填充 ⇒ 首屏丢整页背景图", fill != null)
-        assertEquals("页面底色归阅读主题，不画书里 body 的底色", 0, fill!!.argb)
+        // 绘制模型与主题无关：底色与背景图都保留，是否画底色由回读层按阅读主题决定。
+        assertEquals("整页填充保留书里 body 的底色", 0xFF123456.toInt(), fill!!.argb)
         assertEquals("整页背景图取书里 body 的 url", "bg.png", fill.bgSrc)
         assertEquals("整页填充横向铺满版心（左缘）", 0, fill.left)
         assertEquals("整页填充横向铺满版心（右缘）", contentW, fill.right)
     }
 
     /**
-     * 现代 / 传统等阅读主题只接管页面**底色**（`profile.bgColor`）：书里 `body` 的
-     * `background-color` 不画，但背景图照旧传播为整页填充（与阅读主题无关）。
+     * 阅读主题对整页底色的取舍在**回读层**：绘制模型始终保留书的底色与背景图，
+     * `withReaderPageColor` 只在阅读主题不是「原书设置」时把底色清零、图照留。
      */
     @Test
     fun `reader theme keeps the book body image but drops its color`() {
@@ -505,11 +507,27 @@ class PageFrameTilingTest {
         val light = layouter.prepareLight(markup, cssPage, modern, contentW, ChapterStructureCache(), 600)
         val fwd = layouter.shapeTempPageForward(light, modern, contentW, 600, 0, cache = null, startLine = 0)!!
         val s = fwd.page.slice
-        val fill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
+        val modelFill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
             .firstOrNull { it.pageFill }
-        assertTrue("现代主题也必须画书里 body 的背景图", fill != null)
-        assertEquals("页面底色归阅读主题，不画书里 body 的底色", 0, fill!!.argb)
-        assertEquals("整页背景图取书里 body 的 url", "bg.png", fill.bgSrc)
+        assertTrue("整页填充必须存在（图始终保留）", modelFill != null)
+        assertEquals("绘制模型保留书里 body 的底色", 0xFF123456.toInt(), modelFill!!.argb)
+        assertEquals("整页背景图取书里 body 的 url", "bg.png", modelFill.bgSrc)
+
+        // 阅读主题 = 原书设置 ⇒ 保留书的底色。
+        val original = TypographicProfile.build(ReaderSettings.DEFAULT)
+        assertTrue("原书设置应听书的整页底色", original.useBookPageColor)
+        assertEquals(
+            "原书设置下书底色照画",
+            0xFF123456.toInt(),
+            listOf(modelFill).withReaderPageColor(original.useBookPageColor).single().argb,
+        )
+
+        // 读者选了具体阅读主题 ⇒ 底色清零、图保留。
+        val explicit = TypographicProfile.build(ReaderSettings.DEFAULT.copy(bgOverride = "#ffffff"))
+        assertTrue("具体阅读主题不得听书的整页底色", explicit.useBookPageColor.not())
+        val dropped = listOf(modelFill).withReaderPageColor(explicit.useBookPageColor).single()
+        assertEquals("具体阅读主题下书底色清零", 0, dropped.argb)
+        assertEquals("背景图仍保留", "bg.png", dropped.bgSrc)
     }
 
     /** 首个带 [cls] 的元素（fixture 定位用；不依赖实现式）。 */

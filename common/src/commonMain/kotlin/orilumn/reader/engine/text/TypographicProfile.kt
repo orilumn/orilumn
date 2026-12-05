@@ -92,6 +92,18 @@ data class TypographicProfile(
      * 倍率一律由平台层实测后传入，内核只做乘法，不猜设备参数。
      */
     val density: Float = 1f,
+    /**
+     * 是否画书里 `body` 的整页**底色**（阅读主题 = 原书设置，且不是夜间模式）。
+     *
+     * 背景**图**不受此开关影响，始终传播到整页（见 `BoxDrawer.drawOnPage`）；只有底色受控：
+     *  - 阅读主题 = 原书设置（[ReaderSettings.bgOverride] 为空）⇒ 听书，画出书的 `body` 底色；
+     *  - 读者选了具体阅读主题（精白 / 象牙白 / 自定义…）⇒ 页面底色归阅读主题，书底色不画；
+     *  - 夜间模式是读者显式选择 ⇒ 一律不画书的亮色底。
+     *
+     * 该判断落在回读层（`BookDocumentController.pageBackgrounds`），不进分页键：颜色本就
+     * 刻意排除在 `LayoutParamKey` 之外，换主题不重排，只重栅格。
+     */
+    val useBookPageColor: Boolean = true,
 ) {
 
     /** 主题感知链接色（Z4 单源）：暗底亮青 (#71B8FF) / 亮底深蓝 (#1A66CC)，按背景亮度判定。
@@ -190,6 +202,8 @@ data class TypographicProfile(
                 letterSpacingEm = s.letterSpacing?.let { Math.round(it.coerceIn(-100.0, 100.0)) / 500f },
                 cjkLatinSpacingEm = (s.cjkLatinSpacing.coerceIn(0.0, 100.0) / 100f).toFloat(),
                 density = density,
+                // 阅读主题 = 原书设置（bgOverride 空）才听书的 body 底色；夜间是显式选择，一律让位。
+                useBookPageColor = s.bgOverride.isBlank() && s.scheme != "night",
             )
         }
 

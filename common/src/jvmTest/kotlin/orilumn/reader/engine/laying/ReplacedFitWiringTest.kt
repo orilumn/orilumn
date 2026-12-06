@@ -222,4 +222,26 @@ class ReplacedFitWiringTest {
         val r = layout(MarkupElement("body", children = listOf(figure(10, 3000, imgStyle = "float:left"))), contentH = 100)
         assertNull(imgOf(r).replaceableFitH)
     }
+
+    @Test
+    fun `匿名换行叶与图相邻_预算不因缺样式崩`() {
+        // 书名页那种页面：容器里用 `<br/>` 留白，旁边一张图。`<br/>` 合成的是排版层的匿名
+        // `#text` 叶，**不在级联表里**；预算量块间落差要取相邻叶的样式，缺键曾抛
+        // `NoSuchElementException` 直接崩回书架（真机：目录点「书名页」、版权页向后翻页）。
+        val r = layout(
+            MarkupElement(
+                "body",
+                children = listOf(
+                    MarkupElement("br"),
+                    figure(10, 300),
+                    MarkupElement("br"),
+                    para("后文"),
+                ),
+            ),
+            contentH = 100,
+        )
+        val img = imgOf(r)
+        assertEquals("图高过一页 ⇒ 缩到一页", 100, img.replaceableFitH)
+        assertEquals(100, img.replaceableHeight)
+    }
 }

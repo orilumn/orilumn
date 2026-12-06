@@ -48,6 +48,11 @@ object BoxDrawer {
      * @param pageEndLine exclusive last line index of the page.
      * @param bandTop the first line's top (layout y) — the page's visual top edge.
      * @param bandBottom the last line's bottom (layout y) — the page's visual bottom edge.
+     *
+     * 根元素（`body`）的背景按 CSS 2.1 §14.2 传播到整页画布：底色与背景图一起传播，
+     * 并标记为 [DrawRect.pageFill]。这里**只做与主题无关的几何传播**——书写的整页底色
+     * 最终是否画由阅读主题在回读层决定（`TypographicProfile.useBookPageColor`），
+     * 否则分页快照会被阅读主题绑死、换主题就得重排。其他元素的背景色/图照旧。
      */
     fun drawOnPage(
         boxes: List<LayoutBox>,
@@ -59,7 +64,13 @@ object BoxDrawer {
     ): List<DrawRect> {
         if (bandBottom <= bandTop) return emptyList()
         val out = ArrayList<DrawRect>()
-        for (box in boxes) emit(box, out, pageStartLine, pageEndLine, bandTop, bandBottom, deviceScale = deviceScale)
+        for (box in boxes) {
+            // CSS 2.1 §14.2：根元素（这里树根恒为 `body`）的背景被传播到画布，
+            // 不再按它自己的内容盒绘制。判定就放在绘制模型这一处，渲染层无感。
+            // 底色是否真的画出来由阅读主题在回读层决定（见 `useBookPageColor`）。
+            val isRoot = box.el?.tag == "body"
+            emit(box, out, pageStartLine, pageEndLine, bandTop, bandBottom, deviceScale = deviceScale, isRoot = isRoot)
+        }
         return out
     }
 
@@ -72,6 +83,7 @@ object BoxDrawer {
         bandBottom: Int,
         parentAlpha: Float = 1f,
         deviceScale: Float = 1f,
+        isRoot: Boolean = false,
     ) {
         // Skip boxes whose lines don't intersect the target page — the block belongs entirely
         // to a different page (pushed via break-inside:avoid, or ended on a previous page).
@@ -104,7 +116,7 @@ object BoxDrawer {
         // E10：`visibility: hidden` 的盒**不画自身底色/边框**，但子树照走（后代可 `visibility: visible`
         // 翻回显形）；盒占位不受影响（layout 与绘制分离，`display:none` 才是去盒）。
         if (!box.style.visibilityHidden) {
-            emitBackground(box, out, top, bottom, alpha, clip)
+            emitBackground(box, out, top, bottom, alpha, clip, canvasFill = isRoot)
             emitBorders(box, out, top, bottom, alpha, clip, deviceScale)
         }
         for (child in box.childBoxes) {
@@ -120,30 +132,107 @@ object BoxDrawer {
     private fun shiftBand(v: Int, dy: Int): Int =
         if (dy == 0 || v == Int.MIN_VALUE || v == Int.MAX_VALUE) v else v + dy
 
-    private fun emitBackground(box: LayoutBox, out: MutableList<DrawRect>, bandTop: Int, bandBottom: Int, alpha: Float, clip: ClipRect?) {
-        if (box.contentWidth <= 0 || box.contentBottom <= box.contentTop) return
+    private fun emitBackground(
+        box: LayoutBox,
+        out: MutableList<DrawRect>,
+        top: Int,
+        bottom: Int,
+        alpha: Float,
+        clip: ClipRect?,
+        canvasFill: Boolean = false,
+    ) {
         val color = box.style.backgroundColorHex
         val shadow = box.style.boxShadow
-        // P3-b: 背景图（url 为空即无图；随盒几何走同一 DrawRect，绘制层按 repeat/position 平铺）。
+        // P3-b: 背景图（url 为空即无图；随盒几何走同一 DrawRect，绘制层按 repeat/position/size 平铺）。
         val bgImage = box.style.backgroundImageUrl?.takeIf { it.isNotBlank() }?.let {
-            BackgroundImage(it, box.style.backgroundRepeat, box.style.backgroundPosition)
+            BackgroundImage(it, box.style.backgroundRepeat, box.style.backgroundPosition, box.style.backgroundSize)
         }
         if (color == null && shadow == null && bgImage == null) return
+        // CSS 2.1 §14.2：根元素（body）的背景传播到画布 —— 由渲染层铺满整页内容区
+        // （[DrawRect.pageFill]），不按 body 那点内容高。`draw()` 的整章哨兵无从谈「整页」。
+        val fillsCanvas = canvasFill && top != Int.MIN_VALUE && bottom != Int.MAX_VALUE && bottom > top
+        if (box.contentWidth <= 0 || box.contentBottom <= box.contentTop) return
         val w = box.contentWidth
         val h = box.contentBottom - box.contentTop
         val radii = box.style.borderRadius.resolved(w, h, box.style.borderRadiusPct)
         val resolvedShadow = shadow?.copy(
             colorHex = shadow.colorHex ?: box.style.colorHex ?: FALLBACK_INK_HEX,
         )
+        // CSS Backgrounds 3 §2.7/§2.8：定位区（origin）与绘制区（clip）各自解成像素矩形。
+        // 底色与背景图都裁在绘制区；`background-position`/`background-size` 的基准是定位区。
+        // 默认（origin=padding-box / clip=border-box）时绘制区就是本 rect ⇒ 只有非默认
+        // clip 才解矩形，没有背景图的盒完全不解，热路径不增分配。
+        val bgPos = if (bgImage != null) bgArea(box, box.style.backgroundOrigin, radii) else null
+        val bgClip = if (box.style.backgroundClip == orilumn.reader.engine.css.BackgroundBox.BORDER) {
+            null
+        } else {
+            bgArea(box, box.style.backgroundClip, radii)
+        }
         // E12：`position: relative` 的绘制偏移 —— 盒几何与页带同平移，等价「先偏移再裁」。
         val dx = box.relOffsetX
         val dy = box.relOffsetY
         pushRect(
             out, DrawKind.BACKGROUND, box.contentTop + dy, box.contentLeft + dx, box.contentBottom + dy, box.contentLeft + w + dx,
-            color ?: TRANSPARENT_HEX, shiftBand(bandTop, dy), shiftBand(bandBottom, dy), radii, alpha, resolvedShadow, bgImage = bgImage,
-            bgBoxTop = box.contentTop + dy, bgBoxBottom = box.contentBottom + dy, clip = clip,
+            color ?: TRANSPARENT_HEX, shiftBand(top, dy), shiftBand(bottom, dy), radii, alpha, resolvedShadow, bgImage = bgImage,
+            bgPos = bgPos?.shifted(dx, dy), bgClip = bgClip?.shifted(dx, dy), clip = clip, pageFill = fillsCanvas,
         )
     }
+
+    /**
+     * CSS Backgrounds 3 §2.7/§2.8：把 `background-origin` / `background-clip` 的关键字解成
+     * 本盒的绝对像素矩形（border / padding / content 三选一）。
+     *
+     * 内层盒的圆角按「外层圆角 − 相邻两边内缩量」钳到 0（规范 §5.2 的内外圆角关系），
+     * 只做圆形近似（椭圆圆角已按 `min(w,h)` 折成圆）。
+     */
+    private fun bgArea(
+        box: LayoutBox,
+        which: orilumn.reader.engine.css.BackgroundBox,
+        outerRadii: orilumn.reader.engine.css.CornerRadius,
+    ): BgArea {
+        val st = box.style
+        val b = st.border
+        val p = st.padding
+        var l = box.contentLeft
+        var t = box.contentTop
+        var r = box.contentLeft + box.contentWidth
+        var bt = box.contentBottom
+        // 每边的内缩量（px，边框/内边距都按四舍五入落到整像素，与盒几何同口径）。
+        var inTop = 0f
+        var inRight = 0f
+        var inBottom = 0f
+        var inLeft = 0f
+        if (which != orilumn.reader.engine.css.BackgroundBox.BORDER) {
+            val bt2 = b.top.roundToInt()
+            val br2 = b.right.roundToInt()
+            val bb2 = b.bottom.roundToInt()
+            val bl2 = b.left.roundToInt()
+            l += bl2; t += bt2; r -= br2; bt -= bb2
+            inTop = bt2.toFloat(); inRight = br2.toFloat(); inBottom = bb2.toFloat(); inLeft = bl2.toFloat()
+        }
+        if (which == orilumn.reader.engine.css.BackgroundBox.CONTENT) {
+            val pt = p.top.roundToInt()
+            val pr = p.right.roundToInt()
+            val pb = p.bottom.roundToInt()
+            val pl = p.left.roundToInt()
+            l += pl; t += pt; r -= pr; bt -= pb
+            inTop += pt; inRight += pr; inBottom += pb; inLeft += pl
+        }
+        if (r < l) r = l
+        if (bt < t) bt = t
+        val rad = if (inTop == 0f && inRight == 0f && inBottom == 0f && inLeft == 0f) outerRadii else
+            orilumn.reader.engine.css.CornerRadius(
+                topLeft = (outerRadii.topLeft - maxOf(inTop, inLeft)).coerceAtLeast(0f),
+                topRight = (outerRadii.topRight - maxOf(inTop, inRight)).coerceAtLeast(0f),
+                bottomRight = (outerRadii.bottomRight - maxOf(inBottom, inRight)).coerceAtLeast(0f),
+                bottomLeft = (outerRadii.bottomLeft - maxOf(inBottom, inLeft)).coerceAtLeast(0f),
+            )
+        return BgArea(l, t, r, bt, rad)
+    }
+
+    /** [BgArea] 随 `position: relative` 的绘制偏移平移。 */
+    private fun BgArea.shifted(dx: Int, dy: Int): BgArea =
+        if (dx == 0 && dy == 0) this else BgArea(left + dx, top + dy, right + dx, bottom + dy, radii)
 
     /** Fallback ink for currentColor when no text color is chained (matches the theme default). */
     const val FALLBACK_INK_HEX = "#ff000000"
@@ -267,13 +356,14 @@ object BoxDrawer {
         shadow: orilumn.reader.engine.css.BoxShadow? = null,
         strokeWidthPx: Float = 0f,
         bgImage: BackgroundImage? = null,
-        bgBoxTop: Int = 0,
-        bgBoxBottom: Int = 0,
+        bgPos: BgArea? = null,
+        bgClip: BgArea? = null,
         clip: ClipRect? = null,
+        pageFill: Boolean = false,
     ) {
         val t = maxOf(top, bandTop)
         val b = minOf(bottom, bandBottom)
-        if (b > t) out.add(DrawRect(kind, t, left, b, right, color, radii, alpha, shadow, strokeWidthPx, bgImage, bgBoxTop, bgBoxBottom, clip))
+        if (b > t) out.add(DrawRect(kind, t, left, b, right, color, radii, alpha, shadow, strokeWidthPx, bgImage, bgPos, bgClip, clip, pageFill))
     }
 }
 

@@ -79,9 +79,10 @@ class InlineImageFlowTest {
             imageLoader = if (withImages) ImageLoader(StubReader(png)) else null,
         ).also { it.bindChapterContext(chapterHref) }
 
-    private fun heavy(markup: String, withImages: Boolean = true): LayoutReadback {
+    private fun heavy(markup: String, withImages: Boolean = true, css: String? = null): LayoutReadback {
         val l = layouter(withImages)
-        val prep = l.prepare(HtmlTreeConverter().convert(markup)!!, CssBundle(emptyList()), profile, contentW, contentH)
+        val bundle = CssBundle(css?.let { listOf(it) } ?: emptyList())
+        val prep = l.prepare(HtmlTreeConverter().convert(markup)!!, bundle, profile, contentW, contentH)
         val product = l.fullLayout(prep, profile, contentW, contentH)
         return product.layout as LayoutReadback
     }
@@ -188,6 +189,25 @@ class InlineImageFlowTest {
         assertEquals(30, im.widthPx)
         assertEquals("高度取 yBottom − yTop", 12, im.yBottom - im.yTop)
         assertTrue("CSS 尺寸够用 ⇒ 隐占位", firstLineWithSlot(rb).imgHidden.isNotEmpty())
+    }
+
+    /** 章节标题的上标注释图标：`sup img{vertical-align:text-top}` 必须贴行顶，不能行盒居中。 */
+    @Test
+    fun `text-top 行内图贴行顶而不是行盒居中`() {
+        val markup = """
+            <html><body>
+            <h1>历届获奖名单<sup><a href="#note1"><img src="note.png" width="16" height="16" /></a></sup></h1>
+            </body></html>
+        """.trimIndent()
+        // 走书里的选择器路径（不是内联样式），顺带锁住 sup 的 UA `vertical-align: super` 不干扰图片。
+        val rb = heavy(markup, css = "sup img { vertical-align: text-top; }")
+        val im = imagesOnSlotPage(rb).single()
+        val line = firstLineWithSlot(rb)
+        assertEquals("text-top 必须把图顶对齐行顶", line.yTop, im.yTop)
+        assertTrue(
+            "text-top 不能落在 BASELINE 的行盒居中位置：img=${im.yTop} line=${line.yTop}..${line.yBottom}",
+            im.yTop < line.yTop + (line.yBottom - line.yTop - im.heightPx) / 2,
+        )
     }
 
     @Test

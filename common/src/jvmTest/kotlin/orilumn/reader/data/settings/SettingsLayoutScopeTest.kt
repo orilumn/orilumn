@@ -76,7 +76,8 @@ class SettingsLayoutScopeTest {
      * 注意与**标注色槽**区分：后者是新建标注的墨色快照，不参与页面配色，已登记为无重排字段。
      */
     private val inertFields = listOf(
-        "theme", "colorTheme", "scheme", "bgOverride", "fgOverride", "schemaVersion",
+        "theme", "colorTheme", "scheme", "bgOverride", "fgOverride",
+        "readingThemeOriginal", "schemaVersion",
     )
 
     /** 造一个「只把该字段改成明显不同的值」的实例。 */
@@ -146,6 +147,7 @@ class SettingsLayoutScopeTest {
         "scheme" -> s.copy(scheme = if (s.scheme == "day") "night" else "day")
         "bgOverride" -> s.copy(bgOverride = if (s.bgOverride.isEmpty()) "#123456" else "")
         "fgOverride" -> s.copy(fgOverride = if (s.fgOverride == "#000000") "#fefefe" else "#000000")
+        "readingThemeOriginal" -> s.copy(readingThemeOriginal = !s.readingThemeOriginal)
         "schemaVersion" -> s.copy(schemaVersion = s.schemaVersion + 1)
         else -> error("未分类字段：$field")
     }

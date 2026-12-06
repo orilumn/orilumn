@@ -22,6 +22,11 @@ import kotlin.math.roundToInt
  * UA + author only, so the result is the book's own voice rather than an echo of the current sliders.
  * Every measure is the most frequent value over all `<p>` elements (document-order tie-break),
  * quantized to its slider step.
+ *
+ * **唯一例外是首行缩进**：`text-indent` 的生效值还要看排版主题层（传统 2em / 现代 0），
+ * 而主题层刻意**不**写进 `ReaderSettings.firstLineIndent`（见 `docs/设置模型整改计划.md` §3.4）。
+ * 读者没拖过缩进滑条时，面板要显示的是「当前实际缩进」，所以 [snapshot] 允许另传
+ * [indentStyles]（含主题层）只用于首行缩进一项；行距 / 段距 / 字距仍是书自己的读数。
  */
 object BookStyleProbe {
 
@@ -38,9 +43,18 @@ object BookStyleProbe {
     )
 
     /** Snapshots [firstLineIndentEm], [lineSpacingRatio], [paragraphSpacingEm] and
-     *  [bodyLetterSpacingEm] in one pass. [root] 给出时按**与引擎同一边取样**（树序第一个 `<p>`）。 */
-    fun snapshot(styles: Map<MarkupElement, ComputedStyle>, root: MarkupElement? = null): Snapshot = Snapshot(
-        firstLineIndent = firstLineIndentEm(styles),
+     *  [bodyLetterSpacingEm] in one pass. [root] 给出时按**与引擎同一边取样**（树序第一个 `<p>`）。
+     *
+     *  @param indentStyles 首行缩进读数所用的级联结果（可含排版主题层；默认同 [styles]）。
+     *         其余三项始终从 [styles] 读 —— 主题层的行高/段距由阅读参数与 UI 层另行乘算，
+     *         混进来会让面板显示的是滑块回声而不是书的节奏。
+     */
+    fun snapshot(
+        styles: Map<MarkupElement, ComputedStyle>,
+        root: MarkupElement? = null,
+        indentStyles: Map<MarkupElement, ComputedStyle> = styles,
+    ): Snapshot = Snapshot(
+        firstLineIndent = firstLineIndentEm(indentStyles),
         lineSpacing = lineSpacingRatio(styles),
         paragraphSpacing = paragraphSpacingEm(styles),
         letterSpacing = if (root != null) bodyLetterSpacingEm(root) { styles[it] }.toDouble() else letterSpacingEm(styles),

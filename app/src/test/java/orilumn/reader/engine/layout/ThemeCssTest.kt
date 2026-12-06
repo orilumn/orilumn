@@ -80,17 +80,43 @@ class ThemeCssTest {
      *
      * 选择器是量出来的：真书离屏全管线 71 本书 3344 行按标签归属 = `p` 66% / **`div` 21%** /
      * `li` 5% / `blockquote` 1%。`div` 必带 —— 大量中文 epub 段落直接放 div 不套 p。
-     * `p` 是主选择器（类型选择器不看祖先，已覆盖 `li p`/`blockquote p`/`td p`）。
+     * `p` 是主选择器（类型选择器不看祖先，已覆盖 `li p`/`blockquote p`）。
+     * **表格单元格（`td`/`th`）刻意不在清单里**（2026-12-06 移除）：窄栏里两端对齐会把字距
+     * 撑开，格子的对齐听书的 —— 见 [tableCellsFollowTheBookForAlignment]。
      */
     @Test
     fun `both themes justify body text containers`() {
         for (theme in listOf("traditional", "modern")) {
-            for (tag in listOf("p", "div", "li", "blockquote", "dd", "td")) {
+            for (tag in listOf("p", "div", "li", "blockquote", "dd")) {
                 assertEquals(
                     "$theme/$tag should be justified",
                     TextAlign.JUSTIFY, bodyStyleOf(theme, tag).textAlign,
                 )
             }
+        }
+    }
+
+    /**
+     * 表格单元格不听主题的两端对齐：真书《Kotlin 官方教程》「基本类型」表里
+     * `Byte、Short、` 被拉出大空隙（书自己写的是 `td{text-align:left}`）。
+     * 书对格子写了对齐就照书，沉默则左对齐（浏览器默认）；表外正文照旧两端对齐。
+     */
+    @Test
+    fun tableCellsFollowTheBookForAlignment() {
+        for (theme in listOf("traditional", "modern")) {
+            val prof = profile(theme)
+            val tdP = node("p", children = listOf(MarkupElement("#text", text = "整数")))
+            val tr = node("tr", children = listOf(node("td", children = listOf(tdP))))
+            val table = node("table", children = listOf(tr))
+            val bodyP = node("p", children = listOf(MarkupElement("#text", text = "表外正文")))
+            val root = node("body", children = listOf(table, bodyP))
+            val engine = StyleComputer(
+                prof.bodyPx, StyleSheet(emptyList()), emptyList(),
+                CssLayouter(prof).themeSheetFromProfile(prof),
+            )
+            val styles = engine.compute(root)
+            assertEquals("$theme: 格内段落（书沉默即左对齐）", TextAlign.LEFT, styles[tdP]!!.textAlign)
+            assertEquals("$theme: 表外正文仍两端对齐", TextAlign.JUSTIFY, styles[bodyP]!!.textAlign)
         }
     }
 
@@ -144,13 +170,13 @@ class ThemeCssTest {
     }
 
     /**
-     * 层叠代价的诚实边界：theme=42 高于作者层全部声明（`Winner.beats` 先比 tier 再比特异度），
-     * 所以本条会盖掉书自己在 `<p>` 上写的居中。若要「书显式声明则从书、沉默才兜底」，得把这几行
-     * 挪到 `ua.css`（tier 10，作者层 20 压得过）—— 代价是原书设置也会跟着兜底，与「原书听书作者」
-     * 冲突。此断言把现状钉住，便于日后决策。
+     * 装饰性对齐保留：theme=42 在层叠上仍高于作者层全部声明（`Winner.beats` 先比 tier 再比特异度），
+     * 但「正文两端对齐」只接管正文流；书显式写的 center / right（书名页、作者署名、落款、图注）
+     * 由 `StyleComputer` 的「装饰性对齐合并」保留 —— 真书《茅盾文学奖全集》标题页的 `.type` 即此例。
+     * 作者写 left 仍由主题接管（正文排版偏好），详见 `ThemeAlignmentTest`。
      */
     @Test
-    fun `theme justify overrides author align on p because tier beats specificity`() {
+    fun `theme justify keeps book decorative center`() {
         val el = node("p", mapOf("class" to "copyrightbody"), listOf(MarkupElement("#text", text = "正文")))
         val root = node("body", children = listOf(el))
         val prof = profile("modern")
@@ -159,6 +185,6 @@ class ThemeCssTest {
             prof.bodyPx, StyleSheet(emptyList()), listOf(author),
             CssLayouter(prof).themeSheetFromProfile(prof),
         )
-        assertEquals(TextAlign.JUSTIFY, engine.compute(root)[el]!!.textAlign)
+        assertEquals(TextAlign.CENTER, engine.compute(root)[el]!!.textAlign)
     }
 }

@@ -209,7 +209,7 @@ fun FontLibraryPanel(
      * 等宽 / 衬线 / 无衬线槽是「系统默认」，批注字体是「采用正文字体」（没单独挑 = 与正文同字体）。
      */
     followLabel: String = "采用主题设置",
-    followSubtitle: String = "跟随当前阅读主题（原书设置时随书）",
+    followSubtitle: String = "跟随当前阅读主题（原书时随书）",
 ) {
     // 同时只展开一行的滑动操作：新展开即收起旧行。
     var openKey by remember { mutableStateOf<String?>(null) }

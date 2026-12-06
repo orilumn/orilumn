@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.engine.skia.DecodedImage
 import orilumn.reader.engine.skia.DrawLine
@@ -27,6 +28,12 @@ internal fun imgKeyOf(img: PageImage): String = "${img.chapterHref}|${img.src}|$
 
 /** 背景图缓存键。 */
 internal fun bgKeyOf(href: String, src: String): String = "$href|$src"
+
+/** 缺图重试次数上限（每个页身份；解码失败不无限重试）。 */
+private const val IMAGE_RETRIES = 3
+
+/** 缺图重试退避基数（ms，第 n 次等 n×该值）。给「图还没落盘/装载中」留出时间。 */
+private const val IMAGE_RETRY_DELAY_MS = 400L
 
 /**
  * 一页的绘制输入（用户层）：行窗口 + 插图 + 背景 + 页身份键。
@@ -66,7 +73,8 @@ data class PageContent(
  * 首帧只有几何、位图后到。把它藏进一个 composable 后，调用方不必知道「哪些字段是同步的、
  * 哪些会晚一帧」，也不会漏抄 `remember` 键——这类漏抄的后果是静默的旧像素。
  *
- * @param contentWidthPx/HeightPx 栅格尺寸（内容区），进 [PageRasterKey]：视口变了像素就得重画。
+ * @param pageWidthPx/pageHeightPx 栅格尺寸（**整页**，含页边距），进 [PageRasterKey]：
+ *   视口变了像素就得重画。
  */
 @Composable
 fun rememberPageContent(
@@ -74,8 +82,8 @@ fun rememberPageContent(
     pos: ReaderPos?,
     contentRevision: Int,
     hostRevision: Int,
-    contentWidthPx: Int,
-    contentHeightPx: Int,
+    pageWidthPx: Int,
+    pageHeightPx: Int,
     bgColor: Int,
     inkColor: Int,
     imgCache: PageImageCache<DecodedImage>,
@@ -136,7 +144,12 @@ fun rememberPageContent(
             ?.mapNotNull { img -> imgCache.get(imgKeyOf(img))?.let { img to it } }
             ?.toMap(LinkedHashMap()) ?: emptyMap())
     }
-    LaunchedEffect(pos, contentRevision, hostRevision, pageImages) {
+    // 缺图重试：解码返回 null（图还没就绪 / 一次读失败）时 effect 的键不变就不会再跑，
+    // 而栅格指纹随位图变化 ⇒ 灰占位会被缓存住，只有翻走再回来才好。这里给每个页身份
+    // 有限次重试（退避递增），解码成功或到上限即停；键不变（同一页、同内容）才累计。
+    var imageRetry by remember(pos, contentRevision, hostRevision, pageImages) { mutableStateOf(0) }
+    LaunchedEffect(pos, contentRevision, hostRevision, pageImages, imageRetry) {
+        if (imageRetry > 0) delay(IMAGE_RETRY_DELAY_MS * imageRetry)
         val imgs = pageImages?.takeIf { it.isNotEmpty() } ?: run {
             imageBitmaps = emptyMap()
             return@LaunchedEffect
@@ -161,11 +174,26 @@ fun rememberPageContent(
         imgCache.putAll(deferred.awaitAll().mapNotNull { (img, bmp) -> bmp?.let { imgKeyOf(img) to it } })
         imageBitmaps = imgs.mapNotNull { img -> imgCache.get(imgKeyOf(img))?.let { img to it } }
             .toMap(LinkedHashMap(imgs.size))
+        // 仍有缺图 ⇒ 退避重取（上限 IMAGE_RETRIES）；成功了就停在当前位图。
+        if (imgs.any { imgCache.get(imgKeyOf(it)) == null } && imageRetry < IMAGE_RETRIES) imageRetry++
     }
 
     // P3-b 背景图：按 url 跨页缓存（同上）；失败项直接缺席（該幅只留底色），不入库。
-    var bgImages by remember(pos, contentRevision, hostRevision) { mutableStateOf<Map<String, DecodedImage>>(emptyMap()) }
-    LaunchedEffect(pos, contentRevision, hostRevision, pageBackgrounds) {
+    // 首帧与插图同口径：**先按缓存直接摆出**。初始成空表时，回访页（翻回去/动画结束）会先
+    // 按纯底色栅格一帧，等下面的 effect 把缓存里的位图塞进来再整页重栅格 —— 屏幕上就是
+    // 「先出现背景色，随后才盖上底图」，而预栅格那条路（直接读缓存）此刻还因指纹不等而打不中。
+    var bgImages by remember(pos, contentRevision, hostRevision) {
+        mutableStateOf(
+            pageBackgrounds?.mapNotNull { bg ->
+                bg.bgSrc?.takeIf { it.isNotBlank() }?.let { bg.bgChapterHref to it }
+            }?.distinct()?.mapNotNull { ref ->
+                bgCache.get(bgKeyOf(ref.first, ref.second))?.let { bgKeyOf(ref.first, ref.second) to it }
+            }?.toMap(LinkedHashMap()) ?: emptyMap(),
+        )
+    }
+    var bgRetry by remember(pos, contentRevision, hostRevision, pageBackgrounds) { mutableStateOf(0) }
+    LaunchedEffect(pos, contentRevision, hostRevision, pageBackgrounds, bgRetry) {
+        if (bgRetry > 0) delay(IMAGE_RETRY_DELAY_MS * bgRetry)
         val refs = pageBackgrounds?.mapNotNull { bg ->
             bg.bgSrc?.takeIf { it.isNotBlank() }?.let { bg.bgChapterHref to it }
         }?.distinct().orEmpty()
@@ -192,18 +220,20 @@ fun rememberPageContent(
         bgCache.putAll(deferred.awaitAll().mapNotNull { (key, bmp) -> bmp?.let { key to it } })
         bgImages = refs.mapNotNull { ref -> bgCache.get(bgKeyOf(ref.first, ref.second))?.let { bgKeyOf(ref.first, ref.second) to it } }
             .toMap(LinkedHashMap(refs.size))
+        if (refs.any { bgCache.get(bgKeyOf(it.first, it.second)) == null } && bgRetry < IMAGE_RETRIES) bgRetry++
     }
 
     // P0b 页身份键：页 + 视口 + 修订号 + 主题色 → 渲染器多页位图缓存的下标。
     // 少任何一项都会静默复用旧像素（视口变、字重变、换色都必须重画）。
-    val rasterKey = remember(pos, contentRevision, hostRevision, contentWidthPx, contentHeightPx, bgColor, inkColor) {
+    // 尺寸按**整页**记（含页边距），与 `PageRasterSpec` 的栅格尺寸同口径。
+    val rasterKey = remember(pos, contentRevision, hostRevision, pageWidthPx, pageHeightPx, bgColor, inkColor) {
         pos?.let {
             PageRasterKey(
                 chapter = it.chapter,
                 charStart = it.slice.charStart,
                 charEnd = it.slice.charEnd,
-                widthPx = contentWidthPx,
-                heightPx = contentHeightPx,
+                widthPx = pageWidthPx,
+                heightPx = pageHeightPx,
                 contentRevision = contentRevision,
                 bgColor = bgColor,
                 inkColor = inkColor,
@@ -228,3 +258,12 @@ fun rememberPageContent(
         pageFrameLead = pageFrameLead,
     )
 }
+
+/**
+ * 本页是否带书的**整页背景图**（`body` 的 `background-image` 传播到画布）。
+ *
+ * 页脚页码在**有整页背景图**的页上不画：页码落在这里会直接压在插图上看不清，也不该盖住
+ * 作者排的整页画面。只有底色（无图）时照常显示页码。
+ */
+internal fun List<PageBackground>?.hasBookPageImage(): Boolean =
+    this?.any { it.pageFill && !it.bgSrc.isNullOrBlank() } == true

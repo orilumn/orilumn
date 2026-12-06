@@ -45,8 +45,11 @@ object ChapterStructureCodec {
      * break-inside/visibility/float). Same manual discipline as `PaginationCacheCodec.LAYOUT_VERSION`.
      * 3: `ChapterPreprocessor`（`orilumn-fullwidth-image` 打类）退役，持久化的树少一个 class attr。
      * 4: 匿名 run 的 `<br>` 与源码换行分开，字符数随之为准（`<br>` 不再被折成空格）。
+     * 5: 只含 `<br>` 的匿名段也算叶（段落之间单独写的换行不再被丢掉）——叶序多出这一类块，
+     *    旧结构（没有它们）与按新叶序落盘的分页表块号整体错位，末页窗口越界即整页空白。
+     *    （那次改动落地时版本号仍是 4，漏了 bump：旧结构 9 叶 vs 新表 13 块，真书整理说明末页空白。）
      */
-    const val STRUCTURE_VERSION = 4
+    const val STRUCTURE_VERSION = 5
 
     /** Filename convention: `<chapterIndex>.bin` (keys live inside the content, not the name). */
     fun filename(chapterIndex: Int): String = "$chapterIndex.bin"
@@ -60,8 +63,11 @@ object ChapterStructureCodec {
      * post-process contract the relink paths assume. Same manual discipline as [STRUCTURE_VERSION].
      * 2: `ChapterPreprocessor` 退役 —— 持久化的树不再带 `orilumn-fullwidth-image` 类。
      * 3: `body` 直接子级的文字也进树（不再只取元素子节点）。
+     * 4: SVG 内嵌位图收成块级 `img`、`body` 内联样式保留（封面章不再空白）。
+     *    上一个版本改转换器时漏了 bump，旧结构缓存继续被复用，整章图片叶丢失。
+     * 5: 根节点记下 `<html>` 属性，`body` 没写背景时按 CSS 2.1 §14.2 用 html 的整页底色/背景图。
      */
-    const val TREE_VERSION = 3
+    const val TREE_VERSION = 5
 
     /** Stable hash over a chapter's flattened CSS texts (`CssBundle.cssTexts`, post-`@import`
      *  resolution — the exact list sheets are parsed from and structures are keyed on). */
@@ -217,14 +223,16 @@ object ChapterStructureCodec {
 
     // ── v2 chapter file: post-process tree + sheet refs + nested v1 structure ──
     //
-    // Layout: [MAGIC][VERSION=2][TREE_VERSION][chapterIndex][cssHash]
+    // Layout: [MAGIC][VERSION=3][TREE_VERSION][chapterIndex][cssHash]
     //         [sheetCount][sheetHash…][baseHrefCount][baseHref…]
     //         [tree nodes pre-order][v1-structure-bytes]
+    // v3: 每个节点带上 `htmlAttrs`（章根记下的 `<html>` 属性）。漏写它 = 重开书后
+    //     整页底色/背景图静默消失，而树本身看起来「没变」，最难查。
     // The nested v1 section reuses [encode]/[decode] verbatim (its own header re-validates magic,
     // schema, cascade semantics, chapter and cssHash). v1 files (VERSION=1 right after MAGIC) are
     // rejected at the version gate and recomputed.
 
-    private const val VERSION_V2 = 2
+    private const val VERSION_V2 = 3
     private const val MAX_TREE_NODES = 500_000
     private const val MAX_TREE_DEPTH = 256
     private const val MAX_TAG_LEN = 256
@@ -290,6 +298,13 @@ object ChapterStructureCodec {
             writeUtf(buf, k, MAX_ATTR_KEY_LEN)
             writeUtf(buf, v, MAX_ATTR_VALUE_LEN)
         }
+        // v3：章根记下的 `<html>` 属性（CSS 2.1 §14.2 根背景传播的输入）。
+        if (node.htmlAttrs.size > MAX_ATTRS) throw IllegalArgumentException("html-attrs")
+        buf.writeInt(node.htmlAttrs.size)
+        for ((k, v) in node.htmlAttrs) {
+            writeUtf(buf, k, MAX_ATTR_KEY_LEN)
+            writeUtf(buf, v, MAX_ATTR_VALUE_LEN)
+        }
         writeUtf(buf, node.text, MAX_TEXT_LEN)
         if (node.children.size > MAX_TREE_NODES) throw IllegalArgumentException("children")
         buf.writeInt(node.children.size)
@@ -307,6 +322,14 @@ object ChapterStructureCodec {
             val v = readUtf(buf, MAX_ATTR_VALUE_LEN) ?: return null
             attrs[k] = v
         }
+        val htmlAttrCount = buf.readInt()
+        if (htmlAttrCount < 0 || htmlAttrCount > MAX_ATTRS) return null
+        val htmlAttrs = HashMap<String, String>(htmlAttrCount)
+        repeat(htmlAttrCount) {
+            val k = readUtf(buf, MAX_ATTR_KEY_LEN) ?: return null
+            val v = readUtf(buf, MAX_ATTR_VALUE_LEN) ?: return null
+            htmlAttrs[k] = v
+        }
         val text = readUtf(buf, MAX_TEXT_LEN) ?: return null
         val childCount = buf.readInt()
         if (childCount < 0 || childCount > MAX_TREE_NODES) return null
@@ -314,7 +337,7 @@ object ChapterStructureCodec {
         repeat(childCount) {
             children.add(readTree(buf, depth + 1) ?: return null)
         }
-        return MarkupElement(tag, attrs, children, text)
+        return MarkupElement(tag, attrs, children, text, htmlAttrs = htmlAttrs)
     }
 
     private fun writeUtf(buf: Buffer, s: String, maxLen: Int) {

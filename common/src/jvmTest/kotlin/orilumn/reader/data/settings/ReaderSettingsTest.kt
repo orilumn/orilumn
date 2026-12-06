@@ -318,7 +318,8 @@ class ReaderSettingsTest {
             "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans",
             "fontWeightAnchors", "fontWeightAnchorsBySlot",
             "useUserScripts", "pageAnimationMode", "autoContinue", "pageNum", "coverStretch",
-            "fontScale", "colorTheme", "shelfCoverSize", "scheme", "bgOverride", "fgOverride", "layoutTheme",
+            "fontScale", "colorTheme", "shelfCoverSize", "scheme", "bgOverride", "fgOverride",
+            "readingThemeOriginal", "layoutTheme",
             "highlightColorSlots", "underlineColorSlots",
             "highlightDefaultSlot", "underlineDefaultSlot",
             "annotationLastKind", "annotationLastLineStyle",
@@ -390,6 +391,23 @@ class ReaderSettingsTest {
         val explicit = ReaderSettings.fromJson("""{"theme":"white","scheme":"night","bgOverride":"#112233"}""")
         assertEquals("night", explicit.scheme)
         assertEquals("#112233", explicit.bgOverride)
+    }
+
+    @Test
+    fun `legacy saves derive the original reading theme from the background override`() {
+        // 旧档没有 readingThemeOriginal：底色为空 = 老语义的原书；显式选过颜色的保持具体主题。
+        assertTrue(ReaderSettings.fromJson("""{"bgOverride":""}""").readingThemeOriginal)
+        assertTrue(
+            ReaderSettings.fromJson("""{"bgOverride":"","fgOverride":"#000000"}""").readingThemeOriginal,
+        )
+        assertFalse(ReaderSettings.fromJson("""{"bgOverride":"#ffffff"}""").readingThemeOriginal)
+        // 新键一旦存在就以它为准（原书 + 上次选的颜色兜底）。
+        val kept = ReaderSettings.fromJson("""{"bgOverride":"#ffffff","readingThemeOriginal":true}""")
+        assertTrue(kept.readingThemeOriginal)
+        assertEquals("#ffffff", kept.bgOverride)
+        // 出厂即原书，文字兜底纯黑。
+        assertTrue(ReaderSettings.DEFAULT.readingThemeOriginal)
+        assertEquals("", ReaderSettings.DEFAULT.fgOverride)
     }
 
     @Test

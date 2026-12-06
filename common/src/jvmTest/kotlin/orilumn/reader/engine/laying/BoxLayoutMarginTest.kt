@@ -213,10 +213,7 @@ class BoxLayoutMarginTest {
             liEl -> ComputedStyle(fontSizePx = 10f, lineHeightRatio = 1f, margin = Edges(left = 5f))
             else -> ComputedStyle(fontSizePx = 10f, lineHeightRatio = 1f)
         }
-        val left = NormalFlowLayout.descendContentLeft(textEl, 0,
-            leftEdgesOf = { e -> (styleOf(e).border.left + styleOf(e).padding.left).roundToInt() },
-            marginLeftOf = { e -> styleOf(e).margin.left.roundToInt() },
-        )
+        val left = NormalFlowLayout.descendContentBox(textEl, 400, 0) { e -> styleOf(e) }.contentLeft
         // ul padding-left 20 + li margin-left 5 = 25 for the li's text leaf; #text margin is 0.
         assertEquals(25, left)
     }

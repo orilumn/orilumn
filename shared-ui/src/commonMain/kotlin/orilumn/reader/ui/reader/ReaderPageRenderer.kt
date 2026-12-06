@@ -18,7 +18,7 @@ import orilumn.reader.engine.skia.PageBackground
  *    `android.graphics.Bitmap` 绘制到 Compose 画布——两条路径共用同一 FontCollection/断行。
  *
  * 语义约定（与 [ReaderPageCanvas] 相同）：[lines] 已是**页面坐标系**（章节绝对 Y 已平移），
- * 画进内容区并裁剪在 [contentRectLeft/Top/Right/Bottom]（物理 px）内。
+ * 画进**整页** [pageRectLeft/Top/Right/Bottom]（物理 px，含页边距）并裁剪在该矩形内。
  */
 interface ReaderPageRenderer {
     /**
@@ -32,10 +32,10 @@ interface ReaderPageRenderer {
         canvas: Canvas,
         contentLeft: Float,
         lines: List<DrawLine>,
-        contentRectLeft: Float,
-        contentRectTop: Float,
-        contentRectRight: Float,
-        contentRectBottom: Float,
+        pageRectLeft: Float,
+        pageRectTop: Float,
+        pageRectRight: Float,
+        pageRectBottom: Float,
         pageBg: Int,
         backgrounds: List<PageBackground> = emptyList(),
         bgImages: Map<String, DecodedImage> = emptyMap(),
@@ -104,10 +104,10 @@ interface ReaderPageRenderer {
     fun preraster(
         lines: List<DrawLine>,
         contentLeft: Float,
-        contentRectLeft: Float,
-        contentRectTop: Float,
-        contentRectRight: Float,
-        contentRectBottom: Float,
+        pageRectLeft: Float,
+        pageRectTop: Float,
+        pageRectRight: Float,
+        pageRectBottom: Float,
         pageBg: Int,
         backgrounds: List<PageBackground> = emptyList(),
         bgImages: Map<String, DecodedImage> = emptyMap(),

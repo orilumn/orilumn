@@ -147,11 +147,49 @@ enum class EmphasisStyle { NONE, DOT, CIRCLE }
 /** CSS `background-repeat` (initial `repeat`; non-inherited). */
 enum class BackgroundRepeat { REPEAT, REPEAT_X, REPEAT_Y, NO_REPEAT }
 
+/** CSS `background-size` 的整图关键字（`auto` 时按下面各轴的显式值算）。 */
+enum class BackgroundSizeMode { AUTO, COVER, CONTAIN }
+
+/**
+ * CSS Backgrounds 3 `background-origin` / `background-clip` 的盒（§2.7 / §2.8）。
+ *
+ * - `BORDER`：border box；`PADDING`：padding box；`CONTENT`：content box。
+ * - `origin` 初值 `PADDING`（定位区：`position` 的百分比与 `size` 的 `%`/`cover`/`contain`
+ *   都按它解算）；`clip` 初值 `BORDER`（绘制区：底色与背景图都裁在这里）。
+ */
+@Serializable
+enum class BackgroundBox { BORDER, PADDING, CONTENT }
+
+/**
+ * CSS `background-size`（非继承，初值 `auto auto`）。
+ *
+ * 每个轴只会有一种显式值：长度（[widthPx]/[heightPx]，已按设备密度换算到画布 px）
+ * 或百分比（[widthPct]/[heightPct]，0..1，相对盒宽/盒高）；`-1` = `auto`。
+ * 单值写法只给宽，高留 `auto` 按固有宽高比推。`cover`/`contain` 看 [mode]，
+ * 此时四个数值字段无意义。
+ */
+@Serializable
+data class BackgroundSize(
+    val mode: BackgroundSizeMode = BackgroundSizeMode.AUTO,
+    val widthPx: Float = -1f,
+    val heightPx: Float = -1f,
+    val widthPct: Float = -1f,
+    val heightPct: Float = -1f,
+) {
+    /** 两轴都没给显式值（`auto auto` / 缺声明）。 */
+    val isAuto: Boolean
+        get() = mode == BackgroundSizeMode.AUTO &&
+            widthPx < 0f && heightPx < 0f && widthPct < 0f && heightPct < 0f
+}
+
 /**
  * CSS `background-position` (initial `0% 0%`; non-inherited). Percent axes resolve against
- * `box - image` per CSS Backgrounds §3.6 (`x = l + xPct * (bw - imgW) + xPx`); px axes resolve
- * at compute time (em/rem/unitless → px). Single-keyword shorthands default the other axis
- * to `center` per spec.
+ * `box - image` per CSS Backgrounds §3.6 (`x = l + xPct * (bw - imgW) + xOffsetPct * bw + xPx`);
+ * px axes resolve at compute time (em/rem/unitless → px). Single-keyword shorthands default the
+ * other axis to `center` per spec.
+ *
+ * [xOffsetPct]/[yOffsetPct] 只由**三/四值写法**产生（`right 10px bottom 20%`）：偏移量相对
+ * 该边，百分比按盒宽/盒高折算，所以与 [xPct] 的「相对 box−image」是两个不同的基准。
  */
 @Serializable
 data class BackgroundPosition(
@@ -159,6 +197,10 @@ data class BackgroundPosition(
     val yPct: Float = 0f,
     val xPx: Float = 0f,
     val yPx: Float = 0f,
+    /** 三/四值写法的百分比偏移（相对盒宽；带符号：right 边为负）。 */
+    val xOffsetPct: Float = 0f,
+    /** 三/四值写法的百分比偏移（相对盒高；带符号：bottom 边为负）。 */
+    val yOffsetPct: Float = 0f,
 )
 
 /** CSS `white-space` (parsed in the compute layer; breaking semantics consumed with the breaker). */
@@ -174,7 +216,7 @@ enum class ClearSide { NONE, LEFT, RIGHT, BOTH }
 enum class TextTransform { NONE, UPPERCASE, LOWERCASE, CAPITALIZE }
 
 /** CSS `vertical-align` keyword (inline baseline offset; "现只有字号缩放" 的消费缺口). */
-enum class VerticalAlign { BASELINE, SUB, SUPER, MIDDLE, TOP, BOTTOM }
+enum class VerticalAlign { BASELINE, SUB, SUPER, MIDDLE, TOP, BOTTOM, TEXT_TOP, TEXT_BOTTOM }
 
 /** CSS `box-sizing`. */
 enum class BoxSizing { CONTENT_BOX, BORDER_BOX }
@@ -257,6 +299,19 @@ data class ComputedStyle(
     val marginRightAuto: Boolean = false,
     /** Inner padding between the border and the content box. */
     val padding: Edges = Edges(),
+    /**
+     * `margin` 里的 `%` 分量（每边 0..1，`0f` = 该边不是百分比口径）；null = 整条外边距无 `%`。
+     *
+     * **为什么分开存**：CSS 2.1 §8.3 规定百分比的 margin **四个方向都按包含块的宽度**解析，
+     * 而包含块宽要到排版递归里才知道。级联期拿不到它，只能把百分比原样带到排版层
+     * （与 `widthPct` 同一个理由），由 [withResolvedEdges] 在知道包含块宽时换成 px。
+     *
+     * 与 [margin] 的关系：`%` 边在 [margin] 里仍留着旧的「按字号」近似值，只为兼容尚未
+     * 接入 [withResolvedEdges] 的路径（表格单元格等）；解析后的值**替换**该边而不是相加。
+     */
+    val marginPct: Edges? = null,
+    /** `padding` 里的 `%` 分量；语义同 [marginPct]（CSS 2.1 §8.4：四方向也按包含块**宽度**）。 */
+    val paddingPct: Edges? = null,
     /** Border widths; colors via [borderColors] / currentColor, styles via [borderStyles]. */
     val border: Edges = Edges(),
     val backgroundColorHex: String? = null,
@@ -266,6 +321,18 @@ data class ComputedStyle(
     val backgroundRepeat: BackgroundRepeat = BackgroundRepeat.REPEAT,
     /** CSS `background-position` (initial 0% 0%). Non-inherited. */
     val backgroundPosition: BackgroundPosition = BackgroundPosition(),
+    /** CSS `background-size` (initial `auto auto`). Non-inherited. */
+    val backgroundSize: BackgroundSize = BackgroundSize(),
+    /**
+     * CSS `background-origin` (initial `padding-box`)：**定位区**。
+     * `background-position` 的百分比、`background-size` 的 `%`/`cover`/`contain` 都按此盒解算。
+     */
+    val backgroundOrigin: BackgroundBox = BackgroundBox.PADDING,
+    /**
+     * CSS `background-clip` (initial `border-box`)：**绘制区**。底色与背景图都裁在此盒内。
+     * `text` 关键字不在范围（按初值处理）。
+     */
+    val backgroundClip: BackgroundBox = BackgroundBox.BORDER,
     /** Per-edge resolved border colors; null edge → currentColor (text color). Null object = none
      *  declared anywhere (still falls back to currentColor when the edge has a width). */
     val borderColors: BorderColorEdges? = null,
@@ -430,4 +497,29 @@ data class ComputedStyle(
                 italic.takeIf { it }?.let { "italic" },
                 decoration.lines.takeIf { it.isNotEmpty() }?.joinToString(",") { it.name.lowercase() },
             ).joinToString(" ", " [", "]")
+}
+
+/**
+ * 把 [ComputedStyle.marginPct] / [ComputedStyle.paddingPct] 按包含块宽度解成像素
+ * （CSS 2.1 §8.3 / §8.4：百分比外边距与内边距的**四个方向**都取包含块的**宽度**）。
+ *
+ * 无 `%` 分量时**原样返回同一个实例**（热路径零分配，非百分比书的每一处遍历都不受影响）。
+ * 有 `%` 的边**替换**旧近似值，不与 [ComputedStyle.margin] 里按字号折出的旧值相加。
+ *
+ * 调用方：排版递归里知道包含块宽的那一层（[orilumn.reader.engine.laying.NormalFlowLayout] 的
+ * 容器分支与自根向下折叠）。尚未接线的路径（表格单元格等）继续用旧近似，见各字段注释。
+ */
+fun ComputedStyle.withResolvedEdges(cbWidth: Int): ComputedStyle {
+    val mp = marginPct
+    val pp = paddingPct
+    if (mp == null && pp == null) return this
+    val w = cbWidth.toFloat()
+    fun edge(px: Float, pct: Float): Float = if (pct != 0f) pct * w else px
+    val m = if (mp != null) {
+        Edges(edge(margin.top, mp.top), edge(margin.right, mp.right), edge(margin.bottom, mp.bottom), edge(margin.left, mp.left))
+    } else margin
+    val p = if (pp != null) {
+        Edges(edge(padding.top, pp.top), edge(padding.right, pp.right), edge(padding.bottom, pp.bottom), edge(padding.left, pp.left))
+    } else padding
+    return copy(margin = m, padding = p, marginPct = null, paddingPct = null)
 }

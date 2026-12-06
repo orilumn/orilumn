@@ -252,8 +252,8 @@ object ListMarkers {
     ): ListMarker? {
         val li = liOf(el) ?: return null
         val listEl = listOf(li) ?: return null
-        fun typeOf(node: MarkupElement): String? = styleOf(node)?.listStyleType
-        fun posOf(node: MarkupElement): String? = styleOf(node)?.listStylePosition
+        fun typeOf(node: MarkupElement): String? = styleOf(node)?.listStyleType?.takeIf { it.isNotBlank() }
+        fun posOf(node: MarkupElement): String? = styleOf(node)?.listStylePosition?.takeIf { it.isNotBlank() }
         // li-level override wins; otherwise fall back to the containing ul/ol's list-style.
         val cssType = (typeOf(li) ?: typeOf(listEl))?.trim()?.lowercase()
         // `list-style-type: none` → no marker; a known keyword → that kind; unset/unknown → type default.

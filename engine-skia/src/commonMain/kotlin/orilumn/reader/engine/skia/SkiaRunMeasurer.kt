@@ -93,6 +93,24 @@ class SkiaRunMeasurer(
          * —— 两者是独立的加性贡献，顺序只在这一点上有关。
          */
         inlineBoxEdges: List<InlineBoxEdge> = emptyList(),
+        /**
+         * **行首全角空格（U+3000）量成零宽**（机制开关，默认关 = 照常占宽）。
+         *
+         * 本方法只提供机制，**是否开启由排版层决定**：[SkiaRunMeasurer] 不认
+         * `ReaderSettings` / 排版主题，不能自己判「现代/传统/原书」。
+         * 现行口径（`docs/设置模型整改计划.md` §3.4）：
+         *  - **现代 / 传统**：开启。缩进只由 CSS `text-indent` 决定，书里手打的 `　　` 不再叠加；
+         *  - **原书**：关闭。书没写 `text-indent` 时，手打的 `　　` **就是**它的缩进，吃掉等于改书。
+         *
+         * 开启时字符仍留在文本模型里（选中 / 复制 / 检索 / 标注偏移不变），只是不占版面。
+         * 只处理 U+3000 与 `\n`（`<br>` / `pre` 硬换行）之后的行首；普通空格由 CSS 空白归一化
+         * 在叶级收尾时裁掉，其余 Unicode 空格不在本条口径内。
+         *
+         * ⚠ 断行侧与绘制侧必须传**同一个值**（[InhouseParagraphBreaker] 与 [LineAligner]）：
+         * 断行按零宽预留、绘制照宽落墨会右溢；反过来只是行短一点。生产侧由排版层把判定
+         * 随行下发（[DrawLine.ignoreLeadingFullWidthSpace]），不各自重算。
+         */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): FloatArray {
         val n = text.length
         val out = FloatArray(n)
@@ -100,9 +118,46 @@ class SkiaRunMeasurer(
         val mgrs = managers()
         val segs = segments(text, n, fontSizePx, letterSpacingEm, tag, families, weight, italic, monospace, fontRuns, mgrs)
         for (s in segs) measure(text, s.from, s.to, s, out)
+        // 行首全角空格零宽。施加在 gaps / inlineBoxEdges **之前**：前者的左侧字不可能是空格
+        // （间隙两侧须是文字），后者的左边距挂在本行首字位上，不能被这次置零顺带抹掉。
+        if (ignoreLeadingFullWidthSpace) trimLeadingIdeographicSpaces(text, out)
         if (cjkGaps.isNotEmpty()) applyCjkLatinGaps(fontRuns, fontSizePx, cjkGaps, out)
         if (inlineBoxEdges.isNotEmpty()) applyInlineBoxEdges(inlineBoxEdges, out)
         return out
+    }
+
+    /**
+     * **行首全角空格（U+3000）画成零宽**（渲染层·几何测量，机制实现）。
+     *
+     * ## 为什么在这里、且只在这里
+     *
+     * 断行、对齐、簇位轨三条路都经 [advances] 取 `adv`（量画同源，教训 ⑩）：
+     * - [InhouseParagraphBreaker] 传**整段**文本 ⇒ `i == 0` 是段首；
+     * - [LineAligner] / 簇位轨传**本行子串** ⇒ `i == 0` 是行首；
+     * - `preferredWidth` / `naturalWidth` 也用同一出口。
+     *
+     * 故「把行首 U+3000 的 advance 置 0」在出口一次就覆盖全部路径。字符本身仍留在文本模型里
+     * （选中 / 复制 / 检索 / 标注偏移不变），只是不占版面 —— 与 [CjkLatinSpacing] 把接缝空格
+     * 画成零宽是同一手法。
+     *
+     * ## 这是机制，不是策略
+     *
+     * 本函数只在调用方（排版层）要求时执行，判据见 [advances] 的 `ignoreLeadingFullWidthSpace`：
+     * **现代 / 传统**开启（缩进只由 CSS `text-indent` 决定），**原书**关闭（手打的空格就是书的
+     * 缩进，不能被吃掉）。渲染层不认设置、不认主题，免得把「哪种风格该不该吃空格」这条产品
+     * 口径藏进几何测量里。
+     */
+    private fun trimLeadingIdeographicSpaces(text: CharSequence, adv: FloatArray) {
+        val n = adv.size
+        var atLineStart = true
+        for (i in 0 until n) {
+            val c = text[i]
+            if (atLineStart && c == '\u3000') {
+                adv[i] = 0f
+                continue
+            }
+            atLineStart = c == '\n'
+        }
     }
 
     /** 行内盒横向推进的施加点（与 [applyCjkLatinGaps] 同级、同为出口单点；`index` 越界即忽略）。 */

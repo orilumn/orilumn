@@ -461,9 +461,10 @@ class DesktopReaderHost(
     }
 
     /** 全书第一内容页（**导航**：openChapterStart 落位 + 逐出远章；
-     *  封面页内前进翻页用。判定书首请用 [firstContentChapter]）。 */
+     *  封面页内前进翻页用。判定书首请用 [firstContentChapter]）。
+     *  [textOnly]：从封面进正文要的是首个**正文章**，不能停在卷首的整页插图。 */
     override suspend fun bookStart(): ReaderPos? = withContext(Dispatchers.Default) {
-        controller.openChapterStart(0)?.let { ReaderPos(it.first, it.second, atCover = false) }
+        controller.openChapterStart(0, textOnly = true)?.let { ReaderPos(it.first, it.second, atCover = false) }
     }
 
     /** 首章正文号（纯查询懒解析转发；无导航副作用，见 ReaderHost.firstContentChapter）。 */

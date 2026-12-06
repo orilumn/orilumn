@@ -81,16 +81,18 @@ class ReaderUiSheetTest {
 
     @Test
     fun `no li-only rule and no margin declarations anywhere in UI tier`() {
-        // `li p` 只管缩进清零；全表扫描不得有任何 margin/margin-top/margin-bottom 声明。
+        // 列表项的项目行齐左是版面结构，由样式计算按「是否列表项第一段」判定，
+        // UI 层不发任何缩进规则给列表（发了会把附属段落的读者缩进一起抹平）。
         val p = profile(firstLineIndentEm = 2f)
         val sheet = ReaderUiSheet.build(p)
-        assertFalse("不得有 li 裸规则", sheet.rules.any { it.selectors == listOf("li") })
+        val indentRules = sheet.rules
+            .filter { r -> r.declarations.any { it.property == "text-indent" } }
+            .map { it.selectors }
+        assertEquals("读者缩进只发一条裸 p 规则", listOf(listOf("p")), indentRules)
         assertFalse(
             "UI 层纵边距零声明",
             sheet.rules.any { r -> r.declarations.any { it.property.startsWith("margin") } },
         )
-        val lip = declarations(p, "li p")
-        assertEquals(mapOf("text-indent" to "0em"), lip)
     }
 
     @Test
@@ -99,7 +101,7 @@ class ReaderUiSheetTest {
         // 负缩进）原样生效。
         val sheet = ReaderUiSheet.build(profile(firstLineIndentEm = null))
         assertFalse(
-            "未设缩进时 UI 层不得发 text-indent（含 li p 的归零规则）",
+            "未设缩进时 UI 层不得发 text-indent",
             sheet.rules.any { r -> r.declarations.any { it.property == "text-indent" } },
         )
     }
@@ -111,7 +113,11 @@ class ReaderUiSheetTest {
         val sheet = ReaderUiSheet.build(profile(firstLineIndentEm = 0f))
         val p = declarations(profile(firstLineIndentEm = 0f), "p")
         assertEquals(mapOf("text-indent" to "0em"), p)
-        assertEquals(mapOf("text-indent" to "0em"), declarations(profile(firstLineIndentEm = 0f), "li p"))
+        assertEquals(
+            "读者缩进只发一条裸 p 规则，列表的项目行由样式计算判定",
+            listOf(listOf("p")),
+            sheet.rules.filter { r -> r.declarations.any { it.property == "text-indent" } }.map { it.selectors },
+        )
     }
 
     @Test

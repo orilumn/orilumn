@@ -7,6 +7,8 @@ import orilumn.reader.engine.html.MarkupElement
 import orilumn.reader.engine.laying.BoxBookLayout
 import orilumn.reader.engine.paging.BookLayout
 import orilumn.reader.engine.paging.PageSlice
+import orilumn.reader.engine.skia.PagedLayout
+import orilumn.reader.engine.skia.withReaderPageColor
 import orilumn.reader.engine.text.TypographicProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -384,6 +386,178 @@ class PageFrameTilingTest {
         assertTrue("从未出现章首开页 ⇒ 用例空跑", sawChapterHead > 0)
         assertTrue("从未出现普通段首开页（缺口 = 自身 padding-top）⇒ 用例空跑", sawPlainStart > 0)
         assertTrue("从未出现段中开页 ⇒ 用例空跑", sawMidBlock > 0)
+    }
+
+    /**
+     * 章首页首的**可见外沿盒**（卡片容器）自身 `border-top`/`padding-top` 必须留在帧内。
+     *
+     * 真书现场（`制作说明` 页）：`<div class="shadow"><div class="oval"><h1>…</h1>`，`.oval`
+     * 有 `border:3px` + `padding:5px`、`h1` 有 `padding-top:15px`；章首曾只量**叶自身边**
+     * （v3），外沿盒的 8px 全落在帧顶之上被栅格裁掉 —— 卡片顶边框整条消失。
+     * 页首缺口必须等于「外沿盒 border+padding + 中间容器 margin/边 + 叶自身 margin/边」。
+     */
+    @Test
+    fun `chapter head keeps painted owner top edges`() {
+        val cssCard = CssBundle(
+            listOf(
+                """
+                body { font-size: 16px; line-height: 1.5; margin: 0; }
+                .shadow { padding: 0; margin: 0 40% 0 0; background: #888; border-radius: 11px; }
+                .oval { padding: 5px; margin: 0 1px 1px 0; border: 3px solid #ccc; background: #333; }
+                h1 { font-size: 16px; margin: 3px; padding: 15px 0 14px 0; }
+                p { margin: 16px 0; }
+                """.trimIndent(),
+            ),
+        )
+        val markup = converter.convert(
+            """
+            <html><body>
+              <div class="shadow"><div class="oval">
+                <h1>制作说明</h1>
+                <p>正文内容。${"正文内容。".repeat(20)}</p>
+              </div></div>
+            </body></html>
+            """.trimIndent(),
+        )!!
+        val heavy = layouter.prepare(markup, cssCard, profile, contentW, 1200)
+        val book = BoxBookLayout(heavy.structure)
+        // 外沿盒（.shadow）border-box 顶 = 章首内容顶 0；首行行顶 = 3 + 5 + 3(h1 margin) + 15。
+        val lead = book.getLineTop(0) - book.getPageFrameTop(0)
+        assertEquals("章首帧顶必须回到外沿盒边框顶（26 = .oval 3+5 + h1 3+15）", 26, lead)
+        assertEquals("章首帧顶 = 0（卡片顶边框整个画在页内）", 0, book.getPageFrameTop(0))
+        // 卡片边框/底色的绘制矩形也从 0 起（重路径 BoxDrawer 页带口径）。
+        val rects = orilumn.reader.engine.laying.BoxDrawer.draw(heavy.structure.boxes)
+        val card = rects.firstOrNull { it.kind == orilumn.reader.engine.laying.DrawKind.BORDER }
+        assertTrue("卡片没有边框绘制矩形 ⇒ 用例没量到东西", card != null)
+        assertEquals("卡片边框矩形顶必须落在页首 0", 0, card!!.top)
+
+        // ---- 轻路径（临时页 / 首开大章）：同一页首缺口，卡片顶边框同样整条画在帧内 ----
+        val light = layouter.prepareLight(markup, cssCard, profile, contentW, ChapterStructureCache(), 1200)
+        val fwd = layouter.shapeTempPageForward(light, profile, contentW, 1200, 0, cache = null, startLine = 0)!!
+        val ts = fwd.page.slice
+        val tl = fwd.page.layout as PagedLayout
+        assertEquals(
+            "临时页章首缺口必须与磁盘表同值（只量叶自身边时缺外沿盒的 3+5，顶边框被栅格裁掉）",
+            26, tl.getLineTop(ts.firstLine) - tl.getPageFrameTop(ts.firstLine),
+        )
+        // 卡片顶边框（4 条独立的直边，圆角在 `.shadow` 上，故不能按「整圈描边」找）。
+        val cardBg = tl.pageBackgrounds(ts.firstLine, ts.lastLineExclusive)
+            .firstOrNull { it.border && it.yTop == tl.getPageFrameTop(ts.firstLine) && it.right - it.left > 3 }
+        assertTrue("临时页没有卡片边框 ⇒ 用例没量到东西", cardBg != null)
+        assertEquals(
+            "临时页卡片边框顶必须落在帧顶（否则页首一侧的边框与圆角被裁）",
+            tl.getPageFrameTop(ts.firstLine), cardBg!!.yTop,
+        )
+    }
+
+    /**
+     * 轻路径（临时页 / 增量页）必须画整页背景：根元素（`body`）的背景传播到画布
+     * （CSS 2.1 §14.2），与磁盘表页共用同一条整页填充入口。
+     *
+     * 真书现场（`制作说明` 页）：`body` 上写着整页背景图 + 底色。轻路径的「叶 → 背景属主」
+     * 映射刻意止步于 `body`，于是临时页只剩阅读器底色 —— 首屏整页背景图/背景色全无，
+     * 翻回章首命中磁盘表才突然出现。
+     */
+    @Test
+    fun `temp path paints the root background as a page fill`() {
+        val cssPage = CssBundle(
+            listOf(
+                """
+                body { margin: 0; font-size: 16px; line-height: 1.5;
+                       background: #123456 url(bg.png) no-repeat bottom right; background-size: cover; }
+                p { margin: 16px 0; }
+                """.trimIndent(),
+            ),
+        )
+        val markup = converter.convert(
+            "<html><body><p>正文。${"正文内容。".repeat(30)}</p></body></html>",
+        )!!
+        val light = layouter.prepareLight(markup, cssPage, profile, contentW, ChapterStructureCache(), 600)
+        val fwd = layouter.shapeTempPageForward(light, profile, contentW, 600, 0, cache = null, startLine = 0)!!
+        val s = fwd.page.slice
+        val fill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
+            .firstOrNull { it.pageFill }
+        assertTrue("临时页没有整页背景填充 ⇒ 首屏丢整页背景图", fill != null)
+        // 绘制模型与主题无关：底色与背景图都保留，是否画底色由回读层按阅读主题决定。
+        assertEquals("整页填充保留书里 body 的底色", 0xFF123456.toInt(), fill!!.argb)
+        assertEquals("整页背景图取书里 body 的 url", "bg.png", fill.bgSrc)
+        assertEquals("整页填充横向铺满版心（左缘）", 0, fill.left)
+        assertEquals("整页填充横向铺满版心（右缘）", contentW, fill.right)
+    }
+
+    /**
+     * 书把整页背景写在 `<html>` 上（body 没写）时，也要传播成整页填充：
+     * CSS 2.1 §14.2 的根背景本该由 html 提供，旧实现只认 body，整页底色/背景图直接丢失。
+     */
+    @Test
+    fun `temp path paints an html root background as a page fill`() {
+        val cssPage = CssBundle(
+            listOf(
+                """
+                html { background: #654321 url(page.png) no-repeat; }
+                body { margin: 0; font-size: 16px; line-height: 1.5; }
+                p { margin: 16px 0; }
+                """.trimIndent(),
+            ),
+        )
+        val markup = converter.convert(
+            "<html><body><p>正文。${"正文内容。".repeat(30)}</p></body></html>",
+        )!!
+        val light = layouter.prepareLight(markup, cssPage, profile, contentW, ChapterStructureCache(), 600)
+        val fwd = layouter.shapeTempPageForward(light, profile, contentW, 600, 0, cache = null, startLine = 0)!!
+        val s = fwd.page.slice
+        val fill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
+            .firstOrNull { it.pageFill }
+        assertTrue("html 上的整页背景必须传播成整页填充", fill != null)
+        assertEquals("整页填充取 html 的底色", 0xFF654321.toInt(), fill!!.argb)
+        assertEquals("整页背景图取 html 的 url", "page.png", fill.bgSrc)
+    }
+
+    /**
+     * 阅读主题对整页底色的取舍在**回读层**：绘制模型始终保留书的底色与背景图，
+     * `withReaderPageColor` 只在阅读主题不是「原书」时把底色清零、图照留。
+     */
+    @Test
+    fun `reader theme keeps the book body image but drops its color`() {
+        val cssPage = CssBundle(
+            listOf(
+                """
+                body { margin: 0; font-size: 16px; line-height: 1.5;
+                       background: #123456 url(bg.png) no-repeat bottom right; background-size: cover; }
+                p { margin: 16px 0; }
+                """.trimIndent(),
+            ),
+        )
+        val markup = converter.convert(
+            "<html><body><p>正文。${"正文内容。".repeat(30)}</p></body></html>",
+        )!!
+        val modern = TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "modern"))
+        val light = layouter.prepareLight(markup, cssPage, modern, contentW, ChapterStructureCache(), 600)
+        val fwd = layouter.shapeTempPageForward(light, modern, contentW, 600, 0, cache = null, startLine = 0)!!
+        val s = fwd.page.slice
+        val modelFill = (fwd.page.layout as PagedLayout).pageBackgrounds(s.firstLine, s.lastLineExclusive)
+            .firstOrNull { it.pageFill }
+        assertTrue("整页填充必须存在（图始终保留）", modelFill != null)
+        assertEquals("绘制模型保留书里 body 的底色", 0xFF123456.toInt(), modelFill!!.argb)
+        assertEquals("整页背景图取书里 body 的 url", "bg.png", modelFill.bgSrc)
+
+        // 阅读主题 = 原书 ⇒ 保留书的底色。
+        val original = TypographicProfile.build(ReaderSettings.DEFAULT)
+        assertTrue("原书应听书的整页底色", original.useBookPageColor)
+        assertEquals(
+            "原书下书底色照画",
+            0xFF123456.toInt(),
+            listOf(modelFill).withReaderPageColor(original.useBookPageColor).single().argb,
+        )
+
+        // 读者选了具体阅读主题 ⇒ 底色清零、图保留。
+        val explicit = TypographicProfile.build(
+            ReaderSettings.DEFAULT.copy(bgOverride = "#ffffff", readingThemeOriginal = false),
+        )
+        assertTrue("具体阅读主题不得听书的整页底色", explicit.useBookPageColor.not())
+        val dropped = listOf(modelFill).withReaderPageColor(explicit.useBookPageColor).single()
+        assertEquals("具体阅读主题下书底色清零", 0, dropped.argb)
+        assertEquals("背景图仍保留", "bg.png", dropped.bgSrc)
     }
 
     /** 首个带 [cls] 的元素（fixture 定位用；不依赖实现式）。 */

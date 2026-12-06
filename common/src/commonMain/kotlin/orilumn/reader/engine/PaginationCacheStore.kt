@@ -103,6 +103,33 @@ class PaginationCacheStore(
             .onFailure { Logger.w("Orilumn.DISK", "pagination counts write FAIL $f ${it.message}") }
     }
 
+    /** 目录页码快照的落点（`.idx`，与页数快照同目录、同失效口径）。 */
+    fun tocFile(bookId: String, paramHash: Long, contentRev: Long = 0L): Path =
+        dirFor(bookId).resolve(PaginationCacheCodec.tocFilename(paramHash, contentRev))
+
+    /**
+     * 读目录页码快照（每个扁平行的章内相对页下标，-1 = 未知）。
+     *
+     * 它让「打开目录」变成一次小文件读：页码在**本章排完的那一刻**（正文标记与页表都在内存）
+     * 就算好落盘，不必打开目录时再去逐章解析正文、逐项查锚点。参数 / 内容版本 / 引擎几何 /
+     * 构建任一不符即整份作废，绝不会比表活得更久。
+     */
+    fun readTocPages(bookId: String, paramHash: Long, contentRev: Long = 0L, rowCount: Int? = null): IntArray? {
+        val f = tocFile(bookId, paramHash, contentRev)
+        if (fs.metadataOrNull(f)?.isRegularFile != true) return null
+        val bytes = runCatching { fs.read(f) { readByteArray() } }
+            .onFailure { Logger.w("Orilumn.DISK", "pagination toc read IO FAIL $f ${it.message}") }
+            .getOrNull() ?: return null
+        return PaginationCacheCodec.decodeTocPages(bytes, appVersion, paramHash, contentRev, rowCount)
+    }
+
+    /** 写目录页码快照（整份覆盖；每个目录行 4 字节）。 */
+    fun writeTocPages(bookId: String, paramHash: Long, relPages: IntArray, contentRev: Long = 0L) {
+        val f = tocFile(bookId, paramHash, contentRev)
+        runCatching { fs.write(f) { write(PaginationCacheCodec.encodeTocPages(paramHash, relPages, appVersion, contentRev)) } }
+            .onFailure { Logger.w("Orilumn.DISK", "pagination toc write FAIL $f ${it.message}") }
+    }
+
     /** Deletes one cache file (a chapter's table for a specific param hash, or a counts snapshot). */
     fun delete(f: Path) {
         runCatching { fs.delete(f) }
@@ -144,10 +171,10 @@ class PaginationCacheStore(
             ?: return 0
         var deleted = 0
         for (f in files) {
-            val keep = if (f.name.startsWith("counts_")) {
-                PaginationCacheCodec.parseCountsFilename(f.name)?.first == keepHash
-            } else {
-                PaginationCacheCodec.parseFilename(f.name)?.second == keepHash
+            val keep = when {
+                f.name.startsWith("counts_") -> PaginationCacheCodec.parseCountsFilename(f.name)?.first == keepHash
+                f.name.startsWith("toc_") -> PaginationCacheCodec.parseTocFilename(f.name)?.first == keepHash
+                else -> PaginationCacheCodec.parseFilename(f.name)?.second == keepHash
             }
             // 页数快照同样是「换参数即作废」：留着不删只会在目录里攒出一堆同构清单。
             if (keep) continue
@@ -209,7 +236,22 @@ class PaginationCacheStore(
             }
         }
         if (deleted > 0) Logger.w("Orilumn.DISK", "pagination sweep book=$bookId deleted=$deleted kept=${files.size - deleted}")
-        return deleted
+        // 目录页码快照同理：换构建/换引擎几何解不开的一并清掉（参数指纹变了不算「坏」，留给
+        // [cleanStaleParams] 按指纹处理）。
+        val tocFiles = runCatching { fs.list(dir) }
+            .getOrNull()
+            ?.filter { it.name.startsWith("toc_") && it.name.endsWith(".idx") && fs.metadataOrNull(it)?.isRegularFile == true }
+            ?: emptyList()
+        var tocDeleted = 0
+        for (f in tocFiles) {
+            val (hash, rev) = PaginationCacheCodec.parseTocFilename(f.name) ?: continue
+            val bytes = runCatching { fs.read(f) { readByteArray() } }.getOrNull() ?: continue
+            if (PaginationCacheCodec.decodeTocPages(bytes, appVersion, hash, rev) == null) {
+                if (runCatching { fs.delete(f) }.isSuccess) tocDeleted++
+            }
+        }
+        if (tocDeleted > 0) Logger.w("Orilumn.DISK", "pagination sweep toc book=$bookId deleted=$tocDeleted")
+        return deleted + tocDeleted
     }
 
     /** Deletes all pagination-table files for the entire book regardless of chapter/paramHash. */

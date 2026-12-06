@@ -18,6 +18,7 @@ import orilumn.reader.engine.paging.PageSlice
 import orilumn.reader.engine.skia.DecodedImage
 import orilumn.reader.engine.skia.DrawLine
 import orilumn.reader.engine.skia.ImageCodec
+import orilumn.reader.io.Logger
 import orilumn.reader.ui.imageBitmapOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -456,9 +457,10 @@ class TabletReaderHost(
     }
 
     /** 全书第一内容页（**导航**：openChapterStart 落位 + 逐出远章；
-     *  封面页内前进翻页用。判定书首请用 [firstContentChapter]）。 */
+     *  封面页内前进翻页用。判定书首请用 [firstContentChapter]）。
+     *  [textOnly]：从封面进正文要的是首个**正文章**，不能停在卷首的整页插图。 */
     override suspend fun bookStart(): ReaderPos? = withContext(Dispatchers.IO) {
-        controller.openChapterStart(0)?.let { ReaderPos(it.first, it.second, atCover = false) }
+        controller.openChapterStart(0, textOnly = true)?.let { ReaderPos(it.first, it.second, atCover = false) }
     }
 
     /** 首章正文号（纯查询懒解析转发；无导航副作用，见 ReaderHost.firstContentChapter）。 */
@@ -661,6 +663,16 @@ class TabletReaderHost(
             val raw = controller.loadPageImageRaw(img)
             if (raw != null) {
                 ImageCodec.decodeScaled(raw, img.widthPx.coerceAtLeast(1))?.let { return@withContext it }
+                Logger.d(
+                    "Orilumn.Img",
+                    "插图解码失败 src=${img.src} href=${img.chapterHref} used=${img.widthPx}x${img.yBottom - img.yTop} raw=${raw.size}",
+                )
+            } else {
+                // 缺字节 = 资源路径没解析到（嵌套 OPF / 相对路径）：落一行，灰占位不再无据可查。
+                Logger.d(
+                    "Orilumn.Img",
+                    "插图缺字节 src=${img.src} href=${img.chapterHref} used=${img.widthPx}x${img.yBottom - img.yTop}",
+                )
             }
             val png = controller.loadPageImageBytes(img) ?: return@withContext null
             ImageCodec.decode(png)

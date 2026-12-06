@@ -16,6 +16,9 @@ import kotlin.math.roundToInt
  * 把「请求」与「画」拆开是这层存在的理由：
  *  - 命中判据、池容量、淘汰、离屏 surface 生命周期全在 [PageRasterStore]，可脱离 GUI 直测；
  *  - 平台 actual 只剩最后一跳「把 skia 图变成平台位图并画出去」。
+ *
+ * [pageRectLeft]/[pageRectTop]/[pageRight]/[pageBottom] 是**整页**矩形（含页边距），不是版心：
+ * 根元素背景要铺到页边距，卷曲纹理也必须是整页一张图。版心位置另由 [contentLeft] 给出。
  */
 class PageRasterSpec(
     val lines: List<DrawLine>,
@@ -24,10 +27,10 @@ class PageRasterSpec(
     val images: List<PageImageSlot>,
     val pageBg: Int,
     val contentLeft: Float,
-    val contentRectLeft: Float,
-    val contentRectTop: Float,
-    val contentRight: Float,
-    val contentBottom: Float,
+    val pageRectLeft: Float,
+    val pageRectTop: Float,
+    val pageRight: Float,
+    val pageBottom: Float,
     val contentRevision: Int,
     /**
      * 栅格缩放（1f = 与内容区 1:1 全分辨率）。小于 1 ⇒ 离屏 surface 按比例缩小，
@@ -51,16 +54,16 @@ class PageRasterSpec(
             rasterScale = rasterScale,
         )
 
-    /** 内容区宽（逻辑像素，= 贴回的目标宽）。 */
-    val widthPx: Int get() = (contentRight - contentRectLeft).toInt().coerceAtLeast(1)
+    /** 页宽（逻辑像素，含页边距，= 贴回的目标宽）。 */
+    val widthPx: Int get() = (pageRight - pageRectLeft).toInt().coerceAtLeast(1)
 
-    /** 内容区高（逻辑像素，= 贴回的目标高）。 */
-    val heightPx: Int get() = (contentBottom - contentRectTop).toInt().coerceAtLeast(1)
+    /** 页高（逻辑像素，含页边距，= 贴回的目标高）。 */
+    val heightPx: Int get() = (pageBottom - pageRectTop).toInt().coerceAtLeast(1)
 
-    /** 离屏 surface 实际像素宽（= 内容区 × [rasterScale]）。 */
+    /** 离屏 surface 实际像素宽（= 页宽 × [rasterScale]）。 */
     val surfaceWidthPx: Int get() = (widthPx * rasterScale).roundToInt().coerceAtLeast(1)
 
-    /** 离屏 surface 实际像素高（= 内容区 × [rasterScale]）。 */
+    /** 离屏 surface 实际像素高（= 页高 × [rasterScale]）。 */
     val surfaceHeightPx: Int get() = (heightPx * rasterScale).roundToInt().coerceAtLeast(1)
 }
 
@@ -130,8 +133,8 @@ class PageRasterStore<T : Any>(
             if (key != null) {
                 cache.get(key, fingerprint)?.let { return@withLock PageRasterResult(it, true, 0L) }
             }
-            // 内容区尺寸（逻辑，贴回目标）与离屏 surface 尺寸（= 内容区 × 缩放）分开：
-            // 下面把绘制坐标一律当「内容区坐标」交给 drawPageContent，缩放由画布矩阵承担。
+            // 页尺寸（逻辑，贴回目标）与离屏 surface 尺寸（= 页 × 缩放）分开：
+            // 下面把绘制坐标一律当「页坐标」交给 drawPageContent，缩放由画布矩阵承担。
             val w = spec.widthPx
             val h = spec.heightPx
             val sw = spec.surfaceWidthPx
@@ -157,8 +160,8 @@ class PageRasterStore<T : Any>(
             drawPageContent(
                 canvas = canvas,
                 contentLeft = spec.contentLeft,
-                contentRectLeft = spec.contentRectLeft,
-                contentRectTop = spec.contentRectTop,
+                pageRectLeft = spec.pageRectLeft,
+                pageRectTop = spec.pageRectTop,
                 lines = spec.lines,
                 backgrounds = spec.backgrounds,
                 bgImages = spec.bgImages,

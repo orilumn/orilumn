@@ -96,10 +96,10 @@ private class JvmReaderPageRenderer : ReaderPageRenderer {
         canvas: Canvas,
         contentLeft: Float,
         lines: List<DrawLine>,
-        contentRectLeft: Float,
-        contentRectTop: Float,
-        contentRectRight: Float,
-        contentRectBottom: Float,
+        pageRectLeft: Float,
+        pageRectTop: Float,
+        pageRectRight: Float,
+        pageRectBottom: Float,
         pageBg: Int,
         backgrounds: List<PageBackground>,
         bgImages: Map<String, DecodedImage>,
@@ -118,10 +118,10 @@ private class JvmReaderPageRenderer : ReaderPageRenderer {
                 images = images,
                 pageBg = pageBg,
                 contentLeft = contentLeft,
-                contentRectLeft = contentRectLeft,
-                contentRectTop = contentRectTop,
-                contentRight = contentRectRight,
-                contentBottom = contentRectBottom,
+                pageRectLeft = pageRectLeft,
+                pageRectTop = pageRectTop,
+                pageRight = pageRectRight,
+                pageBottom = pageRectBottom,
                 contentRevision = contentRevision,
                 rasterScale = PAGE_RASTER_SCALE,
             ),
@@ -140,13 +140,13 @@ private class JvmReaderPageRenderer : ReaderPageRenderer {
                     "${r.rasterMs}ms hit=false pool=$pages/${bytes / 1024 / 1024}MB",
             )
         }
-        // 贴回内容区。栅格缩放 = 1 时是 1:1（坐标取整避免亚像素抖动，保持与旧路径逐像素一致）；
-        // 小于 1（代理位图）时按内容区放大，LINEAR 采样避免锯齿。
+        // 贴回整页（含页边距）。栅格缩放 = 1 时是 1:1（坐标取整避免亚像素抖动）；
+        // 小于 1（代理位图）时按页放大，LINEAR 采样避免锯齿。
         val img = r.value
-        val dstL = contentRectLeft.toInt().toFloat()
-        val dstT = contentRectTop.toInt().toFloat()
-        val dstW = (contentRectRight - contentRectLeft).toInt()
-        val dstH = (contentRectBottom - contentRectTop).toInt()
+        val dstL = pageRectLeft.toInt().toFloat()
+        val dstT = pageRectTop.toInt().toFloat()
+        val dstW = (pageRectRight - pageRectLeft).toInt()
+        val dstH = (pageRectBottom - pageRectTop).toInt()
         if (img.width == dstW && img.height == dstH) {
             canvas.skiaCanvas.drawImage(img, dstL, dstT)
         } else {
@@ -166,10 +166,10 @@ private class JvmReaderPageRenderer : ReaderPageRenderer {
     override fun preraster(
         lines: List<DrawLine>,
         contentLeft: Float,
-        contentRectLeft: Float,
-        contentRectTop: Float,
-        contentRectRight: Float,
-        contentRectBottom: Float,
+        pageRectLeft: Float,
+        pageRectTop: Float,
+        pageRectRight: Float,
+        pageRectBottom: Float,
         pageBg: Int,
         backgrounds: List<PageBackground>,
         bgImages: Map<String, DecodedImage>,
@@ -189,10 +189,10 @@ private class JvmReaderPageRenderer : ReaderPageRenderer {
                 images = images,
                 pageBg = pageBg,
                 contentLeft = contentLeft,
-                contentRectLeft = contentRectLeft,
-                contentRectTop = contentRectTop,
-                contentRight = contentRectRight,
-                contentBottom = contentRectBottom,
+                pageRectLeft = pageRectLeft,
+                pageRectTop = pageRectTop,
+                pageRight = pageRectRight,
+                pageBottom = pageRectBottom,
                 contentRevision = contentRevision,
                 rasterScale = PAGE_RASTER_SCALE,
             ),

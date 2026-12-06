@@ -30,5 +30,14 @@ import orilumn.reader.engine.laying.ParagraphBreaker
  * ⚠️ 教训（`docs/自建断行引擎-测试计划.md` 教训 ⑮）：「同一个函数」还不够，
  * 两处各调一次工厂时，改其中一处另一处的锁**照样绿**（实测 MUT-I 两轮 BUILD SUCCESSFUL）。
  */
-fun bodyParagraphBreaker(letterSpacingEm: Float = 0f, cjkLatinSpacingEm: Float = 0f): ParagraphBreaker =
-    InhouseParagraphBreaker(letterSpacingEm, cjkLatinSpacingEm)
+fun bodyParagraphBreaker(
+    letterSpacingEm: Float = 0f,
+    cjkLatinSpacingEm: Float = 0f,
+    /**
+     * 行首全角空格（U+3000）是否量成零宽 —— **排版层口径**：现代 / 传统传 `true`，
+     * 原书传 `false`（书没写 `text-indent` 时手打空格就是缩进）。默认 `false` 是安全值：
+     * 调用方忘了传也只是回到「照常占宽」，不会改书。见 [SkiaRunMeasurer.advances] 同名形参。
+     */
+    ignoreLeadingFullWidthSpace: Boolean = false,
+): ParagraphBreaker =
+    InhouseParagraphBreaker(letterSpacingEm, cjkLatinSpacingEm, ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace)

@@ -112,6 +112,20 @@ class StyleComputer(
         /** 段间距只乘算 p/li；其余块走疏密。两滑块分工，互不越界。 */
         val PARAGRAPH_TAGS = setOf("p", "li")
 
+        /**
+         * 块级容器标签：判断「本元素自己的行内内容」时遇到它们就跳过。
+         *
+         * 一个块的行式排版（硬换行分行）只由它自己的行内内容决定；嵌套块里的 `<br>` 属于
+         * 那个块，不属于外面的容器。表里刻意收得宽（含表行 / 列表 / 标题），宁可少判
+         * 「一行一条」，也不把整章容器的子段落误算进来。
+         */
+        val BLOCK_CONTAINER_TAGS = setOf(
+            "address", "article", "aside", "blockquote", "body", "dd", "div", "dl", "dt", "fieldset",
+            "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+            "hr", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot",
+            "th", "thead", "tr", "ul",
+        )
+
         /** `text-decoration` 简写里的线型关键字（与样式关键字集不相交）。 */
         val DECORATION_LINE_TOKENS = setOf("underline", "line-through", "overline")
 
@@ -230,6 +244,43 @@ class StyleComputer(
         el.tag.equals("pre", ignoreCase = true) || ancestors.any { it.tag.equals("pre", ignoreCase = true) }
 
     /**
+     * 本元素**自己的行内内容**里是否有硬换行（`<br>`）。
+     *
+     * 只走行内子节点：嵌套的块级子元素（段落 / 列表 / 表格…）各自算各自的块，子段落里的
+     * 硬换行不能算到父块头上（否则一个装着图的 `div` 里只要有一处 `<br>`，整个容器都会被
+     * 当成「一行一条」的段落）。
+     */
+    private fun containsHardBreak(el: MarkupElement): Boolean {
+        for (c in el.children) {
+            if (c.tag == "br") return true
+            if (c.tag.lowercase() in BLOCK_CONTAINER_TAGS) continue
+            if (containsHardBreak(c)) return true
+        }
+        return false
+    }
+
+    /**
+     * 本段落是否是列表项的**项目行**（列表项自己打头的那一段）。
+     *
+     * 列表的一项在版面上是「项目行 + 附属段落」：项目行紧挨列表符号、齐左，同一项里排在
+     * 它后面的段落才是附属正文，照常首行缩进。所以只有直接挂在 `li` 下、且前面没有任何
+     * 可见内容的 `p` 算项目行；`<li><p>…</p><p>…</p></li>` 的第二段，以及
+     * `<li>项目名<p>说明</p></li>` 里的 `p`，都是附属段落。
+     *
+     * 只看直接父节点：中间夹着 `div` 之类包装层时怎么分块属于书的版面安排，不在这里猜。
+     */
+    private fun isListItemOpening(el: MarkupElement): Boolean {
+        val item = el.parent ?: return false
+        if (!item.tag.equals("li", ignoreCase = true)) return false
+        for (c in item.children) {
+            if (c === el) return true
+            // 前面已经排了可见内容（文字 / 图片 / 硬换行）⇒ 项目行在上方，本段是附属段落。
+            if (c.tag == "br" || c.tag.equals("img", ignoreCase = true) || c.hasSignificantText()) return false
+        }
+        return false
+    }
+
+    /**
      * 预格式化语境下把「不可折行」的 `white-space`（[WhiteSpace.PRE] / [WhiteSpace.NOWRAP]）
      * 降级成 [WhiteSpace.PRE_WRAP]。
      *
@@ -317,10 +368,66 @@ class StyleComputer(
         val inline = cascade.parseInline(el.attrs["style"])
         if (probe != null) parseMs = orilumn.reader.time.platformNowMs() - tP
         val winners = cascade.winningDeclarations(el, ancestors, inline)
+        // 书把 <p> 当标题用（显式居中 / 靠右，或处在书的居中容器里）时，段间距 / 主题段距 /
+        // 首行缩进不应接管 —— 这些是版面结构，不是正文流。真书《茅盾文学奖全集》的
+        // `<p class="intitle">第 N 届…</p>`（1.7em / 1.2em 上下边距 + 居中）即此例；
+        // 传统主题的段间距 0 此前把它的边距清零，现代主题的 1em 也盖掉了书值，首行缩进
+        // 还把居中标题推向右半行。只对书显式 center / right（含 `align` 表示属性）生效；
+        // 书显式 left / justify 的段落仍按正文流走。
+        val ownAuthorAlign = cascade.authorTextAlign(el, ancestors, inline)?.let { parseTextAlign(it) }
+        val headingParagraph = el.tag.lowercase() in PARAGRAPH_TAGS && when (ownAuthorAlign) {
+            null -> parent.textAlign == TextAlign.CENTER || parent.textAlign == TextAlign.RIGHT
+            else -> ownAuthorAlign == TextAlign.CENTER || ownAuthorAlign == TextAlign.RIGHT
+        }
+        val authorVerticalMargins: Map<String, String> = if (headingParagraph) {
+            val m = HashMap<String, String>(3)
+            // 简写 + 单边一起带上：`parseEdges` 先按简写铺四边、再用单边盖对应槽位，
+            // 与 CSS 的「单边胜过简写」同序。只有简写、没有单边的书（如 `.bigtitle`）也听书。
+            cascade.authorDeclaration(el, ancestors, inline, "margin")?.let { m["margin"] = it }
+            cascade.authorDeclaration(el, ancestors, inline, "margin-top")?.let { m["margin-top"] = it }
+            cascade.authorDeclaration(el, ancestors, inline, "margin-bottom")?.let { m["margin-bottom"] = it }
+            m
+        } else {
+            emptyMap()
+        }
+        // 书用硬换行（`<br>`）把 `<p>` 排成「一行一条」的清单 / 版权信息时，主题 / UI 的
+        // 正文首行缩进只推第一条、后续硬换行行顶格，整块反而错位。书若已为这个段落声明了
+        // `text-indent`（版权页 `.normalp{text-indent:0}` 即此例），说明书对这块的行式排版
+        // 有明确判断 —— 听书的，读者主题不接管。
+        //
+        // 只在书**自己声明了缩进**时生效：书沉默的段落（含列表项里的正文段）照旧吃读者缩进，
+        // 列表里靠 `<br>` 分行时段落之间的层次不会被这条规则抹掉。
+        val ownAuthorTextIndent = if (headingParagraph || el.tag.lowercase() == "p") {
+            cascade.authorDeclaration(el, ancestors, inline, "text-indent")
+        } else {
+            null
+        }
+        val lineOrientedParagraph = el.tag.lowercase() == "p" &&
+            ownAuthorTextIndent != null &&
+            containsHardBreak(el)
+        // 列表项的项目行：列表符号已经表达了缩进层次，项目行再缩两字会和下面的附属段落
+        // 错位（书自己为带硬换行的段落声明了缩进时，仍由上一条听书）。
+        val listItemOpeningParagraph = el.tag.equals("p", ignoreCase = true) && isListItemOpening(el)
+        // 表格单元格里的段落：格子是窄栏，正文首行缩进两字会吃掉半格（真书《Kotlin 官方教程》
+        // 「基本类型」表内容宽约 140px，2em 缩进 80px ⇒ 「整数」被拆成「整 / 数」）。单元格
+        // 不是正文流：缩进听书的，书没写就不缩。书自己声明了 `text-indent` 的仍照书。
+        val insideTableCell = ancestors.any {
+            it.tag.equals("td", ignoreCase = true) || it.tag.equals("th", ignoreCase = true)
+        }
+        val tableCellParagraph = el.tag.equals("p", ignoreCase = true) && insideTableCell
+        val tableCellAuthorTextIndent = if (tableCellParagraph) ownAuthorTextIndent else null
+        val authorTextIndent = if (headingParagraph || lineOrientedParagraph) ownAuthorTextIndent else null
         val tB = if (probe != null) orilumn.reader.time.platformNowMs() else 0L
         val style = computeStyle(
             winners, parent, el.tag, normalizeLang(el.attrs["lang"]),
             isPreformatted(el, ancestors),
+            headingParagraph = headingParagraph,
+            authorVerticalMargins = authorVerticalMargins,
+            authorTextIndent = authorTextIndent,
+            lineOrientedParagraph = lineOrientedParagraph,
+            listItemOpeningParagraph = listItemOpeningParagraph,
+            tableCellParagraph = tableCellParagraph,
+            tableCellAuthorTextIndent = tableCellAuthorTextIndent,
         )
         if (probe != null) buildMs = orilumn.reader.time.platformNowMs() - tB
         // 主题的裸通用名（serif / sans-serif）胜出时的**等宽意图**合并：主题字族说了算，只有
@@ -354,12 +461,98 @@ class StyleComputer(
                 if (probe != null) secondPassMs = orilumn.reader.time.platformNowMs() - tS
             }
         }
+        // 主题的「正文两端对齐」只接管正文流，不接管**装饰性对齐**：书显式写 center / right
+        //（书名页、作者署名、落款、图注）是在表达版面位置，与「正文用什么对齐」是两根轴。
+        // 与等宽意图合并同型：主题决定默认长什么样，书对同一元素表达了另一根轴的明确意图时保留。
+        // 只在胜者是主题层时触发 —— 将来 UI / 自定义样式提供对齐设置时，读者显式值仍优先。
+        // 容器上的 center/right 经 parent 继承下来：中间层即使被主题的 justify 命中，也被父值
+        // 拦住（见 computeOne 的递归口径），因此 `<div class="center"><p>` 也能保持居中。
+        if (result.textAlign == TextAlign.JUSTIFY) {
+            val tier = cascade.winningTier(el, ancestors, inline, "text-align")
+            if (tier != null && cascade.isThemeTier(tier)) {
+                // 书对**本元素**的显式对齐优先于容器的装饰性对齐（center/right 才保留；
+                // 书显式 left / justify 仍按正文流交给主题）。
+                val decorative = when (ownAuthorAlign) {
+                    TextAlign.CENTER, TextAlign.RIGHT -> ownAuthorAlign
+                    null -> parent.textAlign.takeIf { it == TextAlign.CENTER || it == TextAlign.RIGHT }
+                    else -> null
+                }
+                if (decorative != null) result = result.copy(textAlign = decorative)
+            }
+        }
+        // 表格单元格同理不听主题的「正文两端对齐」：格子里常是短词、英文代码与顿号混排，
+        // 拉满一行会把字距撑得很开（真书《Kotlin 官方教程》「基本类型」表里
+        // 「Byte、Short、」被拉出大空隙）；书对格子显式写了对齐就照书，沉默就随容器
+        // （通常是左对齐，与浏览器默认一致）。只在胜者是主题层时触发 —— UI / 自定义样式
+        // 是读者显式意志，仍然优先（与上一条同口径）。
+        if (result.textAlign == TextAlign.JUSTIFY && insideTableCell) {
+            val tier = cascade.winningTier(el, ancestors, inline, "text-align")
+            if (tier != null && cascade.isThemeTier(tier)) {
+                result = result.copy(textAlign = ownAuthorAlign ?: parent.textAlign)
+            }
+        }
         if (probe != null) CascadeProbe.hit(0L, parseMs, buildMs, secondPassMs)
+        // CSS 2.1 §14.2：根元素（书里是 `html`）的背景传播到画布。树以 `body` 为根，
+        // html 不建盒；这里在 body 自己没写任何背景时，用 html 的声明补整页底色/背景图。
+        if (el.parent == null) {
+            result = result.withHtmlCanvasBackground(
+                el.htmlAttrs,
+                declaredBackground = winners.containsKey("background-color") ||
+                    winners.containsKey("background-image") ||
+                    winners.containsKey("background"),
+                declaredColor = winners.containsKey("color"),
+            )
+        }
         // 通用族替换放在等宽意图合并**之后**：合并靠「族栈只有一项通用名」识别裸预设，
         // 先展开会让它失效（书的等宽声明被主题字族抹掉）。
         // 继承来的族栈不再展开一次：父级已经展开过（`serif` 前面已缀上读者族），
         // 每层再展开会逐层重复缀同一个族名。
         return if (result.fontFamilies === parent.fontFamilies) result else applyFontFamilyAliases(result)
+    }
+
+    /**
+     * CSS 2.1 §14.2 根元素传播：树以 `body` 为根，`html` 不建盒，于是根上声明的东西在这里补回。
+     *
+     * - **背景**：`body` 自己没声明任何背景时，用 `<html>` 的级联结果铺画布（根背景传播）。
+     * - **文字色**：`color` 在浏览器里继承自 `html`，继承链在 body 断掉，故 body 没声明时补上。
+     *
+     * 两件事都只在 body **没写**时接管。这里用 html 的属性造一个虚拟元素参与同一套级联 ——
+     * `html { … }`、`:root { … }`、`html.class` 与内联 `style` / `bgcolor` / `text` /
+     * `background` 都能命中；`body` 的选择器不会误中。
+     */
+    private fun ComputedStyle.withHtmlCanvasBackground(
+        htmlAttrs: Map<String, String>,
+        declaredBackground: Boolean,
+        declaredColor: Boolean,
+    ): ComputedStyle {
+        // 即使没有 html 属性也要跑一次 html 选择器：`html { … }` / `:root { … }` 不依赖属性。
+        val html = MarkupElement("html", htmlAttrs)
+        val inline = cascade.parseInline(htmlAttrs["style"])
+        val winners = cascade.winningDeclarations(html, emptyList(), inline)
+        if (winners.isEmpty()) return this
+        val htmlStyle = computeStyle(
+            winners,
+            ComputedStyle(fontSizePx = rootFontPx, lineHeightRatio = CssDefaults.DEFAULT_LINE_HEIGHT),
+            "html", null, false,
+        )
+        var out = this
+        if (!declaredBackground &&
+            (htmlStyle.backgroundColorHex != null || htmlStyle.backgroundImageUrl != null)
+        ) {
+            out = out.copy(
+                backgroundColorHex = htmlStyle.backgroundColorHex,
+                backgroundImageUrl = htmlStyle.backgroundImageUrl,
+                backgroundRepeat = htmlStyle.backgroundRepeat,
+                backgroundPosition = htmlStyle.backgroundPosition,
+                backgroundSize = htmlStyle.backgroundSize,
+                backgroundOrigin = htmlStyle.backgroundOrigin,
+                backgroundClip = htmlStyle.backgroundClip,
+            )
+        }
+        // `color` 在浏览器里是继承属性：html 上写的文字色本来就该落到 body。
+        // 树以 body 为根，继承断在这里，故 body 自己没声明时补上。
+        if (!declaredColor && htmlStyle.colorHex != null) out = out.copy(colorHex = htmlStyle.colorHex)
+        return out
     }
 
     /**
@@ -375,6 +568,23 @@ class StyleComputer(
         tag: String,
         lang: String?,
         inPreformatted: Boolean,
+        /** 书当作标题用的段落：保留书的上下边距，段间距 / 主题段距不接管。 */
+        headingParagraph: Boolean = false,
+        /** 标题式段落的作者层上下边距原始值（含 `margin` 简写与单边；书没声明的边不填）。 */
+        authorVerticalMargins: Map<String, String> = emptyMap(),
+        /** 标题式段落的作者层 `text-indent` 原始值（书没写时缩进归零）。 */
+        authorTextIndent: String? = null,
+        /** 书用硬换行排成「一行一条」的段落：主题 / UI 的正文首行缩进不接管，听书的。 */
+        lineOrientedParagraph: Boolean = false,
+        /** 列表项自己打头的那一段（项目行）：齐左，不参与正文首行缩进。 */
+        listItemOpeningParagraph: Boolean = false,
+        /** 表格单元格（`td`/`th` 内）的段落：窄栏，正文首行缩进不接管，听书的（书没写就不缩）。 */
+        tableCellParagraph: Boolean = false,
+        /**
+         * 表格单元格段落的作者层 `text-indent` 原始值（书没写为 null）：书自己给格子写了缩进
+         * 说明它对窄栏有判断，照书的；沉默才归零。
+         */
+        tableCellAuthorTextIndent: String? = null,
     ): ComputedStyle {
         // 1) font-size first (em/% boxes resolve against this final value)
         val fontSize = resolveFontSize(w["font-size"], parent.fontSizePx)
@@ -397,27 +607,37 @@ class StyleComputer(
         // 见 CascadeProbe 的 KDoc——"153 行逐字段解析"不足以指导改动，得先量。
         val split = CascadeProbe.splitSink
         val tE = if (split != null) orilumn.reader.time.platformNowMs() else 0L
-        val rawMargin = parseEdges(w, "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", fontSize, parent.fontSizePx)
+        val rawMargin = parseEdges(
+            if (authorVerticalMargins.isEmpty()) w else w + authorVerticalMargins,
+            "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", fontSize, parent.fontSizePx,
+        )
         // 段间距 (spacingScale): 调节语义 —— 在 cascade 结果之上按比例缩放 (作者 css / UA 默认值保留, 不替换).
         // 只动垂直 (top/bottom)；p/li 吃段间距，其余吃疏密。
         val isParagraph = tag.lowercase() in PARAGRAPH_TAGS
         val margin = when {
-            // 段间距：绝对值（em × 本元素字号）直接定 p/li 的上下外边距，不看书原来写多少。
-            isParagraph && paragraphEm != null -> rawMargin.copy(
+            // 段间距：绝对值（em × 本元素字号）直接定正文 p/li 的上下外边距，不看书原来写多少。
+            // **书当作标题用的段落例外**：用作者层的上下边距（见 computeOne），段间距不接管。
+            isParagraph && paragraphEm != null && !headingParagraph -> rawMargin.px.copy(
                 top = paragraphEm * fontSize,
                 bottom = paragraphEm * fontSize,
             )
-            isParagraph -> rawMargin
+            isParagraph -> rawMargin.px
             // 疏密：p/li 之外的块仍按比例缩放（书 / UA 的节奏保留，只调倍率）。
-            gapScale != 1f -> rawMargin.copy(top = rawMargin.top * gapScale, bottom = rawMargin.bottom * gapScale)
-            else -> rawMargin
+            gapScale != 1f -> rawMargin.px.copy(top = rawMargin.px.top * gapScale, bottom = rawMargin.px.bottom * gapScale)
+            else -> rawMargin.px
         }
+        // 段间距/疏密只改 px 分量；`%` 分量原样进入排版层（CSS 2.1 §8.3 按包含块宽解）。
+        val marginPct = rawMargin.pct
 
         val width = parseBoxSize(w["width"])
         val maxWidth = parseBoxSize(w["max-width"])
         val minWidth = parseBoxSize(w["min-width"])
         // P3-b: background 简写一次解析（单属性优先，缺失才回落简写层）。
         val bgShort = w["background"]?.let { parseBackgroundShorthand(it, fontSize, parent.fontSizePx) }
+        // P3-b: background-size 单属性优先，缺失才回落简写里的 `position / size`。
+        val bgSize = w["background-size"]?.let { parseBackgroundSize(it, fontSize, parent.fontSizePx) }
+            ?: bgShort?.size
+            ?: BackgroundSize()
         // R29：边家族六兄弟在这里一次性算完（原本散在构造参数里逐个现算），
         // 这样"边"这一笔才量得全，也顺带去掉了构造参数里的求值。
         // R29 第三层：family 探针把六个家族**各计一笔**——前两层已否证
@@ -468,23 +688,49 @@ class StyleComputer(
             bold = w["font-weight"]?.let { parseFontWeightBold(it) } ?: parent.bold,
             italic = w["font-style"]?.let { parseFontStyleItalic(it) } ?: parent.italic,
             decoration = parseTextDecoration(w, fontSize, parent.fontSizePx),
-            textIndentPx = w["text-indent"]?.let { v -> parseLength(v)?.devPx(fontSize, parent.fontSizePx) } ?: 0f,
+            textIndentPx = when {
+                // 标题式段落：缩进听书（书没写就归零），主题 / UI 的正文首行缩进不接管。
+                headingParagraph && authorTextIndent != null ->
+                    parseLength(authorTextIndent)?.devPx(fontSize, parent.fontSizePx) ?: 0f
+                headingParagraph -> 0f
+                // 硬换行排成的「一行一条」段落：同理听书的缩进，主题 / UI 不往里塞正文缩进。
+                lineOrientedParagraph && authorTextIndent != null ->
+                    parseLength(authorTextIndent)?.devPx(fontSize, parent.fontSizePx) ?: 0f
+                // 列表项的项目行齐左：列表符号已经表达了这一层的缩进，项目行再缩两字会与
+                // 下面的附属段落错位。同一项里后续段落不走这条，仍吃正文首行缩进。
+                listItemOpeningParagraph -> 0f
+                // 表格单元格：窄栏里正文缩进会吃掉半格，且文字贴格左缘更接近表格语义。
+                // 书自己声明了缩进就听书的（它对这块行式排版有判断）。
+                tableCellParagraph && tableCellAuthorTextIndent != null ->
+                    parseLength(tableCellAuthorTextIndent)?.devPx(fontSize, parent.fontSizePx) ?: 0f
+                tableCellParagraph -> 0f
+                else -> w["text-indent"]?.let { v -> parseLength(v)?.devPx(fontSize, parent.fontSizePx) } ?: 0f
+            },
             margin = margin,
+            marginPct = marginPct,
             marginLeftAuto = isMarginAuto(w, left = true),
             marginRightAuto = isMarginAuto(w, left = false),
-            padding = padding,
+            padding = padding.px,
+            paddingPct = padding.pct,
             border = borderEdges,
             backgroundColorHex = w["background-color"]?.let { parseCssColor(it) }
                 ?: w["background"]?.let { extractColorToken(it) },
             // ---- P3-b: background-image / repeat / position (non-inherited; null = none) ----
             backgroundImageUrl = w["background-image"]?.let { extractUrlOrNone(it) }
-                ?: bgShort?.first,
+                ?: bgShort?.url,
             backgroundRepeat = w["background-repeat"]?.let { parseBackgroundRepeat(it) }
-                ?: bgShort?.second
+                ?: bgShort?.repeat
                 ?: BackgroundRepeat.REPEAT,
             backgroundPosition = w["background-position"]?.let { parseBackgroundPosition(it, fontSize, parent.fontSizePx) }
-                ?: bgShort?.third
+                ?: bgShort?.position
                 ?: BackgroundPosition(),
+            backgroundSize = bgSize,
+            backgroundOrigin = w["background-origin"]?.let(::parseBackgroundBox)
+                ?: bgShort?.origin
+                ?: BackgroundBox.PADDING,
+            backgroundClip = w["background-clip"]?.let(::parseBackgroundBox)
+                ?: bgShort?.clip
+                ?: BackgroundBox.BORDER,
             borderColors = borderColors,
             borderStyles = borderStyles,
             borderRadius = radiusPx,
@@ -848,11 +1094,14 @@ class StyleComputer(
 
     /**
      * P3-b `background-position` 解析（关键字 left/center/right/top/bottom、`%`、长度 px/em/rem；
-     * 单值另一轴按规范回 `center`；`top left` 类双关键字自动归轴；三值以上偏移语法不支持，
-     * 只取前两个位置 token）。
+     * 单值另一轴按规范回 `center`；`top left` 类双关键字自动归轴；三/四值「边 + 偏移」写法见
+     * [parseEdgeOffsetPosition]）。
      */
     private fun parseBackgroundPosition(value: String, fontSize: Float, parentFontPx: Float): BackgroundPosition {
-        val toks = splitValueTokens(value).take(3)
+        val toks = splitValueTokens(value).map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        // 三/四值写法（CSS Backgrounds 3 §3.6）：`<edge> <offset>` 对，缺的轴回 center。
+        if (toks.size >= 3) parseEdgeOffsetPosition(toks, fontSize, parentFontPx)?.let { return it }
+        val take = toks.take(3)
         var xPct: Float? = null
         var yPct: Float? = null
         var xPx = 0f
@@ -860,7 +1109,7 @@ class StyleComputer(
         var xSet = false
         var ySet = false
         var count = 0
-        for (tok in toks) {
+        for (tok in take) {
             val t = tok.trim().lowercase()
             if (t.isEmpty() || count >= 2) continue
             when {
@@ -894,21 +1143,131 @@ class StyleComputer(
     }
 
     /**
-     * P3-b `background` 简写扫描：首个 `url()` 为图层；repeat 关键字（1–2 个）为平铺；
-     * 颜色 token 跳过（`background-color` 侧已提）；其余位置类 token（关键字/`%`/长度）
-     * 前两个为定位；`scroll`/`border-box`/`cover` 等不支持项忽略。
+     * CSS Backgrounds 3 §3.6 的三/四值 `background-position`：`right 10px bottom 20%`。
+     *
+     * 每个偏移都必须紧跟在**边关键字**之后（`left`/`right` 定 X，`top`/`bottom` 定 Y）；
+     * 省略偏移即 0，缺的轴回 `center`。百分比偏移相对**盒宽/盒高**（不是 box−image），
+     * 所以单独存进 [BackgroundPosition.xOffsetPct]/[BackgroundPosition.yOffsetPct]。
+     * 语法不成立（长度开头、同轴重复、center 带偏移、超过四值）返回 null，交回旧的两值解析。
      */
-    private fun parseBackgroundShorthand(value: String, fontSize: Float, parentFontPx: Float): Triple<String?, BackgroundRepeat?, BackgroundPosition?> {
-        if (value.trim().equals("none", ignoreCase = true)) return Triple(null, null, null)
+    private fun parseEdgeOffsetPosition(
+        toks: List<String>,
+        fontSize: Float,
+        parentFontPx: Float,
+    ): BackgroundPosition? {
+        if (toks.size > 4) return null
+        var xPct: Float? = null
+        var yPct: Float? = null
+        var xPx = 0f
+        var yPx = 0f
+        var xOffPct = 0f
+        var yOffPct = 0f
+        var i = 0
+        while (i < toks.size) {
+            val t = toks[i]
+            val isX = t == "left" || t == "right"
+            val isY = t == "top" || t == "bottom"
+            if (!isX && !isY && t != "center") return null
+            var offPct: Float? = null
+            var offPx: Float? = null
+            if (i + 1 < toks.size) {
+                val len = parseLength(toks[i + 1])
+                if (len != null) {
+                    if (len is Length.Percent) offPct = len.value / 100f
+                    else offPx = len.devPx(fontSize, parentFontPx)
+                    i++
+                }
+            }
+            when {
+                isX -> {
+                    if (xPct != null) return null
+                    val fromRight = t == "right"
+                    xPct = if (fromRight) 1f else 0f
+                    val sign = if (fromRight) -1f else 1f
+                    if (offPct != null) xOffPct = sign * offPct
+                    if (offPx != null) xPx = sign * offPx
+                }
+                isY -> {
+                    if (yPct != null) return null
+                    val fromBottom = t == "bottom"
+                    yPct = if (fromBottom) 1f else 0f
+                    val sign = if (fromBottom) -1f else 1f
+                    if (offPct != null) yOffPct = sign * offPct
+                    if (offPx != null) yPx = sign * offPx
+                }
+                else -> {
+                    // `center` 不带偏移，占尚未指定的那个轴。
+                    if (offPct != null || offPx != null) return null
+                    if (xPct == null) xPct = 0.5f else if (yPct == null) yPct = 0.5f else return null
+                }
+            }
+            i++
+        }
+        return BackgroundPosition(xPct ?: 0.5f, yPct ?: 0.5f, xPx, yPx, xOffPct, yOffPct)
+    }
+
+    /**
+     * P3-b `background-size` 解析（`auto` / `cover` / `contain` / 长度 / `%`，单值或两值）。
+     *
+     * 单独声明与 `background` 简写里的 `position / size` 共用本函数（简写侧先把 `/` 之后的
+     * 1–2 个 token 切出来）。三值以上 / 任一非法 token 整条丢弃（浏览器 fail-closed）。
+     */
+    private fun parseBackgroundSize(value: String, fontSize: Float, parentFontPx: Float): BackgroundSize {
+        val toks = splitValueTokens(value.trim().lowercase())
+        if (toks.isEmpty()) return BackgroundSize()
+        if (toks.size == 1) {
+            when (toks[0]) {
+                "cover" -> return BackgroundSize(mode = BackgroundSizeMode.COVER)
+                "contain" -> return BackgroundSize(mode = BackgroundSizeMode.CONTAIN)
+                "auto" -> return BackgroundSize()
+            }
+        }
+        if (toks.size > 2) return BackgroundSize()
+
+        fun axis(tok: String): Pair<Float, Float>? {
+            if (tok == "auto") return -1f to -1f
+            val len = parseLength(tok) ?: return null
+            return if (len is Length.Percent) -1f to len.value / 100f
+            else len.devPx(fontSize, parentFontPx) to -1f
+        }
+
+        val w = axis(toks[0]) ?: return BackgroundSize()
+        val h = if (toks.size == 2) axis(toks[1]) ?: return BackgroundSize() else -1f to -1f
+        return BackgroundSize(
+            widthPx = w.first,
+            widthPct = w.second,
+            heightPx = h.first,
+            heightPct = h.second,
+        )
+    }
+
+    /**
+     * P3-b `background` 简写扫描（CSS Backgrounds 3 §2.10 `<bg-layer>`）：
+     * 首个 `url()` 为图层；repeat 关键字（1–2 个）为平铺；颜色 token 跳过
+     * （`background-color` 侧已提）；`/` 之后的 1–2 个 token 为 `background-size`；
+     * `<box>` 关键字按规范顺序**首个 origin、次个 clip**（只给一个时两者同值）；
+     * `scroll`/`fixed`/`local`（`background-attachment`）不在范围，忽略。
+     */
+    private fun parseBackgroundShorthand(value: String, fontSize: Float, parentFontPx: Float): BgShorthand {
+        if (value.trim().equals("none", ignoreCase = true)) return BgShorthand()
         val url = extractUrl(value)
-        val toks = splitValueTokens(value)
+        val slash = topLevelSlash(value)
+        val head = if (slash >= 0) value.substring(0, slash) else value
+        val tail = if (slash >= 0) value.substring(slash + 1) else ""
+        val toks = splitValueTokens(head)
         val repeats = ArrayList<String>()
         val poss = ArrayList<String>()
+        val boxes = ArrayList<BackgroundBox>()
         for (tok in toks) {
             val t = tok.trim().lowercase()
             if (t.isEmpty() || t.contains("url(", ignoreCase = true)) continue
             if (t in setOf("repeat", "no-repeat", "repeat-x", "repeat-y")) {
                 repeats.add(t)
+                continue
+            }
+            val box = boxKeyword(t)
+            if (box != null) {
+                boxes.add(box)
                 continue
             }
             if (t in setOf("left", "center", "right", "top", "bottom")) {
@@ -917,12 +1276,59 @@ class StyleComputer(
             }
             if (parseCssColor(tok) != null) continue // 颜色归 background-color 侧
             if (parseLength(t) != null) poss.add(tok)
-            // 其余（scroll/fixed/cover/contain/border-box/…）忽略
+            // 其余（scroll/fixed/local 等）忽略
         }
         val rep = repeats.takeIf { it.isNotEmpty() }?.let { parseBackgroundRepeat(it.joinToString(" ")) }
         val pos = poss.takeIf { it.isNotEmpty() }?.let { parseBackgroundPosition(it.joinToString(" "), fontSize, parentFontPx) }
-        return Triple(url, rep, pos)
+        // 斜杠后的 1–2 个 token 是 `background-size`；`url(...)` 是图层、不是尺寸（`center/cover url(x)`）。
+        val sizeToks = splitValueTokens(tail)
+            .filter { it.isNotBlank() && !it.contains("url(", ignoreCase = true) }
+            .take(2)
+        val size = sizeToks.takeIf { it.isNotEmpty() }?.let { parseBackgroundSize(it.joinToString(" "), fontSize, parentFontPx) }
+        // `<box>`：首个 = origin，次个 = clip；只给一个时两者同值（规范 §2.10）。
+        val origin = boxes.getOrNull(0)
+        val clip = boxes.getOrNull(1) ?: origin
+        return BgShorthand(url, rep, pos, size, origin, clip)
     }
+
+    /** 简写里的 `<box>` 关键字（`border-box` / `padding-box` / `content-box`）。 */
+    private fun boxKeyword(t: String): BackgroundBox? = when (t) {
+        "border-box" -> BackgroundBox.BORDER
+        "padding-box" -> BackgroundBox.PADDING
+        "content-box" -> BackgroundBox.CONTENT
+        else -> null
+    }
+
+    /** `background-origin` / `background-clip` 长属性：只认三个盒关键字（`text` 不在范围）。 */
+    private fun parseBackgroundBox(value: String): BackgroundBox? =
+        boxKeyword(value.trim().lowercase())
+
+    /** 顶层（括号/引号之外）第一个 `/` 的下标（`background` 简写的 `position / size` 分隔）。 */
+    private fun topLevelSlash(value: String): Int {
+        var depth = 0
+        var quote = '\u0000'
+        for (i in value.indices) {
+            val c = value[i]
+            when {
+                quote != '\u0000' -> if (c == quote) quote = '\u0000'
+                c == '\'' || c == '"' -> quote = c
+                c == '(' -> depth++
+                c == ')' -> if (depth > 0) depth--
+                c == '/' && depth == 0 -> return i
+            }
+        }
+        return -1
+    }
+
+    /** `background` 简写的解析结果（单属性优先、缺失才回落到这里）。 */
+    private class BgShorthand(
+        val url: String? = null,
+        val repeat: BackgroundRepeat? = null,
+        val position: BackgroundPosition? = null,
+        val size: BackgroundSize? = null,
+        val origin: BackgroundBox? = null,
+        val clip: BackgroundBox? = null,
+    )
 
     /**
      * P3-c `content` 解析（`none`/`normal` 即 null；字符串/attr()/counter()/counters()/
@@ -1161,7 +1567,8 @@ class StyleComputer(
     /**
      * P3-a `box-shadow`/`text-shadow` 解析：`[inset?] dx dy [blur] [spread?] [color]`。
      * `inset`/spread 不支持（内阴影无简单绘制口径）→ 整个声明丢弃；
-     * 颜色只认 `#hex`（其余回 currentColor＝null，由绘制点按文本色解）。
+     * 颜色认 `#hex`（三位/六位/八位，落盘前归一成 `#aarrggbb`）；没写颜色 ⇒ `null`＝
+     * `currentColor`，由绘制点按文本色解；写了但解不出 ⇒ 整条声明丢弃（CSS 口径）。
      */
     private fun parseShadow(value: String, fontSize: Float, parentFontPx: Float, allowInset: Boolean): BoxShadowParts? {
         val toks = splitWs(value.trim()).filter { it.isNotBlank() }
@@ -1172,7 +1579,11 @@ class StyleComputer(
         var color: String? = null
         for (t in toks) {
             if (t.startsWith("#") && color == null) {
-                color = t
+                // 颜色**立即归一**成 `#aarrggbb`（`parseCssColor` 认 #rgb/#rrggbb/#rrggbbaa 与命名色）。
+                // 曾经原样存 `#eff` 这类三位简写，落墨侧的解码器只认 6/8 位 ⇒ 解不出就回落成黑色，
+                // 于是「几乎看不见的浅色阴影」被画成黑色重影，标题凭空变粗。
+                // 解不出 ⇒ 整条声明无效（CSS 口径），丢弃而不是带着坏颜色落墨。
+                color = parseCssColor(t) ?: return null
                 continue
             }
             val len = parseLength(t.lowercase()) ?: return null // 未知 token 即整声明丢弃
@@ -1258,38 +1669,57 @@ class StyleComputer(
         return sh.getOrNull(slot)?.lowercase() == "auto"
     }
 
+    /** [parseEdges] 的产物：像素分量 + 可选百分比分量（见 [ComputedStyle.marginPct]。 */
+    private class ParsedEdges(val px: Edges, val pct: Edges?)
+
     private fun parseEdges(
         w: Map<String, String>,
         shorthand: String,
         topProp: String, rightProp: String, bottomProp: String, leftProp: String,
         fontSize: Float, parentFontPx: Float,
-    ): Edges {
+    ): ParsedEdges {
         val split = w[shorthand]
             ?.let { value ->
-                val slots = splitWsLimit4(value).map { normalizeEdge(it, fontSize, parentFontPx) }
+                val slots = splitWsLimit4(value).map { normalizeEdgePair(it, fontSize, parentFontPx) }
                 when (slots.size) {
-                    1 -> Edges(slots[0], slots[0], slots[0], slots[0])
-                    2 -> Edges(slots[0], slots[1], slots[0], slots[1])
-                    3 -> Edges(slots[0], slots[1], slots[2], slots[1])
-                    4 -> Edges(slots[0], slots[1], slots[2], slots[3])
+                    1 -> listOf(slots[0], slots[0], slots[0], slots[0])
+                    2 -> listOf(slots[0], slots[1], slots[0], slots[1])
+                    3 -> listOf(slots[0], slots[1], slots[2], slots[1])
+                    4 -> slots
                     else -> null
                 }
             }
-        val base = split ?: Edges()
-        fun slot(prop: String, from: Float): Float =
-            w[prop]?.let { v -> normalizeEdge(v, fontSize, parentFontPx) } ?: from
-        return Edges(
-            slot(topProp, base.top),
-            slot(rightProp, base.right),
-            slot(bottomProp, base.bottom),
-            slot(leftProp, base.left),
-        )
+        val base = split ?: List(4) { 0f to 0f }
+        fun slot(prop: String, from: Pair<Float, Float>): Pair<Float, Float> =
+            w[prop]?.let { v -> normalizeEdgePair(v, fontSize, parentFontPx) } ?: from
+        val t = slot(topProp, base[0])
+        val r = slot(rightProp, base[1])
+        val b = slot(bottomProp, base[2])
+        val l = slot(leftProp, base[3])
+        val px = Edges(t.first, r.first, b.first, l.first)
+        val pct = if (t.second != 0f || r.second != 0f || b.second != 0f || l.second != 0f) {
+            Edges(t.second, r.second, b.second, l.second)
+        } else {
+            null
+        }
+        return ParsedEdges(px, pct)
     }
 
-    private fun normalizeEdge(value: String, fontSize: Float, parentFontPx: Float): Float {
+    /**
+     * 一条边值的两个分量：`(px, pct)`。
+     *
+     * `%` 的 px 分量是**旧的按字号近似**（`pct × 本元素字号`，与改动前逐值一致），只为兼容
+     * 尚未接 [`ComputedStyle.withResolvedEdges`] 的路径保留；pct 分量（0..1）才是标准口径，
+     * 由排版层按包含块宽度解。
+     */
+    private fun normalizeEdgePair(value: String, fontSize: Float, parentFontPx: Float): Pair<Float, Float> {
         val v = value.trim().lowercase()
-        if (v == "auto" || v == "inherit" || v == "initial") return 0f
-        return parseLength(v)?.devPx(fontSize, parentFontPx) ?: 0f
+        if (v == "auto" || v == "inherit" || v == "initial") return 0f to 0f
+        if (v.endsWith("%")) {
+            val pct = v.removeSuffix("%").trim().toFloatOrNull()?.div(100f) ?: 0f
+            return (pct * fontSize) to pct
+        }
+        return (parseLength(v)?.devPx(fontSize, parentFontPx) ?: 0f) to 0f
     }
 
     private fun parseTextAlign(value: String): TextAlign = when (value.trim().lowercase()) {
@@ -1376,6 +1806,8 @@ class StyleComputer(
         "middle" -> VerticalAlign.MIDDLE
         "top" -> VerticalAlign.TOP
         "bottom" -> VerticalAlign.BOTTOM
+        "text-top" -> VerticalAlign.TEXT_TOP
+        "text-bottom" -> VerticalAlign.TEXT_BOTTOM
         else -> VerticalAlign.BASELINE
     }
 

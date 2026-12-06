@@ -191,6 +191,87 @@ object PaginationCacheCodec {
         }
     }
 
+    /** 目录页码快照的文件名：`toc_<paramHash>.idx`（无修订）/ `toc_<paramHash>_r<rev>.idx`。
+     *  与分页表同目录，失效口径与页数快照完全相同（参数指纹 / 内容版本 / 引擎几何指纹 / 构建号）。 */
+    fun tocFilename(paramHash: Long, contentRev: Long = 0L): String =
+        "toc_$paramHash${revSuffix(contentRev)}.idx"
+
+    /** 从目录页码快照文件名读回 `(参数指纹, 内容版本)`；不是该文件名返回 null。 */
+    fun parseTocFilename(name: String): Pair<Long, Long>? {
+        if (!name.startsWith("toc_") || !name.endsWith(".idx")) return null
+        val parts = name.removePrefix("toc_").removeSuffix(".idx").split('_')
+        if (parts.size != 1 && parts.size != 2) return null
+        val paramHash = parts[0].toLongOrNull() ?: return null
+        val contentRev = if (parts.size == 2) {
+            if (!parts[1].startsWith("r")) return null
+            parts[1].substring(1).toLongOrNull() ?: return null
+        } else 0L
+        return paramHash to contentRev
+    }
+
+    /** 目录页码快照的 magic（与表 / 页数快照故意不同，永不被彼此的解析器接受）。 */
+    private const val TOC_MAGIC = 0x43504354 // "CPCT"
+
+    /** 目录页码快照表头字节数：四个 Int + paramHash/contentRev 两个 Long + rowCount 一个 Int。 */
+    const val TOC_HEADER_BYTES = 36
+
+    /**
+     * 序列化「目录每个扁平行的章内页下标」。
+     *
+     * 只存**章内相对页号**（0 起，`+1` 编码，0 = 还没算出来）：绝对页码 = 章首页 + 相对页号，
+     * 而章首页随前面各章页数变化，存相对值才不会因为「前面某章晚排完」把已算好的行作废。
+     *
+     * 布局：`[magic][VERSION][LAYOUT_VERSION][appVersion][paramHash: Long][contentRev: Long][rowCount][value × rowCount]`。
+     * 校验口径与页数快照同序同判：源码几何指纹 + 构建号 + 参数指纹 + 内容版本任一不符即整份作废。
+     */
+    fun encodeTocPages(
+        paramHash: Long,
+        relPages: IntArray,
+        appVersion: Int,
+        contentRev: Long = 0L,
+    ): ByteArray {
+        val buf = Buffer()
+        buf.writeInt(TOC_MAGIC)
+        buf.writeInt(VERSION)
+        buf.writeInt(LAYOUT_VERSION)
+        buf.writeInt(appVersion)
+        buf.writeLong(paramHash)
+        buf.writeLong(contentRev)
+        buf.writeInt(relPages.size)
+        for (rel in relPages) buf.writeInt(rel + 1)
+        return buf.readByteArray()
+    }
+
+    /** 解目录页码快照；任何校验不过（含截断、行数不符）返回 null。 */
+    fun decodeTocPages(
+        bytes: ByteArray,
+        expectedAppVersion: Int,
+        expectedParamHash: Long,
+        expectedContentRev: Long = 0L,
+        expectedRowCount: Int? = null,
+    ): IntArray? {
+        if (bytes.size < TOC_HEADER_BYTES) return null
+        return try {
+            val buf = Buffer().write(bytes)
+            if (buf.readInt() != TOC_MAGIC) return null
+            if (buf.readInt() != VERSION) return null
+            if (buf.readInt() != LAYOUT_VERSION) return null
+            if (buf.readInt() != expectedAppVersion) return null
+            if (buf.readLong() != expectedParamHash) return null
+            if (buf.readLong() != expectedContentRev) return null
+            val rowCount = buf.readInt()
+            if (rowCount < 0 || bytes.size.toLong() != TOC_HEADER_BYTES + rowCount * 4L) return null
+            if (expectedRowCount != null && rowCount != expectedRowCount) return null
+            IntArray(rowCount) {
+                val v = buf.readInt()
+                if (v < 0) return null
+                v - 1
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** 表头固定字节数（见上面的文件格式：五个 Int + paramHash/contentRev 两个 Long
      *  + totalBlocks/totalChars/pageCount 三个 Int = 48）。 */
     const val HEADER_BYTES = 48

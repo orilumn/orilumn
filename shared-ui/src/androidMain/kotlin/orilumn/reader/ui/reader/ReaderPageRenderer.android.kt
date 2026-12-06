@@ -100,13 +100,13 @@ actual fun skiaImageToImageBitmap(image: org.jetbrains.skia.Image): ImageBitmap?
 /**
  * 页位图缓存预算（字节）。
  *
- * 一页像素 = 内容区宽×高×4（平板实测 1590×2400 ≈ 14.6MB），100MB 约合 6.8 页。
+ * 一页像素 = **整页**宽×高×4（含页边距；平板实测 1840×2800 ≈ 20.6MB），128MB 约合 6.2 页。
  * 池里要同时放得下：**正在显示的两页**（翻页动画的两槽）+ **预栅格补进来的邻页**
- * （方向侧一页，反侧常常还是上一刻的当前页）。56MB（≈3.8 页）时，预栅格一补就把
+ * （方向侧一页，反侧常常还是上一刻的当前页）。56MB（≈2.7 页）时，预栅格一补就把
  * 正在显示的那页挤掉，用户拖到一半又得现栅一页（真机 76~161ms，就是「拖动中途一顿」）。
  * 6 页留出两页余量，覆盖「连翻两下」时还没来得及淘汰的那一页。低端机按内存调小。
  */
-private const val PAGE_CACHE_BYTES = 100L * 1024 * 1024
+private const val PAGE_CACHE_BYTES = 128L * 1024 * 1024
 
 private class AndroidReaderPageRenderer(
     context: android.content.Context,
@@ -135,10 +135,10 @@ private class AndroidReaderPageRenderer(
         canvas: Canvas,
         contentLeft: Float,
         lines: List<DrawLine>,
-        contentRectLeft: Float,
-        contentRectTop: Float,
-        contentRectRight: Float,
-        contentRectBottom: Float,
+        pageRectLeft: Float,
+        pageRectTop: Float,
+        pageRectRight: Float,
+        pageRectBottom: Float,
         pageBg: Int,
         backgrounds: List<PageBackground>,
         bgImages: Map<String, DecodedImage>,
@@ -158,10 +158,10 @@ private class AndroidReaderPageRenderer(
                 images = images,
                 pageBg = pageBg,
                 contentLeft = contentLeft,
-                contentRectLeft = contentRectLeft,
-                contentRectTop = contentRectTop,
-                contentRight = contentRectRight,
-                contentBottom = contentRectBottom,
+                pageRectLeft = pageRectLeft,
+                pageRectTop = pageRectTop,
+                pageRight = pageRectRight,
+                pageBottom = pageRectBottom,
                 contentRevision = contentRevision,
                 rasterScale = rasterScale,
             ),
@@ -180,7 +180,7 @@ private class AndroidReaderPageRenderer(
                 "key=${rasterKey?.chapter}/${rasterKey?.charStart}-${rasterKey?.charEnd}" +
                 " rev=${rasterKey?.contentRevision}",
         )
-        drawPageBitmap(canvas, r.value, contentRectLeft, contentRectTop, contentRectRight, contentRectBottom)
+        drawPageBitmap(canvas, r.value, pageRectLeft, pageRectTop, pageRectRight, pageRectBottom)
         return r.value.composeImageBitmap()
     }
 
@@ -194,10 +194,10 @@ private class AndroidReaderPageRenderer(
     override fun preraster(
         lines: List<DrawLine>,
         contentLeft: Float,
-        contentRectLeft: Float,
-        contentRectTop: Float,
-        contentRectRight: Float,
-        contentRectBottom: Float,
+        pageRectLeft: Float,
+        pageRectTop: Float,
+        pageRectRight: Float,
+        pageRectBottom: Float,
         pageBg: Int,
         backgrounds: List<PageBackground>,
         bgImages: Map<String, DecodedImage>,
@@ -218,10 +218,10 @@ private class AndroidReaderPageRenderer(
                 images = images,
                 pageBg = pageBg,
                 contentLeft = contentLeft,
-                contentRectLeft = contentRectLeft,
-                contentRectTop = contentRectTop,
-                contentRight = contentRectRight,
-                contentBottom = contentRectBottom,
+                pageRectLeft = pageRectLeft,
+                pageRectTop = pageRectTop,
+                pageRight = pageRectRight,
+                pageBottom = pageRectBottom,
                 contentRevision = contentRevision,
                 rasterScale = rasterScale,
             ),

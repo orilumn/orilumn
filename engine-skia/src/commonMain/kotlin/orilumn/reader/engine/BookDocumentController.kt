@@ -15,6 +15,7 @@ import orilumn.reader.engine.css.CssBundle
 import orilumn.reader.engine.css.LightCssParser
 import orilumn.reader.engine.css.StyleComputer
 import orilumn.reader.engine.css.StyleSheet
+import orilumn.reader.engine.css.themeSheetFromProfile
 import orilumn.reader.engine.css.uaSheetFromProfile
 import orilumn.reader.engine.html.HEADING_TAGS
 import orilumn.reader.engine.html.HtmlTreeConverter
@@ -50,6 +51,7 @@ import orilumn.reader.engine.paging.chapterStartPagesOf
 import orilumn.reader.engine.paging.Paginator
 import orilumn.reader.engine.skia.DrawLine
 import orilumn.reader.engine.skia.PagedLayout
+import orilumn.reader.engine.skia.withReaderPageColor
 import orilumn.reader.engine.text.LayoutParamKey
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.engine.laying.ParagraphShapeRef
@@ -606,6 +608,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             val prepare = bc.prepareLight(
                 markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
                 onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                href = chapterHrefOf(unit),
             )
             // 段数变了（并段 / 拆段）⇒ 块下标整体错位，表一个字符偏移都不能按「平移」算。
             if (prepare.totalBlocks != table.totalBlocks) {
@@ -1551,6 +1554,9 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     var startChar: Int = 0
         private set
 
+    /** True when [startChapter] came from saved progress (not the chapter-0 default). */
+    private var startFromSaved = false
+
     private var viewW = 0
     private var viewH = 0
 
@@ -1719,6 +1725,9 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         // 页数快照的防抖落盘可能还挂着：关书前补一次，别把这一轮学到的章页数丢掉。
         countsWriteJob?.cancel()
         if (diskPageCountsHash != Long.MIN_VALUE) writePageCountsNow(diskPageCountsHash)
+        // 目录页码同理：这一轮算出来的行别等防抖，关书前整份写一次。
+        tocPagesWriteJob?.cancel()
+        if (tocPagesHash != Long.MIN_VALUE) writeTocPagesNow(tocPagesHash)
         // 键域取消要先于 bgScope.cancel()：共享池的任务体不在 bgScope 上，不受后者影响。
         if (sharedScheduler != null) scheduler.cancelMatchingPrefixes(CONTROLLER_KEY_PREFIXES)
         bgScope.cancel()
@@ -1942,6 +1951,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         // Restore progress (equal chapter weights)
         if (bookId >= 0 && saved != null) parseLocator(saved.locator)?.let { (ch, char) ->
             startChapter = ch.coerceIn(0, chapterCount - 1)
+            startFromSaved = true
             // 存档的锚点是**原书空间**；排版 / 落位要的是应用修订后的渲染空间
             // （审阅视图下这份空间还要再换一次，由 renderedOffset 一并处理）。
             val original = char.coerceAtLeast(0)
@@ -2024,7 +2034,10 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
      * 成本书的显式值。开书路径零测量 —— 开书探针已退役（§3.7），「每本书先读原书」靠
      * 「没配就不发声明」让级联自己读，不靠量出来再回填。
      *
-     * 读数口径是**书自己的**（UA + 作者样式裸级联），不含读者 UI 层与主题层，探测失败原样返回。
+     * 读数口径是**书自己的**（UA + 作者样式裸级联），不含读者 UI 层；**首行缩进一项额外带上排版
+     * 主题层**——传统/现代的 `p{text-indent}` 是「读者没拖缩进滑条时实际生效」的那一份，主题
+     * 又刻意不把它写进 `ReaderSettings`（§3.4），只读裸级联会显示 0 而正文却有缩进。行距 / 段距 /
+     * 字距仍只读书（主题层的行高由阅读参数另行覆盖，混进来会变成滑块回声）。探测失败原样返回。
      * 段间距读数含 UA 基线（`p { margin: 1em 0 }`）：书没写 margin 时引擎实际用的就是这 1em。
      */
     fun bookStyleReadings(
@@ -2042,14 +2055,23 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         )
     }
 
-    /** 原书排版快照（缩进/行距/段距）：UA+作者裸级联；失败回 null（调用方回退 base）。 */
+    /** 原书排版快照（缩进/行距/段距）：UA+作者裸级联；缩进额外带排版主题层。失败回 null。 */
     private fun snapshotTypography(chapter: Int, bodyPx: Float, density: Float): BookStyleProbe.Snapshot? = runCatching {
         val unit = unitAt(chapter) ?: return@runCatching null
         val markup = unit.markup ?: return@runCatching null
         val sheets = (unit.cssBundle?.cssTexts ?: emptyList()).map { LightCssParser().parse(it) }
         // UA 层必须真加载：段间距读的是「引擎实际生效的段距」，书没写 margin 时生效值来自 UA 的 1em。
-        val styles = StyleComputer(bodyPx, uaSheetFromProfile(profile), sheets, pxScale = density).compute(markup)
-        BookStyleProbe.snapshot(styles, root = markup)
+        val ua = uaSheetFromProfile(profile)
+        val styles = StyleComputer(bodyPx, ua, sheets, pxScale = density).compute(markup)
+        // 首行缩进要读**实际生效值**：主题层（传统 2em / 现代 0）压过书的作者声明，而它不写进
+        // ReaderSettings，所以只在缩进这一项上再跑一次带主题层的级联；其余三项仍取上面那份。
+        val theme = themeSheetFromProfile(profile)
+        val indentStyles = if (theme == null) {
+            styles
+        } else {
+            StyleComputer(bodyPx, ua, sheets, theme = theme, pxScale = density).compute(markup)
+        }
+        BookStyleProbe.snapshot(styles, root = markup, indentStyles = indentStyles)
     }.onFailure { Logger.w(logTag, "bookStyleReadings FAIL ch=$chapter ${it.message} → 回退 base") }
         .getOrNull()
 
@@ -2084,7 +2106,13 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             val unit = ensureChapterLayout(ch, char, headLift = false)
             val markup = unit?.markup
             if (unit != null && markup != null) {
-                val hasContent = markup.hasSignificantText()
+                // 续读位可能是整页插图章（卷封面/图版）：它是读者上次真正停留的一页，
+                // 不能按「无正文」跳过去。只有从书首扫描时才跳过插图页，落在首个正文章。
+                val hasContent = if (startFromSaved && ch == startChapter) {
+                    markup.hasVisibleContent()
+                } else {
+                    markup.hasSignificantText()
+                }
                 Logger.w(logTag, "locateStart: try ch=$ch ${ctx(unit)} hasContent=$hasContent char=$char")
                 if (hasContent) {
                     // Anchor temp streaming: the anchor page is the current temp page.
@@ -2280,7 +2308,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         unit.revisionReplayTried = true
         val t0 = platformNowMs()
         val blocks = runCatching {
-            bc.prepareLight(tree, bundle, profile, contentW, unit.structureCache, contentH).totalBlocks
+            bc.prepareLight(tree, bundle, profile, contentW, unit.structureCache, contentH, href = chapterHrefOf(unit)).totalBlocks
         }.getOrElse {
             Logger.w(logTag, "revision: ch=${unit.chapterIndex} structure build FAILED ${it::class.simpleName}")
             0
@@ -3106,6 +3134,17 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         (layouter as? BoxChapterLayouter)?.bindChapterContext(href)
     }
 
+    /**
+     * 本章 spine href：`<img src>` / 背景图 url 的解析基准。
+     *
+     * **必须显式传给排版器**（`prepare` / `prepareLight` 的 `href` 形参），不能只靠
+     * [bindChapterFor] 绑定可变字段：后台预排（B1/B2、文本投影）随时会把字段改成别的章，
+     * 而本章的塑形/取图可能发生在其后（磁盘表增量页、临时页、翻页补塑形）。
+     * 真机症状：图片按他章 href 解析到不存在的文件 ⇒ 灰占位、分页按 2:1 兜底尺寸算错。
+     */
+    private fun chapterHrefOf(unit: ChapterUnit): String =
+        book?.spine?.getOrNull(unit.chapterIndex)?.href.orEmpty()
+
     /** Persists a freshly computed chapter structure so the next cold open relinks instead of
      *  re-walking the whole tree (`computeStructure` costs seconds on large chapters). Called with
      *  the cssHash + the viewport the cascade ran at; media-affected chapters are stored tagged
@@ -3351,7 +3390,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 val bundle = unit.cssBundle
                 val bc = layouter as? BoxChapterLayouter ?: return@launch
                 val t0 = platformNowMs()
-                val light = bc.prepareLight(markup, bundle, profile, contentW, unit.structureCache, contentH)
+                val light = bc.prepareLight(markup, bundle, profile, contentW, unit.structureCache, contentH, href = chapterHrefOf(unit))
                 val projection = light.chapterTextProjection()
                 if (unit.layoutEpoch == epoch && unit.chapterTextCache == null) unit.putTextProjection(projection)
                 Logger.d(logTag, "text projection bg ch=${unit.chapterIndex} t=${platformNowMs() - t0}ms chars=${projection.text.length}")
@@ -3433,13 +3472,16 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         // active 还是旧章，驱逐会把刚建好的目标章当场清掉（markup=null），调用方判空跳过，
         // 远扫全灭、只能落在窗口内。驱逐由落位成功后显式 evictFarChapters(keep=landed) 做。
         releaseOpenGate()
+        // 目录页码：本章页表已在内存（磁盘命中 / 小章前台全排 / 正典切片已发布）时顺手补齐本章
+        // 目录行的落页；算过就只剩几次字段检查（见 [refreshTocPagesForChapter]）。
+        if (unit.markup != null) refreshTocPagesForChapter(index, currentParamHash())
         return unit
     }
 
     /** Checks whether the page containing [targetChar] (plus a small look-ahead) has been shaped
      *  in the current incremental layout. If not, re-runs [BoxChapterLayouter.incrementalLayoutForPage]
      *  starting from the closest page index. */
-    private fun ensurePageRangeShaped(unit: ChapterUnit, targetChar: Int) {
+    private fun ensurePageRangeShaped(unit: ChapterUnit, targetChar: Int, structureRetried: Boolean = false) {
         bindChapterFor(unit)
         // R6: same guard for direct callers (cross-chapter stub reshape). A mismatch invalidates
         // first, so the `?: return` below trips on the nulled table instead of shaping from it.
@@ -3484,7 +3526,24 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
         val t0 = platformNowMs()
-        val prepare = boxLayouter.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+        val prepare = boxLayouter.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+        // 结构与分页表必须同源：正典分页表的块号按**写表时的叶序**记下，而结构缓存走另一道
+        // 手工版本闸门（`ChapterStructureCodec.STRUCTURE_VERSION`）。闸门漏 bump 会留下叶数不同
+        // 的旧结构（2026-12-06 真书：`<br>` 单独成段开始算叶后，旧结构 9 叶 vs 新表 13 块）：
+        // 末页的 blockStart 越界 ⇒ 增量窗口一块都圈不到 ⇒ 切片停在 stub ⇒ 整页空白。
+        // 不同源时丢掉过期结构重算一次（幂等），重试仍不一致才按表继续（表是正典）。
+        if (prepare.totalBlocks != table.totalBlocks) {
+            if (!structureRetried) {
+                Logger.w(logTag, "ensurePageRangeShaped ${ctx(unit)} structure/table blocks " +
+                    "${prepare.totalBlocks}/${table.totalBlocks} → 丢弃过期结构重算")
+                unit.structureCache.lock.withLock { unit.structureCache.reset() }
+                unit.pageCache.clear()
+                ensurePageRangeShaped(unit, targetChar, structureRetried = true)
+                return
+            }
+            Logger.w(logTag, "ensurePageRangeShaped ${ctx(unit)} structure/table blocks " +
+                "${prepare.totalBlocks}/${table.totalBlocks} 重算后仍不一致")
+        }
         // 整章文本投影转后台：翻页路径更不能为长按选区这一笔（大章 ~5s）让读者等。
         scheduleChapterTextProjection(unit, profile, contentWidth, contentHeight)
         val tPrep = platformNowMs()
@@ -3631,7 +3690,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     }
                     // Light prepare only (box tree, no shaping) — the table tells us which blocks to shape.
                     // 审阅切换（短章）已经量过章大小（probe），直接复用，不重复建盒树。
-                    val prep = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                    val prep = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                     val sp = platformNowMs()
                     val product = boxLayouter.incrementalLayoutForPage(
                         prepare = prep,
@@ -3668,7 +3727,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     // shaping). A large chapter's foreground threads only the current page's blocks
                     // through the temp table — never a full-chapter line-level layout.
                     // 审阅切换已经量过章大小（probe），直接复用，不重复建盒树。
-                    val light = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                    val light = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                     // 选区用的整章文本投影转后台（见 scheduleChapterTextProjection）：此刻最要紧的是
                     // 锚页流，整章级联（大章 ~5s）不该挡在这里。临时表在途用的是 `light` 自己的懒缓存，
                     // 后台另建一个轻 prepare 算，互不共享。
@@ -4063,7 +4122,7 @@ private fun dispatchB1(
         // observe this task's cancellation even inside the nested runCatching/inner lambdas.
         val ctx = currentCoroutineContext()
         runCatching {
-            val heavy = unit.markup?.let { bc.prepare(it, unit.cssBundle, profile, contentW, contentH, genStrings = boundGenStrings(unit)) }
+            val heavy = unit.markup?.let { bc.prepare(it, unit.cssBundle, profile, contentW, contentH, genStrings = boundGenStrings(unit), href = chapterHrefOf(unit)) }
             // P1: chunk workers deleted (P13) — background canonical shapes sequentially;
             // per-block P7 checkpoints keep abandonment at block granularity, and the
             // scheduler pool (not intra-task fan-out) owns all parallelism now.
@@ -4440,7 +4499,7 @@ private fun prepareFor(
     paramHash: Long,
 ): ChapterPrepareResult {
     unit.prepareResult?.let { if (unit.paramHash == paramHash) return it }
-    return box.prepare(markup, unit.cssBundle, profile, contentWidth, contentHeight, genStrings = boundGenStrings(unit)).also { unit.bindPrepare(it, paramHash) }
+    return box.prepare(markup, unit.cssBundle, profile, contentWidth, contentHeight, genStrings = boundGenStrings(unit), href = chapterHrefOf(unit)).also { unit.bindPrepare(it, paramHash) }
 }
 
 /** P3: already-bound generated-content strings for heavy-prepare reuse. Valid only while the CSS
@@ -5243,10 +5302,10 @@ private suspend fun prefillPageTask(
     // 组装用的第二次 prepareLight 与此处同参，一并复用（原代码重复计算）。
     val prepKey = WindowPrepKey(chapterIdx, hash, chapterContentRev(chapterIdx), profileSnap)
     val lp = if (isolated) {
-        bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) })
+        bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) }, href = chapterHrefOf(u0))
     } else {
         windowPrepCache?.takeIf { it.first == prepKey }?.second
-            ?: bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) })
+            ?: bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) }, href = chapterHrefOf(u0))
                 .also { windowPrepCache = prepKey to it }
     }
     val local = HashMap<Int, ParagraphShapeRef>()
@@ -5728,7 +5787,8 @@ fun finalizeOnLeave(chapter: Int) {
 
 /** Cross-chapter flip landing (shared by the temp-exhausted and the normal pageSlices paths): walks
  *  [direction] from [fromChapter] to the first content-bearing chapter and returns its ENTRY page —
- *  first page forward, LAST page backward ([backwardEntryAnchorChar]). Skips blank/opening chapters.
+ *  first page forward, LAST page backward ([backwardEntryAnchorChar]). Skips chapters with neither
+ *  text nor an illustration (volume covers and plate pages are real content, not empty chapters).
  *  The target's markup is parsed BEFORE its first layout so the backward tail anchor can be computed
  *  ahead of building (no more head-anchored first build). */
 private suspend fun crossChapterLanding(fromChapter: Int, direction: Int): Pair<Int, PageSlice>? {
@@ -5745,7 +5805,7 @@ private suspend fun crossChapterLanding(fromChapter: Int, direction: Int): Pair<
         val markup = if (unit != null) ensureMarkup(next) else null
         if (unit == null || markup == null) { skipped.add(next); next += direction; continue }
         if (unit.inProgress == null) unit.invalidateForParam(currentHash)
-        if (!markup.hasSignificantText()) { skipped.add(next); next += direction; continue }
+        if (!markup.hasVisibleContent()) { skipped.add(next); next += direction; continue }
         val anchorChar = if (direction > 0) 0 else backwardEntryAnchorChar(unit, markup)
         ensureChapterLayout(next, anchorChar)
         var page = if (direction > 0) unit.pageSlices.firstOrNull() ?: unit.inProgress?.currentSlice
@@ -5862,6 +5922,9 @@ private fun finishCanonicalBackground(
         // 磁盘表（上面的 bindPaginationTable 已落），[finalizeTempOnLeave]/[resolveHeadArrival] 直接读它。
         Logger.w(logTag, "canonical ready for superseded temp session ch=${unit.chapterIndex} (disk table on unit)")
     }
+    // 目录页码：本章正典刚算完（无论会话是否已换代），标记与页表都在内存，顺手把本章目录行算好。
+    // 换代分支也必须算：否则这一章在目录里的小节要等读者再点进来一次才有页码（真机 GIMP 第 17 章）。
+    refreshTocPagesForChapter(unit.chapterIndex, paramHash)
     // Intentionally no mid-session switch here: [finalizeTempOnLeave] activates the canonical table when
     // the reader leaves the temp session (head/tail/cross-chapter), so it is never re-rendered in place.
 }
@@ -6100,7 +6163,7 @@ private fun finishCanonicalBackground(
             val bc = layouter as? BoxChapterLayouter
             if (bc != null) {
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                 val tLight = platformNowMs()
                 if (light.totalBlocks > SMALL_CHAPTER_BLOCKS) {
                     startAnchorStream(unit, anchorChar, light, bc, paramHash, contentWidth, contentHeight, headLift = false)
@@ -6169,7 +6232,7 @@ private fun finishCanonicalBackground(
             val bc = layouter as? BoxChapterLayouter
             if (bc != null) {
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                 val tLight = platformNowMs()
                 if (light.totalBlocks > SMALL_CHAPTER_BLOCKS) {
                     // Large chapter (or any chapter above the threshold): anchor-anchored immediate
@@ -6600,7 +6663,7 @@ private fun finishCanonicalBackground(
                     ensureMarkup(index)
                     val bc = layouter as? BoxChapterLayouter
                     if (bc != null && unit.markup != null) {
-                        bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                        bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                     }
                     preflightReadiness[index] = paramHash
                 } catch (_: CancellationException) {
@@ -6665,7 +6728,7 @@ private fun finishCanonicalBackground(
                 val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
                 if (contentHeight <= 16) return // viewport not laid out yet — nothing meaningful to warm
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val prepLight = bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+                val prepLight = bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
                 preflightReadiness[index] = paramHash
                 // Disk table ready under the current params → bind + pre-shape the FIRST page window so
                 // the first screen is served without re-parsing/re-paginating (P10 "promote the full
@@ -6767,6 +6830,8 @@ private fun finishCanonicalBackground(
             Logger.w(logTag, "layout ${ctx(unit)} FULL-PRELIM pages=${table.totalPages} blocks=${slices.maxOf { it.blockEndExclusive }}")
             // 全书页码：B2 每扫完一章就多一个已知页数，全书总数随之逼近「齐」。
             notePageCountKnown(unit.chapterIndex, paramHash, table.totalPages)
+            // 目录页码：本章页表与正文标记都在内存，顺手把本章目录行的落页算好落盘。
+            refreshTocPagesForChapter(unit.chapterIndex, paramHash)
             // 不在每章写入后清空全书缓存：B2 是逐章后台计算，整本清空会破坏其他章尚未写入的新表
             // 只在参数变化等全局失效时机清理（如 finalizeRelayoutAll 后由调用方决定，或通过 sweepStale/trim 处理）
         }
@@ -6990,46 +7055,237 @@ private fun finishCanonicalBackground(
     /**
      * 目录每个扁平行的全书页码（1 起；0 = 暂不可算），顺序与 `flattenToc(toc())` 一致。
      *
-     * 不再只给章首：带 fragment 的项按锚点算，无 fragment 的项按同名标题算，都落到
-     * 本项真正的起始页。无标题可认的分组项回退章首。与全书页码同一快照，未知就不估。
+     * 页码在**每一章排完的那一刻**就算好（那时正文标记与页表都在内存里），随参数指纹 + 内容
+     * 版本落盘；打开目录只读一次这份小文件 + 各章页数，**不解析正文、不逐项查锚点**。
+     *
+     * 只存章内相对页号，章首页（各章页数加和）在这里现加：前面某章晚排完只会让整行页码晚一点
+     * 出现，不会把已经算好的行作废。还没排到的章：分组行给章首页（事实），带 fragment 的子项
+     * 留白，绝不拿章首冒充。
      */
     fun tocItemStartPages(): IntArray {
         val hash = currentParamHash()
         ensureDiskPageCounts(hash)
+        ensureTocPages(hash)
         val chapterStarts = chapterStartPagesOf(chapters.size) { i -> chapterPageCountAt(i, hash) }
-        val toc = toc()
-        fun rowCount(items: List<orilumn.reader.data.epub.TocItem>): Int =
-            items.sumOf { 1 + rowCount(it.children) }
-        val out = IntArray(rowCount(toc))
-        val markupCache = HashMap<Int, MarkupElement?>()
-        val prepareCache = HashMap<Int, LightPrepare?>()
-        var cursor = 0
-
-        fun resolve(item: orilumn.reader.data.epub.TocItem): Int {
-            val chapter = item.index ?: return 0
-            if (chapter !in chapters.indices) return 0
-            val bookStart = chapterStarts.getOrNull(chapter)?.takeIf { it > 0 } ?: return 0
-            val pageStarts = canonicalPageStarts(chapter, hash)?.takeIf { it.isNotEmpty() } ?: return 0
-            val markup = markupCache.getOrPut(chapter) { unitAt(chapter)?.markup } ?: return bookStart
-            val char = if (!item.fragment.isNullOrBlank()) {
-                val prepare = prepareCache.getOrPut(chapter) { lightPrepareForAnchor(chapter, markup) }
-                prepare?.anchorCharStart(item.fragment!!)
-                    ?: contentFragmentIdCharStart(markup, item.fragment!!)
-            } else {
-                contentHeadingCharStart(markup, item.label)
-            } ?: 0
-            return bookStart + pageIndexForCharStart(pageStarts, char)
+        val plan = tocPlanOf()
+        val rev = bookContentRev
+        val rel = tocPagesLock.withLock {
+            if (tocPagesHash == hash && tocPagesRev == rev) tocPages else IntArray(0)
         }
+        val out = IntArray(tocPlanRowCount)
+        for (rows in plan) {
+            if (rows.isEmpty()) continue
+            val start = chapterStarts.getOrNull(rows[0].chapter) ?: 0
+            for (r in rows) {
+                if (r.row !in out.indices) continue
+                val v = rel.getOrNull(r.row) ?: -1
+                out[r.row] = when {
+                    v >= 0 && start > 0 -> start + v
+                    r.grouping -> start
+                    else -> 0
+                }
+            }
+        }
+        return out
+    }
 
+    // ---- 目录页码：按章算好、随参数指纹 + 内容版本落盘 ----
+
+    /** 目录一个扁平行：行号、所属章、是否分组行（无 fragment）。 */
+    private class TocRowRef(
+        val row: Int,
+        val chapter: Int,
+        val grouping: Boolean,
+        val item: orilumn.reader.data.epub.TocItem,
+    )
+
+    /** [tocPlan] 对应的目录树实例（引用相等即同一份目录，无需重算）。 */
+    private var tocPlanSource: List<orilumn.reader.data.epub.TocItem>? = null
+
+    /** 每章一份「属于本章的扁平行」清单（行号与 `flattenToc` 同序）。 */
+    private var tocPlan: Array<MutableList<TocRowRef>> = emptyArray()
+
+    /** 目录扁平行总数（= `flattenToc` 的行数）。 */
+    @Volatile
+    private var tocPlanRowCount: Int = 0
+
+    /** 目录页码表（每行**章内相对页号**，-1 = 还没算出来）。 */
+    private val tocPagesLock = SyncLock()
+    private var tocPagesHash: Long = Long.MIN_VALUE
+    private var tocPagesRev: Long = Long.MIN_VALUE
+    private var tocPages: IntArray = IntArray(0)
+
+    /** 本参数 + 本内容版本下已经算过（无论算出与否）的章：翻页反复落位不重复解析正文。 */
+    private val tocPagesDone = HashSet<Int>()
+    private var tocPagesJob: Job? = null
+    private var tocPagesWriteJob: Job? = null
+
+    /** 目录树 → 每章一个行清单（惰性、幂等；同一份目录只走一遍）。 */
+    private fun tocPlanOf(): Array<MutableList<TocRowRef>> = tocPagesLock.withLock {
+        val toc = toc()
+        if (tocPlanSource === toc && tocPlan.isNotEmpty()) return@withLock tocPlan
+        val perChapter: Array<MutableList<TocRowRef>> = Array(chapters.size) { ArrayList<TocRowRef>() }
+        var row = 0
         fun walk(items: List<orilumn.reader.data.epub.TocItem>) {
             for (item in items) {
-                val row = cursor++
-                out[row] = resolve(item)
+                val r = row++
+                val ch = item.index ?: -1
+                if (ch in perChapter.indices) {
+                    perChapter[ch].add(TocRowRef(r, ch, item.fragment.isNullOrBlank(), item))
+                }
                 walk(item.children)
             }
         }
         walk(toc)
-        return out
+        tocPlanSource = toc
+        tocPlan = perChapter
+        tocPlanRowCount = row
+        perChapter
+    }
+
+    /**
+     * 确保目录页码表属于 [hash]：换了参数指纹 / 内容版本 / 目录行数就整份重来（清空 + 后台读盘）。
+     * 幂等；读盘在后台，本方法不等它。
+     */
+    private fun ensureTocPages(hash: Long) {
+        tocPlanOf()
+        val rev = bookContentRev
+        val rowCount = tocPlanRowCount
+        var reset = false
+        tocPagesLock.withLock {
+            if (tocPagesHash != hash || tocPagesRev != rev || tocPages.size != rowCount) {
+                tocPagesHash = hash
+                tocPagesRev = rev
+                tocPages = IntArray(rowCount) { -1 }
+                tocPagesDone.clear()
+                reset = true
+            }
+        }
+        if (!reset) return
+        tocPagesJob?.cancel()
+        val store = cacheStore() ?: return
+        if (bookId < 0) return
+        tocPagesJob = bgScope.launch {
+            val loaded = runCatching { store.readTocPages("book_$bookId", hash, rev, rowCount) }
+                .getOrNull() ?: return@launch
+            val changed = tocPagesLock.withLock {
+                if (tocPagesHash != hash || tocPagesRev != rev) return@withLock false
+                val cur = tocPages
+                if (cur.size != loaded.size) return@withLock false
+                var any = false
+                var next: IntArray? = null
+                for (i in cur.indices) {
+                    if (cur[i] >= 0 || loaded[i] < 0) continue
+                    val n = next ?: cur.copyOf().also { next = it }
+                    n[i] = loaded[i]
+                    any = true
+                }
+                if (any) tocPages = next ?: cur
+                any
+            }
+            if (changed) notifyPageCountsChanged()
+        }
+    }
+
+    /**
+     * 本章刚排完（页表 + 正文标记都在内存）：把本章目录行的章内页号一次算好，记进表并防抖落盘。
+     *
+     * 只在「本章还没算过」时动手（[tocPagesDone] 随参数指纹 + 内容版本清空），翻页反复落位只是
+     * 几次字段检查。算不出来的行（本章认不出这个锚点）留 -1，不猜。
+     */
+    private fun refreshTocPagesForChapter(chapter: Int, hash: Long) {
+        ensureTocPages(hash)
+        val rev = bookContentRev
+        val rows = tocPlanOf().getOrNull(chapter) ?: return
+        if (rows.isEmpty()) return
+        val pending = tocPagesLock.withLock {
+            if (tocPagesHash != hash || tocPagesRev != rev || chapter in tocPagesDone) return@withLock false
+            // 盘上读回来的行已经齐全（上一轮排完就落盘了）：直接记「算过」，别为了重算同一批
+            // 数字再解析一遍正文——这一条让重开书后的首次导航回到零成本。
+            val cur = tocPages
+            var allKnown = true
+            for (r in rows) {
+                if (r.row >= cur.size || cur[r.row] < 0) {
+                    allKnown = false
+                    break
+                }
+            }
+            if (allKnown) tocPagesDone.add(chapter)
+            !allKnown
+        }
+        if (!pending) return
+        val unit = unitAt(chapter) ?: return
+        val markup = unit.markup ?: return
+        val starts = canonicalPageStarts(chapter, hash)?.takeIf { it.isNotEmpty() } ?: return
+        // 本章全部 fragment 一次定位（叶表索引只建一遍；逐项调 anchorCharStart 是平方级开销）。
+        val fragments = ArrayList<String>()
+        for (r in rows) {
+            val f = r.item.fragment
+            if (!f.isNullOrBlank()) fragments.add(f)
+        }
+        val anchors = if (fragments.isEmpty()) {
+            IntArray(0)
+        } else {
+            lightPrepareForAnchor(chapter, markup)?.anchorCharStarts(fragments)
+                ?: IntArray(fragments.size) { -1 }
+        }
+        val values = IntArray(rows.size) { -1 }
+        var fi = 0
+        for (i in rows.indices) {
+            val r = rows[i]
+            val f = r.item.fragment
+            val char: Int? = if (!f.isNullOrBlank()) {
+                val a = anchors.getOrNull(fi++) ?: -1
+                if (a >= 0) a else contentFragmentIdCharStart(markup, f)
+            } else {
+                contentHeadingCharStart(markup, r.item.label)
+            }
+            if (char != null) values[i] = pageIndexForCharStart(starts, char)
+        }
+        val changed = tocPagesLock.withLock {
+            if (tocPagesHash != hash || tocPagesRev != rev) return@withLock false
+            val cur = tocPages
+            var any = false
+            var next: IntArray? = null
+            for (i in rows.indices) {
+                val row = rows[i].row
+                if (row !in cur.indices) continue
+                val v = values[i]
+                if (cur[row] == v) continue
+                val n = next ?: cur.copyOf().also { next = it }
+                n[row] = v
+                any = true
+            }
+            if (any) tocPages = next ?: cur
+            tocPagesDone.add(chapter)
+            any
+        }
+        if (changed) {
+            notifyPageCountsChanged()
+            scheduleTocPagesWrite(hash)
+        }
+    }
+
+    /** 防抖落盘：整书 B2 会一章一章地补行，停手 700ms 后整份覆盖一次即可。 */
+    private fun scheduleTocPagesWrite(hash: Long) {
+        if (cacheStore() == null || bookId < 0) return
+        if (tocPagesWriteJob?.isActive == true) return
+        tocPagesWriteJob = bgScope.launch {
+            delay(700)
+            writeTocPagesNow(hash)
+        }
+    }
+
+    /** 目录页码快照落盘（整份覆盖；每个目录行 4 字节）。 */
+    private fun writeTocPagesNow(hash: Long) {
+        val store = cacheStore() ?: return
+        if (bookId < 0) return
+        val rev = bookContentRev
+        val snapshot = tocPagesLock.withLock {
+            if (tocPagesHash == hash && tocPagesRev == rev) tocPages.copyOf() else null
+        } ?: return
+        if (snapshot.isEmpty()) return
+        store.writeTocPages("book_$bookId", hash, snapshot, rev)
     }
 
     /** 本章正典分页的页首偏移；只认当前参数 + 内容版本，临时表不算正典。 */
@@ -7414,7 +7670,9 @@ private fun finishCanonicalBackground(
         if (slice.kind != PageSlice.Kind.TEXT) return null
         val (layout, s) = readbackFor(unit, slice) ?: return null
         if (s.firstLine < 0) return null
-        return layout.pageBackgrounds(s.firstLine, s.lastLineExclusive).ifEmpty { null }
+        val backgrounds = layout.pageBackgrounds(s.firstLine, s.lastLineExclusive).ifEmpty { null }
+        // 书的整页底色是否画，归阅读主题决定（颜色不进分页键，换主题不重排、只重栅格）。
+        return backgrounds?.withReaderPageColor(profile.useBookPageColor)
     }
 
     /** 按 [PageImage] 取原字节（直解用，不经 skia 缩放/PNG 往返）；缺失回 null。 */
@@ -7501,7 +7759,7 @@ private fun finishCanonicalBackground(
         var landed: Int? = null
         for (c in listOf(target) + orderRemainingChapters(n, target, flipDir)) {
             val m = ensureMarkup(c) ?: continue
-            if (m.hasSignificantText()) { landed = c; break }
+            if (m.hasVisibleContent()) { landed = c; break }
         }
         val c = landed ?: run {
             Logger.w(logTag, "seek NULL: no landed chapter (fraction=$fraction target=$target)")
@@ -7554,7 +7812,7 @@ private fun finishCanonicalBackground(
             if (c !in 0 until chapters.size) return null
             val u = ensureChapterLayout(c) ?: continue
             val m = u.markup ?: continue
-            if (m.hasSignificantText()) {
+            if (m.hasVisibleContent()) {
                 val p = u.firstPage() ?: u.inProgress?.currentSlice ?: run {
                     Logger.w(logTag, "neighbor NULL: ch=$c no page (slices=${u.pageSlices.size} temp=${u.inProgress != null})")
                     continue
@@ -7591,27 +7849,45 @@ private fun finishCanonicalBackground(
         landed?.let { schedulePageSnapshot(chapter, it.charStart) }
     }
 
-    /** Locates the first content page of (or after) [index], skipping blank/cover chapters.
- *  Used by the TOC panel to jump to an arbitrary chapter. */
-    suspend fun openChapterStart(index: Int): Pair<Int, PageSlice>? {
+    /** Locates the first page of (or after) [index], skipping chapters that cannot show anything
+ *  (no text and no image). Used by the TOC panel to jump to an arbitrary chapter.
+ *
+ *  [textOnly] keeps the old "first reading page" semantics for `bookStart()`: an illustration-only
+ *  chapter (volume cover, plate) is a real page for TOC/flip navigation, but the reader still opens
+ *  a fresh book on the first chapter with text. If the whole book has no text (picture book), it
+ *  falls back to the first illustration page instead of returning null. */
+    suspend fun openChapterStart(index: Int, textOnly: Boolean = false): Pair<Int, PageSlice>? {
         clearFlipDir("chapter-start")
         preemptForNavigation()
         if (chapters.isEmpty()) return null
         var ch = index.coerceIn(0, chapters.size - 1)
+        // textOnly 的回退：整本书没有正文（画册）时不能回 null（封面页内前进会变成死键），
+        // 退到第一个「有插图」的章——它同样是一页能画出来的内容。
+        var imageFallback: Pair<Int, PageSlice>? = null
         while (ch < chapters.size) {
             val unit = ensureChapterLayout(ch)
             val m = unit?.markup
-            if (unit != null && m != null && m.hasSignificantText()) {
-                val page = unit.inProgress?.currentSlice ?: unit.firstPage()
-                if (page != null) {
-                    logJumpLanding("toc", ch)
-                    evictFarChapters(keep = ch)
-                    return ch to page
-                } else {
+            if (unit != null && m != null) {
+                val hasText = m.hasSignificantText()
+                val hasContent = if (textOnly) hasText else m.hasVisibleContent()
+                if (hasContent) {
+                    val page = unit.inProgress?.currentSlice ?: unit.firstPage()
+                    if (page != null) {
+                        logJumpLanding("toc", ch)
+                        evictFarChapters(keep = ch)
+                        return ch to page
+                    }
                     Logger.w(logTag, "toc NULL: ch=$ch no page (slices=${unit.pageSlices.size} temp=${unit.inProgress != null})")
+                } else if (textOnly && imageFallback == null && m.hasVisibleContent()) {
+                    (unit.inProgress?.currentSlice ?: unit.firstPage())?.let { imageFallback = ch to it }
                 }
             }
             ch++
+        }
+        imageFallback?.let { (c, page) ->
+            logJumpLanding("toc", c)
+            evictFarChapters(keep = c)
+            return c to page
         }
         return null
     }
@@ -7734,7 +8010,7 @@ private fun finishCanonicalBackground(
         if (viewW <= 0 || viewH <= 0) return null
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
-        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
         if (prepare.totalBlocks <= 0) return null
         val idx = prepare.blockIndexForChar(charOffset.coerceAtLeast(0))
         // 同一 prepare 的块表自查：blockIndexForChar 给出的 idx 必在 globalCharStarts 内；
@@ -7788,7 +8064,7 @@ private fun finishCanonicalBackground(
         if (viewW <= 0 || viewH <= 0) return null
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
-        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) })
+        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
         return prepare.takeIf { it.totalBlocks > 0 }
     }
 
@@ -7992,7 +8268,7 @@ private fun finishCanonicalBackground(
      * 只查「已经装配好的东西」，三处都不碰：不推进任何游标/指针、不 `ensureMarkup` 解析、
      * 不塑形/绑版式、不发 `notifyFlip()`。判据逐条对齐落位链（[crossChapterLanding] 与
      * [buildLayout]），这样预栅格备好的像素与真实翻页画的是同一页：
-     *  - 空章跳过与 `crossChapterLanding` 同口径（[hasSignificantText]），但**只在解析态已在时**判
+     *  - 空章跳过与 `crossChapterLanding` 同口径（[hasVisibleContent]），但**只在解析态已在时**判
      *    ——为了判空章去解析一章，是投机活不该付的代价；解析态未知就按有内容试，落位自会跳过；
      *  - 分页表必须与**当前版式参数**新鲜（`paramHash` + `contentRev`，与 [buildLayout] 同源）；
      *  - 这一页必须有绘制源：已绑窗口覆盖它，或 `pageCache` 里有装配产物。两者皆无 ⇒ null
@@ -8008,7 +8284,7 @@ private fun finishCanonicalBackground(
         while (index in 0 until chapters.size && hops < PEEK_EDGE_MAX_HOPS) {
             val u = unitAt(index) ?: return null
             if (u.inProgress != null) return null
-            if (u.markup?.hasSignificantText() == false) {
+            if (u.markup?.hasVisibleContent() == false) {
                 index += direction
                 hops++
                 continue

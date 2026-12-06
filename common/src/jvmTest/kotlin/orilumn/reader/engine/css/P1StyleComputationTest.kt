@@ -172,6 +172,23 @@ class P1StyleComputationTest {
         assertEquals("inside", s2.listStylePosition)
     }
 
+    @Test
+    fun `list-style 简写与长属性按同一层叠决胜`() {
+        // 简写就是它的长属性：`.toc3{list-style:circle outside}`（0,1,0）必须压过
+        // `ol{list-style-type:decimal}`（0,0,1）——不拆分的话两者会被当成不同属性并存，
+        // 下游「先读长属性」会让低特异度的一方赢（本书列表画成数字而非圆圈）。
+        val el = MarkupElement("ol", mapOf("class" to "toc3"), listOf(MarkupElement("#text", text = "x")))
+        val body = MarkupElement("body", emptyMap(), listOf(el))
+        el.parent = body
+        el.children.forEach { it.parent = el }
+        val author = LightCssParser().parse(
+            "ol { list-style-type: decimal } .toc3 { list-style: circle outside }",
+        )
+        val s = StyleComputer(16f, ua, listOf(author)).compute(body)[el]!!
+        assertEquals("circle", s.listStyleType)
+        assertEquals("outside", s.listStylePosition)
+    }
+
     // ---- T3: 计算层 ----
 
     @Test
@@ -190,6 +207,12 @@ class P1StyleComputationTest {
         assertEquals(2f, s.wordSpacingPx, 1e-3f)
         assertEquals(TextTransform.UPPERCASE, s.textTransform)
         assertEquals(VerticalAlign.SUPER, s.verticalAlign)
+    }
+
+    @Test
+    fun `vertical-align text-top 与 text-bottom 被识别`() {
+        assertEquals(VerticalAlign.TEXT_TOP, styled("img", "img { vertical-align: text-top }").verticalAlign)
+        assertEquals(VerticalAlign.TEXT_BOTTOM, styled("img", "img { vertical-align: text-bottom }").verticalAlign)
     }
 
     @Test

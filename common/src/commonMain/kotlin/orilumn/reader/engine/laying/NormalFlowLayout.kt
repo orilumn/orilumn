@@ -12,6 +12,7 @@ import orilumn.reader.io.Logger
 import orilumn.reader.engine.css.WhiteSpace
 import orilumn.reader.engine.css.WhiteSpaceNormalize
 import orilumn.reader.engine.css.cssHexToArgb
+import orilumn.reader.engine.css.withResolvedEdges
 import orilumn.reader.engine.css.usedReplacedSize
 import orilumn.reader.engine.html.MarkupElement
 import orilumn.reader.engine.layout.ListMarkers
@@ -77,7 +78,11 @@ object NormalFlowLayout {
          */
         contentH: Int = 0,
     ): BoxLayoutResult {
-        val boxes = buildBoxTree(root, styles, breaker, widthPx, left = 0, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf)
+        // 根（body）自己的 `%` 边按版心宽（= 根内容的包含块）解；无 `%` 时原样返回同一实例。
+        val rootBase = styles[root]
+        val rootStyle = rootBase?.withResolvedEdges(widthPx)
+        val rootStyles = if (rootStyle != null && rootStyle !== rootBase) styles + (root to rootStyle) else styles
+        val boxes = buildBoxTree(root, rootStyles, breaker, widthPx, left = 0, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf)
         val lines = ArrayList<FlowedLine>()
         flowBoxes(boxes, lines)
         if (contentH > 0) applyReplacedFit(boxes, lines, styles, contentH, imageLoader, chapterHref, density)
@@ -162,7 +167,19 @@ object NormalFlowLayout {
         val leaves = collectLeafBoxes(boxes)
         val els = leaves.mapNotNull { it.el }
         if (els.size != leaves.size) return
-        val styleOf: (MarkupElement) -> ComputedStyle = { styles.getValue(it) }
+        // 匿名 run（`flowChildren` 合成的 `#text` 叶）不在级联表里 —— 它是排版层造出来的，
+        // 不是文档节点。预算量块间落差要取**相邻叶**的样式（`consecutiveLeafAdvance`），
+        // 缺键就会抛 `NoSuchElementException`（书名页 `<br/>` 空行 + 二维码图那一页真机崩过）。
+        // 合成叶用它自己的叶样式：`buildAnonymousTextLeaf` 已把 margin/padding/border 清零，
+        // 高度按 auto（匿名块不继承容器的 `height`）—— 与轻路径 `resolveStyle(#text)` 逐值同源。
+        val anonStyles = HashMap<MarkupElement, ComputedStyle>()
+        for (b in leaves) {
+            val el = b.el ?: continue
+            if (styles[el] == null) anonStyles[el] = b.style.copy(heightPx = null)
+        }
+        val styleOf: (MarkupElement) -> ComputedStyle = { el ->
+            styles[el] ?: anonStyles[el] ?: styles.getValue(el)
+        }
         val breaks = HashMap<MarkupElement, ReplacedFitBudget.BreakPair>(els.size)
         for (b in leaves) {
             val el = b.el ?: continue
@@ -691,7 +708,11 @@ object NormalFlowLayout {
             val rows = buildTableRows(el, styles, breaker, innerW, rowLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf)
             val cap = TableGridModel.build(el).caption
             val capBoxes = if (cap != null && !hidden.isHidden(cap)) {
-                buildBoxTree(cap, styles, breaker, innerW, rowLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf, pending)
+                // caption 的包含块是表的内容盒：`%` 边同样按 innerW 解（CSS 2.1 §8.3）。
+                val capBase = styles[cap]
+                val capStyle = capBase?.withResolvedEdges(innerW)
+                val capStyles = if (capStyle != null && capStyle !== capBase) StyleOverlay(styles, cap, capStyle) else styles
+                buildBoxTree(cap, capStyles, breaker, innerW, rowLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf, pending)
             } else emptyList()
             val children = if (capBoxes.isNotEmpty() && captionIsBottom(el) { styles[it] }) rows + capBoxes else capBoxes + rows
             listOf(LayoutBox(el, style, g.tableLeft, g.outerW, emptyList(), 0, emptyList(), children))
@@ -904,23 +925,32 @@ object NormalFlowLayout {
             // border-box left + its left border/padding + the child's own left margin.
             val edgesL = (style.border.left + style.padding.left).roundToInt()
             val children = flowChildren(el, classify, hidden).flatMap { ch ->
-                val childEdges = if (ch.tag == "#text") null else styles[ch]?.margin
+                // CSS 2.1 §8.3/§8.4：`%` 外边距按**本容器内容宽**（= 子元素的包含块宽）解；
+                // 解析后的样式经一层覆盖表传给子树，子树里任何读 `styles[...]` 的地方都拿到同一份值。
+                val childBase = if (ch.tag == "#text") null else styles[ch]
+                val childStyle = childBase?.withResolvedEdges(innerW)
+                val childStyles = if (childStyle != null && childStyle !== childBase) {
+                    StyleOverlay(styles, ch, childStyle)
+                } else {
+                    styles
+                }
+                val childEdges = childStyle?.margin
                 val marginL = childEdges?.left?.roundToInt() ?: 0
                 val marginR = childEdges?.right?.roundToInt() ?: 0
                 val childLeft = left + edgesL + marginL
                 // CSS 2.1 §10.3.3：块级 auto 宽 = 包含块内容宽 − **自身横向外边距**，右缘不越包含块。
                 // 少这一步只右移不缩宽 ⇒ 行尾越出版心的字被页面裁掉（丢内容，不是不好看）；
-                // 轻路径 [descendContentWidth] 必须同式（重轻两路逐字节一致）。
+                // 轻路径 [descendContentBox] 必须同式（重轻两路逐字节一致）。
                 val childW = (innerW - marginL - marginR).coerceAtLeast(1)
                 if (ch.tag == "#text") {
                     // P6-a: 匿名 run 不环绕（v1 规则保留），但高度回记账（Y 记账不漂移）。
                     // E19: 匿名 run 的样式取**母节点**（容器、或断开的行内包装）——与轻路径
                     // `blockStyleFor`「`#text` 叶取父级样式」同式，字形/行高随行内链不变；
                     // 容器直挂的匿名 run 此处 `styles[el] === style`，与旧行为逐值同。
-                    buildAnonymousTextLeaf(ch, styles[ch.parent ?: el] ?: style, breaker, childW, childLeft).also { bs ->
+                    buildAnonymousTextLeaf(ch, childStyles[ch.parent ?: el] ?: style, breaker, childW, childLeft).also { bs ->
                         pending.consume(bs.sumOf { it.lineHeights.sum() })
                     }
-                } else buildBoxTree(ch, styles, breaker, childW, childLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf, pending)
+                } else buildBoxTree(ch, childStyles, breaker, childW, childLeft, classify, hidden, imageLoader, chapterHref, density, genOf, firstLetterOf, pending)
             }
             if (keptSpans != null) pending.restoreGeometry(keptSpans)
             // P6-a: 容器自身纵向边（border+padding 永不折叠；margin 会折叠，已由子女记账）回记账。
@@ -936,12 +966,13 @@ object NormalFlowLayout {
      * `#text` runs for its own inline content (each a [MarkupElement] so both the heavy and light paths
      * share one representation). Whitespace-only runs are dropped, matching prior behavior for stray
      * whitespace between block children, so pagination/char counts don't shift for typical chapters.
+     * **只含 `<br>` 的 run 例外**：它不是源码空白，浏览器里它产出一个空行（见 [hasAnonymousContent]）。
      */
     private fun flowChildren(el: MarkupElement, classify: BlockClassify, hidden: HiddenCheck = HIDDEN_NONE): List<MarkupElement> {
         val out = ArrayList<MarkupElement>()
         val sb = StringBuilder()
         fun flush() {
-            if (sb.isNotBlank()) out.add(MarkupElement("#text", text = sb.toString()).also { it.parent = el })
+            if (sb.hasAnonymousContent()) out.add(MarkupElement("#text", text = sb.toString()).also { it.parent = el })
             sb.setLength(0)
         }
         for (c in el.children) {
@@ -959,6 +990,18 @@ object NormalFlowLayout {
         flush()
         return out
     }
+
+    /**
+     * 匿名 run 是否算「有内容」：非空白文字，或**含 `<br>`**。
+     *
+     * 纯源码空白仍丢弃（块间缩进/换行不该产盒），但 `<br>` 是真实内容：浏览器里
+     * `<div><p>a</p><br/><p>b</p></div>` 比无 `<br>` 高一行（Chrome 实测 72px vs 48px），
+     * 书里常用它给落款、署名、章节之间留空行。占位符 [ANON_RUN_BR] 本身是空白字符，
+     * 只按 `isNotBlank()` 判会把整个 run 丢掉 —— 《红楼梦》整理说明末尾「吴铭恩 2013.9.30.」
+     * 与上一段的距离就比 Calibre 少一个空行。
+     */
+    private fun StringBuilder.hasAnonymousContent(): Boolean =
+        isNotBlank() || indexOf(ANON_RUN_BR) >= 0
 
     /**
      * Appends [el]'s inline/text subtree text to [sb] (non-block only; `<br>` becomes
@@ -1010,7 +1053,7 @@ object NormalFlowLayout {
         val sb = StringBuilder()
         var start = -1
         fun flush(endExclusive: Int) {
-            if (start >= 0 && sb.isNotBlank()) out.add(AnonymousRunSpan(start, endExclusive, sb.toString()))
+            if (start >= 0 && sb.hasAnonymousContent()) out.add(AnonymousRunSpan(start, endExclusive, sb.toString()))
             sb.setLength(0)
             start = -1
         }
@@ -1067,7 +1110,7 @@ object NormalFlowLayout {
         val out = ArrayList<MarkupElement>()
         val sb = StringBuilder()
         fun flush() {
-            if (sb.isNotBlank()) out.add(MarkupElement("#text", text = sb.toString()).also { it.parent = el })
+            if (sb.hasAnonymousContent()) out.add(MarkupElement("#text", text = sb.toString()).also { it.parent = el })
             sb.setLength(0)
         }
         fun walk(x: MarkupElement) {
@@ -1158,7 +1201,7 @@ object NormalFlowLayout {
         var sb: StringBuilder? = null
         fun flush(endExclusive: Int) {
             val s = sb
-            if (s != null && s.isNotBlank() && start >= 0) {
+            if (s != null && s.hasAnonymousContent() && start >= 0) {
                 out.add(CellFlowItem(null, start until endExclusive, anon = true))
             }
             sb = null
@@ -1432,14 +1475,15 @@ object NormalFlowLayout {
         // 第一遍：拆各单元格为块序列（Q15）＋内容需求（塑形与分列共用一次拆分，runs 同样只收集一次）。
         class CellBlocks(val cell: TableGridModel.Cell, val style: ComputedStyle, val blocks: List<TableCellBlock>)
         val rowCells = ArrayList<List<CellBlocks>>(model.rows.size)
-        val prefs = ArrayList<TableGridModel.CellPref>()
-        for (row in model.rows) {
+        // 分列输入（重/轻两路同一种描述：列/行/跨度＋样式＋块序列）。
+        val columnCells = ArrayList<TableCellGeometry>()
+        for ((ri, row) in model.rows.withIndex()) {
             val list = ArrayList<CellBlocks>(row.cells.size)
             for (cell in row.cells) {
                 val cs = styles.getValue(cell.el)
                 val blocks = cellBlocks(cell.el, styles, classify, hidden, genOf, firstLetterOf)
                 list.add(CellBlocks(cell, cs, blocks))
-                prefs.add(tableCellPref(breaker, cell.col, cell.colSpan, blocks, cs))
+                columnCells.add(TableCellGeometry(cell.col, ri, cell.colSpan, cs, blocks))
             }
             rowCells.add(list)
         }
@@ -1448,10 +1492,7 @@ object NormalFlowLayout {
         } else {
             // 指定表宽拉伸下限：表有指定宽时列填满表内容宽，否则保持三段式不拉伸。
             val tSpecified = styles[el]?.let { it.widthPct != null || it.widthPx != null } ?: false
-            TableGridModel.autoColumnLayout(
-                tableContentW, model.columnCount, spH, left, prefs,
-                minTableW = if (tSpecified) tableContentW else 0,
-            )
+            tableColumnLayout(breaker, tableContentW, model.columnCount, spH, left, columnCells, tSpecified)
         }
         fun cellOuter(col: Int, colSpan: Int): Int {
             var w = 0
@@ -1488,7 +1529,10 @@ object NormalFlowLayout {
                     val lines = breakLeafLines(
                         breaker, b.text, b.style, blockBreak, b.el.tag,
                         b.runs,
-                        0f,
+                        // 首行缩进：与塑形侧 `shapeGeometry`（`rootStyle.textIndentPx`）同一个值。
+                        // 漏传（此前恒 0）时书在格子里写了 `text-indent` 的书会「盒子按无缩进断、
+                        // 落墨按有缩进断」——分页行高与绘制行数/断点分叉，格线错位或末行被裁。
+                        b.style.textIndentPx,
                         leafBaselineShifts(b.el, styles, bCls, hidden, genOf, firstLetterOf),
                         // E15：行内盒横向 padding/border 也占断行宽 —— 与塑形侧 `shapeGeometry`
                         // 自收的同源 runs 同账（否则重路径格内行数比实排少，行高预算偏小）。
@@ -1621,7 +1665,7 @@ object NormalFlowLayout {
         val childHoist = hoist && el.tag != "tr"
         val sb = StringBuilder()
         fun flush() {
-            if (sb.isNotBlank()) {
+            if (sb.hasAnonymousContent()) {
                 n += normalizeAnonymousRun(sb.toString(), styleOf(el).whiteSpace).length
             }
             sb.setLength(0)
@@ -2061,30 +2105,51 @@ object NormalFlowLayout {
         else (ownerTop - ownerEdgesTop) to (ownerBottom + ownerEdgesBottom)
 
     /**
-     * The border-box (content) width [el] receives during box layout: the reader width [rootW] reduced
-     * by the horizontal padding+border of every ancestor container down to (but not including) [el],
-     * **and by [el]'s own horizontal margins** (CSS 2.1 §10.3.3: 块级 auto 宽 = 包含块内容宽 − 自身横向
-     * 外边距 ⇒ 右缘不越包含块；[marginsOf] 供**左+右各自取整后求和**，与重路径
-     * [`buildBoxTree`] 的 `innerW - marginL - marginR` 逐字节同式)。
+     * 轻路径的盒几何单源：自根**向下**折叠一次，给出 [el] 的内容宽与内容左缘。
      *
-     * 少扣外边距的后果不是「不好看」：盒只被右移而不缩宽，行尾越出版心的字被页面裁掉（丢内容）。
-     * This is byte-identical to the recursive descent [buildBoxTree] performs top-down, and is what the
-     * light (lazy-cascade) path uses instead of re-deriving it locally. [edgesOf] supplies each
-     * element's horizontal padding+border in px (heavy passes the cascade map; light passes its lazy
-     * style resolver).
+     * 与重路径 [buildBoxTree] 逐字节同式：
+     *  - 内容宽 = 包含块内容宽 − 祖先横向 padding/border − **自身横向外边距**（CSS 2.1 §10.3.3）；
+     *  - 内容左缘 = 祖先横向 border+padding 累加 + 自身 margin-left；
+     *  - `%` 边一律按**包含块宽度**解（CSS 2.1 §8.3/§8.4），见 [ComputedStyle.withResolvedEdges]。
+     *
+     * 之所以是「自根向下」而不是旧的「自叶向上」：百分比边距要用包含块宽，而向上递归时调用者
+     * 并不知道上层元素自己的包含块宽。折叠一次同时给出宽与左缘，调用方也不用再走两遍。
      */
-    fun descendContentWidth(
+    class DescendedBox(val contentWidth: Int, val contentLeft: Int)
+
+    fun descendContentBox(
         el: MarkupElement,
         rootW: Int,
-        edgesOf: (MarkupElement) -> Int,
-        marginsOf: (MarkupElement) -> Int,
+        rootLeft: Int = 0,
         styleOf: (MarkupElement) -> ComputedStyle? = { null },
-    ): Int {
-        val p = el.parent ?: return lightSpecifiedWidth(el, rootW, styleOf) ?: rootW
-        val parentW = descendContentWidth(p, rootW, edgesOf, marginsOf, styleOf)
-        val ownMargin = if (el.tag == "#text") 0 else marginsOf(el)
-        val avail = innerFromEdges(edgesOf(p) + ownMargin, parentW)
-        return lightSpecifiedWidth(el, avail, styleOf) ?: avail
+    ): DescendedBox {
+        // 元素 → 祖先链（根在前），一次分配；深度通常 < 10。
+        val path = ArrayList<MarkupElement>(8)
+        var n: MarkupElement? = el
+        while (n != null) {
+            path.add(n)
+            n = n.parent
+        }
+        path.reverse()
+        // 根：内容宽 = 指定宽或版心；其包含块宽按版心（与原实现同口径，不扣根自身边距）。
+        var cbW = rootW
+        var width = lightSpecifiedWidth(path[0], rootW, styleOf(path[0])?.withResolvedEdges(rootW)) ?: rootW
+        var left = rootLeft
+        for (i in 1 until path.size) {
+            val e = path[i]
+            val pe = path[i - 1]
+            val ps = styleOf(pe)?.withResolvedEdges(cbW)
+            val es = if (e.tag == "#text") null else styleOf(e)?.withResolvedEdges(width)
+            val ownMargin = es?.let { it.margin.left.roundToInt() + it.margin.right.roundToInt() } ?: 0
+            val avail = innerFromEdges((ps?.let { (it.padding.horizontal + it.border.horizontal).roundToInt() } ?: 0) + ownMargin, width)
+            // 指定宽读**已解 `%`** 的样式：`width:50%; padding:10%` 时内容宽要用按包含块宽解的
+            // padding，与重路径（先 `withResolvedEdges` 再 `specifiedBorderBoxWidth`）同式。
+            val childW = lightSpecifiedWidth(e, avail, es) ?: avail
+            left += (ps?.let { (it.border.left + it.padding.left).roundToInt() } ?: 0) + (es?.margin?.left?.roundToInt() ?: 0)
+            cbW = width
+            width = childW
+        }
+        return DescendedBox(width, left)
     }
 
     /**
@@ -2093,37 +2158,19 @@ object NormalFlowLayout {
      *
      * 不在此消费（宽度另有归属）：`table` 与 `tr`/`td`/`th`（表格网格）、替换元素
      * （`img` 的 `usedReplacedSize`）、浮动元素（浮动排位模型）。逐条与 `buildBoxTree` 对齐。
+     *
+     * [style] 由调用方给出（descendant 折叠里已按包含块宽解过 `%` 边，见
+     * [ComputedStyle.withResolvedEdges]），不在此重复解析。
      */
     private fun lightSpecifiedWidth(
         el: MarkupElement,
         availBorderBoxW: Int,
-        styleOf: (MarkupElement) -> ComputedStyle?,
+        style: ComputedStyle?,
     ): Int? {
         if (el.tag == "table" || el.tag == "tr" || el.tag == "td" || el.tag == "th" || isReplaceable(el)) return null
-        val s = styleOf(el) ?: return null
-        if (s.floatSide != orilumn.reader.engine.css.FloatSide.NONE) return null
-        return specifiedBorderBoxWidth(s, availBorderBoxW)
-    }
-
-    /**
-     * The border-box left x [el] receives in block flow (0-based content coordinates): the accumulated
-     * left border+padding of every ancestor container plus each node's own left margin — byte-identical
-     * to the recursive descent `buildBoxTree` performs top-down (`childLeft = left + edgesL + marginL`).
-     * This is what the light (lazy-cascade) path uses instead of re-deriving it locally, so heavy and
-     * light agree on every leaf's horizontal position. rootLeft is the top-level starting x (0).
-     *
-     * A `#text` leaf has no box of its own: its margin-left is 0 (matching the heavy path).
-     */
-    fun descendContentLeft(
-        el: MarkupElement,
-        rootLeft: Int,
-        leftEdgesOf: (MarkupElement) -> Int,
-        marginLeftOf: (MarkupElement) -> Int,
-    ): Int {
-        val p = el.parent ?: return rootLeft
-        val parentLeft = descendContentLeft(p, rootLeft, leftEdgesOf, marginLeftOf)
-        val ownMargin = if (el.tag == "#text") 0 else marginLeftOf(el)
-        return parentLeft + leftEdgesOf(p) + ownMargin
+        if (style == null) return null
+        if (style.floatSide != orilumn.reader.engine.css.FloatSide.NONE) return null
+        return specifiedBorderBoxWidth(style, availBorderBoxW)
     }
 
     /**
@@ -2346,15 +2393,27 @@ object NormalFlowLayout {
      *
      * 文本叶（匿名块）自身盒属性按重路径约定清零（`emit` 给文本叶盒清零盒属性；轻路径
      * `ownTopEdges` 对 `isText` 同样清零）。
+     *
+     * [chapterHead] = true 时用于**章首**（行 0）：章首段前距不与页边距合并
+     * （[BookLayout.getPageTopLead] 的章首例外），所以当外沿盒链不存在 / 外沿盒就是叶自身时，
+     * 叶自己的 `margin-top` 也要算进来。走到外沿盒时该 margin 已在 [firstChildDescentTop] 里，
+     * 不重复加。
      */
-    fun pageTopLead(leaf: MarkupElement, styleOf: (MarkupElement) -> ComputedStyle?): Int {
+    fun pageTopLead(
+        leaf: MarkupElement,
+        styleOf: (MarkupElement) -> ComputedStyle?,
+        chapterHead: Boolean = false,
+    ): Int {
         val leafStyle = styleOf(leaf)
         val leafEdges =
             if (leaf.isText || leafStyle == null) 0
             else (leafStyle.border.top + leafStyle.padding.top).roundToInt()
-        val owner = pageStartOwner(leaf, styleOf) ?: return leafEdges
-        if (owner === leaf) return leafEdges
-        val ownerStyle = styleOf(owner) ?: return leafEdges
+        // 章首：外沿盒不存在 / 就是叶自身时，段前距照常画在页首（v3 章首例外）。
+        val headMargin =
+            if (chapterHead && !leaf.isText) (leafStyle?.margin?.top?.roundToInt() ?: 0) else 0
+        val owner = pageStartOwner(leaf, styleOf) ?: return leafEdges + headMargin
+        if (owner === leaf) return leafEdges + headMargin
+        val ownerStyle = styleOf(owner) ?: return leafEdges + headMargin
         val ownerEdges = (ownerStyle.border.top + ownerStyle.padding.top).roundToInt()
         // 走到 owner 的整条链在上面上溯时都已取到非空样式，这里的兜底实际不可达。
         // 文本叶：末一步不计宿主 margin（`resolveStyle(#text)` 与盒树上文本叶盒的样式都无 margin，
@@ -2691,6 +2750,394 @@ object NormalFlowLayout {
         return TableGridModel.cellPref(col, colSpan, maxContent + blockInset, minContent + blockInset, cellEdges, specified)
     }
 
+    /** 一格的静态几何＋块序列（auto 分列的输入；重/轻两路喂同一份，故列宽逐值一致）。 */
+    class TableCellGeometry(
+        val col: Int,
+        val row: Int,
+        val colSpan: Int,
+        val style: ComputedStyle,
+        val blocks: List<TableCellBlock>,
+    )
+
+    /**
+     * `table-layout: auto` 的**唯一入口**（重/轻两路共用）：内容测宽（[tableCellPref]）→ 三段式
+     * 分列（[TableGridModel.autoColumnLayout]）→ **折行富余回收**（[reclaimColumnSlack]）。
+     *
+     * 为什么要多这一步：三段式只用「整段不换行」与「最长不可断单元」两个数按比例分，**看不见
+     * 折行之后每行实际多长**。宽的列折完右侧常剩一大截空白，窄列却只差一点就能少一行（真书
+     * 《Kotlin 官方教程》「基本类型」表：「无符号整数」被切成三行，右边两列各空 100px 上下）。
+     *
+     * @param contentW 表内容宽（表 border-box 减自身 padding/border）
+     * @param tableSpecified 表本身有指定宽（`width`）——列需拉伸填满表宽
+     */
+    fun tableColumnLayout(
+        breaker: ParagraphBreaker,
+        contentW: Int,
+        columnCount: Int,
+        spacingH: Float,
+        left: Int,
+        cells: List<TableCellGeometry>,
+        tableSpecified: Boolean,
+    ): Pair<IntArray, IntArray> {
+        val prefs = cells.map { tableCellPref(breaker, it.col, it.colSpan, it.blocks, it.style) }
+        val (xs, ws) = TableGridModel.autoColumnLayout(
+            contentW, columnCount, spacingH, left, prefs,
+            minTableW = if (tableSpecified) contentW else 0,
+        )
+        val reclaimed = reclaimColumnSlack(breaker, cells, ws, prefs, columnCount)
+        if (reclaimed.contentEquals(ws)) return xs to ws
+        // 列左缘按同一 gap 规则重排：总量不变，只是每列份额换了。
+        val gap = spacingH.coerceAtLeast(0f).roundToInt()
+        val outXs = IntArray(columnCount)
+        var x = left + gap
+        for (i in 0 until columnCount) {
+            outXs[i] = x
+            x += reclaimed[i] + gap
+        }
+        return outXs to reclaimed
+    }
+
+    /** 富余回收只在**小表**上做：逐格断行测量与收益不成比例时干脆不回收（行为回到三段式）。 */
+    private const val RECLAIM_MAX_CELLS = 120
+
+    /** 一格在某列宽下的折行快照（回收的基线；后续预测只在这份快照上做算术，不再断行）。 */
+    private class CellWrap(val blocks: List<BlockWrap>) {
+        val lines: Int get() = blocks.sumOf { it.ranges.size }
+    }
+
+    /**
+     * 一个文本块折行后的样子：行区间＋每行渲染宽。合并相邻行的宽度按需算一次并缓存
+     * （`preferredWidth` 比断行便宜得多，且每组只会被问到一次）。
+     */
+    private class BlockWrap(
+        val block: TableCellBlock,
+        /** 块内容宽（列宽减格边、块边）。 */
+        val blockW: Int,
+        val ranges: List<IntRange>,
+        val lineWidths: FloatArray,
+        /** 首行缩进（只扣首行）。 */
+        val lead: Int,
+    ) {
+        private val groupCache = HashMap<Long, Float>()
+
+        /** 从第 [i] 行到第 [j] 行合成一行时需要的宽度（含首行缩进）。 */
+        fun groupWidth(breaker: ParagraphBreaker, i: Int, j: Int): Float {
+            val key = i.toLong() * 1000 + j
+            groupCache[key]?.let { return it }
+            val from = ranges[i].first
+            val to = ranges[j].last + 1
+            val w = breaker.preferredWidth(
+                block.text.substring(from, to), block.style.fontSizePx, block.style.fontFamilies,
+                block.style.fontWeight, block.style.italic, block.style.monospace,
+                fontRunsWithin(block.runs, from, to),
+                sliceInlineBoxRuns(block.inlineBoxRuns, from, to),
+            )
+            groupCache[key] = w
+            return w
+        }
+
+        /** 整块还能窄多少而**仍是这些行**：取各行行尾空白的最小值（首行扣缩进）。 */
+        val slack: Int
+            get() {
+                if (ranges.isEmpty()) return 0
+                var s = Float.MAX_VALUE
+                for (k in ranges.indices) {
+                    val avail = (if (k == 0) blockW - lead else blockW).toFloat()
+                    val room = avail - lineWidths[k]
+                    if (room < s) s = room
+                }
+                return s.toInt().coerceAtLeast(0)
+            }
+    }
+
+    /**
+     * **折行富余回收**：分列之后再按「折行后的真实行长」做一次交换，把还压得下去的列的富余
+     * 让给「再加一点就能少一行」的列。
+     *
+     * ## 与浏览器口径的差别（有意为之）
+     * CSS 2.2 §17.5.2.2 的 auto 布局只吃 min/max-content，**不做**折行回填；Chrome / Calibre
+     * 因此也会把「窄标签列」压到两三个字一行。我们这一层是在三段式之后**额外**加的一轮，
+     * 只动份额不动总量，**不增加任何一行的高度**；拿不到收益（总行高不变、接收列也没少断行）
+     * 就原样退回三段式，与浏览器逐像素一致。
+     *
+     * ## 只断一次行
+     * 基线按当前列宽把每格断一次行，之后所有试探都在这份快照上做算术：
+     * 加宽只会把**已存在的相邻行**并起来（断点只会在词边界上变少，不会变多），
+     * 所以「在宽度 w 下有几行」可以由行区间拼回来——不需要重新断行。几百次试探只剩一次
+     * 断行的代价，大表也不至于卡住分页。
+     *
+     * ## 让出额度与接收额度
+     * - 让出方：先把列压到「最宽那一行刚好还放得下」为止（`slack`）。这样每行原文仍放得下，
+     *   行数**一定**不变多（归纳：第 i 行原样放得下 ⇒ 贪心第 i 行不会比它短）。
+     * - 额度不够时，可以向单个让出方多要剩下的部分：它自己可能因此多折一行，但只要**它所在的
+     *   行本来就不比它矮**就看不出来（真书里「UByte、UShort、UInt、ULong」多一行，所在行原就是
+     *   三行高）。逐行终检把关，任何一行变高就退回安全方案。
+     * - 接收方：拿其他列的额度把列加宽，用上面的拼行预测总行高，取「总行高最低」的方案；
+     *   总行高打平时取**接收列自己断行更少**的那个（短标签不被劈开才是目的）；同一列内再打平
+     *   取加宽少的（候选按加宽量升序，先到先留；跨列同分按列序）。
+     * - 成交条件：**没有任何一行比原来高**（相等可以），并且真换来东西 —— 总行高变少，
+     *   或者总行高不变但接收列自己少断了行。只按总行高算会漏掉最常见的一种：短标签所在的
+     *   行本来就被邻列撑到两三行高，它少断一行整行也不会变矮（平板实测「无符号整数」正是如此，
+     *   严格版在这里一分不动）。
+     *
+     * ## 不参与的情况（原样返回三段式结果）
+     * - 有跨列格：跨列宽是多列之和，单独加减一列会连带改变它的可用宽，需按跨度重算，暂不做；
+     * - 有列被书指定了宽（`width` 属性 / 样式）：该列既不让出也不接收 —— 那是书的版面意图；
+     * - 格子总数超过 [RECLAIM_MAX_CELLS]；
+     * - 没有格子折行（每格一行 ⇒ 没有可回收的富余，常见情形退化为零开销）。
+     */
+    private fun reclaimColumnSlack(
+        breaker: ParagraphBreaker,
+        cells: List<TableCellGeometry>,
+        ws: IntArray,
+        prefs: List<TableGridModel.CellPref>,
+        columnCount: Int,
+    ): IntArray {
+        if (columnCount < 2 || cells.isEmpty() || cells.size > RECLAIM_MAX_CELLS) return ws
+        if (cells.any { it.colSpan > 1 }) return ws
+
+        val prefW = FloatArray(columnCount)
+        val frozen = BooleanArray(columnCount)
+        for (p in prefs) {
+            if (p.colSpan > 1) return ws
+            val c = p.col.coerceIn(0, columnCount - 1)
+            if (p.pref > prefW[c]) prefW[c] = p.pref
+            if (p.specified > 0f) frozen[c] = true
+        }
+        // 零开销退场：所有格子都已放得下整段（max-content 之内）⇒ 不可能有折行富余。
+        if (prefs.all { it.pref <= ws[it.col.coerceIn(0, columnCount - 1)] + 0.5f }) return ws
+
+        val rowCount = cells.maxOf { it.row } + 1
+        val cellsByCol = Array(columnCount) { ArrayList<Int>() }
+        val cellsByRow = Array(rowCount) { ArrayList<Int>() }
+        for (i in cells.indices) {
+            cellsByCol[cells[i].col].add(i)
+            cellsByRow[cells[i].row].add(i)
+        }
+
+        // 基线：每格断一次行（这是本轮唯一的断行开销）。
+        val wraps = arrayOfNulls<CellWrap>(cells.size)
+        for (i in cells.indices) {
+            val cell = cells[i]
+            val edges = cell.style.padding.horizontal + cell.style.border.horizontal
+            val avail = (ws[cell.col] - edges.roundToInt()).coerceAtLeast(1)
+            val blocks = ArrayList<BlockWrap>(cell.blocks.size)
+            for (b in cell.blocks) {
+                if (b.text.isEmpty()) continue
+                val w = (avail - b.edgeH).coerceAtLeast(1)
+                val ranges = breakLeafLines(
+                    breaker, b.text, b.style, w, b.el.tag, b.runs, b.style.textIndentPx,
+                    emptyList(), b.inlineBoxRuns,
+                ).map { it.range }
+                if (ranges.isEmpty()) continue
+                val widths = FloatArray(ranges.size) { k ->
+                    val r = ranges[k]
+                    breaker.preferredWidth(
+                        b.text.substring(r.first, r.last + 1), b.style.fontSizePx, b.style.fontFamilies,
+                        b.style.fontWeight, b.style.italic, b.style.monospace,
+                        fontRunsWithin(b.runs, r.first, r.last + 1),
+                        sliceInlineBoxRuns(b.inlineBoxRuns, r.first, r.last + 1),
+                    )
+                }
+                blocks.add(BlockWrap(b, w, ranges, widths, b.style.textIndentPx.roundToInt()))
+            }
+            wraps[i] = CellWrap(blocks)
+        }
+
+        val baseLines = IntArray(cells.size) { wraps[it]!!.lines }
+        val baseColLines = IntArray(columnCount) { c -> cellsByCol[c].sumOf { baseLines[it] } }
+        val hasWrap = BooleanArray(columnCount)
+        for (i in cells.indices) if (baseLines[i] > 1) hasWrap[cells[i].col] = true
+        if (hasWrap.none { it }) return ws
+
+        val rowMax = IntArray(rowCount)
+        for (i in cells.indices) {
+            val r = cells[i].row
+            if (baseLines[i] > rowMax[r]) rowMax[r] = baseLines[i]
+        }
+        val baseTotal = rowMax.sum()
+
+        // 让出额度：整列能窄多少而每格仍是这些行。
+        val capacity = IntArray(columnCount) { Int.MAX_VALUE }
+        for (c in 0 until columnCount) {
+            if (frozen[c]) continue
+            for (i in cellsByCol[c]) for (bw in wraps[i]!!.blocks) {
+                if (bw.slack < capacity[c]) capacity[c] = bw.slack
+            }
+        }
+        for (c in 0 until columnCount) if (capacity[c] == Int.MAX_VALUE) capacity[c] = 0
+
+        /** 列 [c] 加宽 [delta] 后，该列各格的行数（由基线行区间拼回，不断行）。 */
+        fun predictedLines(c: Int, delta: Int): Int {
+            var total = 0
+            for (i in cellsByCol[c]) for (bw in wraps[i]!!.blocks) {
+                val limit = bw.blockW + delta
+                var k = 0
+                while (k < bw.ranges.size) {
+                    var j = k
+                    while (j + 1 < bw.ranges.size) {
+                        val need = bw.groupWidth(breaker, k, j + 1) + if (k == 0) bw.lead else 0
+                        if (need <= limit + 0.01f) j++ else break
+                    }
+                    total++
+                    k = j + 1
+                }
+            }
+            return total
+        }
+
+        /** 列 [c] 加宽 [delta] 后全表的总行高（其余列仍用基线行数）。 */
+        fun totalWith(c: Int, delta: Int): Int {
+            val recv = HashMap<Int, Int>()
+            for (i in cellsByCol[c]) recv[i] = 0
+            for (i in cellsByCol[c]) for (bw in wraps[i]!!.blocks) {
+                val limit = bw.blockW + delta
+                var k = 0
+                var n = 0
+                while (k < bw.ranges.size) {
+                    var j = k
+                    while (j + 1 < bw.ranges.size) {
+                        val need = bw.groupWidth(breaker, k, j + 1) + if (k == 0) bw.lead else 0
+                        if (need <= limit + 0.01f) j++ else break
+                    }
+                    n++
+                    k = j + 1
+                }
+                recv[i] = recv.getValue(i) + n
+            }
+            var total = 0
+            for (r in 0 until rowCount) {
+                var m = 0
+                for (i in cellsByRow[r]) {
+                    val l = if (cells[i].col == c) recv.getValue(i) else baseLines[i]
+                    if (l > m) m = l
+                }
+                total += m
+            }
+            return total
+        }
+
+        // 候选加宽量 = 接收列里「若干相邻行并成一行」所需的那些宽度；行的收益只可能在
+        // 这些点上出现，所以只需在这些点取最优，不必逐个像素试。
+        //
+        // 取舍：先比全表总行高；**同高时**再比接收列自己的行数（少断一次就更顺眼 ——
+        // 真书「无符号整数」那种短标签被劈成两行，行高上完全看不出来，但最刺眼）。
+        class Pick(val col: Int, val delta: Int, val total: Int, val lines: Int)
+        fun savedLines(p: Pick) = baseColLines[p.col] - p.lines
+        fun better(a: Pick, b: Pick?): Boolean =
+            b == null || a.total < b.total || (a.total == b.total && savedLines(a) > savedLines(b))
+
+        var safePick: Pick? = null
+        var bestPick: Pick? = null
+        for (c in 0 until columnCount) {
+            if (frozen[c] || !hasWrap[c]) continue
+            var avail = 0
+            for (d in 0 until columnCount) if (d != c) avail += capacity[d]
+            if (avail <= 0) continue
+            val hiCap = minOf(ws[c] + avail, kotlin.math.ceil(prefW[c]).toInt())
+            if (hiCap <= ws[c]) continue
+            val deltas = sortedSetOf<Int>()
+            for (i in cellsByCol[c]) for (bw in wraps[i]!!.blocks) {
+                // 一整段并成一行需要的宽度也必须是候选：三行并一行时，先并前两行的那个
+                // 宽度并不是终点（真书「无符号整数」正是这么从三行变一行的）。
+                for (k in 0 until bw.ranges.size - 1) for (j in k + 1 until bw.ranges.size) {
+                    val need = bw.groupWidth(breaker, k, j) + if (k == 0) bw.lead else 0
+                    val d = kotlin.math.ceil(need - bw.blockW).toInt()
+                    if (d > 0 && ws[c] + d <= hiCap) deltas.add(d)
+                }
+            }
+            for (d in deltas) {
+                val total = totalWith(c, d)
+                val lines = predictedLines(c, d)
+                // 行高打平时也接受，但必须换来接收列少断行（否则白挪）。
+                if (total > baseTotal) continue
+                if (total == baseTotal && lines >= baseColLines[c]) continue
+                val pick = Pick(c, d, total, lines)
+                if (better(pick, bestPick)) bestPick = pick
+                if (d <= avail && better(pick, safePick)) safePick = pick
+            }
+        }
+
+        val donors = (0 until columnCount)
+            .filter { !frozen[it] && capacity[it] > 0 }
+            .sortedWith(compareByDescending<Int> { capacity[it] }.thenBy { it })
+
+        // 终检：按真断行复核整套列宽 —— **每一行都不许比原来高**（相等可以），并且必须真换来东西：
+        // 总行高变小，或者总行高不变但**接收列自己**确实少断了行（短标签不被劈开才是目的）。
+        // 拼行预测若有一格算错、或让出方多要的那点在它自己的行里占不下，一律退回三段式。
+        fun accepted(widths: IntArray, recvCol: Int): Boolean {
+            var after = 0
+            var recvLines = 0
+            for (r in 0 until rowCount) {
+                var m = 0
+                for (i in cellsByRow[r]) {
+                    val l = cellLines(breaker, cells[i], widths[cells[i].col])
+                    if (l > m) m = l
+                    if (cells[i].col == recvCol) recvLines += l
+                }
+                if (m > rowMax[r]) return false
+                after += m
+            }
+            return after < baseTotal || (after == baseTotal && recvLines < baseColLines[recvCol])
+        }
+
+        /**
+         * 按 [p] 的加宽量凑份额：先吃各列的**安全额度**（每格行数不变）。
+         * [allowExtra] 时额度不够可向单个让出方多要剩余部分（那一列自己可能多一行，
+         * 但只要所在行不比原来高就成立，由 [accepted] 逐行把关）。
+         */
+        fun fund(p: Pick, allowExtra: Boolean): IntArray? {
+            val out = ws.copyOf()
+            var need = p.delta
+            for (d in donors) {
+                if (need <= 0) break
+                if (d == p.col) continue
+                val take = minOf(capacity[d], need)
+                out[d] -= take
+                need -= take
+            }
+            out[p.col] += p.delta
+            if (need <= 0) return if (accepted(out, p.col)) out else null
+            if (!allowExtra) return null
+            for (d in donors) {
+                if (d == p.col) continue
+                val trial = out.copyOf()
+                trial[d] -= need
+                if (trial[d] < 1) continue
+                if (accepted(trial, p.col)) return trial
+            }
+            return null
+        }
+
+        // 先试「最好」的方案（可能要从让出方多要一点），不行再退回只吃安全额度的方案。
+        bestPick?.let { p -> fund(p, allowExtra = true)?.let { return it } }
+        safePick?.let { p ->
+            if (bestPick == null || p.col != bestPick!!.col || p.delta != bestPick!!.delta) {
+                fund(p, allowExtra = false)?.let { return it }
+            }
+        }
+        return ws
+    }
+
+    /**
+     * 一格在给定列宽（border-box）下的总行数：多块行数相加（格高即各行行高之和）。
+     * 断行参数与排版的实测口径完全同源（[breakLeafLines]，含格内首行缩进与行内盒）。
+     */
+    private fun cellLines(breaker: ParagraphBreaker, cell: TableCellGeometry, colWidthPx: Int): Int {
+        val edges = cell.style.padding.horizontal + cell.style.border.horizontal
+        val avail = (colWidthPx - edges.roundToInt()).coerceAtLeast(1)
+        var lines = 0
+        for (b in cell.blocks) {
+            if (b.text.isEmpty()) continue
+            val w = (avail - b.edgeH).coerceAtLeast(1)
+            lines += breakLeafLines(
+                breaker, b.text, b.style, w, b.el.tag, b.runs, b.style.textIndentPx,
+                emptyList(), b.inlineBoxRuns,
+            ).size
+        }
+        return lines
+    }
+
     /**
      * P6-a: 文本悬浮塑形宽（CSS 2.1 §10.3.5 简化）：指定宽（px / % 解容器）优先，
      * 否则 shrink-to-fit（breaker 首选测宽，分段取最大，上限版心）。
@@ -2860,4 +3307,22 @@ object NormalFlowLayout {
         "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "dl", "dt", "dd", "address", "hr",
         "main", "hgroup", "details", "summary",
     )
+}
+/**
+ * 只把一个元素换成「`%` 边已按包含块宽解好的副本」的样式表视图。
+ *
+ * 为什么用覆盖表而不是逐层复制整张 `Map`：章节的样式表动辄上千项，而带 `%` 边距的元素
+ * 通常只有几个。覆盖表让 99% 的子树继续共用同一份基础表（零拷贝），只有真正带 `%` 的那条
+ * 祖先链多一层间接——`get` 沿链回溯，深度 = 链上带 `%` 的层数。
+ *
+ * 语义上它必须**透明**：除该元素外，任何键的取值都与基础表逐值相同（`getValue` 走 `get`，
+ * 所以「缺键即抛」的纪律不变）。
+ */
+internal class StyleOverlay(
+    private val base: Map<MarkupElement, ComputedStyle>,
+    private val key: MarkupElement,
+    private val value: ComputedStyle,
+) : Map<MarkupElement, ComputedStyle> by base {
+    override fun get(key: MarkupElement): ComputedStyle? =
+        if (key === this.key) value else base[key]
 }

@@ -16,6 +16,10 @@ import com.fleeksoft.ksoup.nodes.TextNode
  * "de-shelled" — only their child nodes pass through and the tag's own attributes are dropped,
  * eliminating messy-book interfering styles at the source. Layout-relevant style info is kept in
  * [MarkupElement.attrs]'s inline `style` value for later parsing by the CSS cascade.
+ *
+ * **改了这里的树形语义（标签映射 / 属性取舍 / 文本切分）必须同步 bump
+ * [orilumn.reader.engine.ChapterStructureCodec.TREE_VERSION]**：开书会优先复用导入时落盘的
+ * 结构缓存，版本不动的改动对已有书完全无效（SVG 封面图整章空白就是这么来的）。
  */
 class HtmlTreeConverter(
     /**
@@ -80,18 +84,23 @@ class HtmlTreeConverter(
 
     private fun bodyTree(doc: com.fleeksoft.ksoup.nodes.Document): MarkupElement? {
         val body = doc.body()
+        val html = doc.children().firstOrNull { it.tagName().equals("html", ignoreCase = true) }
         return MarkupElement(
             "body",
             // 根 body 的 class/id 保留进级联（`body.xxx …` 选择器与 body id 锚点，浏览器标准行为；
-            // 无属性即与旧 tree 逐字一致）。`style` 仍不保留，与 toMarkup 的 body/html 分支同口径，
-            // 避免体级内联样式突然参与级联改变既有渲染。
-            attribs(body, "class", "id", "bgcolor", "background"),
+            // 无属性即与旧 tree 逐字一致）。`style` 也保留：EPUB 里大量整页背景
+            // （`<body style="background:url(...)...">`）就写在这里，丢掉等于整页背景消失；
+            // 体级其它内联声明按作者层正常参与级联（浏览器同式）。
+            attribs(body, "class", "id", "bgcolor", "background", "style", "text"),
             // 直接挂在 body 下的文字（`<body>零散文字<p>…</p></body>`）也要进来：只取 `children()`
             // 等于把这几截文字整段丢掉——书里看得见的位置突然什么都不剩，更谈不上选中、修改。
             // `childNodesInOrder` 与块级分支同一口径（文本按文档序、`<style>` 之类照旧跳过）。
             children = childNodesInOrder(body),
             sourceTag = sourceTagOf("body"),
             sourceAttrs = rawAttrs(body),
+            // `<html>` 不进盒树（会多一层盒、改变全书版面）；只把它的属性记在根上，
+            // 供级联按 CSS 2.1 §14.2 在 `body` 没写背景时补整页底色/背景图。
+            htmlAttrs = html?.let { attribs(it, "class", "id", "bgcolor", "background", "style", "text") }.orEmpty(),
         )
     }
 
@@ -100,6 +109,10 @@ class HtmlTreeConverter(
         if (preserveSource) el.attributes().associate { it.key to it.value } else null
 
     private fun sourceTagOf(tag: String): String? = if (preserveSource) tag else null
+
+    /** svg 子树里是否含位图 `<image>`（含 `<g>` 等容器下的）。 */
+    private fun containsSvgImage(el: Element): Boolean =
+        el.children().any { it.tagName().lowercase() == "image" || containsSvgImage(it) }
 
     private fun collectCssSources(doc: com.fleeksoft.ksoup.nodes.Document): Pair<List<String>, List<String>> {
         val styles = doc.select("style").mapNotNull { it.data().trim().takeIf { s -> s.isNotEmpty() } }
@@ -115,9 +128,9 @@ class HtmlTreeConverter(
         return when (tag) {
             "body", "html" -> MarkupElement(
                 "body",
-                // P3-b: body 的表示型背景属性保留（bgcolor/background 下沉进级联；style 仍不保留，
-                // 避免体级内联样式突然参与级联改变既有渲染）。
-                attribs(el, "bgcolor", "background"),
+                // P3-b: body 的表示型背景属性保留（bgcolor/background 下沉进级联）；
+                // 内联 `style` 同样保留（整页背景常写在这里，丢体级内联样式等于丢整页背景）。
+                attribs(el, "bgcolor", "background", "style"),
                 children = el.children().mapNotNull { toMarkup(it) },
                 sourceTag = sourceTagOf("body"),
                 sourceAttrs = raw,
@@ -154,6 +167,33 @@ class HtmlTreeConverter(
                 "img", attribs(el, "src", "alt", "title", "style", "width", "height", "border", "align", "class", "srcset", "sizes"),
                 sourceTag = sourceTagOf(tag), sourceAttrs = raw,
             )
+            // EPUB 的 SVG 封面：`<svg viewBox=… width="100%" height="100%"><image xlink:href=…/></svg>`。
+            // 位图子项转成块级容器里的 `img`（见下一条），无位图子项的内联矢量 svg 仍按未知标签脱壳。
+            "svg" -> if (containsSvgImage(el)) {
+                MarkupElement(
+                    "div", attribs(el, "class", "id", "style"), children = childNodesInOrder(el),
+                    sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+                )
+            } else {
+                MarkupElement(
+                    tag = STRIP_TAG, children = childNodesInOrder(el),
+                    sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+                )
+            }
+            // SVG `<image>` → `img`：`xlink:href`/`href` 即图片地址；宽高在 SVG 用户坐标系里，
+            // 不是 CSS px，故不拿来当尺寸，统一按视口宽（`width:100%`）等比缩放（`meet` 语义）。
+            "image" -> {
+                val href = el.attr("xlink:href").ifEmpty { el.attr("href") }.trim()
+                if (href.isEmpty()) {
+                    MarkupElement(tag = STRIP_TAG, children = childNodesInOrder(el), sourceTag = sourceTagOf(tag), sourceAttrs = raw)
+                } else {
+                    MarkupElement(
+                        "img",
+                        mapOf("src" to href, "style" to "width:100%;height:auto"),
+                        sourceTag = sourceTagOf(tag), sourceAttrs = raw,
+                    )
+                }
+            }
             // Tables are preserved as a nested structure (table > section/row > cell) instead of being
             // flattened, so the box layer can build a real 2D grid. Cells keep their colspan/rowspan.
             // colgroup/col are kept as column metadata: TableGridModel reads only tr/section children,

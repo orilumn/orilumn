@@ -63,13 +63,15 @@ object TableCellLines {
          */
         cjkLatinSpacingEm: Float = 0f,
         density: Float = 1f,
+        /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): CellWindow {
         val lines = ArrayList<DrawLine>()
         val borders = ArrayList<PageBackground>()
         val images = ArrayList<PageImage>()
         var acc = 0
         for (cell in table.cells) {
-            acc = emitCell(cell, rowTop, rowTop + rowHeight.coerceAtLeast(1), rowCharBase + acc, table.emptyCellsHide, styleOf, fallback, letterSpacingEm, inkColor, lines, borders, images, imageLoader, chapterHref, acc, cjkLatinSpacingEm, density)
+            acc = emitCell(cell, rowTop, rowTop + rowHeight.coerceAtLeast(1), rowCharBase + acc, table.emptyCellsHide, styleOf, fallback, letterSpacingEm, inkColor, lines, borders, images, imageLoader, chapterHref, acc, cjkLatinSpacingEm, density, ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace)
         }
         return CellWindow(lines, borders, images)
     }
@@ -89,6 +91,8 @@ object TableCellLines {
         /** 混排字距（em）；同样**追加在末尾**，理由见 [expand]。 */
         cjkLatinSpacingEm: Float = 0f,
         density: Float = 1f,
+        /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): TableWindow {
         val byLine = HashMap<Int, List<DrawLine>>()
         val borders = ArrayList<PageBackground>()
@@ -108,7 +112,7 @@ object TableCellLines {
                     // E12：跨行格底取**所跨末行**自己的偏移（`tr{position:relative}` 时不串行）。
                     val spanBottom = frames[spanLast].rowTop + frames[spanLast].offY +
                         frames[spanLast].rowHeight.coerceAtLeast(1)
-                    acc = emitCell(cell, f.rowTop + f.offY, spanBottom, f.rowCharBase + acc, f.table.emptyCellsHide, styleOf, f.fallbackStyle, letterSpacingEm, inkColor, lines, borders, frameImages, imageLoader, chapterHref, acc, cjkLatinSpacingEm, density, f.clip, f.offX)
+                    acc = emitCell(cell, f.rowTop + f.offY, spanBottom, f.rowCharBase + acc, f.table.emptyCellsHide, styleOf, f.fallbackStyle, letterSpacingEm, inkColor, lines, borders, frameImages, imageLoader, chapterHref, acc, cjkLatinSpacingEm, density, f.clip, f.offX, ignoreLeadingFullWidthSpace)
                 }
                 if (lines.isNotEmpty()) byLine[f.lineIdx] = lines
                 if (frameImages.isNotEmpty()) imagesByLine[f.lineIdx] = frameImages
@@ -196,6 +200,8 @@ object TableCellLines {
         clip: ClipRect? = null,
         /** E12：本行的累积相对定位偏移 X（[RowFrame.offX]；横向几何在此平移）。 */
         offX: Int = 0,
+        /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): Int {
         val blocks = cell.blocks
         if (blocks.isEmpty()) return acc
@@ -280,7 +286,10 @@ object TableCellLines {
                         // 行内盒（背景/边框/内边距）随形透传（与正文两路径同源 shape.inlineBoxRuns；
                         // 漏传取默认空表 ⇒ 表内行内装饰不画）。
                         inlineBoxRuns = shape.inlineBoxRuns,
-                        firstLineIndentPx = 0f,
+                        // 首行缩进：断行侧已按 `bs.textIndentPx` 预留（`shapeGeometry` 单源），
+                        // 绘制侧必须同一值，否则「缩进占了位置却没画」= 首行白白短一截
+                        // （真书单元格里书自己写的 `text-indent` 即此例）。
+                        firstLineIndentPx = if (k == 0) bs.textIndentPx else 0f,
                         nowrap = nowrap,
                         baselineShifts = shape.shapeBaselineShifts,
                         textShadow = shape.shapeTextShadow,
@@ -303,6 +312,8 @@ object TableCellLines {
                         visibilityHiddenRuns = shape.visibilityHiddenRuns,
                         // E11：格内容的 `overflow` 祖先裁剪（同格各块同值）。
                         clip = clip,
+                        // 行首全角空格零宽：与断行侧（shapeGeometry）同一个排版策略。
+                        ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
                     ),
                 )
             }

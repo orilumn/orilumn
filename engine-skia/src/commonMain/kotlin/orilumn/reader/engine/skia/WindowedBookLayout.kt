@@ -165,18 +165,18 @@ abstract class WindowedBookLayout : PagedLayout, BreakAwareBookLayout {
     }
 
     /**
-     * [BookLayout.getPageTopLead]：章首（i == 0）叶自身 top 边 + 首叶自身 `margin-top`（章首段前距
-     * 不与页边距合并）；其余页首按 [NormalFlowLayout.pageTopLead]（v4：**可见外沿盒**的边框顶到叶
-     * 首行行顶，外沿盒**以下**一切保留，其上折叠 `margin-top` 并入页边距）。无样式源或样式缺项时
+     * [BookLayout.getPageTopLead]：章首（i == 0）与其余页首同走 [NormalFlowLayout.pageTopLead]
+     * （v4：**可见外沿盒**的边框顶到叶首行行顶，外沿盒以下一切保留；章首另加「段前距不并入页边距」
+     * 的例外），与重路径 [orilumn.reader.engine.laying.BoxBookLayout] 同判据 —— 章首只量叶自身边
+     * 会漏掉外沿盒的 border/padding（真书 `制作说明` 的卡片顶边框被栅格裁掉）。无样式源或样式缺项时
      * 退回叶自身 top 边（v3 口径）。
      */
     override fun getPageTopLead(i: Int): Int {
         if (i !in 0 until lineCount) return 0
         val edges = leafTopEdgesByFirstLine[i]
-        if (i == 0) return edges + chapterHeadMarginTop
-        val el = leafElementByFirstLine[i] ?: return edges
-        if (elementStyle(el) == null) return edges
-        return NormalFlowLayout.pageTopLead(el, ::elementStyle)
+        val el = leafElementByFirstLine[i] ?: return if (i == 0) edges + chapterHeadMarginTop else edges
+        if (i == 0 && elementStyle(el) == null) return edges + chapterHeadMarginTop
+        return NormalFlowLayout.pageTopLead(el, ::elementStyle, chapterHead = i == 0)
     }
 
     override fun tableCellLines(firstLine: Int, lastLineExclusive: Int): List<DrawLine> {
@@ -193,7 +193,9 @@ abstract class WindowedBookLayout : PagedLayout, BreakAwareBookLayout {
         val bandTop = getLineTop(firstLine)
         val bandBottom = getLineBottom(pageEnd - 1)
         if (bandBottom <= bandTop) return emptyList()
-        val out = BoxDrawer.drawOnPage(boxesForDraw, firstLine, pageEnd, bandTop, bandBottom, density).mapNotNull { r ->
+        val out = BoxDrawer.drawOnPage(
+            boxesForDraw, firstLine, pageEnd, bandTop, bandBottom, density,
+        ).mapNotNull { r ->
             val argb = orilumn.reader.engine.css.cssHexToArgb(r.colorHex) ?: return@mapNotNull null
             PageBackground(
                 left = r.left,
@@ -210,8 +212,10 @@ abstract class WindowedBookLayout : PagedLayout, BreakAwareBookLayout {
                 bgChapterHref = chapterHref,
                 bgRepeat = r.bgImage?.repeat ?: orilumn.reader.engine.css.BackgroundRepeat.REPEAT,
                 bgPosition = r.bgImage?.position ?: orilumn.reader.engine.css.BackgroundPosition(),
-                bgBoxTop = r.bgBoxTop,
-                bgBoxBottom = r.bgBoxBottom,
+                bgSize = r.bgImage?.size ?: orilumn.reader.engine.css.BackgroundSize(),
+                bgPos = r.bgPos,
+                bgClip = r.bgClip,
+                pageFill = r.pageFill,
                 // E11：`overflow` 祖先裁剪随指令带上（渲染层画布裁剪；null = 不裁）。
                 clip = r.clip,
             )
@@ -247,17 +251,10 @@ abstract class WindowedBookLayout : PagedLayout, BreakAwareBookLayout {
             val usedW = NormalFlowLayout.replacedUsedSize(
                 el, leaf.style, leafBreakW, imageLoader, chapterHref, leaf.replaceableFitH, density,
             ).first.coerceAtLeast(1)
-            // 块级替换元 `margin-left/right: auto` 水平居中（CSS 2.1 §10.3.3：剩余空间进 auto 边）；
-            // 悬浮图不参与（左右对齐另有归属）。
-            val spare = leafBreakW - usedW
-            val centerOff = if (spare > 0 && leaf.style.floatSide == orilumn.reader.engine.css.FloatSide.NONE) {
-                when {
-                    leaf.style.marginLeftAuto && leaf.style.marginRightAuto -> spare / 2
-                    leaf.style.marginLeftAuto -> spare
-                    else -> 0
-                }
-            } else 0
-            val xOff = baseX + centerOff
+            // 横向落位：行内替换元听 `text-align`，块级听 `margin-left/right: auto`，
+            // 悬浮图不参与（左右对齐另有归属）。单源见 [replacedImageInsetX]。
+            // 基准是叶的 border-box 宽（含图片自己的 border/padding），不能传 innerBreakWidth。
+            val xOff = baseX + replacedImageInsetX(leaf.style, leaf.contentWidth, usedW)
             // `originTop()` 恒 0（见 `ParagraphShapeRef.originTop`），直接取行顶。
             val yTop = getLineTop(gearIndex)
             val h = shape.shapeLineBottom(0).coerceAtLeast(1)
@@ -324,8 +321,14 @@ abstract class WindowedBookLayout : PagedLayout, BreakAwareBookLayout {
                         if (slot !in placed.xs.indices) continue
                         val h = used.second
                         val yTop = when (st.verticalAlign) {
-                            orilumn.reader.engine.css.VerticalAlign.TOP -> line.yTop
-                            orilumn.reader.engine.css.VerticalAlign.BOTTOM -> line.yBottom - h
+                            // `text-top`/`text-bottom` 对齐父级行内盒内容区的顶/底。行内盒的
+                            // 绝对内容区在布局层拿不到（字体度量在渲染层），取行盒顶/底：
+                            // 上标注释图标（`sup img{vertical-align:text-top}`）实测与浏览器
+                            // 一致（Chrome 里图顶与标题内容区顶边重合），不再行盒居中。
+                            orilumn.reader.engine.css.VerticalAlign.TOP,
+                            orilumn.reader.engine.css.VerticalAlign.TEXT_TOP -> line.yTop
+                            orilumn.reader.engine.css.VerticalAlign.BOTTOM,
+                            orilumn.reader.engine.css.VerticalAlign.TEXT_BOTTOM -> line.yBottom - h
                             // BASELINE/MIDDLE/SUB/SUPER：行盒内居中。CSS 的 middle 是「基线 + 半 x-height」，
                             // 与行盒居中在常规字体度量下差 <1px；行高已被塑形期按图高抬过（§10.8），
                             // 高图自然贴行顶。绝对基线值在布局层拿不到（字体度量在渲染层）。

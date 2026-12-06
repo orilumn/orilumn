@@ -216,6 +216,8 @@ internal fun lineGlyphTrack(
         cjkLatinSpacingEm = line.cjkLatinSpacingEm,
         // 行内盒横向推进：同理必须与量宽侧同一份，否则被当收紧量抹掉。
         inlineBoxRuns = line.inlineBoxRuns,
+        // 行首全角空格：与绘制/量宽侧同一个排版策略（原书保留、现代/传统零宽）。
+        ignoreLeadingFullWidthSpace = line.ignoreLeadingFullWidthSpace,
     ) ?: return null
     return graftKerningOnto(
         placement, cnat, line.text, start,

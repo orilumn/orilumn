@@ -10,8 +10,8 @@ import org.junit.Test
 /**
  * 排版主题 (layoutTheme) 的新语义（`docs/设置模型整改计划.md` §3.5）：
  * 切模式按目标模式**重置本书的排版参数**（字号、字体、行距、字距、段距、缩进），四向页边距
- * 属于读者几何，任何模式互切（含切到原书）都原样保留；全局项（亮度 / 阅读主题 / 笔记族 /
- * 三个全局字体槽）不动；再次点击当前模式是无操作。
+ * 属于读者几何，任何模式互切（含切到原书）都原样保留；全局项（亮度 / 笔记族 / 三个全局字体槽）
+ * 不动；阅读主题只在切回原书时回到原书（读者上一次选的颜色原样保留给具体主题）。再次点击当前模式是无操作。
  * 字体与缩进等基线由主题层样式表（tier 42）或书提供，读者层只写该模式确实要覆盖的可调值。
  */
 class TypographicProfileThemeTest {
@@ -206,19 +206,73 @@ class TypographicProfileThemeTest {
 
     @Test
     fun `theme switch never touches global fields`() {
-        // 主题只影响本书排版：亮度/阅读主题/笔记族/开关一律不许被 withLayoutTheme 改动。
+        // 切排版风格只影响本书排版：亮度/笔记族/开关一律不许被 withLayoutTheme 改动。
+        // 阅读主题的唯一联动是切回「原书」时回到原书（书的整体配色要跟着回来），
+        // 这是产品定口；切现代 / 传统一律不碰阅读主题，读者上一次选的颜色原样保留给具体主题。
         val dirty = ReaderSettings.DEFAULT.copy(
+            layoutTheme = "modern",
             brightness = 42, scheme = "night", bgOverride = "#123456", fgOverride = "#eeeeee",
+            readingThemeOriginal = false,
             noteFont = "NoteFace", noteFontScale = 1.4f, pageNum = true, autoContinue = false,
             highlightColorSlots = listOf(0xFF102030.toInt()), annotationLastKind = "underline",
             showHiddenFonts = true,
             // 代码槽 + 通用族替换（衬线/无衬线）也是全局项：切主题一律不碰。
             fontCode = "Mono", fontSerif = "ReaderSerif", fontSans = "ReaderSans",
         )
-        for (theme in listOf("original", "modern", "traditional")) {
+        for (theme in listOf("modern", "traditional")) {
             val s = TypographicProfile.withLayoutTheme(dirty, theme)
             assertEquals("主题 [$theme] 不得改全局项", dirty.onlyGlobal(), s.onlyGlobal())
         }
+        // 切回原书：只有阅读主题开关被置真，颜色 / 亮度 / 笔记族等仍原样。
+        val backToOriginal = TypographicProfile.withLayoutTheme(dirty, "original")
+        assertEquals(true, backToOriginal.readingThemeOriginal)
+        assertEquals(dirty.copy(readingThemeOriginal = true).onlyGlobal(), backToOriginal.onlyGlobal())
+        assertEquals("#123456", backToOriginal.bgOverride)
+        assertEquals("#eeeeee", backToOriginal.fgOverride)
+    }
+
+    @Test
+    fun `original reading theme ignores reader color slots`() {
+        // 原书只听书：读者上一次选的颜色（色彩槽）不参与 —— 书没写就白底黑字，
+        // 不会因为先切过「象牙白 / 夜间」再切回原书而带着那个主题的颜色。
+        val p = TypographicProfile.build(
+            ReaderSettings.DEFAULT.copy(bgOverride = "#fffbf0", fgOverride = "#222222"),
+        )
+        assertTrue("原书默认听书的整页底色", p.useBookPageColor)
+        assertEquals("书没写底色 ⇒ 白纸", 0xFFFFFFFF.toInt(), p.bgColor)
+        assertEquals("书没写文字色 ⇒ 纯黑", 0xFF000000.toInt(), p.fgColor)
+    }
+
+    @Test
+    fun `explicit reading theme uses the reader color slots`() {
+        val p = TypographicProfile.build(
+            ReaderSettings.DEFAULT.copy(
+                bgOverride = "#fffbf0", fgOverride = "#222222", readingThemeOriginal = false,
+            ),
+        )
+        assertFalse("具体阅读主题不得听书的整页底色", p.useBookPageColor)
+        assertEquals(0xFFFFFBF0.toInt(), p.bgColor)
+        assertEquals(0xFF222222.toInt(), p.fgColor)
+        // 色彩槽为空时同样落到白底黑字。
+        val bare = TypographicProfile.build(ReaderSettings.DEFAULT.copy(readingThemeOriginal = false))
+        assertEquals(0xFFFFFFFF.toInt(), bare.bgColor)
+        assertEquals(0xFF000000.toInt(), bare.fgColor)
+    }
+
+    @Test
+    fun `original reading theme in night mode derives from white paper and black ink`() {
+        val p = TypographicProfile.build(ReaderSettings.DEFAULT.copy(scheme = "night"))
+        assertFalse("夜间不画书的亮色底", p.useBookPageColor)
+        assertTrue("夜间原书仍须是暗底", TypographicProfile.isDarkBackground(p.bgColor))
+        assertEquals("黑墨在夜间推导成纯白", 0xFFFFFFFF.toInt(), p.fgColor)
+    }
+
+    @Test
+    fun `explicit reading theme stops listening to the book page color`() {
+        val p = TypographicProfile.build(
+            ReaderSettings.DEFAULT.copy(bgOverride = "#ffffff", readingThemeOriginal = false),
+        )
+        assertFalse("具体阅读主题不得听书的整页底色", p.useBookPageColor)
     }
 
     @Test
@@ -240,6 +294,38 @@ class TypographicProfileThemeTest {
         assertTrue(TypographicProfile.build(ReaderSettings.DEFAULT).useOriginalStyle)
         assertFalse(TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "modern")).useOriginalStyle)
         assertFalse(TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "traditional")).useOriginalStyle)
+    }
+
+    @Test
+    fun `leading full-width space is ignored only outside original`() {
+        // 原书：手打的段首全角空格就是书的缩进，必须保留。
+        assertFalse(TypographicProfile.build(ReaderSettings.DEFAULT).ignoreLeadingFullWidthSpace)
+        // 现代 / 传统：缩进只由 CSS text-indent 决定，手打空格不叠加。
+        assertTrue(
+            TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "modern"))
+                .ignoreLeadingFullWidthSpace,
+        )
+        assertTrue(
+            TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "traditional"))
+                .ignoreLeadingFullWidthSpace,
+        )
+    }
+
+    @Test
+    fun `book page color follows the reading theme, not the layout theme`() {
+        // 阅读主题 = 原书（默认、白天）⇒ 听书的 body 底色。
+        assertTrue(TypographicProfile.build(ReaderSettings.DEFAULT).useBookPageColor)
+        // 与排版主题无关：现代 / 传统下阅读主题仍是原书，就仍听书。
+        assertTrue(TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "modern")).useBookPageColor)
+        assertTrue(TypographicProfile.build(ReaderSettings.DEFAULT.copy(layoutTheme = "traditional")).useBookPageColor)
+        // 读者选了具体阅读主题 ⇒ 页面底色归阅读主题，书底色不画。
+        assertFalse(
+            TypographicProfile.build(
+                ReaderSettings.DEFAULT.copy(bgOverride = "#ffffff", readingThemeOriginal = false),
+            ).useBookPageColor,
+        )
+        // 夜间是显式选择 ⇒ 即使是原书也不画书的亮色底。
+        assertFalse(TypographicProfile.build(ReaderSettings.DEFAULT.copy(scheme = "night")).useBookPageColor)
     }
 
     @Test

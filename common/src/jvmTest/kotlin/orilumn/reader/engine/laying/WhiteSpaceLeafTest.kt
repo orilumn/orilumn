@@ -214,9 +214,10 @@ class WhiteSpaceLeafTest {
     }
 
     @Test
-    fun `只有 br 的匿名 run 仍算空格子（不因占位符失去判空）`() {
-        // `<br>` 的占位符必须是空白字符：否则「只剩一个 br」的 run 会从「判空丢弃」变成
-        // 「有内容」，凭空多出一个空块。这里同时确认它不是源码里会出现的字。
+    fun `只有 br 的匿名 run 产出一个空行`() {
+        // 浏览器口径：`<div><br/><p>c</p></div>` 的 br 是一个真实空行（Chrome 实测 48px = 两行），
+        // 不是「凭空多出的空块」。书里常用 `<p>…</p><br/><p>…</p>` 给落款/署名留空行
+        // （《红楼梦》整理说明末尾「吴铭恩 2013.9.30.」），丢掉它就会比 Calibre 少一行。
         val div = node("div", children = listOf(node("br"), node("p", children = listOf(text("c")))))
         val root = node("body", children = listOf(div))
         val styleMap = styles(root)
@@ -228,8 +229,12 @@ class WhiteSpaceLeafTest {
             walk(it.boxes)
             out
         }
-        assertTrue("只有 br 的 run 不产块", boxes.none { it.el?.tag == "#text" })
+        val anon = boxes.firstOrNull { it.el?.tag == "#text" }
+        assertTrue("只有 br 的 run 必须成块", anon != null)
+        assertEquals("br 的占位符归一成一个换行", "\n", NormalFlowLayout.leafText(anon!!.el, styleMap, cl, hd))
+        assertEquals("空行占一行", 1, anon.ranges.size)
+        assertTrue("空行有正行高", anon.lineHeights.single() > 0)
         assertEquals("风\n起", normalizeAnonymousRun("风${ANON_RUN_BR}起", WhiteSpace.NORMAL))
-        assertTrue("占位符本身是空白字符", ANON_RUN_BR.isWhitespace())
+        assertTrue("占位符本身仍是空白字符（判空门单独认它）", ANON_RUN_BR.isWhitespace())
     }
 }

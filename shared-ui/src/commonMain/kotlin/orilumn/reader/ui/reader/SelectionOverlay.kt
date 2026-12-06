@@ -159,7 +159,7 @@ internal fun pageMarkerRects(
     if (charEnd <= charStart || lines.isEmpty()) return emptyList()
     val shift = readerPageShift(lines, pageImages, pageBackgrounds, frameLead, contentTop)
         ?: return emptyList()
-    return drawer.markerRects(lines, chapter, charStart..(charEnd - 1)).map {
+    return drawer.markerRects(lines, chapter, charStart..(charEnd - 1), contentLeft).map {
         Rect(
             left = contentLeft + it.left,
             top = it.top - shift,

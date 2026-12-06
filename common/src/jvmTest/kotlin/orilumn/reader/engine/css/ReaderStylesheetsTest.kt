@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import orilumn.reader.engine.html.MarkupElement
 
 /**
  * Z1 —— 单源样式加载器的内容契约：common `resources/css/` 为唯一事实源；UA 关键基线、
@@ -16,6 +17,7 @@ class ReaderStylesheetsTest {
     fun `ua contains browser baseline keystones`() {
         val css = ReaderStylesheets.ua()
         val flat = css.replace(Regex("\\s+"), " ")
+        assertTrue(flat, flat.contains("ul, ol { margin: 1em 0; }"))
         assertTrue(flat, flat.contains("ul, ol { padding-left: 2em; }"))
         assertTrue(flat, flat.contains("strong, b { font-weight: bold; }"))
         assertTrue(flat, flat.contains("em, i { font-style: italic; }"))
@@ -23,6 +25,40 @@ class ReaderStylesheetsTest {
         assertTrue(flat, flat.contains("blockquote { margin: 1em 2.5em; }"))
         // P3a 的兜底仍在：超宽 intrinsic 由 UA 层按 §10.4 收敛（主题不再注入 width:100%）。
         assertTrue(flat, flat.contains("img { max-width: 100%; }"))
+    }
+
+    @Test
+    fun `ua heading sizes follow the browser default scale`() {
+        // 书不写 font-size 时（真书《红楼梦脂评汇校本》的目录页用 <h4> 列章节），
+        // 标题字号必须和浏览器 / Calibre 同尺，否则目录项会比正文大一圈。
+        val ua = LightCssParser().parse(
+            ReaderStylesheets.ua().replace(ReaderStylesheets.LINK_COLOR_TOKEN, "#000000"),
+        )
+        val headings = (1..6).map { MarkupElement("h$it", children = listOf(MarkupElement("#text", text = "标"))) }
+        val body = MarkupElement("body", children = headings)
+        headings.forEach { it.parent = body }
+        val styles = StyleComputer(16f, ua, emptyList()).compute(body)
+        val expected = listOf(2f, 1.5f, 1.17f, 1f, 0.83f, 0.67f)
+        headings.forEachIndexed { i, h ->
+            assertEquals("h${i + 1}", expected[i] * 16f, styles[h]!!.fontSizePx, 0.01f)
+        }
+    }
+
+    @Test
+    fun `ua gives lists the browser default vertical rhythm`() {
+        // 浏览器 UA：ol/ul { margin-block: 1em }。书只写 margin-bottom 时上边仍是 1em
+        //（真书脚注分隔线 → 脚注列表的间距就靠这条；缺了它红线会贴着脚注）。
+        val uaCss = ReaderStylesheets.ua().replace(ReaderStylesheets.LINK_COLOR_TOKEN, "#000000")
+        val ua = LightCssParser().parse(uaCss)
+        val author = LightCssParser().parse("ol { margin-bottom: 0; }")
+        val li = MarkupElement("li", children = listOf(MarkupElement("#text", text = "注")))
+        val ol = MarkupElement("ol", children = listOf(li))
+        val body = MarkupElement("body", children = listOf(ol))
+        li.parent = ol
+        ol.parent = body
+        val s = StyleComputer(16f, ua, listOf(author)).compute(body)[ol]!!
+        assertEquals(16f, s.margin.top, 1e-3f)
+        assertEquals(0f, s.margin.bottom, 1e-3f)
     }
 
     @Test

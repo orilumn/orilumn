@@ -5,6 +5,7 @@ import orilumn.reader.collections.withLock
 import orilumn.reader.data.epub.EpubResourceReader
 import orilumn.reader.engine.skia.DecodedImage
 import orilumn.reader.engine.skia.ImageCodec
+import orilumn.reader.io.Logger
 
 /**
  * Image loading for EPUB `<img>` tags.
@@ -34,6 +35,19 @@ class ImageLoader(private val reader: EpubResourceReader) : ImageBoundsReader {
     /** Cached intrinsic bounds keyed by absolute resource path (≤512 entries, eldest evicted). */
     private val boundsCache = LinkedHashMap<String, Pair<Int, Int>>(64, 0.75f, true)
 
+    /** 诊断去重：同一资源缺字节只记一次（分页反复探同一张图，不去重会刷满日志）。 */
+    private val loggedMissing = HashSet<String>()
+
+    /** 只在该 key 首次出现时落一行诊断（logcat/落盘日志都只有一行）；无锁外日志。 */
+    private fun logMissingOnce(key: String, message: () -> String) {
+        val first = lock.withLock {
+            val added = loggedMissing.add(key)
+            if (loggedMissing.size > 128) loggedMissing.clear()
+            added
+        }
+        if (first) Logger.d("Orilumn.Img", message())
+    }
+
     /** Resolves [src] against [chapterHref] and returns the absolute resource path, or null when the
      *  input is blank. All public methods go through this so the keying logic is single-source. */
     private fun resolvePath(chapterHref: String, src: String): String? {
@@ -47,10 +61,22 @@ class ImageLoader(private val reader: EpubResourceReader) : ImageBoundsReader {
      * allocation — so this is safe to call during layout on a background thread.
      */
     override fun decodeBounds(chapterHref: String, src: String): Pair<Int, Int>? {
-        val path = resolvePath(chapterHref, src) ?: return null
+        val path = resolvePath(chapterHref, src)
+        if (path == null) {
+            logMissingOnce("unresolved|$chapterHref|$src") { "bounds 无法解析 href=$chapterHref src=$src" }
+            return null
+        }
         lock.withLock { boundsCache[path] }?.let { return it }
-        val bytes = reader.readBytes(path) ?: return null
-        val pair = ImageCodec.probeBounds(bytes) ?: return null
+        val bytes = reader.readBytes(path)
+        if (bytes == null) {
+            logMissingOnce("nobytes|$path") { "bounds 缺字节 path=$path（href=$chapterHref src=$src）" }
+            return null
+        }
+        val pair = ImageCodec.probeBounds(bytes)
+        if (pair == null) {
+            logMissingOnce("nobounds|$path") { "bounds 读不出尺寸 path=$path bytes=${bytes.size}" }
+            return null
+        }
         lock.withLock {
             boundsCache[path] = pair
             while (boundsCache.size > 512) {

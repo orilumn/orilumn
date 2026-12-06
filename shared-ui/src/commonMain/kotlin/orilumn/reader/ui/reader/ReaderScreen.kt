@@ -3808,8 +3808,8 @@ fun ReaderScreen(
         // 所以按封面页同一套画法烤一张整页位图交给它（见 [bakeCoverPageBitmap]）。
         // 只在可能翻到封面的位置烤（停在书首 / 封面正显示），离开书首就放掉，不常驻一张整页图。
         val coverImages = remember { CurlPageImages() }
-        // 正文页栅格在页坐标里的左上角（版心）；覆盖层恒为整页、贴 (0,0)。
-        val bodyTex = Offset(contentLeft, contentTop)
+        // 正文页栅格与覆盖层都是**整页**（含页边距）、贴页左上角：翻页纹理直接按页坐标铺。
+        val bodyTex = Offset.Zero
         val coverTexNeeded = coverBmp != null && (coverVisible || isBookStart(openPos))
         LaunchedEffect(coverTexNeeded, coverBmp, pxWidth, pxHeight, light.coverStretch, profile.bgColor) {
             val src = coverBmp
@@ -3935,8 +3935,8 @@ fun ReaderScreen(
                 // 免得先画一次「新参数 × 旧落位」再画最终页。
                 contentRevision = displayRevision,
                 hostRevision = hostRevision,
-                contentWidthPx = (contentRight - contentLeft).toInt(),
-                contentHeightPx = (contentBottom - contentTop).toInt(),
+                pageWidthPx = pxWidth.toInt(),
+                pageHeightPx = pxHeight.toInt(),
                 bgColor = profile.bgColor,
                 inkColor = profile.fgColor,
                 imgCache = imgCache,
@@ -3958,8 +3958,8 @@ fun ReaderScreen(
                     pos = ctl.targetPos.value,
                     contentRevision = displayRevision,
                     hostRevision = hostRevision,
-                    contentWidthPx = (contentRight - contentLeft).toInt(),
-                    contentHeightPx = (contentBottom - contentTop).toInt(),
+                    pageWidthPx = pxWidth.toInt(),
+                    pageHeightPx = pxHeight.toInt(),
                     bgColor = profile.bgColor,
                     inkColor = profile.fgColor,
                     imgCache = imgCache,
@@ -4047,6 +4047,8 @@ fun ReaderScreen(
                 contentTop = contentTop,
                 contentRight = contentRight,
                 contentBottom = contentBottom,
+                pageWidthPx = pxWidth,
+                pageHeightPx = pxHeight,
                 pageBg = profile.bgColor,
                 inkColor = profile.fgColor,
                 contentRevision = effectiveRevision,
@@ -4075,6 +4077,8 @@ fun ReaderScreen(
                     contentTop = contentTop,
                     contentRight = contentRight,
                     contentBottom = contentBottom,
+                    pageWidthPx = pxWidth,
+                    pageHeightPx = pxHeight,
                     pageBg = profile.bgColor,
                     inkColor = profile.fgColor,
                     contentRevision = liveRevision,
@@ -4257,10 +4261,17 @@ fun ReaderScreen(
             }
             // ---- 覆盖层（旁注 + 页码）：与页栅格分两张图，见 `PageOverlay.kt` ----
             // 页码几何：与旧 `PageNumberLabel` 同一套规格（只是产出数据、不产出 Composable）。
-            // 右下角：右沿对齐正文右沿（页宽 - 版心右沿），不贴屏幕边。
-            val pageNumEndInset = (pxWidth - contentRight).coerceAtLeast(0f)
+            // 右下角：右沿对齐正文右沿（窗口右沿 − 读者右边距），但至少离窗口右沿 1em——
+            // 边距允许调到 0（全幅正文），页码不该因此贴到屏幕边上。
+            val pageNumEndInset = pageNumberEndInsetOf(
+                marginRightPx = (pxWidth - contentRight).coerceAtLeast(0f),
+                bodyFontPx = profile.bodyPx,
+            )
+            // 页上带书的整页背景图时不画页码：页码落在插图上看不清，也不该盖住作者的画面。
+            val fromPageNumberShown = !pageContent?.pageBackgrounds.hasBookPageImage()
+            val targetPageNumberShown = !targetContent?.pageBackgrounds.hasBookPageImage()
             val fromPageNumberSpec = pageNumberLayoutOf(
-                index = fromPageNumber?.index,
+                index = if (fromPageNumberShown) fromPageNumber?.index else null,
                 pageHeightPx = pxHeight,
                 contentBottomPx = contentBottom,
                 bodyFontPx = profile.bodyPx,
@@ -4268,7 +4279,7 @@ fun ReaderScreen(
                 endInsetPx = pageNumEndInset,
             )
             val targetPageNumberSpec = pageNumberLayoutOf(
-                index = targetPageNumber?.index,
+                index = if (targetPageNumberShown) targetPageNumber?.index else null,
                 pageHeightPx = pxHeight,
                 contentBottomPx = contentBottom,
                 bodyFontPx = profile.bodyPx,
@@ -4349,10 +4360,11 @@ fun ReaderScreen(
                     content = content,
                     contentLeft = contentLeft,
                     contentTop = contentTop,
-                    contentRectLeft = contentLeft,
-                    contentRectTop = contentTop,
-                    contentRectRight = contentRight,
-                    contentRectBottom = contentBottom,
+                    // 栅格是**整页**（含页边距）：原点 (0,0) → 页右下角。
+                    pageRectLeft = 0f,
+                    pageRectTop = 0f,
+                    pageRectRight = pxWidth,
+                    pageRectBottom = pxHeight,
                     pageBg = profile.bgColor,
                     inkColor = profile.fgColor,
                     modifier = Modifier.fillMaxSize(),
@@ -4494,9 +4506,9 @@ fun ReaderScreen(
                     pageHeightPx = pxHeight,
                     active = { ctl.slideActive(slideEnabled) },
                     paperArgb = profile.bgColor,
-                    // 纹理位置跟着页槽走：正文的页栅格在版心、覆盖层贴页角；封面烤图是整页，贴 (0,0)。
-                    currentTex = if (slideFromCover) Offset.Zero else bodyTex,
-                    targetTex = if (slideToCover) Offset.Zero else bodyTex,
+                    // 纹理位置跟着页槽走：正文页栅格、覆盖层、封面烤图都是整页，贴 (0,0)。
+                    currentTex = bodyTex,
+                    targetTex = bodyTex,
                     // 两张纹理由页槽自己发布（页栅格 + 覆盖层），缺图时页面保持不动；
                     // 封面槽没有页栅格，用烤好的整页图顶上。
                     current = if (slideFromCover) coverImages else currentImages,
@@ -4563,6 +4575,8 @@ fun ReaderScreen(
                     contentTop = contentTop,
                     contentRight = contentRight,
                     contentBottom = contentBottom,
+                    pageWidthPx = pxWidth,
+                    pageHeightPx = pxHeight,
                     pageBg = profile.bgColor,
                     inkColor = profile.fgColor,
                     contentRevision = displayRevision,

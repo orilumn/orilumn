@@ -66,6 +66,12 @@ object DrawLineBuilder {
          */
         imageLoader: ImageBoundsReader? = null,
         chapterHref: String = "",
+        /**
+         * 行首全角空格（U+3000）是否量成零宽 —— **排版层下发的策略**（调用方喂
+         * `TypographicProfile.ignoreLeadingFullWidthSpace`：现代 / 传统开、原书关）。
+         * 本投影只把判定写进每行 [DrawLine]；断行侧必须用同一个值（否则量画失配）。
+         */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): Map<Int, DrawLine> {
         val out = HashMap<Int, DrawLine>()
         val leaves = ArrayList<LayoutBox>()
@@ -222,6 +228,7 @@ object DrawLineBuilder {
                     clip = contentClip,
                     // 旁注布点按块序号判「本段 / 相邻段」（方案 §1.5）：一叶即一块，文档序 0 起。
                     blockId = leafIndex,
+                    ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
                 )
             }
         }
@@ -273,7 +280,8 @@ object DrawLineBuilder {
                 PageImage(
                     src = src,
                     chapterHref = chapterHref,
-                    xLeft = xOff + leaf.relOffsetX,
+                    // 横向落位（`text-align` / `margin: auto`）与平板同一份：[replacedImageInsetX]。
+                    xLeft = xOff + replacedImageInsetX(leaf.style, leaf.contentWidth, usedW) + leaf.relOffsetX,
                     // E12：`position: relative` 的绘制偏移（同叶文本行）。
                     yTop = line.yTop + leaf.relOffsetY,
                     yBottom = line.yTop + leaf.relOffsetY + leaf.replaceableHeight.coerceAtLeast(1),
@@ -307,7 +315,9 @@ object DrawLineBuilder {
         val bandTop = result.lines[firstLine].yTop
         val bandBottom = result.lines[pageEnd - 1].yBottom
         if (bandBottom <= bandTop) return emptyList()
-        return BoxDrawer.drawOnPage(result.boxes, firstLine, pageEnd, bandTop, bandBottom, density).mapNotNull { r ->
+        return BoxDrawer.drawOnPage(
+            result.boxes, firstLine, pageEnd, bandTop, bandBottom, density,
+        ).mapNotNull { r ->
             val argb = cssHexToArgb(r.colorHex) ?: return@mapNotNull null
             PageBackground(
                 left = r.left,
@@ -324,8 +334,10 @@ object DrawLineBuilder {
                 bgChapterHref = chapterHref,
                 bgRepeat = r.bgImage?.repeat ?: orilumn.reader.engine.css.BackgroundRepeat.REPEAT,
                 bgPosition = r.bgImage?.position ?: orilumn.reader.engine.css.BackgroundPosition(),
-                bgBoxTop = r.bgBoxTop,
-                bgBoxBottom = r.bgBoxBottom,
+                bgSize = r.bgImage?.size ?: orilumn.reader.engine.css.BackgroundSize(),
+                bgPos = r.bgPos,
+                bgClip = r.bgClip,
+                pageFill = r.pageFill,
                 // E11：`overflow` 祖先裁剪随指令带上（渲染层画布裁剪；null = 不裁）。
                 clip = r.clip,
             )

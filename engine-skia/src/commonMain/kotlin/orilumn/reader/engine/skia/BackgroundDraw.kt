@@ -20,16 +20,42 @@ import kotlin.math.roundToInt
  * - alpha 统一乘（setAlphaf）。
  *
  * P3-b: 背景图（`image` 非空且 `bg.bgSrc` 非空时）：底色之上、边框/文字之下按
- * `repeat/position` 平铺（1:1 原尺寸，见 [BackgroundTiles]），裁在盒形（圆角同形）内；
- * 跨页撕裂以未裁剪锚盒（`bgBoxTop/Bottom`）定原点，翻页不断纹。`image` 缺失即纯色旧路径。
+ * `size/repeat/position` 平铺（尺寸见 [BackgroundTiles]），裁在**绘制区**（`background-clip`，
+ * 默认 border-box）内；平铺原点取**定位区**（`background-origin`，未裁剪整盒），
+ * 跨页撕裂也按整盒原点，翻页不断纹。`image` 缺失即纯色旧路径。
  */
-fun Canvas.drawPageBackground(bg: PageBackground, xOff: Float, yOff: Float, image: Image? = null) {
+fun Canvas.drawPageBackground(
+    bg: PageBackground,
+    xOff: Float,
+    yOff: Float,
+    image: Image? = null,
+    /**
+     * 整页高（画布坐标 px，**含页边距**；-1 = 不知道，按盒几何画）。
+     *
+     * CSS 2.1 §14.2 的根元素背景传播：画布 = 视口，不是 body 那点内容框。分页后视口就是
+     * 一整页（含页边距），故仅当调用方知道页尺寸时才铺满；未知时退回盒几何（旧行为）。
+     */
+    pageH: Float = -1f,
+    /** 整页宽（画布坐标 px，含页边距；≤0 = 未知，横向退回盒几何）。 */
+    pageW: Float = -1f,
+) {
     val argb = bg.argb
-    val l = xOff + bg.left
-    val t = yOff + bg.yTop.toFloat()
-    val r = xOff + bg.right
-    val b = yOff + bg.yBottom.toFloat()
+    // 根元素背景铺满整页：直接用画布 [0, pageW] × [0, pageH]，不再看盒四缘
+    //（也不做 xOff/yOff 平移）。页边距属于「画布」，不属于 body 的盒。
+    val fillsPage = bg.pageFill && pageH > 0f
+    val l = if (fillsPage) 0f else xOff + bg.left
+    val t = if (fillsPage) 0f else yOff + bg.yTop.toFloat()
+    val r = if (fillsPage && pageW > 0f) pageW else xOff + bg.right
+    val b = if (fillsPage) pageH else yOff + bg.yBottom.toFloat()
     if (r <= l || b <= t) return
+    // CSS Backgrounds 3 §2.8：底色与背景图都画在**绘制区**（background-clip）内，
+    // 默认 border-box 时与本 rect 重合（旧路径零变化）；阴影仍按 border-box 画。
+    val clipArea = if (fillsPage) null else bg.bgClip
+    val pl = if (fillsPage) 0f else xOff + (clipArea?.left ?: bg.left)
+    val pr = if (fillsPage && pageW > 0f) pageW else xOff + (clipArea?.right ?: bg.right)
+    val pt = if (clipArea != null) maxOf(t, yOff + clipArea.top) else t
+    val pb = if (clipArea != null) minOf(b, yOff + clipArea.bottom) else b
+    val paintRadii = clipArea?.radii ?: bg.radii
     // 阴影先画（形下）：位移＋阶梯模糊近似。
     bg.shadow?.let { sh ->
         val sc = sh.colorHex?.let(::cssHexToArgb) ?: return@let
@@ -51,33 +77,67 @@ fun Canvas.drawPageBackground(bg: PageBackground, xOff: Float, yOff: Float, imag
             strokeWidth = bg.strokeWidthPx.coerceAtLeast(1f)
         }
     }
-    drawShape(paint, l, t, r, b, bg.radii.skiaArray(), bg.strokeWidthPx)
+    if (bg.strokeWidthPx > 0f) {
+        // 渲染层·圆角均匀边框：CSS 的边框整条落在 border-box 内侧（环带 [r−w, r]），
+        // 而 Skia 的 STROKE 以路径为中线、两侧各画 w/2。故路径内缩 w/2、半径同步 −w/2，
+        // 与行内盒 `LineWindowDrawer.uniformRing` 同一口径。
+        // 反例（真书《制作说明》卡片）：路径压在 border-box 外沿时，页首一侧的半条边
+        // 落在栅格外被裁掉，顶边框只剩一半宽，圆角也缺一段弧。
+        val inset = bg.strokeWidthPx / 2f
+        if (r - inset <= l + inset || b - inset <= t + inset) return
+        drawShape(paint, l + inset, t + inset, r - inset, b - inset, bg.radii.grown(-inset), 0f)
+    } else {
+        drawShape(paint, pl, pt, pr, pb, paintRadii.skiaArray(), 0f)
+    }
     // P3-b: 背景图（底色之上；边框环是独立 rect，后画即在上，合规范层序）。
     if (image != null && !bg.bgSrc.isNullOrBlank() && image.width > 0 && image.height > 0) {
-        drawBgTiles(this, bg, l, t, r, b, xOff, yOff, image)
+        drawBgTiles(this, bg, pl, pt, pr, pb, paintRadii, xOff, yOff, image, fillsPage, pageH, pageW)
     }
 }
 
-/** P3-b: 背景图平铺（调用方已保证 image 有效；盒形裁剪内逐幅贴图）。 */
-private fun drawBgTiles(canvas: Canvas, bg: PageBackground, l: Float, t: Float, r: Float, b: Float, xOff: Float, yOff: Float, image: Image) {
-    val anchorTop = yOff + bg.bgBoxTop.toFloat()
-    val anchorBottom = yOff + bg.bgBoxBottom.toFloat()
-    // 未裁剪锚盒退化（旧 PageBackground 构造）即回落本 rect。
+/** P3-b: 背景图平铺（调用方已保证 image 有效；绘制区内逐幅贴图）。 */
+private fun drawBgTiles(
+    canvas: Canvas,
+    bg: PageBackground,
+    l: Float,
+    t: Float,
+    r: Float,
+    b: Float,
+    radii: orilumn.reader.engine.css.CornerRadius,
+    xOff: Float,
+    yOff: Float,
+    image: Image,
+    fillsPage: Boolean = false,
+    pageH: Float = -1f,
+    pageW: Float = -1f,
+) {
+    // 定位区（background-origin）：平铺原点与 size 的 % 都以它为基准，未裁剪、跨页连续。
+    // 根元素背景传播到画布时，定位区就是整页（含页边距）：作者写 `100% auto; center bottom`
+    // 想的是「这一页」，页边距是读者的，不该拿去缩作者的图。
+    val pos = bg.bgPos
+    val aLeft = if (fillsPage) 0f else xOff + (pos?.left ?: bg.left)
+    val aRight = if (fillsPage && pageW > 0f) pageW else xOff + (pos?.right ?: bg.right)
+    val anchorTop = if (fillsPage) 0f else yOff + (pos?.top ?: bg.yTop).toFloat()
+    val anchorBottom = if (fillsPage) pageH else yOff + (pos?.bottom ?: bg.yBottom).toFloat()
+    // 退化（旧 PageBackground 构造）即回落本 rect。
     val aTop = if (anchorBottom > anchorTop) anchorTop else t
     val aBottom = if (anchorBottom > anchorTop) anchorBottom else b
     val tiles = BackgroundTiles.tiles(
-        (xOff + bg.left).roundToInt(), aTop.roundToInt(),
-        (xOff + bg.right).roundToInt(), aBottom.roundToInt(),
-        image.width, image.height, bg.bgRepeat, bg.bgPosition,
+        aLeft.roundToInt(), aTop.roundToInt(),
+        aRight.roundToInt(), aBottom.roundToInt(),
+        image.width, image.height, bg.bgRepeat, bg.bgPosition, bg.bgSize,
+        // 绘制区（background-clip）：平铺只铺到这里。
+        clipLeft = l.roundToInt(), clipTop = t.roundToInt(),
+        clipRight = r.roundToInt(), clipBottom = b.roundToInt(),
     )
     if (tiles.isEmpty()) return
     val saved = canvas.save()
     try {
-        val radii = bg.radii.skiaArray()
-        if (radii.all { it == 0f }) {
+        val skRadii = radii.skiaArray()
+        if (skRadii.all { it == 0f }) {
             canvas.clipRect(Rect.makeLTRB(l, t, r, b))
         } else {
-            canvas.clipRRect(RRect.makeComplexLTRB(l, t, r, b, radii), true)
+            canvas.clipRRect(RRect.makeComplexLTRB(l, t, r, b, skRadii), true)
         }
         val paint = Paint().apply { alpha = (255f * bg.alpha).roundToInt().coerceIn(0, 255) }
         val src = Rect.makeWH(image.width.toFloat(), image.height.toFloat())

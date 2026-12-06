@@ -27,6 +27,13 @@ class MarkupElement(
      */
     val sourceTag: String? = null,
     val sourceAttrs: Map<String, String>? = null,
+    /**
+     * 章根（`body`）上记下的 `<html>` 元素属性（`class` / `id` / `style` / `bgcolor` /
+     * `background`）。树本身仍以 `body` 为根，排版不清算 html 的盒；这里只为
+     * CSS 2.1 §14.2 的根背景传播服务：`body` 没写背景时，用 html 的声明补整页底色/背景图。
+     * 非根节点恒为空。
+     */
+    val htmlAttrs: Map<String, String> = emptyMap(),
 ) {
     /**
      * 复制节点。未换标签 / 属性时沿用 [sourceTag]/[sourceAttrs]，换过就丢掉
@@ -46,6 +53,7 @@ class MarkupElement(
             text,
             sourceTag = if (keepSource) sourceTag else null,
             sourceAttrs = if (keepSource) sourceAttrs else null,
+            htmlAttrs = htmlAttrs,
         )
     }
     /** Parent node (null for the root). Filled once after build by the converter; readers walk up this
@@ -77,6 +85,21 @@ class MarkupElement(
             return false
         }
         return anyVisible(this)
+    }
+
+    /**
+     * 章节是否至少能画出一页：有正文，**或有插图**（`<img>` 可替换块）。
+     *
+     * 用于跳转/翻页的空章判定：整页插图章（卷封面、图版、作者像）没有文本，但它是
+     * 读者该看到的一页，不能按「空章」跳过。书首仍然是正文先行——`bookStart()` 用
+     * [hasSignificantText] 单独判。
+     */
+    fun hasVisibleContent(): Boolean = hasSignificantText() || anyReplaceable(this)
+
+    private fun anyReplaceable(el: MarkupElement): Boolean {
+        if (el.tag == "img") return true
+        for (c in el.children) if (anyReplaceable(c)) return true
+        return false
     }
 
     /** Walks from this node to the root (inclusive), nearest first. */

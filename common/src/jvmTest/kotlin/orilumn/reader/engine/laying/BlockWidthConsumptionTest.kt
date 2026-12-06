@@ -81,9 +81,9 @@ class BlockWidthConsumptionTest {
             return (s.margin.left + s.margin.right).roundToInt()
         }
 
-        /** 轻路径口径的 border-box 可用宽（见 [NormalFlowLayout.descendContentWidth]）。 */
+        /** 轻路径口径的 border-box 可用宽（见 [NormalFlowLayout.descendContentBox]）。 */
         fun lightAvail(el: MarkupElement, rootW: Int): Int =
-            NormalFlowLayout.descendContentWidth(el, rootW, ::edgesOf, ::marginsOf) { styles[it] }
+            NormalFlowLayout.descendContentBox(el, rootW, 0) { styles[it] }.contentWidth
     }
 
     private fun tree(root: MarkupElement, widthPx: Int, author: String): Tree {

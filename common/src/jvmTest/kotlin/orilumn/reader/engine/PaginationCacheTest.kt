@@ -4,6 +4,7 @@ import orilumn.reader.engine.paging.PageSlice
 import okio.Buffer
 import okio.FileSystem
 import okio.Path.Companion.toPath
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -227,6 +228,33 @@ class PaginationCacheTest {
         tampered[tampered.size - 1] = 0xFF.toByte()
         val read = PaginationCacheCodec.decodePageCounts(tampered, 18, 77L)
         assertTrue("越界页数被拒或按原值解析，不得抛异常", read == null || read[3] != null)
+    }
+
+    @Test
+    fun `toc pages snapshot round-trips and is gated like tables`() {
+        // 目录每个扁平行的章内相对页号（-1 = 未知）。打开目录只读这一份小文件，
+        // 不再逐章解析正文；校验口径与表/页数快照一致。
+        val rel = intArrayOf(0, 3, -1, 0, 12)
+        val bytes = PaginationCacheCodec.encodeTocPages(77L, rel, 18)
+        assertArrayEquals(rel, PaginationCacheCodec.decodeTocPages(bytes, 18, 77L))
+        assertArrayEquals(rel, PaginationCacheCodec.decodeTocPages(bytes, 18, 77L, expectedRowCount = 5))
+        assertNull("行数对不上 = 另一份目录", PaginationCacheCodec.decodeTocPages(bytes, 18, 77L, expectedRowCount = 6))
+        assertNull("参数指纹对不上 = 旧版式的目录页码", PaginationCacheCodec.decodeTocPages(bytes, 18, 78L))
+        assertNull("别的构建写的目录页码", PaginationCacheCodec.decodeTocPages(bytes, 17, 77L))
+        assertNull("截断的文件不当真", PaginationCacheCodec.decodeTocPages(bytes.copyOf(bytes.size - 3), 18, 77L))
+        assertNull("空字节", PaginationCacheCodec.decodeTocPages(ByteArray(0), 18, 77L))
+    }
+
+    @Test
+    fun `toc pages snapshot is dropped with its own parameter hash`() {
+        val s = store()
+        val ns = "book_toc"
+        s.writeTocPages(ns, 9L, intArrayOf(0, 1, 2))
+        s.writeTocPages(ns, 10L, intArrayOf(0, 1, 2))
+        assertArrayEquals(intArrayOf(0, 1, 2), s.readTocPages(ns, 9L))
+        s.cleanStaleParams(ns, keepHash = 9L)
+        assertArrayEquals("当前参数的目录页码必须留着", intArrayOf(0, 1, 2), s.readTocPages(ns, 9L))
+        assertNull("换参数的那份要清掉", s.readTocPages(ns, 10L))
     }
 
     @Test

@@ -343,3 +343,21 @@ private const val PAGE_NUMBER_ALPHA_TIMES_255 = 140
 
 /** 再小就不画了（px）：下边距被压到极限时页码自动消失，不压正文。 */
 private const val PAGE_NUMBER_MIN_PX = 10f
+
+/**
+ * 页码右沿的最小内缩：**1em**（em = 正文字号，即一个正文字宽）。
+ *
+ * 页边距是每本书可调、且允许 0（全幅正文）的。页码若完全跟着右边距走，边距 0 就贴到
+ * 屏幕边上（实测离右沿只剩 3px）。页码属于页面的装饰，按窗口定位，所以给它一个跟正文
+ * 字号走的兜底；右边距比 1em 大的书位置不变。
+ */
+internal const val PAGE_NUMBER_MIN_END_INSET_EM = 1f
+
+/**
+ * 页码右侧内缩（px）：按读者右边距，但不少于 [PAGE_NUMBER_MIN_END_INSET_EM] 个正文 em。
+ *
+ * @param marginRightPx 这本书的右边距（px）。
+ * @param bodyFontPx 正文字号（px，[orilumn.reader.engine.text.TypographicProfile.bodyPx]）。
+ */
+internal fun pageNumberEndInsetOf(marginRightPx: Float, bodyFontPx: Float): Float =
+    maxOf(marginRightPx, bodyFontPx * PAGE_NUMBER_MIN_END_INSET_EM).coerceAtLeast(0f)

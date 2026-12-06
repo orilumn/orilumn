@@ -53,6 +53,19 @@ class FontFaceParseTest {
     }
 
     @Test
+    fun `font-face src 括号不配对即丢弃`() {
+        val sheet = parser.parse(
+            """
+            @font-face { font-family: "Bad"; src: local("X"), url(qigong.ttf)); }
+            @font-face { font-family: "Good"; src: url(ok.ttf); }
+            """.trimIndent(),
+        )
+        // 多一个右括号是无效 `src`：浏览器整条丢弃（字体不加载），我们也不能从字符串里硬抠 URL。
+        assertEquals(listOf("Good"), sheet.cssFontFaces.map { it.family })
+        assertEquals(listOf(CssFontFaceSource("ok.ttf", "")), sheet.cssFontFaces[0].sources)
+    }
+
+    @Test
     fun `import 记录 url 与媒体条件`() {
         val sheet = parser.parse(
             """

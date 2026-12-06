@@ -40,9 +40,28 @@ p { text-indent: 0; }
  * 主题模式不依赖 UI 绝对值：UI 层纵边距零声明，书/主题 margin 原样折叠后再乘算。 */
 p, li { margin: 1em 0; }
 
+/* 引用块与表格的前后呼吸（tier 42）：与 pre / 代码块同一档上下段距，随疏密滑块乘算。
+ * 只声明上下、不碰左右（引用块的左缩进、表格的 `margin:auto` 居中是书的版面意图）；
+ * 用 rem 而不是 em（表格 0.9em、代码块 0.8em 的字号会把间距缩水）。完整口径见
+ * traditional.css 同位置注释。 */
+blockquote, table { margin-top: 1rem; margin-bottom: 1rem; }
+
+/* 列表的 2 级缩进（tier 42）：每层 `ul`/`ol` 各自 2rem 左内边距，嵌套自然累加。
+ * 用 rem 而不是 em：列表常被书设成小字号（本合集的 `.toc3` 是 82%），2em 会跟着缩小，
+ * 与正文 `p{text-indent:2em}` 的首行缩进对不齐；rem 固定按正文字号算，二者对齐。
+ * 默认沟槽在 ua.css，但书里常用负的左边距把它抵消掉（真书《茅盾文学奖全集》的
+ * `.toc3 { margin: 0.8em 1em 0.8em -2em }`，制作手记列表因此齐左、符号失去沟槽）。
+ * 主题模式由主题接管列表的水平几何：左边距归零、内边距写死 2rem；theme=42 压过
+ * 作者层全部声明，书的负 margin 不再能把主题的缩进吃掉。
+ * 只碰**有内容的列表**：空 `<ol class="hr">` 是书用来画脚注分隔线的装饰，
+ * 主题若给它加 2rem 内边距，红线会被拉长；`:not(:empty)` 把这类空列表留给书。 */
+ul:not(:empty), ol:not(:empty) { margin-left: 0; padding-left: 2rem; }
+
 /* 正文对齐: 两端对齐。见 traditional.css 同名节的完整口径说明 (选择器/层叠代价/为何留在这层)。
- * 原书设置 不加载本表 ⇒ 这条完全不参与, 由书作者的 text-align 说了算。 */
-p, div, li, blockquote, dd, td { text-align: justify; }
+ * 书显式写的 center / right（书名页、作者署名、落款、图注）是装饰性对齐，不参与主题接管，
+ * 由 StyleComputer 的「装饰性对齐合并」保留；原书设置 不加载本表 ⇒ 这条完全不参与。
+ * 表格单元格（td/th）刻意不在清单里：窄栏里两端对齐会把字距撑开，格子的对齐听书的。 */
+p, div, li, blockquote, dd { text-align: justify; }
 
 /* 代码块同样不两端对齐: div 的 justify 是继承属性, 会漏进嵌套的 pre (真书《Kotlin in Action》
  * 8.1.4 侧边栏代码块即中招)。与 justify 同为 theme=42 基线预设, 直接在 pre/code 上声明 left

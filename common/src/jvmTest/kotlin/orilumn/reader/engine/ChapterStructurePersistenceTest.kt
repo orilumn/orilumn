@@ -122,14 +122,17 @@ class ChapterStructurePersistenceTest {
                     MarkupElement("span", children = listOf(MarkupElement("#text", text = "旁白"))),
                 )),
             ),
+            // 章根记下的 `<html>` 属性：漏存 = 重开书后整页底色/背景图静默消失。
+            htmlAttrs = mapOf("style" to "background-color:#123456", "class" to "night"),
         )
         val file = PersistedChapterFile(7, 42L, listOf(1L, 2L), listOf("a", "b"), tree, sample().copy(chapterIndex = 7, cssHash = 42L))
         val read = ChapterStructureCodec.decodeFile(ChapterStructureCodec.encodeFile(file))
         assertNotNull(read)
         assertEquals(42L, read!!.cssHash)
         assertEquals(listOf(1L, 2L), read.sheetHashes)
+        assertEquals(tree.htmlAttrs, read.tree.htmlAttrs)
         fun flat(n: MarkupElement, acc: MutableList<String>) {
-            acc.add("${n.tag}|${n.attrs}|${n.text}")
+            acc.add("${n.tag}|${n.attrs}|${n.text}|html=${n.htmlAttrs.size}")
             n.children.forEach { flat(it, acc) }
         }
         val want = ArrayList<String>()
@@ -139,5 +142,16 @@ class ChapterStructurePersistenceTest {
         assertEquals(want, got)
         // v1 structure-only bytes are rejected by the file gate (recomputed on demand).
         assertNull(ChapterStructureCodec.decodeFile(ChapterStructureCodec.encode(sample())))
+    }
+
+    @Test
+    fun `file codec rejects a tree written under an older tree version`() {
+        val file = PersistedChapterFile(7, 42L, listOf(1L), listOf("a"), MarkupElement("body"), sample().copy(chapterIndex = 7, cssHash = 42L))
+        val bytes = ChapterStructureCodec.encodeFile(file)
+        assertNotNull(ChapterStructureCodec.decodeFile(bytes))
+        // [MAGIC][VERSION_V2][TREE_VERSION]… —— 把第三个数改成上一版，必须整份作废重算。
+        Buffer().apply { writeInt(ChapterStructureCodec.TREE_VERSION - 1) }.readByteArray()
+            .copyInto(bytes, 8)
+        assertNull(ChapterStructureCodec.decodeFile(bytes))
     }
 }

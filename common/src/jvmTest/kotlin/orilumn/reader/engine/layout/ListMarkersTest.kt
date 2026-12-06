@@ -70,6 +70,21 @@ class ListMarkersTest {
         assertNull(ListMarkers.specOf(liEl, { ComputedStyle(fontSizePx = 10f, lineHeightRatio = 1f, listStyleType = "none") }))
     }
 
+    @Test
+    fun `li 未声明 list-style 时不遮住 ol 上的值`() {
+        // ComputedStyle 的默认值是空串（未声明），不能当成「li 明确声明了空类型」；
+        // 否则 `.toc3{list-style:circle outside}` 写在 ol 上时永远回落成默认的十进制数字。
+        val liEl = li("a"); val listEl = ol(liEl); liEl.parent = listEl
+        val liStyle = ComputedStyle(fontSizePx = 10f, lineHeightRatio = 1f)
+        val listStyle = ComputedStyle(
+            fontSizePx = 10f, lineHeightRatio = 1f,
+            listStyleType = "circle", listStylePosition = "inside",
+        )
+        val m = ListMarkers.specOf(liEl, styleOf = { if (it === listEl) listStyle else liStyle })
+        assertEquals(ListMarkers.Kind.CIRCLE, m?.kind)
+        assertEquals(ListMarkers.Position.INSIDE, m?.position)
+    }
+
     /* ------------------------------------------------ ol numbering ------------------------------------------------ */
 
     @Test

@@ -40,10 +40,10 @@ class PageRasterStoreTest {
         images = images,
         pageBg = 0xFF204060.toInt(),
         contentLeft = 0f,
-        contentRectLeft = 0f,
-        contentRectTop = 0f,
-        contentRight = right,
-        contentBottom = bottom,
+        pageRectLeft = 0f,
+        pageRectTop = 0f,
+        pageRight = right,
+        pageBottom = bottom,
         contentRevision = revision,
     )
 

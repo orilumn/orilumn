@@ -43,11 +43,47 @@ internal class KerningClusterTable(
 
     /** 该行是否**可能**需要 kerning：无 Latin 字母则整段 kern 表无命中，不建 Paragraph。 */
     fun needsClusters(text: CharSequence, start: Int, endExcl: Int): Boolean {
-        for (i in start until endExcl) {
-            if (isLatinish(text[i])) return true
+        // 含从右到左文字（阿拉伯/希伯来…）的行一律不用簇位轨：SkParagraph 的簇位按**视觉序**
+        // 给出，RTL 串里逻辑下标越大 x 越小；[graftKerningOnto] 却按 LTR 的「相邻差分 = 收紧量」
+        // 解读，会把每个 RTL 字当成一次 kerning 收紧累计左移，整串叠在一起（GIMP 前言波斯语姓名）。
+        // 真实 RTL 排版是独立里程碑（与竖排合流，见 docs/TODO-未尽事宜.md）；在那之前这一行
+        // 退回 [LineAligner] 的逐字轨：字序仍是逻辑序（不是正确的从右到左），但不会重叠。
+        var latin = false
+        var i = start
+        while (i < endExcl) {
+            val c = text[i]
+            if (c.isHighSurrogate() && i + 1 < endExcl && text[i + 1].isLowSurrogate()) {
+                val cp = 0x10000 + ((c.code - 0xD800) shl 10) + (text[i + 1].code - 0xDC00)
+                if (isRtlCodePoint(cp)) return false
+                i += 2
+                continue
+            }
+            if (isRtlChar(c)) return false
+            if (isLatinish(c)) latin = true
+            i++
         }
-        return false
+        return latin
     }
+
+    /**
+     * 从右到左文字（Unicode bidi 类 R / AL 覆盖的常用区块）+ 双向控制符。
+     *
+     * 只用于「这条行能不能走 Skia 簇位轨」的判据，**不是**完整的 bidi 实现：
+     * 本引擎当前不消费 `direction`/`dir`（见 `ComputedStyle.directionRtl`），行内一切按 LTR 排。
+     */
+    private fun isRtlChar(c: Char): Boolean = when (c) {
+        // Hebrew / Arabic（含 Syriac、Thaana、NKo、Samaritan、Mandaic）、Arabic Ext-A
+        in '\u0590'..'\u08FF',
+        // Hebrew / Arabic 表现形式 A/B
+        in '\uFB1D'..'\uFB4F', in '\uFB50'..'\uFDFF', in '\uFE70'..'\uFEFF',
+        // ALM / RLM / RLE·RLO / LRI·RLI·FSI·PDI
+        '\u061C', '\u200F', in '\u202B'..'\u202E', in '\u2066'..'\u2069' -> true
+        else -> false
+    }
+
+    /** 辅助平面里的 RTL 区块（Imperial Aramaic … Kharoshthi / Old Hungarian 之前）。 */
+    private fun isRtlCodePoint(cp: Int): Boolean =
+        cp in 0x10840..0x10FFF || cp in 0x1E800..0x1EFFF
 
     /**
      * 取 `text[start, endExcl)` 的逐字符绘制 x（含 kerning；连字共用簇时同x）。
@@ -84,6 +120,12 @@ internal class KerningClusterTable(
          * 空 = 无。
          */
         inlineBoxRuns: List<InlineBoxRun> = emptyList(),
+        /**
+         * 行首全角空格（U+3000）零宽 —— 与 [LineAligner]/断行侧同一个排版策略
+         * （生产侧取自 [DrawLine.ignoreLeadingFullWidthSpace]）。本轨只在「换面段交界字」处
+         * 取 advance，仍须同源，否则段间串接宽度与量宽侧差一个全角宽。
+         */
+        ignoreLeadingFullWidthSpace: Boolean = false,
     ): FloatArray? {
         val n = endExcl - start
         if (n <= 0) return null
@@ -142,6 +184,7 @@ internal class KerningClusterTable(
                 text, segSize, letterSpacingEm, r?.tag ?: tag, segFam,
                 r?.weight ?: weight, r?.italic ?: italic, r?.monospace ?: monospace,
                 emptyList(),
+                ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
             )
             cursorX = out[e - 1 - start] + adv[e - 1]
         }

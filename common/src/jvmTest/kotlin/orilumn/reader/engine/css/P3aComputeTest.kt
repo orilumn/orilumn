@@ -44,7 +44,8 @@ class P3aComputeTest {
         val p = node("p")
         val root = node("body", children = listOf(p))
         val m = styles(root, "p { box-shadow: 2px 3px 4px #112233 }")[p]!!
-        assertEquals(BoxShadow(2f, 3f, 4f, "#112233"), m.boxShadow)
+        // 颜色在解析层就归一成 #aarrggbb（落墨侧只认这个形状）。
+        assertEquals(BoxShadow(2f, 3f, 4f, "#ff112233"), m.boxShadow)
         val inset = styles(root, "p { box-shadow: inset 2px 2px }")[p]!!
         assertNull("inset 无绘制口径，整声明丢弃", inset.boxShadow)
         val none = styles(root, "p { box-shadow: none }")[p]!!
@@ -60,6 +61,26 @@ class P3aComputeTest {
         // 无颜色即 currentColor（null），子文本节点继承。
         assertEquals(TextShadow(1f, 1f, 0f, null), m[p]!!.textShadow)
         assertEquals(TextShadow(1f, 1f, 0f, null), m[leaf]!!.textShadow)
+    }
+
+    @Test
+    fun `text-shadow 三位简写颜色归一`() {
+        // 书里常见 `0 1px 1px #eff`。三位简写必须归一成 #aarrggbb：
+        // 原样存 `#eff` 时落墨侧解不出，会回落成黑色，把浅色阴影画成黑重影。
+        val leaf = MarkupElement("#text", text = "x")
+        val p = node("p", children = listOf(leaf))
+        val root = node("body", children = listOf(p))
+        val m = styles(root, "p { text-shadow: 0 1px 1px #eff }")
+        assertEquals(TextShadow(0f, 1f, 1f, "#ffeeffff"), m[p]!!.textShadow)
+    }
+
+    @Test
+    fun `text-shadow 颜色解不出时整条声明丢弃`() {
+        val leaf = MarkupElement("#text", text = "x")
+        val p = node("p", children = listOf(leaf))
+        val root = node("body", children = listOf(p))
+        val m = styles(root, "p { text-shadow: 0 1px 1px #xyz }")
+        assertNull(m[p]!!.textShadow)
     }
 
     @Test

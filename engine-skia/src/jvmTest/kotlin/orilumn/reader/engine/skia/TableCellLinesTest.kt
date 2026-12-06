@@ -178,6 +178,24 @@ class TableCellLinesTest {
     }
 
     @Test
+    fun `cell lines carry firstLineIndentPx from the block style`() {
+        // 格内段落的首行缩进：断行侧（`shapeGeometry`）按 `style.textIndentPx` 预留，
+        // 绘制侧若恒传 0，就是「缩进占了位置却没画」⇒ 首行白白短一截（书自己在格子里
+        // 写了 `text-indent` 的书会中招）。只首行带值，其余行恒 0。
+        val s = StubShape("第一行第二行", listOf(0..2, 3..5), listOf(15, 15))
+        val indented = ComputedStyle(10f, 1.5f, textIndentPx = 20f)
+        val block = orilumn.reader.engine.laying.TableCellBlock(
+            MarkupElement("p"), indented, "第一行第二行", emptyList(),
+        ).also { it.shape = s }
+        val cell = TableCellLayout(MarkupElement("td"), 0, 1, 0, 300, 20, false, listOf(block))
+        val table = TableRowLayout(intArrayOf(0), intArrayOf(300), listOf(cell))
+        val lines = TableCellLines.expand(table, 100, 30, 0, { indented }, indented, 0f).lines
+        assertEquals("两行各一条", 2, lines.size)
+        assertEquals("首行缩进必须画出来", 20f, lines[0].firstLineIndentPx, 0.01f)
+        assertEquals("非首行不带缩进", 0f, lines[1].firstLineIndentPx, 0.01f)
+    }
+
+    @Test
     fun `null shape and hidden empty cell are skipped`() {        val table = TableRowLayout(
             intArrayOf(0), intArrayOf(300),
             listOf(cell("td", "x", 0, 300, null)),

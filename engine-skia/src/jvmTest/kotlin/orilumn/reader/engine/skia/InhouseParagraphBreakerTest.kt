@@ -303,6 +303,11 @@ class InhouseParagraphBreakerTest {
         // 靠前那个终止的是一个真实空行（CSS 口径），必须保留。
         assertEquals(1, mineLines("a\n", 1000).size)
         assertEquals(listOf(0..0, 2 until 2), mineLines("a\n\n", 1000).map { it.range })
+        // 整段只有 `<br>`（书里 `<p>…</p><br/><p>…</p>` 的匿名 run）时，每个换行都是一个真实空行：
+        // Chrome 实测 `<div><br></div>` 24px、`<div><br><br></div>` 48px，不能再当末尾幻影行丢掉。
+        assertEquals(listOf(0 until 0), mineLines("\n", 1000).map { it.range })
+        assertEquals(2, mineLines("\n\n", 1000).size)
+        assertEquals(3, mineLines("\n\n\n", 1000).size)
     }
 
     /**

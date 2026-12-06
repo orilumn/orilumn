@@ -23,7 +23,7 @@ import kotlin.math.abs
  * 书内 common.css：`.tbl table td{padding:.5em; border:1px solid}`（th 无 padding/border、
  * `font-weight:bold`）。此前临时探针手搓 prefs（全格统一 weight/edges/字族、`<br/>` 前空格
  * 未剥），与生产输入不一致，Chrome 像素只差 4–7px/列却无法归因——本测试改走生产单源：
- * 级联→吸收→[NormalFlowLayout.tableCellPref]→[TableGridModel.autoColumnLayout]，零手搓。
+ * 级联→吸收→[NormalFlowLayout.tableColumnLayout]（三段式＋折行富余回收），零手搓。
  *
  * 断言的是**接线不变量**（吸收文本、th/td 样式、min≤max、重路径列宽 == 单源重算、和锁三段式
  * 目标），Chrome 参照（1589 → 306/313/253/282/434，同字号 scale）只做 ±15% 宽容比对：
@@ -140,15 +140,22 @@ class InternallinksTableWidthTest {
         assertEquals(5, model.columnCount)
         val measure = bodyParagraphBreaker(0f)
         val prefs = ArrayList<TableGridModel.CellPref>()
-        for (row in model.rows) for (cell in row.cells) {
+        val geoms = ArrayList<NormalFlowLayout.TableCellGeometry>()
+        for ((ri, row) in model.rows.withIndex()) for (cell in row.cells) {
             val cs = s.styles[cell.el]!!
             // Q15：重路径按块序列度量，这里同源重算（单源核对）。
             val blocks = NormalFlowLayout.cellBlocks(cell.el, s.styles, s.classify, HIDDEN_NONE)
             val pref = NormalFlowLayout.tableCellPref(measure, cell.col, cell.colSpan, blocks, cs)
             assertTrue("min≤max: ${blocks.map { it.text }}", pref.min <= pref.pref + 1e-3f)
             prefs.add(pref)
+            geoms.add(NormalFlowLayout.TableCellGeometry(cell.col, ri, cell.colSpan, cs, blocks))
         }
-        val (xs, ws) = TableGridModel.autoColumnLayout(contentW, model.columnCount, 0f, 0, prefs)
+        // 单源入口（三段式 + 折行富余回收）：重路径必须逐值等于它。
+        val tableStyle = s.styles.getValue(s.table)
+        val (xs, ws) = NormalFlowLayout.tableColumnLayout(
+            measure, contentW, model.columnCount, 0f, 0, geoms,
+            tableStyle.widthPct != null || tableStyle.widthPx != null,
+        )
         val heavy = s.rows.first().table!!
         assertEquals("重路径列宽 == 单源重算", ws.toList(), heavy.columnWidths.toList())
         assertEquals(xs.toList(), heavy.columnXs.toList())

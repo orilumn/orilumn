@@ -297,7 +297,12 @@ class P5bEpub2FixtureTest {
         val (root, _, styles) = setup()
         val h1 = findAll(root, "h1").single()
         assertEquals(orilumn.reader.engine.css.BreakRule.AVOID, styles[h1]!!.breakBefore)
-        val p = findAll(root, "p").first { it.attrs["align"] != "center" }
-        assertEquals(20f, styles[p]!!.textIndentPx, 1e-3f)
+        // 正文段落吃书的 2em（字号 10px）。
+        val bodyP = findAll(root, "p").first { it.attrs["align"] != "center" && it.parent?.tag == "body" }
+        assertEquals(20f, styles[bodyP]!!.textIndentPx, 1e-3f)
+        // 列表项的项目行齐左（结构规则），同一项的第二段照书缩进。
+        val itemParas = findAll(root, "li").first { it.children.size == 2 }.children
+            .map { styles[it]!!.textIndentPx }
+        assertEquals(listOf(0f, 20f), itemParas)
     }
 }

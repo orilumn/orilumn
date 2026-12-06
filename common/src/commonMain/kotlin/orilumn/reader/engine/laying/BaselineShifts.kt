@@ -33,6 +33,9 @@ fun VerticalAlign.shiftEm(): Float = when (this) {
     VerticalAlign.MIDDLE -> 0.15f
     VerticalAlign.TOP -> 0.30f
     VerticalAlign.BOTTOM -> -0.30f
+    // `text-top`/`text-bottom` 是盒对齐（相对父级内容区），不是基线位移；由行内盒/图片
+    // 落位消费，文本段不产生位移。
+    VerticalAlign.TEXT_TOP, VerticalAlign.TEXT_BOTTOM -> 0f
 }
 
 /**

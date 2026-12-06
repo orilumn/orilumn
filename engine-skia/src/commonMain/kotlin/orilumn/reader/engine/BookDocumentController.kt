@@ -3475,7 +3475,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     /** Checks whether the page containing [targetChar] (plus a small look-ahead) has been shaped
      *  in the current incremental layout. If not, re-runs [BoxChapterLayouter.incrementalLayoutForPage]
      *  starting from the closest page index. */
-    private fun ensurePageRangeShaped(unit: ChapterUnit, targetChar: Int) {
+    private fun ensurePageRangeShaped(unit: ChapterUnit, targetChar: Int, structureRetried: Boolean = false) {
         bindChapterFor(unit)
         // R6: same guard for direct callers (cross-chapter stub reshape). A mismatch invalidates
         // first, so the `?: return` below trips on the nulled table instead of shaping from it.
@@ -3521,6 +3521,23 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
         val t0 = platformNowMs()
         val prepare = boxLayouter.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+        // 结构与分页表必须同源：正典分页表的块号按**写表时的叶序**记下，而结构缓存走另一道
+        // 手工版本闸门（`ChapterStructureCodec.STRUCTURE_VERSION`）。闸门漏 bump 会留下叶数不同
+        // 的旧结构（2026-12-06 真书：`<br>` 单独成段开始算叶后，旧结构 9 叶 vs 新表 13 块）：
+        // 末页的 blockStart 越界 ⇒ 增量窗口一块都圈不到 ⇒ 切片停在 stub ⇒ 整页空白。
+        // 不同源时丢掉过期结构重算一次（幂等），重试仍不一致才按表继续（表是正典）。
+        if (prepare.totalBlocks != table.totalBlocks) {
+            if (!structureRetried) {
+                Logger.w(logTag, "ensurePageRangeShaped ${ctx(unit)} structure/table blocks " +
+                    "${prepare.totalBlocks}/${table.totalBlocks} → 丢弃过期结构重算")
+                unit.structureCache.lock.withLock { unit.structureCache.reset() }
+                unit.pageCache.clear()
+                ensurePageRangeShaped(unit, targetChar, structureRetried = true)
+                return
+            }
+            Logger.w(logTag, "ensurePageRangeShaped ${ctx(unit)} structure/table blocks " +
+                "${prepare.totalBlocks}/${table.totalBlocks} 重算后仍不一致")
+        }
         // 整章文本投影转后台：翻页路径更不能为长按选区这一笔（大章 ~5s）让读者等。
         scheduleChapterTextProjection(unit, profile, contentWidth, contentHeight)
         val tPrep = platformNowMs()

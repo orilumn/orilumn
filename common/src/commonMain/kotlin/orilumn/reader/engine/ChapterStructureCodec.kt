@@ -45,8 +45,11 @@ object ChapterStructureCodec {
      * break-inside/visibility/float). Same manual discipline as `PaginationCacheCodec.LAYOUT_VERSION`.
      * 3: `ChapterPreprocessor`（`orilumn-fullwidth-image` 打类）退役，持久化的树少一个 class attr。
      * 4: 匿名 run 的 `<br>` 与源码换行分开，字符数随之为准（`<br>` 不再被折成空格）。
+     * 5: 只含 `<br>` 的匿名段也算叶（段落之间单独写的换行不再被丢掉）——叶序多出这一类块，
+     *    旧结构（没有它们）与按新叶序落盘的分页表块号整体错位，末页窗口越界即整页空白。
+     *    （那次改动落地时版本号仍是 4，漏了 bump：旧结构 9 叶 vs 新表 13 块，真书整理说明末页空白。）
      */
-    const val STRUCTURE_VERSION = 4
+    const val STRUCTURE_VERSION = 5
 
     /** Filename convention: `<chapterIndex>.bin` (keys live inside the content, not the name). */
     fun filename(chapterIndex: Int): String = "$chapterIndex.bin"

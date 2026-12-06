@@ -104,6 +104,35 @@ class PersistedStructureRelinkTest {
     }
 
     @Test
+    fun `br-only anonymous runs are leaves in both paths`() {
+        // 事故回归（2026-12-06）：`<br>` 单独成段开始算叶那次改动漏 bump STRUCTURE_VERSION，
+        // 旧结构缓存（不含这类匿名叶）继续被复用，而分页表已按新叶序写盘 ⇒ 块号整体错位：
+        // 末页 blockStart 越界、增量窗口圈不到块，整页空白。分页表只对同一套叶序成立，
+        // 轻/重两路叶数必须逐数相等（字符起点同源另有用例覆盖）。
+        val html = """
+            <!DOCTYPE html><html><head><style>p{margin:0;} h2{margin:0;}</style></head><body>
+            <h2>章题</h2><br/>
+            <p>第一段正文。</p><br/>
+            <p>第二段正文。</p><br/>
+            </body></html>
+        """.trimIndent()
+        val root = converter.convert(html)!!
+        val bundle = CssBundle(listOf("p{margin:0;} h2{margin:0;}"))
+        val profile = profileOf(46f, "屏显臻宋", true)
+        val cache = ChapterStructureCache()
+        val light = layouter.prepareLight(root, bundle, profile, 1600, cache, 2400)
+        val heavy = layouter.prepare(root, bundle, profile, 1600, 2400)
+        assertEquals(
+            "轻/重两路叶序必须同数（分页表块号只对同一叶序成立）",
+            heavy.leaves.size, light.totalBlocks,
+        )
+        assertTrue(
+            "`<br>` 单独成段也必须算叶（否则旧结构少块、末页窗口越界）",
+            (0 until light.totalBlocks).any { light.leafElement(it).tag == "#text" },
+        )
+    }
+
+    @Test
     fun `relink fails closed on css change and bad paths`() {
         val (tree0, bundle) = treeAndBundle()
         val tree = tree0

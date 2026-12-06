@@ -167,7 +167,19 @@ object NormalFlowLayout {
         val leaves = collectLeafBoxes(boxes)
         val els = leaves.mapNotNull { it.el }
         if (els.size != leaves.size) return
-        val styleOf: (MarkupElement) -> ComputedStyle = { styles.getValue(it) }
+        // 匿名 run（`flowChildren` 合成的 `#text` 叶）不在级联表里 —— 它是排版层造出来的，
+        // 不是文档节点。预算量块间落差要取**相邻叶**的样式（`consecutiveLeafAdvance`），
+        // 缺键就会抛 `NoSuchElementException`（书名页 `<br/>` 空行 + 二维码图那一页真机崩过）。
+        // 合成叶用它自己的叶样式：`buildAnonymousTextLeaf` 已把 margin/padding/border 清零，
+        // 高度按 auto（匿名块不继承容器的 `height`）—— 与轻路径 `resolveStyle(#text)` 逐值同源。
+        val anonStyles = HashMap<MarkupElement, ComputedStyle>()
+        for (b in leaves) {
+            val el = b.el ?: continue
+            if (styles[el] == null) anonStyles[el] = b.style.copy(heightPx = null)
+        }
+        val styleOf: (MarkupElement) -> ComputedStyle = { el ->
+            styles[el] ?: anonStyles[el] ?: styles.getValue(el)
+        }
         val breaks = HashMap<MarkupElement, ReplacedFitBudget.BreakPair>(els.size)
         for (b in leaves) {
             val el = b.el ?: continue

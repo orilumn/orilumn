@@ -4261,8 +4261,12 @@ fun ReaderScreen(
             }
             // ---- 覆盖层（旁注 + 页码）：与页栅格分两张图，见 `PageOverlay.kt` ----
             // 页码几何：与旧 `PageNumberLabel` 同一套规格（只是产出数据、不产出 Composable）。
-            // 右下角：右沿对齐正文右沿（页宽 - 版心右沿），不贴屏幕边。
-            val pageNumEndInset = (pxWidth - contentRight).coerceAtLeast(0f)
+            // 右下角：右沿对齐正文右沿（窗口右沿 − 读者右边距），但至少离窗口右沿 1em——
+            // 边距允许调到 0（全幅正文），页码不该因此贴到屏幕边上。
+            val pageNumEndInset = pageNumberEndInsetOf(
+                marginRightPx = (pxWidth - contentRight).coerceAtLeast(0f),
+                bodyFontPx = profile.bodyPx,
+            )
             // 页上带书的整页背景图时不画页码：页码落在插图上看不清，也不该盖住作者的画面。
             val fromPageNumberShown = !pageContent?.pageBackgrounds.hasBookPageImage()
             val targetPageNumberShown = !targetContent?.pageBackgrounds.hasBookPageImage()

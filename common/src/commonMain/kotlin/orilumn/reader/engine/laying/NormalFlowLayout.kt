@@ -1531,7 +1531,10 @@ object NormalFlowLayout {
                     val lines = breakLeafLines(
                         breaker, b.text, b.style, blockBreak, b.el.tag,
                         b.runs,
-                        0f,
+                        // 首行缩进：与塑形侧 `shapeGeometry`（`rootStyle.textIndentPx`）同一个值。
+                        // 漏传（此前恒 0）时书在格子里写了 `text-indent` 的书会「盒子按无缩进断、
+                        // 落墨按有缩进断」——分页行高与绘制行数/断点分叉，格线错位或末行被裁。
+                        b.style.textIndentPx,
                         leafBaselineShifts(b.el, styles, bCls, hidden, genOf, firstLetterOf),
                         // E15：行内盒横向 padding/border 也占断行宽 —— 与塑形侧 `shapeGeometry`
                         // 自收的同源 runs 同账（否则重路径格内行数比实排少，行高预算偏小）。

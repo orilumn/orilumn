@@ -85,4 +85,38 @@ class TableNarrowCellIndentTest {
         assertEquals(0f, s.indentPx, 0.01f)
         assertTrue("原书风格同样不该被读者缩进挤断", s.block.ranges.size == 1)
     }
+
+    @Test
+    fun `书在格子里写了缩进时_盒子断行与绘制塑形行数一致`() {
+        // 缩进参与首行可用宽：盒流（分页/行高）与塑形（落墨）必须按同一个缩进断行，
+        // 否则「量了 N 行、画了 M 行」——分页高与绘制高分叉，格线错位或末行被裁。
+        val html = """
+            <html><body>
+            <table><tr><td><p>整数类型与无符号整数</p></td></tr></table>
+            <p>表外的正文段落。</p>
+            </body></html>
+        """.trimIndent()
+        val css = authorCss + "\ntd p { text-indent: 0.6em }"
+        val p = profile()
+        val root = HtmlTreeConverter().convert(html)!!
+        val layouter = BoxChapterLayouter(themeSheet = themeSheetFromProfile(p))
+        val result = layouter.prepare(root, CssBundle(listOf(css)), p, 800, contentH)
+        // 行叶的格内塑形在 fullLayout（shapeLeaf → fillTableRowCells）里才发生。
+        layouter.fullLayout(result, p, 800, contentH)
+        val cell = result.leaves.first { it.table != null }.table!!.cells.single()
+        val block = cell.blocks.single()
+        val shape = requireNotNull(block.shape) { "行叶没塑形" }
+        assertTrue("首行缩进应生效（书自己写的）", block.style.textIndentPx > 0f)
+        assertEquals(
+            "盒子断行 ${block.ranges.size} 行 vs 塑形 ${shape.shapeLineCount} 行",
+            shape.shapeLineCount, block.ranges.size,
+        )
+        for (k in 0 until shape.shapeLineCount) {
+            assertEquals(
+                "第 $k 行断点",
+                shape.shapeLineStart(k)..shape.shapeLineEnd(k) - 1,
+                block.ranges[k],
+            )
+        }
+    }
 }

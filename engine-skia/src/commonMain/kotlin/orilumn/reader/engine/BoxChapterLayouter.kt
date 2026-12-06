@@ -5088,6 +5088,38 @@ class LightPrepare(
         // 叶表身份索引（MarkupElement 非值语义，恒用身份比较）。
         val leafIdxByEl = identityMap<MarkupElement, Int>()
         for (i in markupLeaves.indices) leafIdxByEl[markupLeaves[i]] = i
+        return anchorCharStartOf(ael, leafIdxByEl)
+    }
+
+    /**
+     * 一批 fragment → 字符起点（目录整章的锚点一次算完）。
+     *
+     * 与逐个调 [anchorCharStart] 结果**逐项相同**，只是把「id → 元素」「元素 → 叶」两张索引
+     * 建一次复用：原来每项各建一遍，整本目录上千项时是纯重复的平方级开销。
+     *
+     * @return 与 [fragments] 等长；-1 = 本章认不出这个锚点。
+     */
+    internal fun anchorCharStarts(fragments: List<String>): IntArray {
+        val out = IntArray(fragments.size) { -1 }
+        if (totalBlocks <= 0 || fragments.isEmpty()) return out
+        // 文档序 DFS + putIfAbsent：与 [anchorCharStart] 的「首个命中」同序。
+        val byKey = HashMap<String, MarkupElement>()
+        fun collect(el: MarkupElement) {
+            for (k in orilumn.reader.engine.anchorKeysOf(el)) byKey.putIfAbsent(k, el)
+            for (c in el.children) collect(c)
+        }
+        collect(markup)
+        val leafIdxByEl = identityMap<MarkupElement, Int>()
+        for (i in markupLeaves.indices) leafIdxByEl[markupLeaves[i]] = i
+        for (i in fragments.indices) {
+            val ael = byKey[fragments[i]] ?: continue
+            out[i] = anchorCharStartOf(ael, leafIdxByEl) ?: -1
+        }
+        return out
+    }
+
+    /** [anchorCharStart] 的后半段：已定位到锚点元素、已备好叶身份索引。 */
+    private fun anchorCharStartOf(ael: MarkupElement, leafIdxByEl: Map<MarkupElement, Int>): Int? {
         // 所属叶：锚点上行（含自身）命中叶表；容器锚点取其下文档序首叶。
         var leafIdx = -1
         var cur: MarkupElement? = ael

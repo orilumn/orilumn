@@ -1725,6 +1725,9 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         // 页数快照的防抖落盘可能还挂着：关书前补一次，别把这一轮学到的章页数丢掉。
         countsWriteJob?.cancel()
         if (diskPageCountsHash != Long.MIN_VALUE) writePageCountsNow(diskPageCountsHash)
+        // 目录页码同理：这一轮算出来的行别等防抖，关书前整份写一次。
+        tocPagesWriteJob?.cancel()
+        if (tocPagesHash != Long.MIN_VALUE) writeTocPagesNow(tocPagesHash)
         // 键域取消要先于 bgScope.cancel()：共享池的任务体不在 bgScope 上，不受后者影响。
         if (sharedScheduler != null) scheduler.cancelMatchingPrefixes(CONTROLLER_KEY_PREFIXES)
         bgScope.cancel()
@@ -3469,6 +3472,9 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         // active 还是旧章，驱逐会把刚建好的目标章当场清掉（markup=null），调用方判空跳过，
         // 远扫全灭、只能落在窗口内。驱逐由落位成功后显式 evictFarChapters(keep=landed) 做。
         releaseOpenGate()
+        // 目录页码：本章页表已在内存（磁盘命中 / 小章前台全排 / 正典切片已发布）时顺手补齐本章
+        // 目录行的落页；算过就只剩几次字段检查（见 [refreshTocPagesForChapter]）。
+        if (unit.markup != null) refreshTocPagesForChapter(index, currentParamHash())
         return unit
     }
 
@@ -5916,6 +5922,9 @@ private fun finishCanonicalBackground(
         // 磁盘表（上面的 bindPaginationTable 已落），[finalizeTempOnLeave]/[resolveHeadArrival] 直接读它。
         Logger.w(logTag, "canonical ready for superseded temp session ch=${unit.chapterIndex} (disk table on unit)")
     }
+    // 目录页码：本章正典刚算完（无论会话是否已换代），标记与页表都在内存，顺手把本章目录行算好。
+    // 换代分支也必须算：否则这一章在目录里的小节要等读者再点进来一次才有页码（真机 GIMP 第 17 章）。
+    refreshTocPagesForChapter(unit.chapterIndex, paramHash)
     // Intentionally no mid-session switch here: [finalizeTempOnLeave] activates the canonical table when
     // the reader leaves the temp session (head/tail/cross-chapter), so it is never re-rendered in place.
 }
@@ -6821,6 +6830,8 @@ private fun finishCanonicalBackground(
             Logger.w(logTag, "layout ${ctx(unit)} FULL-PRELIM pages=${table.totalPages} blocks=${slices.maxOf { it.blockEndExclusive }}")
             // 全书页码：B2 每扫完一章就多一个已知页数，全书总数随之逼近「齐」。
             notePageCountKnown(unit.chapterIndex, paramHash, table.totalPages)
+            // 目录页码：本章页表与正文标记都在内存，顺手把本章目录行的落页算好落盘。
+            refreshTocPagesForChapter(unit.chapterIndex, paramHash)
             // 不在每章写入后清空全书缓存：B2 是逐章后台计算，整本清空会破坏其他章尚未写入的新表
             // 只在参数变化等全局失效时机清理（如 finalizeRelayoutAll 后由调用方决定，或通过 sweepStale/trim 处理）
         }
@@ -7044,46 +7055,237 @@ private fun finishCanonicalBackground(
     /**
      * 目录每个扁平行的全书页码（1 起；0 = 暂不可算），顺序与 `flattenToc(toc())` 一致。
      *
-     * 不再只给章首：带 fragment 的项按锚点算，无 fragment 的项按同名标题算，都落到
-     * 本项真正的起始页。无标题可认的分组项回退章首。与全书页码同一快照，未知就不估。
+     * 页码在**每一章排完的那一刻**就算好（那时正文标记与页表都在内存里），随参数指纹 + 内容
+     * 版本落盘；打开目录只读一次这份小文件 + 各章页数，**不解析正文、不逐项查锚点**。
+     *
+     * 只存章内相对页号，章首页（各章页数加和）在这里现加：前面某章晚排完只会让整行页码晚一点
+     * 出现，不会把已经算好的行作废。还没排到的章：分组行给章首页（事实），带 fragment 的子项
+     * 留白，绝不拿章首冒充。
      */
     fun tocItemStartPages(): IntArray {
         val hash = currentParamHash()
         ensureDiskPageCounts(hash)
+        ensureTocPages(hash)
         val chapterStarts = chapterStartPagesOf(chapters.size) { i -> chapterPageCountAt(i, hash) }
-        val toc = toc()
-        fun rowCount(items: List<orilumn.reader.data.epub.TocItem>): Int =
-            items.sumOf { 1 + rowCount(it.children) }
-        val out = IntArray(rowCount(toc))
-        val markupCache = HashMap<Int, MarkupElement?>()
-        val prepareCache = HashMap<Int, LightPrepare?>()
-        var cursor = 0
-
-        fun resolve(item: orilumn.reader.data.epub.TocItem): Int {
-            val chapter = item.index ?: return 0
-            if (chapter !in chapters.indices) return 0
-            val bookStart = chapterStarts.getOrNull(chapter)?.takeIf { it > 0 } ?: return 0
-            val pageStarts = canonicalPageStarts(chapter, hash)?.takeIf { it.isNotEmpty() } ?: return 0
-            val markup = markupCache.getOrPut(chapter) { unitAt(chapter)?.markup } ?: return bookStart
-            val char = if (!item.fragment.isNullOrBlank()) {
-                val prepare = prepareCache.getOrPut(chapter) { lightPrepareForAnchor(chapter, markup) }
-                prepare?.anchorCharStart(item.fragment!!)
-                    ?: contentFragmentIdCharStart(markup, item.fragment!!)
-            } else {
-                contentHeadingCharStart(markup, item.label)
-            } ?: 0
-            return bookStart + pageIndexForCharStart(pageStarts, char)
+        val plan = tocPlanOf()
+        val rev = bookContentRev
+        val rel = tocPagesLock.withLock {
+            if (tocPagesHash == hash && tocPagesRev == rev) tocPages else IntArray(0)
         }
+        val out = IntArray(tocPlanRowCount)
+        for (rows in plan) {
+            if (rows.isEmpty()) continue
+            val start = chapterStarts.getOrNull(rows[0].chapter) ?: 0
+            for (r in rows) {
+                if (r.row !in out.indices) continue
+                val v = rel.getOrNull(r.row) ?: -1
+                out[r.row] = when {
+                    v >= 0 && start > 0 -> start + v
+                    r.grouping -> start
+                    else -> 0
+                }
+            }
+        }
+        return out
+    }
 
+    // ---- 目录页码：按章算好、随参数指纹 + 内容版本落盘 ----
+
+    /** 目录一个扁平行：行号、所属章、是否分组行（无 fragment）。 */
+    private class TocRowRef(
+        val row: Int,
+        val chapter: Int,
+        val grouping: Boolean,
+        val item: orilumn.reader.data.epub.TocItem,
+    )
+
+    /** [tocPlan] 对应的目录树实例（引用相等即同一份目录，无需重算）。 */
+    private var tocPlanSource: List<orilumn.reader.data.epub.TocItem>? = null
+
+    /** 每章一份「属于本章的扁平行」清单（行号与 `flattenToc` 同序）。 */
+    private var tocPlan: Array<MutableList<TocRowRef>> = emptyArray()
+
+    /** 目录扁平行总数（= `flattenToc` 的行数）。 */
+    @Volatile
+    private var tocPlanRowCount: Int = 0
+
+    /** 目录页码表（每行**章内相对页号**，-1 = 还没算出来）。 */
+    private val tocPagesLock = SyncLock()
+    private var tocPagesHash: Long = Long.MIN_VALUE
+    private var tocPagesRev: Long = Long.MIN_VALUE
+    private var tocPages: IntArray = IntArray(0)
+
+    /** 本参数 + 本内容版本下已经算过（无论算出与否）的章：翻页反复落位不重复解析正文。 */
+    private val tocPagesDone = HashSet<Int>()
+    private var tocPagesJob: Job? = null
+    private var tocPagesWriteJob: Job? = null
+
+    /** 目录树 → 每章一个行清单（惰性、幂等；同一份目录只走一遍）。 */
+    private fun tocPlanOf(): Array<MutableList<TocRowRef>> = tocPagesLock.withLock {
+        val toc = toc()
+        if (tocPlanSource === toc && tocPlan.isNotEmpty()) return@withLock tocPlan
+        val perChapter: Array<MutableList<TocRowRef>> = Array(chapters.size) { ArrayList<TocRowRef>() }
+        var row = 0
         fun walk(items: List<orilumn.reader.data.epub.TocItem>) {
             for (item in items) {
-                val row = cursor++
-                out[row] = resolve(item)
+                val r = row++
+                val ch = item.index ?: -1
+                if (ch in perChapter.indices) {
+                    perChapter[ch].add(TocRowRef(r, ch, item.fragment.isNullOrBlank(), item))
+                }
                 walk(item.children)
             }
         }
         walk(toc)
-        return out
+        tocPlanSource = toc
+        tocPlan = perChapter
+        tocPlanRowCount = row
+        perChapter
+    }
+
+    /**
+     * 确保目录页码表属于 [hash]：换了参数指纹 / 内容版本 / 目录行数就整份重来（清空 + 后台读盘）。
+     * 幂等；读盘在后台，本方法不等它。
+     */
+    private fun ensureTocPages(hash: Long) {
+        tocPlanOf()
+        val rev = bookContentRev
+        val rowCount = tocPlanRowCount
+        var reset = false
+        tocPagesLock.withLock {
+            if (tocPagesHash != hash || tocPagesRev != rev || tocPages.size != rowCount) {
+                tocPagesHash = hash
+                tocPagesRev = rev
+                tocPages = IntArray(rowCount) { -1 }
+                tocPagesDone.clear()
+                reset = true
+            }
+        }
+        if (!reset) return
+        tocPagesJob?.cancel()
+        val store = cacheStore() ?: return
+        if (bookId < 0) return
+        tocPagesJob = bgScope.launch {
+            val loaded = runCatching { store.readTocPages("book_$bookId", hash, rev, rowCount) }
+                .getOrNull() ?: return@launch
+            val changed = tocPagesLock.withLock {
+                if (tocPagesHash != hash || tocPagesRev != rev) return@withLock false
+                val cur = tocPages
+                if (cur.size != loaded.size) return@withLock false
+                var any = false
+                var next: IntArray? = null
+                for (i in cur.indices) {
+                    if (cur[i] >= 0 || loaded[i] < 0) continue
+                    val n = next ?: cur.copyOf().also { next = it }
+                    n[i] = loaded[i]
+                    any = true
+                }
+                if (any) tocPages = next ?: cur
+                any
+            }
+            if (changed) notifyPageCountsChanged()
+        }
+    }
+
+    /**
+     * 本章刚排完（页表 + 正文标记都在内存）：把本章目录行的章内页号一次算好，记进表并防抖落盘。
+     *
+     * 只在「本章还没算过」时动手（[tocPagesDone] 随参数指纹 + 内容版本清空），翻页反复落位只是
+     * 几次字段检查。算不出来的行（本章认不出这个锚点）留 -1，不猜。
+     */
+    private fun refreshTocPagesForChapter(chapter: Int, hash: Long) {
+        ensureTocPages(hash)
+        val rev = bookContentRev
+        val rows = tocPlanOf().getOrNull(chapter) ?: return
+        if (rows.isEmpty()) return
+        val pending = tocPagesLock.withLock {
+            if (tocPagesHash != hash || tocPagesRev != rev || chapter in tocPagesDone) return@withLock false
+            // 盘上读回来的行已经齐全（上一轮排完就落盘了）：直接记「算过」，别为了重算同一批
+            // 数字再解析一遍正文——这一条让重开书后的首次导航回到零成本。
+            val cur = tocPages
+            var allKnown = true
+            for (r in rows) {
+                if (r.row >= cur.size || cur[r.row] < 0) {
+                    allKnown = false
+                    break
+                }
+            }
+            if (allKnown) tocPagesDone.add(chapter)
+            !allKnown
+        }
+        if (!pending) return
+        val unit = unitAt(chapter) ?: return
+        val markup = unit.markup ?: return
+        val starts = canonicalPageStarts(chapter, hash)?.takeIf { it.isNotEmpty() } ?: return
+        // 本章全部 fragment 一次定位（叶表索引只建一遍；逐项调 anchorCharStart 是平方级开销）。
+        val fragments = ArrayList<String>()
+        for (r in rows) {
+            val f = r.item.fragment
+            if (!f.isNullOrBlank()) fragments.add(f)
+        }
+        val anchors = if (fragments.isEmpty()) {
+            IntArray(0)
+        } else {
+            lightPrepareForAnchor(chapter, markup)?.anchorCharStarts(fragments)
+                ?: IntArray(fragments.size) { -1 }
+        }
+        val values = IntArray(rows.size) { -1 }
+        var fi = 0
+        for (i in rows.indices) {
+            val r = rows[i]
+            val f = r.item.fragment
+            val char: Int? = if (!f.isNullOrBlank()) {
+                val a = anchors.getOrNull(fi++) ?: -1
+                if (a >= 0) a else contentFragmentIdCharStart(markup, f)
+            } else {
+                contentHeadingCharStart(markup, r.item.label)
+            }
+            if (char != null) values[i] = pageIndexForCharStart(starts, char)
+        }
+        val changed = tocPagesLock.withLock {
+            if (tocPagesHash != hash || tocPagesRev != rev) return@withLock false
+            val cur = tocPages
+            var any = false
+            var next: IntArray? = null
+            for (i in rows.indices) {
+                val row = rows[i].row
+                if (row !in cur.indices) continue
+                val v = values[i]
+                if (cur[row] == v) continue
+                val n = next ?: cur.copyOf().also { next = it }
+                n[row] = v
+                any = true
+            }
+            if (any) tocPages = next ?: cur
+            tocPagesDone.add(chapter)
+            any
+        }
+        if (changed) {
+            notifyPageCountsChanged()
+            scheduleTocPagesWrite(hash)
+        }
+    }
+
+    /** 防抖落盘：整书 B2 会一章一章地补行，停手 700ms 后整份覆盖一次即可。 */
+    private fun scheduleTocPagesWrite(hash: Long) {
+        if (cacheStore() == null || bookId < 0) return
+        if (tocPagesWriteJob?.isActive == true) return
+        tocPagesWriteJob = bgScope.launch {
+            delay(700)
+            writeTocPagesNow(hash)
+        }
+    }
+
+    /** 目录页码快照落盘（整份覆盖；每个目录行 4 字节）。 */
+    private fun writeTocPagesNow(hash: Long) {
+        val store = cacheStore() ?: return
+        if (bookId < 0) return
+        val rev = bookContentRev
+        val snapshot = tocPagesLock.withLock {
+            if (tocPagesHash == hash && tocPagesRev == rev) tocPages.copyOf() else null
+        } ?: return
+        if (snapshot.isEmpty()) return
+        store.writeTocPages("book_$bookId", hash, snapshot, rev)
     }
 
     /** 本章正典分页的页首偏移；只认当前参数 + 内容版本，临时表不算正典。 */

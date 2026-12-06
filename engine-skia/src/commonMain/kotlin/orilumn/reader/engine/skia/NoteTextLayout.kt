@@ -47,6 +47,7 @@ data class NoteTextSpec(
  *
  * [lines] 的区间一律以 [text] 为坐标系：截断时 [text] 是「原文前缀 + 省略号」，
  * 于是绘制侧判定末行的条件（`range.last` 是否到文本末尾）无需任何特判。
+ * 多段文本按 `\n` 分段的**段末行同样不拉伸**（判据是全仓唯一的 `isLastLineOf`）。
  *
  * @property text 实际要画的文本（未截断时 == 原文；截断时末尾是 [ELLIPSIS]）
  * @property lines 逐行字符区间与行高（不含 Y 坐标，由调用方按行序堆叠）

@@ -2402,6 +2402,43 @@ private interface FontResolver {
 // 线宽由解析期定值（`auto`/初始值 = 字号/10；显式长度按声明；仅 `from-font` 落到字体度量），
 // 这里只放兜底值，或本身即 UA 自定值（点线/虚线/波浪的节距、双线比例）。
 
+/** 行尾悬挂空白（不进字形、但可能夹在行尾与硬换行之间）。 */
+private fun isTrailingWrapSpace(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\u00A0' || c == '\u3000'
+
+/**
+ * 本行是否为**段落末行**——两端对齐不得拉伸的唯一判据（**全仓唯一实现**）。
+ *
+ * CSS Text 的定义有两半，缺哪一半都会「莫名拉伸」：
+ *  1. 段落最后一行；
+ *  2. **任何以强制换行结束的行**（`<br>` / `white-space: pre` 的换行符）。
+ *
+ * 只判第 1 半（`endExcl >= line.text.length`）时，一个叶文本里用 `\n` 分隔的多段文字
+ * （真实现场：批注正文写了多段，段与段之间是 `\n`）**除最后一段外**每段末行都被当作
+ * 段中行拉伸 —— 用户看到的就是「第一段第二行明明是段落末行，却因为下面加了一段而被拉开字距」。
+ * 正文里 `<br>` 分行的段落（版权页那种「一行一条」）同理，此前也被拉过。
+ *
+ * 必须与落墨 / 点按命中 / 簇位轨补右缘三处同源（各自判一次必然静默分叉）：
+ * [linePlacement]、[orilumn.reader.engine.skia.LineHitTest.hit]、
+ * [orilumn.reader.engine.skia.lineGlyphTrack] 都读这一个函数。
+ *
+ * @param endExcl 本行区间右端（开区间）
+ */
+internal fun isLastLineOf(line: DrawLine, endExcl: Int): Boolean {
+    val text = line.text
+    if (endExcl >= text.length) return true
+    var i = endExcl
+    while (i < text.length) {
+        val c = text[i]
+        // 行尾悬挂空白先跳过：`"字   \n下一段"` 这种，本行仍是段落末行。
+        if (c == '\n') return true
+        if (!isTrailingWrapSpace(c)) return false
+        i++
+    }
+    // 剩余全是空白 = 后面没有字了，本行就是末行。
+    return true
+}
+
 /**
  * 一行文本的逐字几何（[LineAligner.Placement] 的完整入参集中在这里）。
  *
@@ -2435,8 +2472,8 @@ internal fun linePlacement(
     // `p { text-align: justify; text-indent: 2em }` 的**每一个**正文段首行都如此，
     // 溢出量恒等于缩进（`2em` = 84.36px @fs=42.18），22 章里 555 行，末两个字被页面裁掉。
     firstLineIndentPx = line.firstLineIndentPx,
-    // 末行不拉伸：两端对齐的定义本身。
-    isLastLine = endExcl >= line.text.length,
+    // 末行不拉伸：两端对齐的定义本身（段落末行 **或** 以强制换行结束的行，见 [isLastLineOf]）。
+    isLastLine = isLastLineOf(line, endExcl),
     // 行尾连字符：进拉伸基数与可见右缘（连字符占版心，否则 JUSTIFY 会少算一个字位）。
     hyphenAtEnd = line.hyphenAtEnd,
     // 标点挤压：断行侧定断点时用的比例（量画同源，教训 ⑩）。

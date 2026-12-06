@@ -223,7 +223,8 @@ internal fun lineGlyphTrack(
         placement, cnat, line.text, start,
         line.fontSizePx, line.letterSpacingEm, line.fontRuns,
         // 只有 JUSTIFY 且非末行才把收紧量补回右缘；其余传 NaN = 「不补」。
-        if (line.alignment == TextAlign.JUSTIFY && endExcl < line.text.length) {
+        // 末行判据与落墨/点按同源（[isLastLineOf]），否则段落末行的补量会与拉伸口径分叉。
+        if (line.alignment == TextAlign.JUSTIFY && !isLastLineOf(line, endExcl)) {
             line.lineWidthPx.toFloat()
         } else {
             Float.NaN

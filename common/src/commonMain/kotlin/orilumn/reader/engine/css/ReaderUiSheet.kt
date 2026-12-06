@@ -40,18 +40,16 @@ object ReaderUiSheet {
         // 引擎初值 1.5，见 `CssDefaults.DEFAULT_LINE_HEIGHT`）。0 是合法的 0 倍行高，照原样发。
         val lineHeight = profile.lineSpacing?.let { "$textBlockSelectors{line-height:$it}\n" } ?: ""
         // 首行缩进只作用于正文段落 p 的 text-indent; li 由列表自身的沟槽缩进表达, 绝不套用.
+        // 列表项的**项目行**（列表项自己打头的那一段）齐左不在这里发声明：它是版面结构，
+        // 由样式计算按「是否是列表项的第一段」判定。UI 层若发 `li p{text-indent:0em}`，
+        // 会把同一项里第二、第三段（附属正文）的读者缩进也抹平，故此处只管 `p`。
         // 纵边距无声明（段间距即疏密，版式侧乘算）：p/li 的 margin 全听书（作者/UA/主题）折叠。
         //
         // **null = 读者没设过 ⇒ 一条声明都不发**，书的 `text-indent` 原样生效（含悬挂缩进的负缩进）。
         // **0 与 N 都发声明**：0 就是「明确不缩进」——读者选 0 必须能压掉书的 2em，这是 0 的语义，
         // 不是「没配」（旧实现用 `!= 0f` 把两者挤在同一个 0，读者选 0 反而压不掉书，已废弃）。
         val indentEm = profile.firstLineIndentEm
-        val paraRule = if (indentEm != null) {
-            "p{text-indent:${fmtEm(indentEm)}em}\n" +
-                "li p{text-indent:0em}"
-        } else {
-            ""
-        }
+        val paraRule = if (indentEm != null) "p{text-indent:${fmtEm(indentEm)}em}\n" else ""
         return LightCssParser().parse("$lineHeight$paraRule\n${fontRules(profile)}")
     }
 

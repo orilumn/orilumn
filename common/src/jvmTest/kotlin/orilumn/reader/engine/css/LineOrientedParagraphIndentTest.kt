@@ -9,13 +9,16 @@ import org.junit.Test
  * 缩进只推第一条、后续硬换行行顶格，整块反而错位。
  *
  * 判据是**书自己声明了缩进**：书的 `.normalp{text-indent:0}` 就是作者对这块行式排版的明确
- * 判断，读者主题不接管。书沉默的段落（含列表项里的正文段）照旧吃读者缩进，列表里靠硬换行
- * 分出的段落层次不会因此消失。
+ * 判断，读者主题不接管。书沉默的段落照旧吃读者缩进；列表项的项目行另由「列表项第一段
+ * 齐左」这条结构规则处理（见 [ListItemParagraphIndentTest]）。
+ *
+ * `<br>` 是软回车（Word 的 Shift+Enter）：只换行、不另起段，所以硬换行后的行不重新缩进，
+ * 一段只吃一次首行缩进。
  */
 class LineOrientedParagraphIndentTest {
 
     private val theme = LightCssParser().parse(
-        "p { text-indent: 2em; }\nli p { text-indent: 0; }",
+        "p { text-indent: 2em; }",
     )
 
     private fun node(tag: String, attrs: Map<String, String> = emptyMap(), children: List<MarkupElement> = emptyList()) =
@@ -113,18 +116,15 @@ class LineOrientedParagraphIndentTest {
     }
 
     @Test
-    fun `列表项里的段落仍按主题归零_不受硬换行规则影响`() {
-        val inner = node("p", emptyMap(), listOf(text("列表项正文")))
-        val li = node("li", children = listOf(inner))
-        val ul = node("ul", children = listOf(li))
-        val body = node("body", children = listOf(ul))
-        link(body)
-        val st = StyleComputer(
-            16f,
-            LightCssParser().parse("p { margin: 1em 0; }"),
-            listOf(LightCssParser().parse("")),
-            theme = theme,
-        ).compute(body)[inner]!!
-        assertEquals(0f, st.textIndentPx, 0.01f)
+    fun `硬换行只是换行_不另起一段的缩进`() {
+        // `<br>` 是软回车（Word 里的 Shift+Enter）：只换行，不算另起一段，所以同一段里
+        // 后面的行不重复缩进。列表项的项目行也一样——整块齐左，`<br>` 不会把它推出两字。
+        val p = node(
+            "p",
+            emptyMap(),
+            listOf(text("第一行"), br(), text("第二行")),
+        )
+        val st = compute(p, "p { margin: 0; }")
+        assertEquals("整段只吃一次首行缩进", 2f * 16f, st.textIndentPx, 0.01f)
     }
 }

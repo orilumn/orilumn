@@ -260,6 +260,27 @@ class StyleComputer(
     }
 
     /**
+     * 本段落是否是列表项的**项目行**（列表项自己打头的那一段）。
+     *
+     * 列表的一项在版面上是「项目行 + 附属段落」：项目行紧挨列表符号、齐左，同一项里排在
+     * 它后面的段落才是附属正文，照常首行缩进。所以只有直接挂在 `li` 下、且前面没有任何
+     * 可见内容的 `p` 算项目行；`<li><p>…</p><p>…</p></li>` 的第二段，以及
+     * `<li>项目名<p>说明</p></li>` 里的 `p`，都是附属段落。
+     *
+     * 只看直接父节点：中间夹着 `div` 之类包装层时怎么分块属于书的版面安排，不在这里猜。
+     */
+    private fun isListItemOpening(el: MarkupElement): Boolean {
+        val item = el.parent ?: return false
+        if (!item.tag.equals("li", ignoreCase = true)) return false
+        for (c in item.children) {
+            if (c === el) return true
+            // 前面已经排了可见内容（文字 / 图片 / 硬换行）⇒ 项目行在上方，本段是附属段落。
+            if (c.tag == "br" || c.tag.equals("img", ignoreCase = true) || c.hasSignificantText()) return false
+        }
+        return false
+    }
+
+    /**
      * 预格式化语境下把「不可折行」的 `white-space`（[WhiteSpace.PRE] / [WhiteSpace.NOWRAP]）
      * 降级成 [WhiteSpace.PRE_WRAP]。
      *
@@ -384,6 +405,9 @@ class StyleComputer(
         val lineOrientedParagraph = el.tag.lowercase() == "p" &&
             ownAuthorTextIndent != null &&
             containsHardBreak(el)
+        // 列表项的项目行：列表符号已经表达了缩进层次，项目行再缩两字会和下面的附属段落
+        // 错位（书自己为带硬换行的段落声明了缩进时，仍由上一条听书）。
+        val listItemOpeningParagraph = el.tag.equals("p", ignoreCase = true) && isListItemOpening(el)
         val authorTextIndent = if (headingParagraph || lineOrientedParagraph) ownAuthorTextIndent else null
         val tB = if (probe != null) orilumn.reader.time.platformNowMs() else 0L
         val style = computeStyle(
@@ -393,6 +417,7 @@ class StyleComputer(
             authorVerticalMargins = authorVerticalMargins,
             authorTextIndent = authorTextIndent,
             lineOrientedParagraph = lineOrientedParagraph,
+            listItemOpeningParagraph = listItemOpeningParagraph,
         )
         if (probe != null) buildMs = orilumn.reader.time.platformNowMs() - tB
         // 主题的裸通用名（serif / sans-serif）胜出时的**等宽意图**合并：主题字族说了算，只有
@@ -530,6 +555,8 @@ class StyleComputer(
         authorTextIndent: String? = null,
         /** 书用硬换行排成「一行一条」的段落：主题 / UI 的正文首行缩进不接管，听书的。 */
         lineOrientedParagraph: Boolean = false,
+        /** 列表项自己打头的那一段（项目行）：齐左，不参与正文首行缩进。 */
+        listItemOpeningParagraph: Boolean = false,
     ): ComputedStyle {
         // 1) font-size first (em/% boxes resolve against this final value)
         val fontSize = resolveFontSize(w["font-size"], parent.fontSizePx)
@@ -641,6 +668,9 @@ class StyleComputer(
                 // 硬换行排成的「一行一条」段落：同理听书的缩进，主题 / UI 不往里塞正文缩进。
                 lineOrientedParagraph && authorTextIndent != null ->
                     parseLength(authorTextIndent)?.devPx(fontSize, parent.fontSizePx) ?: 0f
+                // 列表项的项目行齐左：列表符号已经表达了这一层的缩进，项目行再缩两字会与
+                // 下面的附属段落错位。同一项里后续段落不走这条，仍吃正文首行缩进。
+                listItemOpeningParagraph -> 0f
                 else -> w["text-indent"]?.let { v -> parseLength(v)?.devPx(fontSize, parent.fontSizePx) } ?: 0f
             },
             margin = margin,

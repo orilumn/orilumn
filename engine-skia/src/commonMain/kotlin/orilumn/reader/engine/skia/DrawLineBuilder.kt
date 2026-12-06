@@ -280,7 +280,8 @@ object DrawLineBuilder {
                 PageImage(
                     src = src,
                     chapterHref = chapterHref,
-                    xLeft = xOff + leaf.relOffsetX,
+                    // 横向落位（`text-align` / `margin: auto`）与平板同一份：[replacedImageInsetX]。
+                    xLeft = xOff + replacedImageInsetX(leaf.style, leaf.contentWidth, usedW) + leaf.relOffsetX,
                     // E12：`position: relative` 的绘制偏移（同叶文本行）。
                     yTop = line.yTop + leaf.relOffsetY,
                     yBottom = line.yTop + leaf.relOffsetY + leaf.replaceableHeight.coerceAtLeast(1),

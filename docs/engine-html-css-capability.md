@@ -25,7 +25,7 @@ non-flow content). `display:none` hides any subtree; CSS `display:block` (+`list
 | `strong` `b` `em` `i` `u` `a` `code` `kbd` `samp` `tt` `span` `sub` `sup` `q` `small` `big` | 全 | 全 | 行内 | 行内 run（粗/斜/下划线/等宽/上下标字号+基线偏移/small·big 缩放）；`q` 生成引号；`a` 保留 `href`/`name` + 双端点按导航 |
 | `s` `del` `ins` `abbr` `dfn` `cite` `var` `acronym` `mark` `time` `data` `bdi` `bdo` `wbr` | ✓ | ✓ | 行内 | 行内 span + UA 兜底（删除线/下划线/斜体/`mark` 高亮 —— 高亮自 0.4.7 起真正可见；`title` 保留；`wbr` 断行点） |
 | `ruby` `rt` `rp` `rbc` `rtc` `rb` | ✓ | ✓ | 行内 | 叠排：`rp{display:none}`，`rbc/rtc/rb` 透明行内容器，`rt` 0.6em 居中压基字上方（行高预留注音高；内联源文透明占位，字符流不变） |
-| `br` | ✓ | ✓ | 保留 | 换行（`clear` 属性进级联，块级 clear 越过悬浮） |
+| `br` | ✓ | ✓ | 保留 | 换行（`clear` 属性进级联，块级 clear 越过悬浮）；夹在块与块之间的 `<br>` 单独占一个空行（浏览器口径） |
 | `img` | ✓ | ✓ | 保留 | 可替换块（`width/height/srcset/sizes`；`align` → float；`float` 悬浮 + 紧随文本叶环绕，双路一致） |
 | `figure` `figcaption` | EPUB2 无 | ✓ | 块 | box 块（独图提升为替换叶，不丢插图） |
 

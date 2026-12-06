@@ -954,12 +954,13 @@ object NormalFlowLayout {
      * `#text` runs for its own inline content (each a [MarkupElement] so both the heavy and light paths
      * share one representation). Whitespace-only runs are dropped, matching prior behavior for stray
      * whitespace between block children, so pagination/char counts don't shift for typical chapters.
+     * **只含 `<br>` 的 run 例外**：它不是源码空白，浏览器里它产出一个空行（见 [hasAnonymousContent]）。
      */
     private fun flowChildren(el: MarkupElement, classify: BlockClassify, hidden: HiddenCheck = HIDDEN_NONE): List<MarkupElement> {
         val out = ArrayList<MarkupElement>()
         val sb = StringBuilder()
         fun flush() {
-            if (sb.isNotBlank()) out.add(MarkupElement("#text", text = sb.toString()).also { it.parent = el })
+            if (sb.hasAnonymousContent()) out.add(MarkupElement("#text", text = sb.toString()).also { it.parent = el })
             sb.setLength(0)
         }
         for (c in el.children) {
@@ -977,6 +978,18 @@ object NormalFlowLayout {
         flush()
         return out
     }
+
+    /**
+     * 匿名 run 是否算「有内容」：非空白文字，或**含 `<br>`**。
+     *
+     * 纯源码空白仍丢弃（块间缩进/换行不该产盒），但 `<br>` 是真实内容：浏览器里
+     * `<div><p>a</p><br/><p>b</p></div>` 比无 `<br>` 高一行（Chrome 实测 72px vs 48px），
+     * 书里常用它给落款、署名、章节之间留空行。占位符 [ANON_RUN_BR] 本身是空白字符，
+     * 只按 `isNotBlank()` 判会把整个 run 丢掉 —— 《红楼梦》整理说明末尾「吴铭恩 2013.9.30.」
+     * 与上一段的距离就比 Calibre 少一个空行。
+     */
+    private fun StringBuilder.hasAnonymousContent(): Boolean =
+        isNotBlank() || indexOf(ANON_RUN_BR) >= 0
 
     /**
      * Appends [el]'s inline/text subtree text to [sb] (non-block only; `<br>` becomes
@@ -1028,7 +1041,7 @@ object NormalFlowLayout {
         val sb = StringBuilder()
         var start = -1
         fun flush(endExclusive: Int) {
-            if (start >= 0 && sb.isNotBlank()) out.add(AnonymousRunSpan(start, endExclusive, sb.toString()))
+            if (start >= 0 && sb.hasAnonymousContent()) out.add(AnonymousRunSpan(start, endExclusive, sb.toString()))
             sb.setLength(0)
             start = -1
         }
@@ -1085,7 +1098,7 @@ object NormalFlowLayout {
         val out = ArrayList<MarkupElement>()
         val sb = StringBuilder()
         fun flush() {
-            if (sb.isNotBlank()) out.add(MarkupElement("#text", text = sb.toString()).also { it.parent = el })
+            if (sb.hasAnonymousContent()) out.add(MarkupElement("#text", text = sb.toString()).also { it.parent = el })
             sb.setLength(0)
         }
         fun walk(x: MarkupElement) {
@@ -1176,7 +1189,7 @@ object NormalFlowLayout {
         var sb: StringBuilder? = null
         fun flush(endExclusive: Int) {
             val s = sb
-            if (s != null && s.isNotBlank() && start >= 0) {
+            if (s != null && s.hasAnonymousContent() && start >= 0) {
                 out.add(CellFlowItem(null, start until endExclusive, anon = true))
             }
             sb = null
@@ -1639,7 +1652,7 @@ object NormalFlowLayout {
         val childHoist = hoist && el.tag != "tr"
         val sb = StringBuilder()
         fun flush() {
-            if (sb.isNotBlank()) {
+            if (sb.hasAnonymousContent()) {
                 n += normalizeAnonymousRun(sb.toString(), styleOf(el).whiteSpace).length
             }
             sb.setLength(0)

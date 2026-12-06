@@ -25,7 +25,7 @@ import orilumn.reader.engine.laying.ParagraphBreaker
  * 所有几何实参都取自 [DrawLine] 自身字段，与 [LineWindowDrawer] 调 `align` 时**逐参一致**：
  * `fontSizePx = line.fontSizePx`、`letterSpacingEm`、`tag`/`families`/`weight`/`italic`/
  * `monospace`/`fontRuns`、`alignment`、`firstLineIndentPx = 0f`（缩进由绘制侧另加 `paintX`）、
- * `isLastLine = endExcl >= text.length`（同 `isLastLineOf`）。
+ * `isLastLine = isLastLineOf(dl, endExcl)`（**直接调**全仓唯一实现，含段落末行/强制换行两半）。
  *
  * 第一版我传的是**自己设的根字号 44.4f**，而 `DrawLine.fontSizePx` 来自 `style.fontSizePx`
  * （`DrawLineBuilder` :103）—— 于是真书首行被量成 `907.248 > 900`，我据此判定「断行器有溢出 bug」
@@ -92,7 +92,7 @@ class NoLineExceedsContentWidthTest {
      * - `firstLineIndentPx = dl.firstLineIndentPx`（缩进**已经**交给 Aligner，绘制侧不再另右移；
      *   传 `0f` 就等于把这档缩进排除在锁外 —— 缩进恰恰是缺陷①的一个成因，必须在锁内）；
      * - `hyphenAtEnd = dl.hyphenAtEnd`；
-     * - `isLastLine = dl.range.last + 1 >= dl.text.length`（同 `isLastLineOf`）；
+     * - `isLastLine = isLastLineOf(dl, endExcl)`（**直接调**全仓唯一实现）；
      * - `nowrap` 的行绘制侧按 `Float.MAX_VALUE` 当版心（`LineWindowDrawer` 的 nowrap 分支），
      *   本锁同样放行，否则会把「不折行」的行误判成溢出。
      *
@@ -122,7 +122,7 @@ class NoLineExceedsContentWidthTest {
             val p = aligner.align(
                 dl.text, dl.range, dl.fontSizePx, dl.lineWidthPx.toFloat(), dl.letterSpacingEm,
                 dl.tag, dl.families, dl.weight, dl.italic, dl.monospace, dl.fontRuns,
-                dl.alignment, dl.firstLineIndentPx, endExcl >= dl.text.length, dl.hyphenAtEnd,
+                dl.alignment, dl.firstLineIndentPx, isLastLineOf(dl, endExcl), dl.hyphenAtEnd,
                 // ⚠ **必须带上 `squeezeRatio`**（用命名实参，因为它是形参表**最后**一位）：
                 //   断行侧可能是「挤着算宽度才保住词」的（[BrokenLine.squeezeRatio]），绘制侧
                 //   按同一个比例挤。漏传 = 本锁按「一点不挤」量，那条行就凭空宽出 ΣS

@@ -79,7 +79,7 @@ object LineHitTest {
             align = line.alignment,
             // ⚠ 与绘制侧同值：缩进参与 JUSTIFY 拉伸基数，喂 0 会让本行拉伸量整行偏大。
             firstLineIndentPx = line.firstLineIndentPx,
-            isLastLine = line.range.last + 1 >= line.text.length,
+            isLastLine = isLastLineOf(line, endExcl),
             // 混排字距：**必须与绘制侧同一个 em**，否则点按命中的字位与落墨错开（间隙量级）。
             cjkLatinSpacingEm = line.cjkLatinSpacingEm,
             // 行内盒横向推进：同理必须与绘制侧同一份。

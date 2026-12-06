@@ -1405,6 +1405,13 @@
   镜像括号与标点归位、`float`/缩进/列表符号/表格列序的逻辑边映射，以及竖排的断行轴与度量轴
   （需替换 `ParagraphBreaker` 接缝，见《KMP+CMP迁移方案》§6、《引擎欠账-对齐浏览器语义》E13）。
   动工前先出方案与验收矩阵，必答 `AGENTS.md` 层级边界与跨平台共享两问。
+  **2026-12-07 临时收口**：真书命中「含阿拉伯文/希伯来文的行被西文 kerning 簇位轨当成收紧量」⇒
+  波斯语姓名与前后文字叠成一团（GIMP 手册前言）。已在**行级判据**上把含 RTL 文字的行退回逐字轨
+  （不再重叠；连写方向与字序仍不是真正的 RTL），真实 RTL 排版仍归本里程碑，**不要**把这条判据
+  当作 RTL 已实现。
+  **2026-12-07 用户裁定：不做只覆盖「行内短句」的局部 RTL 方案**，直接按整段阿拉伯语排版一次性做对
+  —— 理由是任何一本书都可能整段引用阿拉伯语，行内方案要么只解决人名这类短片段、要么最终还是要被
+  整段方案替换掉，先做等于做两套。上面那条行级判据仅保「不重叠」，不是局部方案的一部分。
 - **标准化遗留 L2（待办：§0 例外收口）**：`flex/grid` 真实布局（现按 `block` 降级）、`list-style-image/@page/vertical writing/cursor`、脚本/表单/音视频/`canvas/iframe/object-embed`、固定版式（pre-paginated）。后续收口时先修范围定义与验收矩阵，按需逐项立项。
 - **标准化遗留 L3（待办：近似实现转精确）**：`background-image` 只取首层（多重背景只画最上层）、`background-repeat: space/round` 按 `repeat` 处理（平铺图边缘会切半格）、`background-clip: text` 按初值忽略（没做字形遮罩，命中时背景会铺成整块矩形）、`background-attachment` 不读（分页视口没有滚动语义）、`counter-set`/非 `li` 的 `list-item` 生成内容不做、窄列悬浮退块式、latin 注音偏宽容差。后续按需逐项闭环。
   （2026-12-04 已闭环三项：`background-origin`/`background-clip` 的 border/padding/content 三盒、`background` 简写里的 `/ size`、`background-position` 三/四值「边 + 偏移」写法。）

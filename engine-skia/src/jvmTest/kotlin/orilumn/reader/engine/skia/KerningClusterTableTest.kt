@@ -72,6 +72,31 @@ class KerningClusterTableTest {
         )
     }
 
+    /**
+     * 含从右到左文字的行**绝不能**走簇位轨：SkParagraph 给的是视觉序，RTL 串里逻辑下标越大
+     * x 越小；[graftKerningOnto] 按 LTR 的「相邻差分 = 收紧」解读会把整串累计左移并叠在一起
+     * （真书现场：GIMP 3.0 用户手册前言，贡献者名单 `(Simplified Chinese) , حجت‌اله مداحی (Persian)`，
+     * 波斯语姓名与两侧文字糊成一团）。真实 RTL 排版是独立里程碑，这里只锁「不许用错轨」。
+     */
+    @Test
+    fun `含阿拉伯或希伯来文字的行不走簇位轨（RTL 簇位不是 kerning 收紧）`() {
+        val t = table()
+        val persian = "(Simplified Chinese) , \u062D\u062C\u062A\u200C\u0627\u0644\u0647 \u0645\u062F\u0627\u062D\u06CC (Persian)"
+        assertTrue(
+            "含波斯语姓名的混排行必须退回 LineAligner 逐字轨，否则 RTL 簇位被当成 kerning 收紧",
+            !t.needsClusters(persian, 0, persian.length),
+        )
+        val hebrew = "See \u05E9\u05DC\u05D5\u05DD now"
+        assertTrue(
+            "含希伯来文的混排行同样不走簇位轨",
+            !t.needsClusters(hebrew, 0, hebrew.length),
+        )
+        assertTrue(
+            "判定按行不按段：与 RTL 无关的纯拉丁行仍走簇位轨",
+            t.needsClusters("See now", 0, 7),
+        )
+    }
+
     @Test
     fun `行内换面分段各自取簇位（不混面）`() {
         // 前半 Times、后半 monospace：换面段必须分别取面，否则簇位会按错误的面算。

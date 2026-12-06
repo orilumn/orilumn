@@ -28,6 +28,23 @@ class ReaderStylesheetsTest {
     }
 
     @Test
+    fun `ua heading sizes follow the browser default scale`() {
+        // 书不写 font-size 时（真书《红楼梦脂评汇校本》的目录页用 <h4> 列章节），
+        // 标题字号必须和浏览器 / Calibre 同尺，否则目录项会比正文大一圈。
+        val ua = LightCssParser().parse(
+            ReaderStylesheets.ua().replace(ReaderStylesheets.LINK_COLOR_TOKEN, "#000000"),
+        )
+        val headings = (1..6).map { MarkupElement("h$it", children = listOf(MarkupElement("#text", text = "标"))) }
+        val body = MarkupElement("body", children = headings)
+        headings.forEach { it.parent = body }
+        val styles = StyleComputer(16f, ua, emptyList()).compute(body)
+        val expected = listOf(2f, 1.5f, 1.17f, 1f, 0.83f, 0.67f)
+        headings.forEachIndexed { i, h ->
+            assertEquals("h${i + 1}", expected[i] * 16f, styles[h]!!.fontSizePx, 0.01f)
+        }
+    }
+
+    @Test
     fun `ua gives lists the browser default vertical rhythm`() {
         // 浏览器 UA：ol/ul { margin-block: 1em }。书只写 margin-bottom 时上边仍是 1em
         //（真书脚注分隔线 → 脚注列表的间距就靠这条；缺了它红线会贴着脚注）。

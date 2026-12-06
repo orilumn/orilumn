@@ -95,6 +95,8 @@ Shipped defaults beyond raw browser UA (paginated-reader extensions): `ul/ol` 2e
 padding-left（分页裁切沟槽补偿；垂直 `1em` 上下外边距同浏览器 UA，脚注分隔线与脚注之间
 的段距即来自它）, `img{max-width:100%}`（无横滚约束）, `q::before/after`
 引号补丁, `sub/sup` 字号+位移, `rp{display:none}` + `rt` 0.6em（叠排字号/行高同源）+ `rbc/rtc/rb/ruby` 透明行内, 标题/代码/强调兜底.
+标题字号按浏览器 UA 的同一把尺（h1 2em / h2 1.5em / h3 1.17em / h4 1em / h5 0.83em /
+h6 0.67em；书不写 `font-size` 时与 Calibre 等浏览器内核阅读器一致），纵边距仍用本项目较紧的节奏.
 `__LINK_COLOR__` is the only theme token, substituted per profile at load.
 
 ## 5. Known v1 limitations (accepted, healing paths documented)

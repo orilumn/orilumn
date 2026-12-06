@@ -14,13 +14,19 @@ body { margin: 0; }
 /* ---- 链接（超链接补丁来源）-------------------------------------------------- */
 a { text-decoration: underline; color: __LINK_COLOR__; }
 
-/* ---- 标题: 保留阅读器原先自定义的字号 / 外边距 -------------------------------- */
+/* ---- 标题: 字号与浏览器 UA 一致, 外边距保留本项目较紧的节奏 -----------------------
+ * 字号必须跟浏览器（以及 Calibre 等基于浏览器内核的阅读器）同一条尺:
+ * h1 2em / h2 1.5em / h3 1.17em / h4 1em / h5 0.83em / h6 0.67em。
+ * 此前这套兜底整体偏大（h2 1.8em / h3 1.6em / h4 1.45em / h5 1.3em / h6 1.2em）,
+ * 书不写 font-size 时标题会比浏览器大一圈 —— 真书《红楼梦脂评汇校本》的目录页正是
+ * 用 `<h4>` 列章节, 目录项因此比 Calibre 明显偏大。纵边距不属于字号口径, 维持原值;
+ * 书里声明了 font-size 的照旧按书走（UA 是最低层）。 */
 h1 { font-size: 2.0em; font-weight: bold; margin: 1em 0 0.6em; }
-h2 { font-size: 1.8em; font-weight: bold; margin: 0.9em 0 0.55em; }
-h3 { font-size: 1.6em; font-weight: bold; margin: 0.8em 0 0.5em; }
-h4 { font-size: 1.45em; font-weight: bold; margin: 0.7em 0 0.45em; }
-h5 { font-size: 1.3em; font-weight: bold; margin: 0.6em 0 0.4em; }
-h6 { font-size: 1.2em; font-weight: bold; margin: 0.5em 0 0.35em; }
+h2 { font-size: 1.5em; font-weight: bold; margin: 0.9em 0 0.55em; }
+h3 { font-size: 1.17em; font-weight: bold; margin: 0.8em 0 0.5em; }
+h4 { font-size: 1em; font-weight: bold; margin: 0.7em 0 0.45em; }
+h5 { font-size: 0.83em; font-weight: bold; margin: 0.6em 0 0.4em; }
+h6 { font-size: 0.67em; font-weight: bold; margin: 0.5em 0 0.35em; }
 
 /* ---- 段落 / 引用 / 代码块: 浏览器风格垂直外边距 ---------------------------------
  * 书不写样式时的底线. p 的纵边距基线由 UI 段间距替换 (恒盖, 仅 p/li 相邻对之间取段间距值,

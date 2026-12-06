@@ -115,11 +115,13 @@
     桌面对应页恰好无此行（该页 URL 放得下）——**是页内容差异，不是平台差异**。
   - ✅ **真缺口已按「主题层（tier 42）出声明」方案落地（2026-10-04）**：在
     `common/src/commonMain/resources/css/{modern,traditional}.css` 给正文容器加
-    `p, div, li, blockquote, dd, td { text-align: justify; }`。层级：用户层（样式主体），
+    `p, div, li, blockquote, dd { text-align: justify; }`（`td` 已于 2026-12-06 移除：单元格
+    不是正文流，见下文「表格单元格的缩进与对齐」）。层级：用户层（样式主体），
     未动排版层/渲染层内核。**原书设置整张主题表不加载 ⇒ 这条完全不参与层叠，由书作者的
     `text-align` 决定**（写了就照写，没写就是自然宽）。断言见 `ThemeCssTest`（两主题各覆盖
-    p/div/li/blockquote/dd/td；反断言 h1-h3/pre/code 保持默认；反断言原书设置不参与；
-    并把「主题层盖过作者 `.copyrightbody:center`」钉住）。
+    p/div/li/blockquote/dd；反断言 h1-h3/pre/code 保持默认；反断言原书设置不参与；
+    并把「主题层盖过作者 `.copyrightbody:center`」钉住；`td` 由该文件的
+    `tableCellsFollowTheBookForAlignment` 反断言不由主题兜底）。
     - **为何是主题层而不是 UI 层（tier 44）**：正文两端对齐**没有滑块**，读者配不出第三种状态，
       属「这套主题就长这样」的**不可再调基线预设**，同 `body{font-family}` / `p{text-indent}` /
       `p,li{margin:1em 0}`。UI 层只发读者**显式调过**的值（`firstLineIndent`/
@@ -170,6 +172,13 @@
     「表格单元格不听主题两端对齐」），渲染层没有事后改样式。主题两个 CSS 的 justify 清单删掉
     `td`。附带修掉一处量画不一致：格内绘制此前把首行缩进恒按 0 画（断行却按缩进预留），
     书自己在格子里写了 `text-indent` 时会「缩进占位却没画」，现在按块样式画首行。
+  - ✅ **[排版-传统/现代] 引用块与表格缺前后段距**（2026-12-06 落地，同一本书同一页暴露）：
+    `+=`、`-=` 那条提示是书的 `<blockquote>`，书写成 `margin: 1em 0 0 2em`（下边归零），
+    紧跟一段正文再贴表格；表格则主题、UA、书三方都没给 margin ⇒ 表头紧贴正文、框线压上一行。
+    **落地口径**：传统 / 现代主题各加 `blockquote, table { margin-top: 1rem; margin-bottom: 1rem }`
+    （tier 42），与代码块同一档上下段距、随「疏密」乘算；**只声明上下**，引用块的左缩进与表格的
+    `margin: auto` 居中是书的版面意图，不动。用 rem 不用 em（表格常被书设成 0.9em、代码块 0.8em，
+    按各自字号算会缩水）。原书风格不加载主题表 ⇒ 不参与。锁见 `ThemeBlockMarginsTest` 四例。
   - ⬜ 次要现象（非回归，两端同）：个别行缺口可达 **222–303px（≈8 字）**，成因是长 Latin
     token（`Message::sender`、长 URL）或不换行的行内 `code` 整体挪到下一行，
     而非断行器在 token 内找机会。窄窗口（桌面 617pt 版心）下这类行很刺眼。

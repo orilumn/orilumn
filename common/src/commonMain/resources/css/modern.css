@@ -40,6 +40,12 @@ p { text-indent: 0; }
  * 主题模式不依赖 UI 绝对值：UI 层纵边距零声明，书/主题 margin 原样折叠后再乘算。 */
 p, li { margin: 1em 0; }
 
+/* 引用块与表格的前后呼吸（tier 42）：与 pre / 代码块同一档上下段距，随疏密滑块乘算。
+ * 只声明上下、不碰左右（引用块的左缩进、表格的 `margin:auto` 居中是书的版面意图）；
+ * 用 rem 而不是 em（表格 0.9em、代码块 0.8em 的字号会把间距缩水）。完整口径见
+ * traditional.css 同位置注释。 */
+blockquote, table { margin-top: 1rem; margin-bottom: 1rem; }
+
 /* 列表的 2 级缩进（tier 42）：每层 `ul`/`ol` 各自 2rem 左内边距，嵌套自然累加。
  * 用 rem 而不是 em：列表常被书设成小字号（本合集的 `.toc3` 是 82%），2em 会跟着缩小，
  * 与正文 `p{text-indent:2em}` 的首行缩进对不齐；rem 固定按正文字号算，二者对齐。

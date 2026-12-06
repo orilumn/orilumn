@@ -53,8 +53,9 @@ ul:not(:empty), ol:not(:empty) { margin-left: 0; padding-left: 2rem; }
 
 /* 正文对齐: 两端对齐。见 traditional.css 同名节的完整口径说明 (选择器/层叠代价/为何留在这层)。
  * 书显式写的 center / right（书名页、作者署名、落款、图注）是装饰性对齐，不参与主题接管，
- * 由 StyleComputer 的「装饰性对齐合并」保留；原书设置 不加载本表 ⇒ 这条完全不参与。 */
-p, div, li, blockquote, dd, td { text-align: justify; }
+ * 由 StyleComputer 的「装饰性对齐合并」保留；原书设置 不加载本表 ⇒ 这条完全不参与。
+ * 表格单元格（td/th）刻意不在清单里：窄栏里两端对齐会把字距撑开，格子的对齐听书的。 */
+p, div, li, blockquote, dd { text-align: justify; }
 
 /* 代码块同样不两端对齐: div 的 justify 是继承属性, 会漏进嵌套的 pre (真书《Kotlin in Action》
  * 8.1.4 侧边栏代码块即中招)。与 justify 同为 theme=42 基线预设, 直接在 pre/code 上声明 left

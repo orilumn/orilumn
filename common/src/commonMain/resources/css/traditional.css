@@ -73,7 +73,12 @@ ul:not(:empty), ol:not(:empty) { margin-left: 0; padding-left: 2rem; }
  * - `div` 必带: 大量中文 epub 把段落直接放 div 里不套 p, 個別书整本都是 div (实测 91/92 行)。
  *   只写 p 会漏掉五分之一正文。
  * - `p` 是主选择器: 类型选择器不看祖先, 已覆盖 `li p` / `blockquote p` / `td p`, 无需重复列。
- * - 补 blockquote / dd / td: 覆盖文字直接落在标签里、外面没套 p 的少数书。
+ * - 补 blockquote / dd: 覆盖文字直接落在标签里、外面没套 p 的少数书。
+ * - **刻意不含 td / th**（2026-12-06 移除）：单元格是窄栏，"表格式"内容常是短词、英文代码
+ *   与顿号混排，两端对齐会把字距撑开（真书《Kotlin 官方教程》「基本类型」表里
+ *   `Byte、Short、` 被拉出大空隙）；书若对格子写了对齐（多数书写 `td{text-align:left}`）
+ *   就听书的，沉默则随容器（通常左对齐，与浏览器默认一致）。见 `StyleComputer` 的
+ *   「表格单元格不听主题两端对齐」。
  * - 刻意不含 h1..h6 (短标题拉平反而难看, 且标题常带装饰边框) 与 pre / code (等宽代码不该被
  *   拉伸间隙); span 是行内元素, text-align 对行内盒无效, 加了也不生效。
  *
@@ -93,7 +98,7 @@ ul:not(:empty), ol:not(:empty) { margin-left: 0; padding-left: 2rem; }
  *
  * 端到端实测 (traditional, 全库 3344 行): p 2214 + div 730 + li 197 + blockquote 48
  * = 3189/3344 = 95.4% 正文行两端对齐; 标题 97 行按设计保持原样; 余 58 行 span (1.7%) 兜不到。 */
-p, div, li, blockquote, dd, td { text-align: justify; }
+p, div, li, blockquote, dd { text-align: justify; }
 
 /* 代码块永不两端对齐: justify 列表刻意不含 pre / code (见上), 但 text-align 是继承属性 ——
  * `div` 的 justify 会经继承漏进嵌套的 pre。真书《Kotlin in Action》8.1.4「从字符串转换」侧边栏

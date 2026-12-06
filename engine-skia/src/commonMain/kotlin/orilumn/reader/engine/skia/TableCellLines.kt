@@ -286,7 +286,10 @@ object TableCellLines {
                         // 行内盒（背景/边框/内边距）随形透传（与正文两路径同源 shape.inlineBoxRuns；
                         // 漏传取默认空表 ⇒ 表内行内装饰不画）。
                         inlineBoxRuns = shape.inlineBoxRuns,
-                        firstLineIndentPx = 0f,
+                        // 首行缩进：断行侧已按 `bs.textIndentPx` 预留（`shapeGeometry` 单源），
+                        // 绘制侧必须同一值，否则「缩进占了位置却没画」= 首行白白短一截
+                        // （真书单元格里书自己写的 `text-indent` 即此例）。
+                        firstLineIndentPx = if (k == 0) bs.textIndentPx else 0f,
                         nowrap = nowrap,
                         baselineShifts = shape.shapeBaselineShifts,
                         textShadow = shape.shapeTextShadow,

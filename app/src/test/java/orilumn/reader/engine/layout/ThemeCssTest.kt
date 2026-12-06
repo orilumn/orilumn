@@ -80,17 +80,43 @@ class ThemeCssTest {
      *
      * 选择器是量出来的：真书离屏全管线 71 本书 3344 行按标签归属 = `p` 66% / **`div` 21%** /
      * `li` 5% / `blockquote` 1%。`div` 必带 —— 大量中文 epub 段落直接放 div 不套 p。
-     * `p` 是主选择器（类型选择器不看祖先，已覆盖 `li p`/`blockquote p`/`td p`）。
+     * `p` 是主选择器（类型选择器不看祖先，已覆盖 `li p`/`blockquote p`）。
+     * **表格单元格（`td`/`th`）刻意不在清单里**（2026-12-06 移除）：窄栏里两端对齐会把字距
+     * 撑开，格子的对齐听书的 —— 见 [tableCellsFollowTheBookForAlignment]。
      */
     @Test
     fun `both themes justify body text containers`() {
         for (theme in listOf("traditional", "modern")) {
-            for (tag in listOf("p", "div", "li", "blockquote", "dd", "td")) {
+            for (tag in listOf("p", "div", "li", "blockquote", "dd")) {
                 assertEquals(
                     "$theme/$tag should be justified",
                     TextAlign.JUSTIFY, bodyStyleOf(theme, tag).textAlign,
                 )
             }
+        }
+    }
+
+    /**
+     * 表格单元格不听主题的两端对齐：真书《Kotlin 官方教程》「基本类型」表里
+     * `Byte、Short、` 被拉出大空隙（书自己写的是 `td{text-align:left}`）。
+     * 书对格子写了对齐就照书，沉默则左对齐（浏览器默认）；表外正文照旧两端对齐。
+     */
+    @Test
+    fun tableCellsFollowTheBookForAlignment() {
+        for (theme in listOf("traditional", "modern")) {
+            val prof = profile(theme)
+            val tdP = node("p", children = listOf(MarkupElement("#text", text = "整数")))
+            val tr = node("tr", children = listOf(node("td", children = listOf(tdP))))
+            val table = node("table", children = listOf(tr))
+            val bodyP = node("p", children = listOf(MarkupElement("#text", text = "表外正文")))
+            val root = node("body", children = listOf(table, bodyP))
+            val engine = StyleComputer(
+                prof.bodyPx, StyleSheet(emptyList()), emptyList(),
+                CssLayouter(prof).themeSheetFromProfile(prof),
+            )
+            val styles = engine.compute(root)
+            assertEquals("$theme: 格内段落（书沉默即左对齐）", TextAlign.LEFT, styles[tdP]!!.textAlign)
+            assertEquals("$theme: 表外正文仍两端对齐", TextAlign.JUSTIFY, styles[bodyP]!!.textAlign)
         }
     }
 

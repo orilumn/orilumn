@@ -15,7 +15,7 @@ import org.junit.Test
 class ThemeAlignmentTest {
 
     private val ua = LightCssParser().parse("")
-    private val theme = LightCssParser().parse("p, div, li, blockquote, dd, td { text-align: justify; }")
+    private val theme = LightCssParser().parse("p, div, li, blockquote, dd { text-align: justify; }")
 
     private fun node(tag: String, attrs: Map<String, String> = emptyMap(), children: List<MarkupElement> = emptyList()) =
         MarkupElement(tag, attrs, children)

@@ -408,6 +408,14 @@ class StyleComputer(
         // 列表项的项目行：列表符号已经表达了缩进层次，项目行再缩两字会和下面的附属段落
         // 错位（书自己为带硬换行的段落声明了缩进时，仍由上一条听书）。
         val listItemOpeningParagraph = el.tag.equals("p", ignoreCase = true) && isListItemOpening(el)
+        // 表格单元格里的段落：格子是窄栏，正文首行缩进两字会吃掉半格（真书《Kotlin 官方教程》
+        // 「基本类型」表内容宽约 140px，2em 缩进 80px ⇒ 「整数」被拆成「整 / 数」）。单元格
+        // 不是正文流：缩进听书的，书没写就不缩。书自己声明了 `text-indent` 的仍照书。
+        val insideTableCell = ancestors.any {
+            it.tag.equals("td", ignoreCase = true) || it.tag.equals("th", ignoreCase = true)
+        }
+        val tableCellParagraph = el.tag.equals("p", ignoreCase = true) && insideTableCell
+        val tableCellAuthorTextIndent = if (tableCellParagraph) ownAuthorTextIndent else null
         val authorTextIndent = if (headingParagraph || lineOrientedParagraph) ownAuthorTextIndent else null
         val tB = if (probe != null) orilumn.reader.time.platformNowMs() else 0L
         val style = computeStyle(
@@ -418,6 +426,8 @@ class StyleComputer(
             authorTextIndent = authorTextIndent,
             lineOrientedParagraph = lineOrientedParagraph,
             listItemOpeningParagraph = listItemOpeningParagraph,
+            tableCellParagraph = tableCellParagraph,
+            tableCellAuthorTextIndent = tableCellAuthorTextIndent,
         )
         if (probe != null) buildMs = orilumn.reader.time.platformNowMs() - tB
         // 主题的裸通用名（serif / sans-serif）胜出时的**等宽意图**合并：主题字族说了算，只有
@@ -468,6 +478,17 @@ class StyleComputer(
                     else -> null
                 }
                 if (decorative != null) result = result.copy(textAlign = decorative)
+            }
+        }
+        // 表格单元格同理不听主题的「正文两端对齐」：格子里常是短词、英文代码与顿号混排，
+        // 拉满一行会把字距撑得很开（真书《Kotlin 官方教程》「基本类型」表里
+        // 「Byte、Short、」被拉出大空隙）；书对格子显式写了对齐就照书，沉默就随容器
+        // （通常是左对齐，与浏览器默认一致）。只在胜者是主题层时触发 —— UI / 自定义样式
+        // 是读者显式意志，仍然优先（与上一条同口径）。
+        if (result.textAlign == TextAlign.JUSTIFY && insideTableCell) {
+            val tier = cascade.winningTier(el, ancestors, inline, "text-align")
+            if (tier != null && cascade.isThemeTier(tier)) {
+                result = result.copy(textAlign = ownAuthorAlign ?: parent.textAlign)
             }
         }
         if (probe != null) CascadeProbe.hit(0L, parseMs, buildMs, secondPassMs)
@@ -557,6 +578,13 @@ class StyleComputer(
         lineOrientedParagraph: Boolean = false,
         /** 列表项自己打头的那一段（项目行）：齐左，不参与正文首行缩进。 */
         listItemOpeningParagraph: Boolean = false,
+        /** 表格单元格（`td`/`th` 内）的段落：窄栏，正文首行缩进不接管，听书的（书没写就不缩）。 */
+        tableCellParagraph: Boolean = false,
+        /**
+         * 表格单元格段落的作者层 `text-indent` 原始值（书没写为 null）：书自己给格子写了缩进
+         * 说明它对窄栏有判断，照书的；沉默才归零。
+         */
+        tableCellAuthorTextIndent: String? = null,
     ): ComputedStyle {
         // 1) font-size first (em/% boxes resolve against this final value)
         val fontSize = resolveFontSize(w["font-size"], parent.fontSizePx)
@@ -671,6 +699,11 @@ class StyleComputer(
                 // 列表项的项目行齐左：列表符号已经表达了这一层的缩进，项目行再缩两字会与
                 // 下面的附属段落错位。同一项里后续段落不走这条，仍吃正文首行缩进。
                 listItemOpeningParagraph -> 0f
+                // 表格单元格：窄栏里正文缩进会吃掉半格，且文字贴格左缘更接近表格语义。
+                // 书自己声明了缩进就听书的（它对这块行式排版有判断）。
+                tableCellParagraph && tableCellAuthorTextIndent != null ->
+                    parseLength(tableCellAuthorTextIndent)?.devPx(fontSize, parent.fontSizePx) ?: 0f
+                tableCellParagraph -> 0f
                 else -> w["text-indent"]?.let { v -> parseLength(v)?.devPx(fontSize, parent.fontSizePx) } ?: 0f
             },
             margin = margin,

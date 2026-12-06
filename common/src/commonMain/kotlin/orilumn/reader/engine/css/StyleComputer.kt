@@ -112,6 +112,20 @@ class StyleComputer(
         /** 段间距只乘算 p/li；其余块走疏密。两滑块分工，互不越界。 */
         val PARAGRAPH_TAGS = setOf("p", "li")
 
+        /**
+         * 块级容器标签：判断「本元素自己的行内内容」时遇到它们就跳过。
+         *
+         * 一个块的行式排版（硬换行分行）只由它自己的行内内容决定；嵌套块里的 `<br>` 属于
+         * 那个块，不属于外面的容器。表里刻意收得宽（含表行 / 列表 / 标题），宁可少判
+         * 「一行一条」，也不把整章容器的子段落误算进来。
+         */
+        val BLOCK_CONTAINER_TAGS = setOf(
+            "address", "article", "aside", "blockquote", "body", "dd", "div", "dl", "dt", "fieldset",
+            "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+            "hr", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot",
+            "th", "thead", "tr", "ul",
+        )
+
         /** `text-decoration` 简写里的线型关键字（与样式关键字集不相交）。 */
         val DECORATION_LINE_TOKENS = setOf("underline", "line-through", "overline")
 
@@ -230,6 +244,22 @@ class StyleComputer(
         el.tag.equals("pre", ignoreCase = true) || ancestors.any { it.tag.equals("pre", ignoreCase = true) }
 
     /**
+     * 本元素**自己的行内内容**里是否有硬换行（`<br>`）。
+     *
+     * 只走行内子节点：嵌套的块级子元素（段落 / 列表 / 表格…）各自算各自的块，子段落里的
+     * 硬换行不能算到父块头上（否则一个装着图的 `div` 里只要有一处 `<br>`，整个容器都会被
+     * 当成「一行一条」的段落）。
+     */
+    private fun containsHardBreak(el: MarkupElement): Boolean {
+        for (c in el.children) {
+            if (c.tag == "br") return true
+            if (c.tag.lowercase() in BLOCK_CONTAINER_TAGS) continue
+            if (containsHardBreak(c)) return true
+        }
+        return false
+    }
+
+    /**
      * 预格式化语境下把「不可折行」的 `white-space`（[WhiteSpace.PRE] / [WhiteSpace.NOWRAP]）
      * 降级成 [WhiteSpace.PRE_WRAP]。
      *
@@ -339,11 +369,22 @@ class StyleComputer(
         } else {
             emptyMap()
         }
-        val authorTextIndent = if (headingParagraph) {
+        // 书用硬换行（`<br>`）把 `<p>` 排成「一行一条」的清单 / 版权信息时，主题 / UI 的
+        // 正文首行缩进只推第一条、后续硬换行行顶格，整块反而错位。书若已为这个段落声明了
+        // `text-indent`（版权页 `.normalp{text-indent:0}` 即此例），说明书对这块的行式排版
+        // 有明确判断 —— 听书的，读者主题不接管。
+        //
+        // 只在书**自己声明了缩进**时生效：书沉默的段落（含列表项里的正文段）照旧吃读者缩进，
+        // 列表里靠 `<br>` 分行时段落之间的层次不会被这条规则抹掉。
+        val ownAuthorTextIndent = if (headingParagraph || el.tag.lowercase() == "p") {
             cascade.authorDeclaration(el, ancestors, inline, "text-indent")
         } else {
             null
         }
+        val lineOrientedParagraph = el.tag.lowercase() == "p" &&
+            ownAuthorTextIndent != null &&
+            containsHardBreak(el)
+        val authorTextIndent = if (headingParagraph || lineOrientedParagraph) ownAuthorTextIndent else null
         val tB = if (probe != null) orilumn.reader.time.platformNowMs() else 0L
         val style = computeStyle(
             winners, parent, el.tag, normalizeLang(el.attrs["lang"]),
@@ -351,6 +392,7 @@ class StyleComputer(
             headingParagraph = headingParagraph,
             authorVerticalMargins = authorVerticalMargins,
             authorTextIndent = authorTextIndent,
+            lineOrientedParagraph = lineOrientedParagraph,
         )
         if (probe != null) buildMs = orilumn.reader.time.platformNowMs() - tB
         // 主题的裸通用名（serif / sans-serif）胜出时的**等宽意图**合并：主题字族说了算，只有
@@ -486,6 +528,8 @@ class StyleComputer(
         authorVerticalMargins: Map<String, String> = emptyMap(),
         /** 标题式段落的作者层 `text-indent` 原始值（书没写时缩进归零）。 */
         authorTextIndent: String? = null,
+        /** 书用硬换行排成「一行一条」的段落：主题 / UI 的正文首行缩进不接管，听书的。 */
+        lineOrientedParagraph: Boolean = false,
     ): ComputedStyle {
         // 1) font-size first (em/% boxes resolve against this final value)
         val fontSize = resolveFontSize(w["font-size"], parent.fontSizePx)
@@ -594,6 +638,9 @@ class StyleComputer(
                 headingParagraph && authorTextIndent != null ->
                     parseLength(authorTextIndent)?.devPx(fontSize, parent.fontSizePx) ?: 0f
                 headingParagraph -> 0f
+                // 硬换行排成的「一行一条」段落：同理听书的缩进，主题 / UI 不往里塞正文缩进。
+                lineOrientedParagraph && authorTextIndent != null ->
+                    parseLength(authorTextIndent)?.devPx(fontSize, parent.fontSizePx) ?: 0f
                 else -> w["text-indent"]?.let { v -> parseLength(v)?.devPx(fontSize, parent.fontSizePx) } ?: 0f
             },
             margin = margin,

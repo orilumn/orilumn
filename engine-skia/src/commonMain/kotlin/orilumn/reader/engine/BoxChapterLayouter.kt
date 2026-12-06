@@ -5362,21 +5362,18 @@ class LightPrepare(
             val laid = if (tstyle.tableLayoutFixed) {
                 TableGridModel.columnLayout(tableW, model.columnCount, spH, rowLeft)
             } else {
+                // 与重路径同一入口：内容测宽 → 三段式 → 折行富余回收（两路必须逐值同宽）。
                 val classify = lightClassify()
-                val prefs = ArrayList<TableGridModel.CellPref>()
-                for (r in model.rows) for (cell in r.cells) {
-                    prefs.add(
-                        NormalFlowLayout.tableCellPref(
-                            breaker, cell.col, cell.colSpan,
-                            cellBlockPlan(cell.el, classify), cellStyle(cell.el),
+                val geoms = ArrayList<NormalFlowLayout.TableCellGeometry>()
+                for ((ri, r) in model.rows.withIndex()) for (cell in r.cells) {
+                    geoms.add(
+                        NormalFlowLayout.TableCellGeometry(
+                            cell.col, ri, cell.colSpan, cellStyle(cell.el), cellBlockPlan(cell.el, classify),
                         ),
                     )
                 }
                 val tSpecified = tstyle.widthPct != null || tstyle.widthPx != null
-                TableGridModel.autoColumnLayout(
-                    tableW, model.columnCount, spH, rowLeft, prefs,
-                    minTableW = if (tSpecified) tableW else 0,
-                )
+                NormalFlowLayout.tableColumnLayout(breaker, tableW, model.columnCount, spH, rowLeft, geoms, tSpecified)
             }
             tableColCache[table] = CachedTableCols(tableW, rowLeft, laid.first, laid.second)
             laid

@@ -168,8 +168,14 @@ interface ParagraphBreaker {
     }
 }
 
-/** [runs] 裁剪到 `[from, to)` 并平移到子串坐标系（[ParagraphBreaker.minContentWidth] 逐段度量用）。 */
-private fun fontRunsWithin(runs: List<FontRun>, from: Int, to: Int): List<FontRun> {
+/**
+ * [runs] 裁剪到 `[from, to)` 并平移到子串坐标系。
+ *
+ * 两处用途：[ParagraphBreaker.minContentWidth] 逐段度量，以及表格「折行富余回收」
+ * （`NormalFlowLayout.reclaimColumnSlack`）逐行量宽 —— 后者要按行区间取同一份字体 run，
+ * 否则行宽会按块起点坐标取到别的 run。
+ */
+fun fontRunsWithin(runs: List<FontRun>, from: Int, to: Int): List<FontRun> {
     if (runs.isEmpty()) return emptyList()
     var out: ArrayList<FontRun>? = null
     for (r in runs) {

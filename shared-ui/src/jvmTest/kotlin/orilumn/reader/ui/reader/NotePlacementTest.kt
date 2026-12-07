@@ -282,4 +282,139 @@ class NotePlacementTest {
         assertEquals(2f, byId.getValue(1L).candidate.distance, 0.01f)
         assertEquals("长批注退到自己的下一个位置", 41f, byId.getValue(2L).candidate.distance, 0.01f)
     }
+
+    /**
+     * C 案（2026-12-07 用户定口）：这块空白一条长、一条短，加起来放不下 ⇒ 长批注优先；
+     * 长批注换过来要真的更近，短批注多走的距离由长批注省下的距离来抵，净值在预算内就让位。
+     * 真机「修复 / 变化」就是这种形态：长批注从远处回到脚边，短批注退到同一行的右侧。
+     */
+    @Test
+    fun `long note takes back the blank when the short note only moves a little`() {
+        val blank = rect(0f, 0f, 200f, 60f)
+        val longElsewhere = rect(0f, 200f, 200f, 300f)
+        val shortElsewhere = rect(300f, 200f, 500f, 300f)
+        val short = NoteInk(1, "短", 0, listOf(rect(0f, 80f, 40f, 100f)))
+        val long = NoteInk(2, "长".repeat(8), 0, listOf(rect(0f, 120f, 40f, 140f)))
+        val candidates = mapOf(
+            1L to listOf(
+                cand(1, rect(0f, 0f, 40f, 40f), free = blank, side = NoteSide.ABOVE, distance = 2f),
+                cand(1, rect(300f, 200f, 340f, 240f), free = shortElsewhere, distance = 90f),
+            ),
+            2L to listOf(
+                cand(2, rect(0f, 0f, 190f, 40f), free = blank, side = NoteSide.BELOW, distance = 60f),
+                cand(2, rect(0f, 200f, 190f, 240f), free = longElsewhere, distance = 300f),
+            ),
+        )
+        val greedy = placeNotesByDistance(listOf(short, long), candidates, marginX = 0f, marginY = 0f, em = 10f)
+        assertEquals(
+            "先按距离：短批注占住 2px",
+            2f,
+            greedy.first { it.note.annotationId == 1L }.candidate.distance,
+            0.01f,
+        )
+        val result = shareBlankNotes(listOf(short, long), greedy, candidates, marginX = 0f, marginY = 0f, em = 10f)
+        val byId = result.associateBy { it.note.annotationId }
+        assertEquals("长批注拿回这块空白", blank, byId.getValue(2L).candidate.freeRect)
+        assertEquals(60f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals("短批注退到自己的下一个位置", 90f, byId.getValue(1L).candidate.distance, 0.01f)
+    }
+
+    /** C 案的边界：让位净值超过预算（3 行高）就不换，短批注保住近处那格。 */
+    @Test
+    fun `long note keeps the short note in place when the swap costs too much`() {
+        val blank = rect(0f, 0f, 200f, 60f)
+        val longElsewhere = rect(0f, 200f, 200f, 300f)
+        val shortElsewhere = rect(300f, 200f, 500f, 300f)
+        val short = NoteInk(1, "短", 0, listOf(rect(0f, 80f, 40f, 100f)))
+        val long = NoteInk(2, "长".repeat(8), 0, listOf(rect(0f, 120f, 40f, 140f)))
+        val candidates = mapOf(
+            1L to listOf(
+                cand(1, rect(0f, 0f, 40f, 40f), free = blank, side = NoteSide.ABOVE, distance = 2f),
+                // 让位要多走 198px，长批注只省下 5px ⇒ 净值 193 远超 3 行高（41.4px）。
+                cand(1, rect(300f, 200f, 340f, 240f), free = shortElsewhere, distance = 200f),
+            ),
+            2L to listOf(
+                cand(2, rect(0f, 0f, 190f, 40f), free = blank, side = NoteSide.BELOW, distance = 60f),
+                cand(2, rect(0f, 200f, 190f, 240f), free = longElsewhere, distance = 65f),
+            ),
+        )
+        val greedy = placeNotesByDistance(listOf(short, long), candidates, marginX = 0f, marginY = 0f, em = 10f)
+        val result = shareBlankNotes(listOf(short, long), greedy, candidates, marginX = 0f, marginY = 0f, em = 10f)
+        val byId = result.associateBy { it.note.annotationId }
+        assertEquals("短批注保住近处那格", 2f, byId.getValue(1L).candidate.distance, 0.01f)
+        assertEquals("长批注留在自己的次近位置", 65f, byId.getValue(2L).candidate.distance, 0.01f)
+    }
+
+    /**
+     * C 案的边界（真机「弹簧」旁那两条）：长批注自己另有更近的位置，换到这块空白反而更远
+     * ⇒ 不换，两条都留在原处。不能因为「它更长」就把贴着自己原文的短批注推开。
+     */
+    @Test
+    fun `long note does not evict a closer short note when it would get farther`() {
+        val blank = rect(0f, 0f, 200f, 60f)
+        val longBetter = rect(0f, 200f, 200f, 260f)
+        val shortElsewhere = rect(300f, 200f, 500f, 260f)
+        val short = NoteInk(1, "短", 0, listOf(rect(0f, 80f, 40f, 100f)))
+        val long = NoteInk(2, "长".repeat(8), 0, listOf(rect(0f, 120f, 40f, 140f)))
+        val candidates = mapOf(
+            1L to listOf(
+                cand(1, rect(0f, 0f, 40f, 40f), free = blank, side = NoteSide.ABOVE, distance = 2f),
+                cand(1, rect(300f, 200f, 340f, 240f), free = shortElsewhere, distance = 90f),
+            ),
+            2L to listOf(
+                cand(2, rect(0f, 0f, 190f, 40f), free = blank, side = NoteSide.BELOW, distance = 60f),
+                // 长批注自己最近的格子就在别处（40px），比这块空白（60px）还近。
+                cand(2, rect(0f, 200f, 190f, 240f), free = longBetter, distance = 40f),
+            ),
+        )
+        val greedy = placeNotesByDistance(listOf(short, long), candidates, marginX = 0f, marginY = 0f, em = 10f)
+        assertEquals("短批注先拿近处那格", 2f, greedy.first { it.note.annotationId == 1L }.candidate.distance, 0.01f)
+        assertEquals("长批注先拿自己更近的位置", 40f, greedy.first { it.note.annotationId == 2L }.candidate.distance, 0.01f)
+        val result = shareBlankNotes(listOf(short, long), greedy, candidates, marginX = 0f, marginY = 0f, em = 10f)
+        val byId = result.associateBy { it.note.annotationId }
+        assertEquals("短批注保住近处那格", 2f, byId.getValue(1L).candidate.distance, 0.01f)
+        assertEquals("长批注留在自己更近的位置", 40f, byId.getValue(2L).candidate.distance, 0.01f)
+    }
+
+    /**
+     * C 案（规则 7）：一次让位只挪被这块空白挤到的批注。两条短批注本来放在别处、
+     * 长批注去拿这块空白时，它们不该被顺手挪远。
+     */
+    @Test
+    fun `long note takes the blank without moving notes that already sit elsewhere`() {
+        val blank = rect(0f, 0f, 200f, 60f)
+        val longElsewhere = rect(0f, 400f, 200f, 460f)
+        val aElsewhere = rect(300f, 100f, 500f, 160f)
+        val bElsewhere = rect(300f, 200f, 500f, 260f)
+        val long = NoteInk(1, "长".repeat(8), 0, listOf(rect(0f, 120f, 40f, 140f)))
+        val a = NoteInk(2, "短甲", 0, listOf(rect(0f, 200f, 40f, 220f)))
+        val b = NoteInk(3, "短乙", 0, listOf(rect(0f, 280f, 40f, 300f)))
+        val candidates = mapOf(
+            1L to listOf(
+                cand(1, rect(0f, 0f, 190f, 40f), free = blank, side = NoteSide.BELOW, distance = 30f),
+                cand(1, rect(0f, 400f, 190f, 440f), free = longElsewhere, distance = 200f),
+            ),
+            2L to listOf(
+                cand(2, rect(0f, 0f, 40f, 40f), free = blank, side = NoteSide.ABOVE, distance = 12f),
+                cand(2, rect(300f, 100f, 340f, 140f), free = aElsewhere, distance = 20f),
+            ),
+            3L to listOf(
+                // 和短甲在块内抢同一格，所以贪心先把短乙放到别处（80px）。
+                cand(3, rect(20f, 0f, 60f, 40f), free = blank, side = NoteSide.ABOVE, distance = 12f),
+                cand(3, rect(300f, 200f, 340f, 240f), free = bElsewhere, distance = 80f),
+            ),
+        )
+        val notes = listOf(long, a, b)
+        val greedy = placeNotesByDistance(notes, candidates, marginX = 0f, marginY = 0f, em = 10f)
+        val greedyById = greedy.associateBy { it.note.annotationId }
+        // 贪心：短甲按距离先占 12px，短乙被挤到 80px，长批注退到 200px。
+        assertEquals(12f, greedyById.getValue(2L).candidate.distance, 0.01f)
+        assertEquals(80f, greedyById.getValue(3L).candidate.distance, 0.01f)
+        assertEquals(200f, greedyById.getValue(1L).candidate.distance, 0.01f)
+        val result = shareBlankNotes(notes, greedy, candidates, marginX = 0f, marginY = 0f, em = 10f)
+        val byId = result.associateBy { it.note.annotationId }
+        assertEquals("长批注拿回这块空白", 30f, byId.getValue(1L).candidate.distance, 0.01f)
+        assertEquals("短甲被挤到下一个位置", 20f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals("短乙本来就在别处，不顺手挪", 80f, byId.getValue(3L).candidate.distance, 0.01f)
+    }
 }

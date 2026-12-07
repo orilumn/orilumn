@@ -23,7 +23,8 @@ import kotlin.math.sqrt
  *    这条只是候选能否成立的门槛，不参与同距决胜——一行正上方不会因为盖住原文而输给两行斜上方。
  * 5. 以上都相同 ⇒ **折行数越少越优先**。
  * 6/7. 同一块空白里的多条批注**联合布放**：先看这块空白能否一起放下（[shareBlankNotes]），
- *    放下后按「各自离自己的原文最近」互相交换位置，而不是先到先得。
+ *    放下后按「各自离自己的原文最近」互相交换位置，而不是先到先得；装不下时**内容长的先占**，
+ *    但让位要把短批注推远的净代价控制在 [NOTE_SHARE_SWAP_BUDGET_LINES] 行高以内。
  * 8. 不再截断：整句折行都放不下就直接塌缩成小图标（调用方只传 `complete` 候选）。
  * 9. 引线末端尽量垂直于原文（由上 / 下 / 左 / 右四向垂直进入）——由引线布线侧落实。
  */
@@ -67,7 +68,8 @@ private fun noteContentLength(note: NoteInk): Int = note.text.trim().count { it 
 /**
  * 两条批注「各自当前最好的位置」谁先落位（规则 1 → 6/7 → 2 …）。
  *
- * 1. **距离桶小的先落位**（规则 1）——距离仍然是绝对第一，长度只在同距时参与；
+ * 1. **距离桶小的先落位**（规则 1）——逐条取位时距离是绝对第一；长度只在同距、
+ *    或这块空白装不下所有组员（[shareBlankNotes] 的让位）时参与；
  * 2. 同距，且两条最好的位置落在**同一块空白**里 ⇒ **文字多的那条先落位**（规则 6/7，
  *    2026-12-07 用户定口）。真机「不足以引发质的形变。」就是这样被一条两字批注抢走正下方
  *    那格的：两者都离原文 2px，按方向名次「上」压过「下」，短的那条先占；长的那条在别处
@@ -308,6 +310,11 @@ internal fun noteRule4Ok(rect: Rect, union: Rect, em: Float, snugMargin: Boolean
  * 用「最远那条的距离」优先比较（先让最委屈的那条靠近，再比次远的），取最好的那种。
  * 组员里包括**还没放下**的批注：它若能与别人共用这块空白，就不用塌缩成图标。
  *
+ * 这块空白**装不下所有组员**时，按**内容长的先占**（2026-12-07 用户定口）：最长的那条
+ * 重新在这块空白里取位，其余组员已在别处放好、又不挡新安排的保持原位，只把被挤到的
+ * 那条退到它自己下一个最近位置；长批注自己没变近、或让位净代价超过
+ * [NOTE_SHARE_SWAP_BUDGET_LINES] 行高就不换（C 案），免把短批注甩到隔几行的页边距。
+ *
  * 组外的批注框始终是障碍，组内移动绝不挤走别人的位置。
  *
  * @return 与 [choices] 同源的新选择表（可能多出几条原本放不下的批注）。
@@ -331,6 +338,13 @@ internal fun shareBlankNotes(
     fun sameBlank(a: Rect, b: Rect): Boolean =
         min(a.right, b.right) - max(a.left, b.left) > 1f &&
             min(a.bottom, b.bottom) - max(a.top, b.top) > 1f
+
+    /** 组员按「内容长 → 自己最近候选近 → id」排：长批注先占，长度相同者先照顾更委屈的。 */
+    fun byLength(ids: List<Long>): List<Long> = ids.sortedWith(
+        compareByDescending<Long> { id -> byId[id]?.let { noteContentLength(it) } ?: 0 }
+            .thenBy { id -> candidatesByNote[id]?.minOfOrNull { it.distance } ?: Float.MAX_VALUE }
+            .thenBy { it },
+    )
 
     /**
      * 评判一组落位：先比最远那条，再比次远的……值越小越好。
@@ -392,6 +406,111 @@ internal fun shareBlankNotes(
         return group
     }
 
+    /**
+     * 让出这块空白的批注去哪儿：它自己按距离排好序的候选里，第一个既不撞 [blocked]
+     * （组外的框 + 组员的新框）又放得下的位置；候选表里没有就沿候选自己那块空白滑一格。
+     */
+    fun bestElsewhere(id: Long, blocked: List<NoteCandidate>): NoteCandidate? {
+        val note = byId[id] ?: return null
+        val list = candidatesByNote[id].orEmpty().sortedWith(order)
+        fun free(c: NoteCandidate) = blocked.none { c.conflicts(it, marginX, marginY) }
+        list.firstOrNull(::free)?.let { return it }
+        for ((i, c) in list.withIndex()) {
+            if (i >= NOTE_SLIDE_TRIES) break
+            slideWithinBlank(c, note.rects, blocked, marginX, marginY, em)?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * 长批注拿回空白、短批注让位后的**净代价**是否可接受（规则 6/7，用户 2026-12-07 定 C 案）。
+     *
+     * 先要求**长批注自己真的更近**：它只是「更长」、换到这块空白反而更远时，不值得让
+     * 别人让位（真机「弹簧」旁的一行长、一行短：短的本来就贴着自己的原文，硬让位只会
+     * 把长的那条也推远）。
+     *
+     * 再看净代价：逐条比对新旧距离，变远的记「代价」，变近的记「收获」；收获抵掉代价后
+     * 的净值不超过 [NOTE_SHARE_SWAP_BUDGET_LINES] 行高才换（真机「修复 / 变化」：两行长的
+     * 「修复」回到脚边，一行的「变化」退到同一行右侧，仍然贴着自己的原文）。
+     */
+    fun withinSwapBudget(
+        group: List<NoteChoice>,
+        current: List<NoteChoice>,
+        em: Float,
+        longestId: Long,
+    ): Boolean {
+        val old = current.associateBy { it.note.annotationId }
+        val longestBefore = old[longestId]?.candidate?.distance
+        val longestAfter = group.firstOrNull { it.note.annotationId == longestId }?.candidate?.distance
+            ?: return false
+        // 原本就没放下的长批注，现在放下就算变近；否则必须跨过一个 0.5px 距离桶。
+        if (longestBefore != null &&
+            noteDistanceBucket(longestAfter) >= noteDistanceBucket(longestBefore)
+        ) {
+            return false
+        }
+        var cost = 0f
+        var gain = 0f
+        for (c in group) {
+            // 原本没放下的批注不记「收获」：它不该成为把别人甩远的资本。
+            val prev = old[c.note.annotationId]?.candidate?.distance ?: continue
+            val d = c.candidate.distance
+            if (d > prev) cost += d - prev else gain += prev - d
+        }
+        return cost - gain <= NOTE_SHARE_SWAP_BUDGET_LINES * NOTE_BUBBLE_LINE_RATIO * em
+    }
+
+    /**
+     * 这块空白装不下全部组员时的「长批注优先」方案（2026-12-07 用户定口）。
+     *
+     * 最长的那条重新在这块空白里取位；**其余组员能不动就不动**——只有当它本来就在这块
+     * 空白里、和新安排撞上时才让位（规则 7：只因争抢这块空白让位，别把本来放得好好的
+     * 短批注顺带挪远）。让位的去**自己下一个最近的可行位置**（候选被挡就沿它那块空白滑）。
+     * 任何一条在别处都落不下就整体作废——宁可维持现状，也不把短批注挤成图标。
+     * 返回 null 表示没有可行方案。
+     *
+     * 这个方案还要过 [withinSwapBudget]：长批注自己得更近、净代价不超预算才作数（C 案）。
+     */
+    fun arrangeLongestFirst(blank: Rect, members: List<Long>, outside: List<NoteCandidate>): List<NoteChoice>? {
+        val kept = ArrayList<NoteChoice>(members.size)
+        val used = ArrayList<NoteCandidate>(members.size)
+        val pushed = ArrayList<Long>()
+        fun blocked(c: NoteCandidate) = (outside + used).any { c.conflicts(it, marginX, marginY) }
+        for ((index, id) in byLength(members).withIndex()) {
+            val note = byId[id] ?: return null
+            // 除最长的那条外，已经在别处放好、又不挡新安排的，原样保留。
+            val cur = chosen[id]
+            if (index > 0 && cur != null && !blocked(cur.candidate)) {
+                kept += cur
+                used += cur.candidate
+                continue
+            }
+            val inBlank = candidatesByNote[id].orEmpty()
+                .filter { sameBlank(it.freeRect, blank) }
+                .sortedWith(order)
+            var pick = inBlank.firstOrNull { !blocked(it) }
+            if (pick == null) {
+                pick = inBlank.firstNotNullOfOrNull { c ->
+                    slideWithinBlank(c, note.rects, outside + used, marginX, marginY, em)
+                }
+            }
+            if (pick == null) {
+                pushed += id
+            } else {
+                kept += NoteChoice(note, pick)
+                used += pick
+            }
+        }
+        if (kept.isEmpty()) return null
+        val moved = ArrayList<NoteChoice>(pushed.size)
+        for (id in pushed) {
+            val note = byId[id] ?: return null
+            val spot = bestElsewhere(id, outside + used + moved.map { it.candidate }) ?: return null
+            moved += NoteChoice(note, spot)
+        }
+        return kept + moved
+    }
+
     /** 组内所有放置顺序（≤ 5 条穷举；更多时只试几套确定性顺序）。 */
     fun orders(ids: List<Long>): List<List<Long>> {
         if (ids.size <= 1) return listOf(ids)
@@ -431,9 +550,15 @@ internal fun shareBlankNotes(
             val arrangement = arrange(o, blank, outside) ?: continue
             if (best == null || better(arrangement, best!!)) best = arrangement
         }
-        val win = best ?: return
-        // 与现状比：只有「真的更好」才替换（现状里没放下的成员 = 无穷远，一定更好）。
         val current = members.mapNotNull { chosen[it] }
+        // 这块空白装不下全部组员：按内容长的先占，短的退到自己的下一个位置（规则 6/7）。
+        // 但只在让位的净代价可接受时才换（C 案）——不能为了长批注把短批注甩到隔几行去。
+        val win = best ?: run {
+            val swap = arrangeLongestFirst(blank, members, outside) ?: return
+            if (!withinSwapBudget(swap, current, em, byLength(members).first())) return
+            swap
+        }
+        // 与现状比：只有「真的更好」才替换（现状里没放下的成员 = 无穷远，一定更好）。
         val improves = win.any { w -> chosen[w.note.annotationId] == null } ||
             current.isEmpty() || better(win, current)
         if (!improves) return
@@ -472,6 +597,12 @@ internal fun shareBlankNotes(
 
 /** 组内穷举放置顺序的上限（5! = 120 种；再多只试几套确定性顺序）。 */
 private const val MAX_SHARE_GROUP: Int = 5
+
+/**
+ * 长批注让位时的净代价上限（行高）：短批注多走的距离减去长批注省下的距离。
+ * 用户 2026-12-07 定「两行高的限制可以放宽」，取 3 行。
+ */
+internal const val NOTE_SHARE_SWAP_BUDGET_LINES: Float = 3f
 
 /** 一条批注最多给几个「被占住的最近候选」试滑到空格（规则 6）。 */
 private const val NOTE_SLIDE_TRIES: Int = 6

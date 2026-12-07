@@ -1567,8 +1567,8 @@ internal fun noteCandidates(
         val srcUnion = rectUnion(note.rects)
         val vertical = rect.bottom <= srcUnion.top + NOTE_GEOM_EPS ||
             rect.top >= srcUnion.bottom - NOTE_GEOM_EPS
-        // 横向互相包含：包含时没有「原文凸出的一侧」，贴着放画不出 L 形引线（规则 4）。
-        val xContained = rule4Contained(rect, srcUnion)
+        // 横向互相包含：包含时没有「原文凸出的一侧」，贴着放画不出 L 形引线（规则 4），
+        // 由后面的 1em 走廊判定剔除。
         val verticalGap = if (rect.top >= srcUnion.bottom - NOTE_GEOM_EPS) {
             rect.top - srcUnion.bottom
         } else {
@@ -1576,7 +1576,8 @@ internal fun noteCandidates(
         }
         var snugMargin = false
         if (vertical && verticalGap + NOTE_GEOM_EPS < metrics.em) {
-            // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。
+            // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。凸出 ≥1em 才算错开：
+            // 那一段就是 L 形引线的走廊，从框的侧边横出去、再竖着扎进原文。
             val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
             val offsetEnough = protrusion + NOTE_GEOM_EPS >= metrics.em
             if (!offsetEnough) {
@@ -1593,18 +1594,37 @@ internal fun noteCandidates(
                 if (!snugMargin) return
             }
         }
-        // 原文在 x 上凸出的那一侧要留 1em：引线从框那侧横着出去至少 0.5em，再折向原文。
-        val corridorPx = if (vertical) {
+        // 规则 4：与原文上下相邻、近侧又不足 1em 时，引线只能走 L（先横后竖），横段必须落在
+        // **原文凸出、且真是空白**的那一侧。只按「原文凸出多少」算会把下一行正文占掉的地方
+        // 也算成走廊（真机「不足以引发质的形变。」：原文左边凸出 149px，可这块空白从 x=956
+        // 才开始，走廊实际是 0）。留不出走廊的候选直接不要，由「远离原文 1em」的单引线候选
+        // 接手，不再退化成一条贴着字底横穿正文的引线。
+        //
+        // 只对**横向有重叠**的框设这道门槛：这时 L 的竖段就落在重叠处，横段必须挤在原文与框
+        // 之间那 1em 里，没空白就跨不过去。横向完全错开（框整个在原文一侧、如页边距那一列）
+        // 本来就不属于「横向没错开」，引线由布线另走一道弯，不在这里卡死——否则整列页边距
+        // 只剩锚点自己那一行能用，长批注全被逼成小图标（真机整页排满时的老问题）。
+        val xOverlap = srcUnion.left < rect.right - NOTE_GEOM_EPS &&
+            rect.left < srcUnion.right - NOTE_GEOM_EPS
+        // 空白矩形是按 `NOTE_MIN_MARGIN_PX` 外扩障碍后切出来的：它的边界比**真空白**内缩了
+        // 那一圈（例如 f.left = 真空白起点 + 2）。走廊量的是能画线的真空白，所以要把这 2px 补回去，
+        // 否则 1em 走廊永远差 2px（真机 313：框推到 f.left + 43 就已经是真空白 + 45，却被判成 43）。
+        val blankLo = f.left - NOTE_MIN_MARGIN_PX
+        val blankHi = f.right + NOTE_MIN_MARGIN_PX
+        val corridorPx = if (vertical && xOverlap) {
             val leftOut = srcUnion.left < rect.left - NOTE_GEOM_EPS
             val rightOut = srcUnion.right > rect.right + NOTE_GEOM_EPS
             max(
-                if (leftOut) rect.left - f.left else 0f,
-                if (rightOut) f.right - rect.right else 0f,
+                if (leftOut) min(rect.left, srcUnion.right) - max(blankLo, srcUnion.left) else 0f,
+                if (rightOut) min(blankHi, srcUnion.right) - max(rect.right, srcUnion.left) else 0f,
             )
         } else {
             0f
         }
-        val corridorEnough = !vertical || xContained || corridorPx + NOTE_GEOM_EPS >= metrics.em
+        val needsCorridor = vertical && xOverlap && verticalGap + NOTE_GEOM_EPS < metrics.em
+        val corridorEnough = !needsCorridor || corridorPx + NOTE_GEOM_EPS >= metrics.em
+        // 页边距例外（原文贴行首 / 行末，引线改走页边空白）不要求版心内的这条走廊。
+        if (!corridorEnough && !snugMargin) return
         out += NoteCandidate(
             annotationId = note.annotationId,
             rect = rect,
@@ -1929,9 +1949,8 @@ internal fun noteCandidates(
                 emitBelow(f, rowIndex, row, ring, tier, reserveX)
             }
         }
-        // 四个斜向（2026-10-27 用户定口）：**纵向近侧只留 2px、不推远**——横向特意错开一个字，
-        // 就是为了让引线从框的侧边出去、沿那道空隙折成 L 形再竖着进字下（见 [finish]）。
-        // 横向近侧与远侧按留白档：近侧先保 1em，压缩档 2px；远侧 0.5em → 2px（见 [cornerNearPadX]）。
+        // 上下相邻、横向错开（规则 4）：纵向近侧只留 2px、不推远——横向让出的那一段
+        // 就是 L 形引线的走廊（先横后竖），推远反而看不出这条批注在说哪段字。
         val nearCorner = NOTE_MIN_MARGIN_PX
         for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
             val y = row.rect.bottom + nearCorner
@@ -1955,7 +1974,7 @@ internal fun noteCandidates(
                 emitAbove(f, rowIndex, row, ring, tier, reserveX)
             }
         }
-        // 四个斜向同 emitBelowFamily：纵向近侧贴着行放，横向近侧按留白档（先保 1em）。
+        // 上下相邻、横向错开同 emitBelowFamily：纵向近侧贴着行放，横向按规则 4 让出 L 形走廊。
         val nearCorner = NOTE_MIN_MARGIN_PX
         for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
             val y = row.rect.top - nearCorner
@@ -3627,11 +3646,17 @@ internal fun routeNoteArrow(
             } else {
                 null
             }
+            // 高亮标注停在「行框」上，可高亮底色（选区墨迹）与行框并不总是逐像素对齐：
+            // 选区按字身盒量，行框按排版行量，真机上能差两三个像素（真机 313：行框下边 1199.2，
+            // 高亮底色下边 1202）。只认行框的话，竖进的箭头尖会落在底色里，整条干净的 L 被判成
+            // 「扎进自己的选区」，四角只能退化成贴边横走的杂线（规则第 9 条口径「宁可被框盖住，
+            // 也不能扎进高亮底色」）。所以竖进端点取**两者的并集**，谁更低就停在谁的外侧。
+            val entryBox = if (rowBoxEntry) box else rectUnion(listOf(box) + rowInk)
             ArrowTarget(
                 glyph = glyph,
                 obstacles = nearObstacles,
                 gapYs = liftYs + arrowGapMidYs(nearObstacles).sortedBy { abs(it - midY) },
-                box = box,
+                box = entryBox,
                 // 指到哪个字，就从那个字的边上进：它自己不算「穿字」。整行字高不齐时
                 // （'r' 比汉字矮）旧口径会把「落在字顶边」当成扎进行内，干净的竖进全被毙掉。
                 own = rectUnion(rowInk.filter { it != glyph }.ifEmpty { listOf(glyph) }),
@@ -4007,18 +4032,16 @@ internal fun routeNoteArrow(
             // 近端被框自己盖住时，别一下子跳到另一头：整条选区都是文字，横段只要走出半个字
             // 就能拐下去，落点仍在**这一行选区**的字上，引线短得多（2026-11-01 用户定口，
             // 真机「把握基本面」：横段横穿五个字，其实第一个字上方就有选区文字）。
-            if (bestOfTarget == null) {
-                val turnGap = max(bubbleEm * 0.5f, minCorridor)
-                val rowLo = max(insetLo, t.own.left + minCorridor)
-                val rowHi = min(insetHi, t.own.right - minCorridor)
-                if (rowLo <= rowHi) {
-                    for (x in floatArrayOf(bubble.left - turnGap, bubble.right + turnGap)) {
-                        if (x < rowLo - 0.01f || x > rowHi + 0.01f) continue
-                        // 和近端 / 另一头本来就在同一个位置时，交给那两个标准落点，
-                        // 免得同样的缩进因为框宽不同多偏出几像素。
-                        if (abs(x - near) < minCorridor || abs(x - far) < minCorridor) continue
-                        tryAt(x)
-                    }
+            val turnGap = max(bubbleEm * 0.5f, minCorridor)
+            val rowLo = max(insetLo, t.own.left + minCorridor)
+            val rowHi = min(insetHi, t.own.right - minCorridor)
+            if (bestOfTarget == null && rowLo <= rowHi) {
+                for (x in floatArrayOf(bubble.left - turnGap, bubble.right + turnGap)) {
+                    if (x < rowLo - 0.01f || x > rowHi + 0.01f) continue
+                    // 和近端 / 另一头本来就在同一个位置时，交给那两个标准落点，
+                    // 免得同样的缩进因为框宽不同多偏出几像素。
+                    if (abs(x - near) < minCorridor || abs(x - far) < minCorridor) continue
+                    tryAt(x)
                 }
             }
             // 近端**画不成 L**（那一头落在框底下 / 走廊太窄）时，改指另一头——与缝宽无关：

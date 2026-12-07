@@ -2781,6 +2781,50 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `highlight leader stops under the highlight band instead of running along it`() {
+        // 真机 313（2026-12-07）：高亮选区带 (806.6,1134)-(1260.6,1202)，行框下边只到 1199.2，
+        // 比高亮底色高两个多像素。竖进端点按行框量时那一点其实还在底色里，干净的 L 被判成
+        // 「扎进自己的选区」，最后画出一条 285px 的横线贴着粉色底边走、带箭头压在底色上
+        // （规则第 12 条明令不许）。端点要取行框与选区墨迹的**并集**，停在底色下边。
+        val band = rect(806.6f, 1134f, 1260.6f, 1202f)
+        val rowB = rect(125f, 1131.2f, 1260.6f, 1199.2f)
+        val rowC = rect(125f, 1199.2f, 664f, 1267.2f)
+        val glyphs = buildList {
+            var x = 125f
+            while (x < rowB.right) {
+                add(rect(x, rowB.top, min(x + 39.3f, rowB.right), rowB.bottom))
+                x += 41.27f
+            }
+            x = 125f
+            while (x < rowC.right) {
+                add(rect(x, rowC.top + 18.8f, min(x + 39.3f, rowC.right), rowC.bottom - 9.2f))
+                x += 41.27f
+            }
+        }
+        val bubble = rect(956f, 1204f, 1618.9f, 1262.7f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(band),
+            glyphs = glyphs,
+            lineH = 58.65f,
+            side = NoteSide.BELOW_RIGHT,
+            lineBoxes = listOf(rowB, rowC),
+            targetInk = listOf(band),
+            cornerInk = listOf(band),
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("四角 L 应画成两段：$pts", 3, pts.size)
+        assertEquals("竖段停在高亮带下边", 1202f, pts.last().y, 0.5f)
+        assertTrue("落点要在选区的收角带里：$pts", pts.last().x in band.left..band.right)
+        for ((a, b) in pts.zipWithNext()) {
+            val overlapY = min(max(a.y, b.y), band.bottom) - max(min(a.y, b.y), band.top)
+            val overlapX = min(max(a.x, b.x), band.right) - max(min(a.x, b.x), band.left)
+            assertTrue("任一段都不得压在高亮底色上：$pts", !(overlapY > 0.01f && overlapX > 0.01f))
+        }
+    }
+
+    @Test
     fun `underline note entering from the side still stops at the ink edge`() {
         // 横着进的 y 被夹在字身中部，下划线在字下方、够不着：x 仍停在字墨迹的边上，
         // 不必为了那条线再往外让（那样只会把箭头推远）。
@@ -4441,4 +4485,59 @@ class NoteBubblesTest {
         val end = pts.last()
         assertTrue("末段要横着走到「boxes」上方：$pts", end.y in 795f..800f)
         assertTrue("箭头要落在「boxes」的横向范围里：$pts", end.x in 737.9f..836.2f)    }
+
+    /**
+     * 真机 2026-12-07（313 / 318）：313 的选区在满行行末，下一行只排了半行（右端 956），
+     * 它脚下整块二维空白空着。若 1em 走廊按「原文凸出多少」算（把下一行正文占掉的地方也算成
+     * 走廊），贴身那格会被判成「走廊只有 2px」直接丢掉，313 只能退到上一行，「变化」于是
+     * 占走了它脚边的位置。走廊必须按**真空白**量，长批注在同距争这块空白时先占。
+     */
+    @Test
+    fun `long note keeps the blank right below its line and wins it over a short one`() {
+        fun glyphRow(y0: Float, y1: Float, right: Float) = buildList {
+            var x = 125f
+            while (x < right) {
+                add(rect(x, y0, min(x + 41.27f, right), y1))
+                x += 41.27f
+            }
+        }
+        val text = glyphRow(1079f, 1122f, 1715f) +
+            glyphRow(1147f, 1190f, 1715f) +
+            glyphRow(1218f, 1258f, 956f) +
+            glyphRow(1288f, 1330f, 1715f)
+        val bubbles = place(
+            notes = listOf(
+                noteInk(313, listOf(rect(806.6f, 1134f, 1260.6f, 1202f)), "不足以引发质的形变。"),
+                noteInk(318, listOf(rect(1115f, 1270f, 1205f, 1338f)), "变化"),
+            ),
+            textInk = text,
+            arrowInk = text,
+            textLines = listOf(
+                NoteTextLine(rect(125f, 1066f, 1715f, 1134f), 0, 0),
+                NoteTextLine(rect(125f, 1134f, 1715f, 1202f), 0, 1),
+                NoteTextLine(rect(125f, 1202f, 956f, 1270f), 0, 2),
+                NoteTextLine(rect(125f, 1270f, 1715f, 1338f), 0, 3),
+            ),
+            contentLeft = 125f,
+            contentRight = 1715f,
+            contentBottom = 2800f,
+            pageRight = 1840f,
+            pageBottom = 2800f,
+            fontPx = 62.5f,
+        ).associateBy { it.annotationId }
+        val long = bubbles.getValue(313)
+        assertTrue("313 不该退成小图标：$long", !long.compact)
+        assertTrue(
+            "313 要落回行末脚边（1204 上下），而不是被挤到上一行：top=${long.topPx}",
+            long.topPx in 1200f..1215f,
+        )
+        assertTrue(
+            "313 的框要给原文右侧让出 1em 真空白（不能压在 956 那一段正文上）：left=${long.leftPx}",
+            long.leftPx >= 956f + long.fontPx - 1f,
+        )
+        // 引线：先横后竖，竖段垂直扎进高亮带下边（规则 4 / 9）。
+        val pts = arrowPoints(long.arrow!!)
+        assertEquals("313 应是两段 L：$pts", 3, pts.size)
+        assertEquals("竖段停在高亮带下边", 1202f, pts.last().y, 1f)
+    }
 }

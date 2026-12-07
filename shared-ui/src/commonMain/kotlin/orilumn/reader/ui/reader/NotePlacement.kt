@@ -61,12 +61,50 @@ internal fun notePlacementOrder(): Comparator<NoteCandidate> =
         .thenBy { it.rect.left }
         .thenBy { it.annotationId }
 
+/** 批注正文的有效字数（不含换行）：规则 6/7 的「内容更长」按它比。 */
+private fun noteContentLength(note: NoteInk): Int = note.text.trim().count { it != '\n' }
+
+/**
+ * 两条批注「各自当前最好的位置」谁先落位（规则 1 → 6/7 → 2 …）。
+ *
+ * 1. **距离桶小的先落位**（规则 1）——距离仍然是绝对第一，长度只在同距时参与；
+ * 2. 同距，且两条最好的位置落在**同一块空白**里 ⇒ **文字多的那条先落位**（规则 6/7，
+ *    2026-12-07 用户定口）。真机「不足以引发质的形变。」就是这样被一条两字批注抢走正下方
+ *    那格的：两者都离原文 2px，按方向名次「上」压过「下」，短的那条先占；长的那条在别处
+ *    找不到这么宽的一格，只能退到隔一行去。同距时先比长度，方向名次让位。
+ * 3. 其余按 [notePlacementOrder]：方向 → 1em 走廊 → 折行数 → 坐标；
+ * 4. 不用滑动就能放下的优先（同一格能直接放，就别用滑出来的等价格）。
+ */
+private fun betterPlacement(
+    note: NoteInk,
+    cand: NoteCandidate,
+    slid: Boolean,
+    thanNote: NoteInk,
+    thanCand: NoteCandidate,
+    thanSlid: Boolean,
+    order: Comparator<NoteCandidate>,
+): Boolean {
+    val bucket = noteDistanceBucket(cand.distance) - noteDistanceBucket(thanCand.distance)
+    if (bucket != 0) return bucket < 0
+    if (cand.freeRect == thanCand.freeRect) {
+        val longer = noteContentLength(note) - noteContentLength(thanNote)
+        if (longer != 0) return longer > 0
+    }
+    val cmp = order.compare(cand, thanCand)
+    if (cmp != 0) return cmp < 0
+    if (slid != thanSlid) return !slid
+    return note.annotationId < thanNote.annotationId
+}
+
 /**
  * 全页分配（规则 1）：**谁离自己的原文最近，谁先拿位置**。
  *
  * 每一步在所有还没放下的批注里挑「它当前最好、且不与已放框冲突的候选」距离最小的那条落位；
  * 被挑走的空白不会留给更远的那条。与旧实现按正文行自上而下逐条取位的区别就在这里：
  * 旧实现先到先得，一条批注能把另一条更近的位置占掉。
+ *
+ * 同距时同一块空白里的争抢按文字多少决胜（见 [betterPlacement]）：文字多的先占，
+ * 短的那条退到自己的下一个位置——它往往只差几像素，长的那条换个地方可能整块空白都没了。
  *
  * @return 放下的批注（没放下的由调用方退成小图标）。
  */
@@ -133,11 +171,7 @@ internal fun placeNotesByDistance(
         for (n in remaining) {
             val (cand, slid) = bestFor(n) ?: continue
             val b = bestCand
-            val cmp = if (b == null) -1 else order.compare(cand, b)
-            if (b == null || cmp < 0 ||
-                (cmp == 0 && !slid && bestSlid) ||
-                (cmp == 0 && slid == bestSlid && n.annotationId < bestNote!!.annotationId)
-            ) {
+            if (b == null || betterPlacement(n, cand, slid, bestNote!!, b, bestSlid, order)) {
                 bestNote = n
                 bestCand = cand
                 bestSlid = slid
@@ -229,17 +263,6 @@ internal fun slideWithinBlank(
     } else {
         search(slideX = false, slideY = true) ?: search(slideX = true, slideY = true)
     }
-}
-
-/**
- * 框与原文在 x 轴上互相包含（框盖住原文，或原文盖住框）。只有竖直相邻时才可能成立。
- */
-internal fun rule4Contained(rect: Rect, union: Rect): Boolean {
-    val vertical = rect.bottom <= union.top + NOTE_PLACE_EPS ||
-        rect.top >= union.bottom - NOTE_PLACE_EPS
-    if (!vertical) return false
-    return (rect.left <= union.left + NOTE_PLACE_EPS && rect.right >= union.right - NOTE_PLACE_EPS) ||
-        (rect.left >= union.left - NOTE_PLACE_EPS && rect.right <= union.right + NOTE_PLACE_EPS)
 }
 
 /** 两个矩形之间的最短距离（相交为 0）：规则 1 的「任意点最短距离」。 */

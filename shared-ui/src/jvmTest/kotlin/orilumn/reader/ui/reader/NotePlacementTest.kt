@@ -172,7 +172,6 @@ class NotePlacementTest {
     @Test
     fun `rule 4 rejects a snug box that neither offsets nor keeps one em`() {
         val ink = rect(0f, 100f, 100f, 140f)
-        assertTrue("正上方、横向完全罩住原文 ⇒ 包含", rule4Contained(rect(10f, 80f, 90f, 100f), ink))
         assertFalse(
             "贴着原文（0 空档）、两侧只各凸出 2px ⇒ 画不出引线",
             noteRule4Ok(rect(2f, 80f, 98f, 100f), ink, 10f),
@@ -193,7 +192,6 @@ class NotePlacementTest {
             "原文贴行首 / 行末：引线走页边距那一侧，允许贴着放",
             noteRule4Ok(rect(10f, 80f, 90f, 100f), ink, 10f, snugMargin = true),
         )
-        assertFalse("横向错开的框不算包含", rule4Contained(rect(110f, 80f, 150f, 100f), ink))
     }
 
     @Test
@@ -220,5 +218,68 @@ class NotePlacementTest {
         assertEquals("两条都留在同一块空白里", free, b1.freeRect)
         assertEquals("两条都留在同一块空白里", free, b2.freeRect)
         assertTrue("第二条滑到第一条旁边", abs(b2.rect.left - b1.rect.left) >= 40f)
+    }
+
+    /** 规则 6/7（2026-12-07 用户定口）：同距、同一块空白里的争抢，文字多的那条先占。 */
+    @Test
+    fun `same blank at the same distance goes to the longer note`() {
+        val blank = rect(0f, 0f, 200f, 20f)
+        val other = rect(0f, 200f, 200f, 300f)
+        val short = NoteInk(1, "短", 0, listOf(rect(0f, 20f, 40f, 40f)))
+        val long = NoteInk(2, "长".repeat(8), 0, listOf(rect(0f, 40f, 40f, 60f)))
+        // 两条的最近去处都是 blank、都离原文 2px，框互相重叠（这块空白只放得下一条）。
+        // 短的那条方向名次更好（上 vs 右下）——不看长度就是它先占（真机 313 / 318 的形态）。
+        val candidates = mapOf(
+            1L to listOf(
+                cand(1, rect(0f, 0f, 40f, 19f), free = blank, side = NoteSide.ABOVE, distance = 2f),
+                cand(1, rect(0f, 200f, 40f, 219f), free = other, distance = 40f),
+            ),
+            2L to listOf(
+                cand(2, rect(0f, 0f, 190f, 19f), free = blank, side = NoteSide.BELOW_RIGHT, distance = 2f),
+                cand(2, rect(0f, 200f, 190f, 219f), free = other, distance = 41f),
+            ),
+        )
+        val placed = placeNotesByDistance(
+            notes = listOf(short, long),
+            candidatesByNote = candidates,
+            marginX = 0f,
+            marginY = 0f,
+            em = 10f,
+        )
+        val byId = placed.associateBy { it.note.annotationId }
+        assertEquals("长批注拿走这块空白", blank, byId.getValue(2L).candidate.freeRect)
+        assertEquals(2f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals("短批注退到自己的下一个位置", 40f, byId.getValue(1L).candidate.distance, 0.01f)
+    }
+
+    /** 距离仍在长度之前：更远的长批注不能抢走近处那格。 */
+    @Test
+    fun `a longer note does not take a blank from a much nearer one`() {
+        val blank = rect(0f, 0f, 200f, 20f)
+        val other = rect(0f, 200f, 200f, 300f)
+        val short = NoteInk(1, "短", 0, listOf(rect(0f, 20f, 40f, 40f)))
+        val long = NoteInk(2, "长".repeat(8), 0, listOf(rect(0f, 40f, 40f, 60f)))
+        // 长的在这块空白里离原文 11px，短的是 2px：不是同距，长度不参与（规则 1 绝对第一）。
+        val candidates = mapOf(
+            1L to listOf(
+                cand(1, rect(0f, 0f, 40f, 19f), free = blank, side = NoteSide.ABOVE, distance = 2f),
+                cand(1, rect(0f, 200f, 40f, 219f), free = other, distance = 40f),
+            ),
+            2L to listOf(
+                cand(2, rect(0f, 0f, 190f, 19f), free = blank, distance = 11f),
+                cand(2, rect(0f, 200f, 190f, 219f), free = other, distance = 41f),
+            ),
+        )
+        val placed = placeNotesByDistance(
+            notes = listOf(short, long),
+            candidatesByNote = candidates,
+            marginX = 0f,
+            marginY = 0f,
+            em = 10f,
+        )
+        val byId = placed.associateBy { it.note.annotationId }
+        assertEquals("近的那条保住空白", blank, byId.getValue(1L).candidate.freeRect)
+        assertEquals(2f, byId.getValue(1L).candidate.distance, 0.01f)
+        assertEquals("长批注退到自己的下一个位置", 41f, byId.getValue(2L).candidate.distance, 0.01f)
     }
 }

@@ -1,0 +1,224 @@
+package orilumn.reader.ui.reader
+
+import androidx.compose.ui.geometry.Rect
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 距离优先布点（2026-12-07 用户定稿）的单元测试。
+ *
+ * 这里只测 [NotePlacement.kt] 里的纯几何口径：距离 → 方向 → 1em 引线走廊 → 折行数，
+ * 以及共用空白时的滑动与联合布放。候选生成（空白切分、规则 4 的错开判定）由 `NoteBubblesTest` 覆盖。
+ */
+class NotePlacementTest {
+
+    private fun rect(left: Float, top: Float, right: Float, bottom: Float) =
+        Rect(left, top, right, bottom)
+
+    private fun note(id: Long, ink: Rect = rect(0f, 0f, 40f, 20f)) = NoteInk(
+        annotationId = id,
+        text = "想法",
+        argb = 0xFF000000.toInt(),
+        rects = listOf(ink),
+    )
+
+    private fun cand(
+        id: Long,
+        box: Rect,
+        free: Rect = rect(0f, 0f, 1000f, 1000f),
+        side: NoteSide = NoteSide.BELOW,
+        distance: Float = 2f,
+        lines: Int = 1,
+        corridorEnough: Boolean = true,
+    ) = NoteCandidate(
+        annotationId = id,
+        rect = box,
+        freeRect = free,
+        lines = lines,
+        complete = true,
+        shownChars = 5,
+        side = side,
+        ring = 0,
+        distance = distance,
+        corridorEnough = corridorEnough,
+    )
+
+    @Test
+    fun `distance beats direction`() {
+        val nearRight = cand(1, rect(100f, 0f, 140f, 20f), side = NoteSide.RIGHT, distance = 2f)
+        val farAbove = cand(2, rect(100f, 0f, 140f, 20f), side = NoteSide.ABOVE, distance = 9f)
+        val ordered = listOf(farAbove, nearRight).sortedWith(notePlacementOrder())
+        assertEquals("距离绝对第一，方向不能翻盘", listOf(1L, 2L), ordered.map { it.annotationId })
+    }
+
+    @Test
+    fun `distance within half a pixel is a tie and direction decides`() {
+        val above = cand(1, rect(0f, 0f, 40f, 20f), side = NoteSide.ABOVE, distance = 2.2f)
+        val below = cand(2, rect(0f, 0f, 40f, 20f), side = NoteSide.BELOW, distance = 2f)
+        val ordered = listOf(below, above).sortedWith(notePlacementOrder())
+        assertEquals(
+            "0.5px 内算同距，按「上 → 右 → 下 → 左」",
+            listOf(NoteSide.ABOVE, NoteSide.BELOW),
+            ordered.map { it.side },
+        )
+    }
+
+    @Test
+    fun `one em corridor beats fewer lines and x containment is not a criterion`() {
+        val narrow = cand(3, rect(0f, 0f, 40f, 20f), corridorEnough = false)
+        val wide = cand(4, rect(0f, 0f, 40f, 20f), corridorEnough = true, lines = 3)
+        assertEquals(
+            "1em 走廊够了优先于折行更少",
+            listOf(4L, 3L),
+            listOf(narrow, wide).sortedWith(notePlacementOrder()).map { it.annotationId },
+        )
+    }
+
+    @Test
+    fun `fewer wrapped lines wins when distance direction and corridor tie`() {
+        val three = cand(1, rect(0f, 0f, 40f, 20f), lines = 3)
+        val one = cand(2, rect(0f, 0f, 40f, 20f), lines = 1)
+        assertEquals(
+            "以上都相同才比折行数",
+            listOf(2L, 1L),
+            listOf(three, one).sortedWith(notePlacementOrder()).map { it.annotationId },
+        )
+    }
+
+    @Test
+    fun `nearer note takes the only shared slot`() {
+        val slot = rect(0f, 0f, 40f, 20f)
+        val near = cand(1, slot, free = slot, distance = 2f)
+        val far = cand(2, slot, free = slot, distance = 30f)
+        val placed = placeNotesByDistance(
+            notes = listOf(note(1), note(2)),
+            candidatesByNote = mapOf(1L to listOf(near), 2L to listOf(far)),
+            marginX = 1f,
+            marginY = 1f,
+            em = 10f,
+        )
+        assertEquals("只有一格时归离自己原文最近的那条", listOf(1L), placed.map { it.note.annotationId })
+    }
+
+    @Test
+    fun `overlapping candidates do not both get placed when there is no room`() {
+        val a = cand(1, rect(0f, 0f, 40f, 20f), free = rect(0f, 0f, 40f, 20f), distance = 2f)
+        val b = cand(2, rect(0f, 0f, 40f, 20f), free = rect(0f, 0f, 40f, 20f), distance = 3f)
+        val placed = placeNotesByDistance(
+            notes = listOf(note(1), note(2)),
+            candidatesByNote = mapOf(1L to listOf(a), 2L to listOf(b)),
+            marginX = 1f,
+            marginY = 1f,
+            em = 10f,
+        )
+        assertEquals(1, placed.size)
+    }
+
+    @Test
+    fun `non overlapping candidates both get placed`() {
+        val a = cand(1, rect(0f, 0f, 40f, 20f), free = rect(0f, 0f, 40f, 20f), distance = 2f)
+        val b = cand(2, rect(60f, 0f, 100f, 20f), free = rect(60f, 0f, 100f, 20f), distance = 3f)
+        val placed = placeNotesByDistance(
+            notes = listOf(note(1), note(2)),
+            candidatesByNote = mapOf(1L to listOf(a), 2L to listOf(b)),
+            marginX = 1f,
+            marginY = 1f,
+            em = 10f,
+        )
+        assertEquals(2, placed.size)
+        assertFalse(
+            "两条不能重叠",
+            placed[0].candidate.conflicts(placed[1].candidate, 1f, 1f),
+        )
+    }
+
+    @Test
+    fun `slide within blank moves along the band to the nearest free slot`() {
+        val free = rect(0f, 0f, 200f, 20f)
+        val blocked = cand(2, rect(0f, 0f, 40f, 20f), free = free, distance = 0f)
+        val moving = cand(1, rect(0f, 0f, 40f, 20f), free = free)
+        val slid = slideWithinBlank(
+            c = moving,
+            anchors = listOf(rect(0f, 30f, 80f, 50f)),
+            placed = listOf(blocked),
+            marginX = 1f,
+            marginY = 1f,
+            em = 10f,
+        )
+        assertTrue("横带里应能向右滑出一格", slid != null)
+        assertEquals("滑到被占格右缘 + 间距", 41f, slid!!.rect.left, 0.5f)
+        assertEquals("横向滑动不改纵向位置", 0f, slid.rect.top, 0.5f)
+        assertFalse("滑完不能压住已放的那条", slid.conflicts(blocked, 1f, 1f))
+    }
+
+    @Test
+    fun `slide gives up when the blank cannot hold the box`() {
+        val free = rect(0f, 0f, 30f, 20f)
+        val c = cand(1, rect(0f, 0f, 40f, 20f), free = free)
+        val slid = slideWithinBlank(
+            c = c,
+            anchors = listOf(rect(0f, 30f, 80f, 50f)),
+            placed = emptyList(),
+            marginX = 1f,
+            marginY = 1f,
+            em = 10f,
+        )
+        assertEquals("空白比框窄时滑不动", null, slid)
+    }
+
+    @Test
+    fun `rule 4 rejects a snug box that neither offsets nor keeps one em`() {
+        val ink = rect(0f, 100f, 100f, 140f)
+        assertTrue("正上方、横向完全罩住原文 ⇒ 包含", rule4Contained(rect(10f, 80f, 90f, 100f), ink))
+        assertFalse(
+            "贴着原文（0 空档）、两侧只各凸出 2px ⇒ 画不出引线",
+            noteRule4Ok(rect(2f, 80f, 98f, 100f), ink, 10f),
+        )
+        assertTrue(
+            "推到 1em 外可以画直引线",
+            noteRule4Ok(rect(10f, 70f, 90f, 90f), ink, 10f),
+        )
+        assertTrue(
+            "原文凸出框外 1em ⇒ 竖段落在框外那一侧，贴着放也画得出来",
+            noteRule4Ok(rect(10f, 80f, 110f, 100f), ink, 10f),
+        )
+        assertFalse(
+            "框比原文宽（两侧都不凸出）不算错开",
+            noteRule4Ok(rect(-5f, 80f, 105f, 100f), ink, 10f),
+        )
+        assertTrue(
+            "原文贴行首 / 行末：引线走页边距那一侧，允许贴着放",
+            noteRule4Ok(rect(10f, 80f, 90f, 100f), ink, 10f, snugMargin = true),
+        )
+        assertFalse("横向错开的框不算包含", rule4Contained(rect(110f, 80f, 150f, 100f), ink))
+    }
+
+    @Test
+    fun `share blank moves a note into the free slot beside the placed one`() {
+        val free = rect(0f, 0f, 200f, 20f)
+        val n1 = note(1, rect(10f, 20f, 50f, 40f))
+        val n2 = note(2, rect(60f, 20f, 100f, 40f))
+        val slot = rect(0f, 0f, 40f, 20f)
+        val c1 = cand(1, slot, free = free, distance = 2f)
+        val c2 = cand(2, slot, free = free, distance = 2f)
+        val result = shareBlankNotes(
+            notes = listOf(n1, n2),
+            choices = listOf(NoteChoice(n1, c1)),
+            candidatesByNote = mapOf(1L to listOf(c1), 2L to listOf(c2)),
+            marginX = 1f,
+            marginY = 1f,
+            em = 10f,
+        )
+        assertEquals("原本没放下的第二条也要共用这块空白", setOf(1L, 2L), result.map { it.note.annotationId }.toSet())
+        val byId = result.associateBy { it.note.annotationId }
+        val b1 = byId.getValue(1L).candidate
+        val b2 = byId.getValue(2L).candidate
+        assertFalse("共用空白的两条不能重叠", b1.conflicts(b2, 1f, 1f))
+        assertEquals("两条都留在同一块空白里", free, b1.freeRect)
+        assertEquals("两条都留在同一块空白里", free, b2.freeRect)
+        assertTrue("第二条滑到第一条旁边", abs(b2.rect.left - b1.rect.left) >= 40f)
+    }
+}

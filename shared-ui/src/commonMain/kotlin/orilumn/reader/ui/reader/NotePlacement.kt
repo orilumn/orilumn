@@ -1,0 +1,454 @@
+package orilumn.reader.ui.reader
+
+import androidx.compose.ui.geometry.Rect
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * **距离优先布点**（2026-12-07 用户定稿，取代 §0.1「整句 + 环 + 折行 + 就近 + 方向」的阶梯）。
+ *
+ * 口径（用户原话的落地，逐条对应）：
+ *
+ * 1. **距离绝对第一**：批注对应的原文与批注文字行盒之间的**任意点最短距离**（[NoteCandidate.distance]）。
+ *    `第 n 圈`、`整句档 / 截断档`、`同侧`、`跨越别的批注` 这些旧阶梯全部作废。
+ * 2. 距离相同（0.5px 分桶）⇒ **上 → 右 → 下 → 左**（四个斜向归入各自的上下方向：
+ *    右上算「上」、右下算「下」）。
+ * 3. 同距离的短行右侧位置**从右到左**归位：本行最右那条的原文离这段空白最近，距离自然先选它；
+ *    后面的批注不会去抢（它自己更远）。
+ * 4. 竖直相邻（正上 / 正下）时，与原文**没错开**（原文在两侧都没有凸出 1em）就**不许贴着放**：
+ *    近侧要留够 1em，竖直引线才画得出来；错开了（原文凸出 ≥ 1em）或原文贴行首 / 行末
+ *    （引线走页边距那一侧）才允许贴着放。L 形引线先横后竖，竖段落在框外原文凸出的那一侧。
+ *    这条只是候选能否成立的门槛，不参与同距决胜——一行正上方不会因为盖住原文而输给两行斜上方。
+ * 5. 以上都相同 ⇒ **折行数越少越优先**。
+ * 6/7. 同一块空白里的多条批注**联合布放**：先看这块空白能否一起放下（[shareBlankNotes]），
+ *    放下后按「各自离自己的原文最近」互相交换位置，而不是先到先得。
+ * 8. 不再截断：整句折行都放不下就直接塌缩成小图标（调用方只传 `complete` 候选）。
+ * 9. 引线末端尽量垂直于原文（由上 / 下 / 左 / 右四向垂直进入）——由引线布线侧落实。
+ */
+internal const val NOTE_PLACE_EPS: Float = 0.5f
+
+/** 方向名次（规则 2）：上 → 右 → 下 → 左；上下两侧的斜向归入上下。 */
+internal fun noteDirectionRank(side: NoteSide): Int = when (side) {
+    NoteSide.ABOVE, NoteSide.ABOVE_LEFT, NoteSide.ABOVE_RIGHT -> 0
+    NoteSide.RIGHT -> 1
+    NoteSide.BELOW, NoteSide.BELOW_LEFT, NoteSide.BELOW_RIGHT -> 2
+    NoteSide.LEFT -> 3
+    NoteSide.OTHER -> 4
+}
+
+/** 距离分桶：半像素以内的差视觉上分不出来，交给后面的判据决胜（规则 2「距离相同」）。 */
+internal fun noteDistanceBucket(distancePx: Float): Int =
+    (max(0f, distancePx) / 0.5f).roundToInt()
+
+/**
+ * 候选的先后（规则 1 → 5）：距离 → 方向 → 1em 引线走廊 → 折行数 → 坐标。
+ *
+ * **x 是否包含原文不参与决胜**：只要近侧空档够 1em，引线就能从中线垂直扎进原文，
+ * 与「错开画 L 形」同样合法；真正画不出来的紧贴包含在候选生成时就已剔除
+ * （见 `NoteCandidateScope.add`）。把它排在这里只会让「一行、正上方」输给
+ * 「两行、斜上方」——正是用户 2026-12-07 指出的问题。
+ *
+ * 坐标只作确定性兜底：同样的输入必须给出同样的结果（同一页翻来翻去不能跳）。
+ */
+internal fun notePlacementOrder(): Comparator<NoteCandidate> =
+    compareBy<NoteCandidate> { noteDistanceBucket(it.distance) }
+        .thenBy { noteDirectionRank(it.side) }
+        .thenBy { if (it.corridorEnough) 0 else 1 }
+        .thenBy { it.lines }
+        .thenBy { it.rect.top }
+        .thenBy { it.rect.left }
+        .thenBy { it.annotationId }
+
+/**
+ * 全页分配（规则 1）：**谁离自己的原文最近，谁先拿位置**。
+ *
+ * 每一步在所有还没放下的批注里挑「它当前最好、且不与已放框冲突的候选」距离最小的那条落位；
+ * 被挑走的空白不会留给更远的那条。与旧实现按正文行自上而下逐条取位的区别就在这里：
+ * 旧实现先到先得，一条批注能把另一条更近的位置占掉。
+ *
+ * @return 放下的批注（没放下的由调用方退成小图标）。
+ */
+internal fun placeNotesByDistance(
+    notes: List<NoteInk>,
+    candidatesByNote: Map<Long, List<NoteCandidate>>,
+    marginX: Float,
+    marginY: Float,
+    /** 旁注字号（px）：规则 4 的 1em 空档按它量。 */
+    em: Float,
+): List<NoteChoice> {
+    val order = notePlacementOrder()
+    val remaining = notes
+        .filter { !candidatesByNote[it.annotationId].isNullOrEmpty() }
+        .toMutableList()
+    val sorted = HashMap<Long, List<NoteCandidate>>(remaining.size)
+    for (n in remaining) {
+        sorted[n.annotationId] = candidatesByNote.getValue(n.annotationId).sortedWith(order)
+    }
+    val placed = ArrayList<NoteChoice>(remaining.size)
+    val placedCands = ArrayList<NoteCandidate>(remaining.size)
+
+    fun fits(c: NoteCandidate): Boolean =
+        placedCands.none { c.conflicts(it, marginX, marginY) }
+
+    // 一条批注当前能拿到的最好位置：候选表里最近的不冲突格子，或者「最近的那几格被占了，
+    // 沿同一块空白滑到最近的空格」（规则 6）。两者一起比距离——滑出来的格子常常比候选表里
+    // 更远的那块空白近，不能先到先得地退到远处空白。
+    fun bestFor(note: NoteInk): Pair<NoteCandidate, Boolean>? {
+        val list = sorted.getValue(note.annotationId)
+        var best: NoteCandidate? = null
+        var bestSlid = false
+        var tries = 0
+        for (c in list) {
+            var found: NoteCandidate? = null
+            var slid = false
+            if (fits(c)) {
+                found = c
+            } else if (tries < NOTE_SLIDE_TRIES) {
+                // 只给最近的几格试滑动：再远的位置滑出来也不会比已经拿到的更近。
+                tries++
+                val s = slideWithinBlank(c, note.rects, placedCands, marginX, marginY, em)
+                if (s != null && fits(s)) {
+                    found = s
+                    slid = true
+                }
+            }
+            if (found == null) continue
+            val b = best
+            val cmp = if (b == null) -1 else order.compare(found, b)
+            if (b == null || cmp < 0 || (cmp == 0 && !slid && bestSlid)) {
+                best = found
+                bestSlid = slid
+            }
+        }
+        val b = best ?: return null
+        return b to bestSlid
+    }
+
+    while (remaining.isNotEmpty()) {
+        var bestNote: NoteInk? = null
+        var bestCand: NoteCandidate? = null
+        var bestSlid = false
+        for (n in remaining) {
+            val (cand, slid) = bestFor(n) ?: continue
+            val b = bestCand
+            val cmp = if (b == null) -1 else order.compare(cand, b)
+            if (b == null || cmp < 0 ||
+                (cmp == 0 && !slid && bestSlid) ||
+                (cmp == 0 && slid == bestSlid && n.annotationId < bestNote!!.annotationId)
+            ) {
+                bestNote = n
+                bestCand = cand
+                bestSlid = slid
+            }
+        }
+        val note = bestNote ?: break
+        val cand = bestCand!!
+        placed += NoteChoice(note, cand)
+        placedCands += cand
+        remaining.remove(note)
+    }
+    return placed
+}
+
+/**
+ * 在候选自己的那块空白里把框滑到最近的空位（规则 6）。
+ *
+ * 只沿空白本身允许的方向平动：横带（上下相邻）左右滑，竖列（左右相邻）上下滑；
+ * 两个轴都试，取离原文最近的合法位置。滑不动 / 滑出去 / 滑成「包含原文又没有 1em 空档」就放弃。
+ */
+internal fun slideWithinBlank(
+    c: NoteCandidate,
+    anchors: List<Rect>,
+    placed: List<NoteCandidate>,
+    marginX: Float,
+    marginY: Float,
+    em: Float,
+): NoteCandidate? {
+    val f = c.freeRect
+    val w = c.rect.width
+    val h = c.rect.height
+    if (w <= 0f || h <= 0f) return null
+    if (w > f.width + NOTE_PLACE_EPS || h > f.height + NOTE_PLACE_EPS) return null
+    val xs = LinkedHashSet<Float>(placed.size * 2 + 3)
+    val ys = LinkedHashSet<Float>(placed.size * 2 + 3)
+    xs += c.rect.left
+    xs += f.left
+    xs += f.right - w
+    ys += c.rect.top
+    ys += f.top
+    ys += f.bottom - h
+    for (p in placed) {
+        xs += p.rect.right + marginX
+        xs += p.rect.left - marginX - w
+        ys += p.rect.bottom + marginY
+        ys += p.rect.top - marginY - h
+    }
+    val union = anchors.reduceOrNull { a, b ->
+        Rect(min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom))
+    } ?: return null
+    // 规则 7：几条批注共用一块空白时排成整齐的一列 / 一行，不要为了少几个像素就横着错开
+    // （同一列的框左右错半格，读者会以为是两条不同位置的批注）。所以先只沿空白的长边走
+    // （横带左右滑、竖列上下滑），这样一条也找不到时才允许两轴一起动。
+    val alongX = f.width >= f.height
+    fun search(slideX: Boolean, slideY: Boolean): NoteCandidate? {
+        var best: NoteCandidate? = null
+        var bestDistance = Float.MAX_VALUE
+        for (x in xs) {
+            if (!slideX && x != c.rect.left) continue
+            if (x < f.left - NOTE_PLACE_EPS || x + w > f.right + NOTE_PLACE_EPS) continue
+            for (y in ys) {
+                if (!slideY && y != c.rect.top) continue
+                if (y < f.top - NOTE_PLACE_EPS || y + h > f.bottom + NOTE_PLACE_EPS) continue
+                val r = Rect(x, y, x + w, y + h)
+                if (placed.any {
+                        r.left < it.rect.right + marginX - NOTE_PLACE_EPS &&
+                            it.rect.left < r.right + marginX - NOTE_PLACE_EPS &&
+                            r.top < it.rect.bottom + marginY - NOTE_PLACE_EPS &&
+                            it.rect.top < r.bottom + marginY - NOTE_PLACE_EPS
+                    }
+                ) {
+                    continue
+                }
+                if (!noteRule4Ok(r, union, em, c.snugMargin)) continue
+                val d = anchors.minOf { noteRectDistance(r, it) }
+                if (d < bestDistance) {
+                    bestDistance = d
+                    best = c.copy(
+                        rect = r,
+                        distance = d,
+                    )
+                }
+            }
+        }
+        return best
+    }
+    return if (alongX) {
+        search(slideX = true, slideY = false) ?: search(slideX = true, slideY = true)
+    } else {
+        search(slideX = false, slideY = true) ?: search(slideX = true, slideY = true)
+    }
+}
+
+/**
+ * 框与原文在 x 轴上互相包含（框盖住原文，或原文盖住框）。只有竖直相邻时才可能成立。
+ */
+internal fun rule4Contained(rect: Rect, union: Rect): Boolean {
+    val vertical = rect.bottom <= union.top + NOTE_PLACE_EPS ||
+        rect.top >= union.bottom - NOTE_PLACE_EPS
+    if (!vertical) return false
+    return (rect.left <= union.left + NOTE_PLACE_EPS && rect.right >= union.right - NOTE_PLACE_EPS) ||
+        (rect.left >= union.left - NOTE_PLACE_EPS && rect.right <= union.right + NOTE_PLACE_EPS)
+}
+
+/** 两个矩形之间的最短距离（相交为 0）：规则 1 的「任意点最短距离」。 */
+private fun noteRectDistance(a: Rect, b: Rect): Float {
+    val dx = max(0f, max(a.left - b.right, b.left - a.right))
+    val dy = max(0f, max(a.top - b.bottom, b.top - a.bottom))
+    return if (dx == 0f && dy == 0f) 0f else sqrt(dx * dx + dy * dy)
+}
+
+/**
+ * 规则 4（2026-12-07 用户定口）：框与原文上下相邻、**横向没错开**时不许贴着放——
+ * 贴近那几像素的缝里画不下箭头。
+ *
+ * 三条出路：
+ * 1. 近侧已经有 1em 以上 ⇒ 竖直引线本身就要这么长；
+ * 2. 原文在任何一侧凸出框外 ≥ 1em ⇒ 算错开，L 的竖段落在框外那一侧的空白里；
+ * 3. 原文贴行首 / 行末、框伸进了页边距走廊（[snugMargin]）⇒ 引线走那一侧。
+ */
+internal fun noteRule4Ok(rect: Rect, union: Rect, em: Float, snugMargin: Boolean = false): Boolean {
+    val vertical = rect.bottom <= union.top + NOTE_PLACE_EPS ||
+        rect.top >= union.bottom - NOTE_PLACE_EPS
+    if (!vertical) return true
+    val gap = if (rect.top >= union.bottom - NOTE_PLACE_EPS) {
+        rect.top - union.bottom
+    } else {
+        union.top - rect.bottom
+    }
+    if (gap + NOTE_PLACE_EPS >= em) return true
+    if (snugMargin) return true
+    val protrusion = max(rect.left - union.left, union.right - rect.right)
+    return protrusion + NOTE_PLACE_EPS >= em
+}
+
+/**
+ * 规则 6 / 7：同一块空白里的多条批注**联合布放**。
+ *
+ * - 规则 6：新批注在对应位置放不下时，先看这块空白**一起**能不能放下（可以请已放的让一让）。
+ * - 规则 7：批注彼此直接相邻时，按「各自的原文离哪个格子近」综合分配，
+ *   而不是先到先得——先放的那条不能白占贴着别人原文的格子。
+ *
+ * 做法：把落点在同一块空白（`freeRect` 相交）里的批注收成一组，组内**穷举放置顺序**
+ * （≤ [MAX_SHARE_GROUP] 条时），每种顺序各自取「离自己原文最近、且不冲突」的格子；
+ * 用「最远那条的距离」优先比较（先让最委屈的那条靠近，再比次远的），取最好的那种。
+ * 组员里包括**还没放下**的批注：它若能与别人共用这块空白，就不用塌缩成图标。
+ *
+ * 组外的批注框始终是障碍，组内移动绝不挤走别人的位置。
+ *
+ * @return 与 [choices] 同源的新选择表（可能多出几条原本放不下的批注）。
+ */
+internal fun shareBlankNotes(
+    notes: List<NoteInk>,
+    choices: List<NoteChoice>,
+    candidatesByNote: Map<Long, List<NoteCandidate>>,
+    marginX: Float,
+    marginY: Float,
+    /** 旁注字号（px）：共用空白时滑动仍要守规则 4 的 1em 空档。 */
+    em: Float,
+): List<NoteChoice> {
+    if (candidatesByNote.isEmpty()) return choices
+    val order = notePlacementOrder()
+    val byId = notes.associateBy { it.annotationId }
+    val chosen = LinkedHashMap<Long, NoteChoice>(choices.size * 2)
+    for (c in choices) chosen[c.note.annotationId] = c
+    val placedIds = choices.mapTo(HashSet()) { it.note.annotationId }
+
+    fun sameBlank(a: Rect, b: Rect): Boolean =
+        min(a.right, b.right) - max(a.left, b.left) > 1f &&
+            min(a.bottom, b.bottom) - max(a.top, b.top) > 1f
+
+    /**
+     * 评判一组落位：先比最远那条，再比次远的……值越小越好。
+     *
+     * 每条批注记成（距离桶, 方向名次）两个数：距离相同的两条安排里，
+     * 「上 → 右 → 下 → 左」也要照规则 2 决胜，不能因为距离打平就维持先到先得。
+     */
+    fun score(group: List<NoteChoice>): List<Int> =
+        group.map {
+            noteDistanceBucket(it.candidate.distance) to noteDirectionRank(it.candidate.side)
+        }
+            .sortedWith(
+                compareByDescending<Pair<Int, Int>> { it.first }
+                    .thenByDescending { it.second },
+            )
+            .flatMap { listOf(it.first, it.second) }
+
+    fun better(a: List<NoteChoice>, b: List<NoteChoice>): Boolean {
+        val sa = score(a)
+        val sb = score(b)
+        for (i in 0 until min(sa.size, sb.size)) {
+            if (sa[i] != sb[i]) return sa[i] < sb[i]
+        }
+        if (sa.size != sb.size) return sa.size < sb.size
+        // 完全打平时按 id 定序：同一页翻来覆去必须给出同一个结果。
+        val ia = a.map { it.note.annotationId }
+        val ib = b.map { it.note.annotationId }
+        for (i in 0 until min(ia.size, ib.size)) {
+            if (ia[i] != ib[i]) return ia[i] < ib[i]
+        }
+        return false
+    }
+
+    /** 在 [blank] 里按 [ids] 的顺序逐条取最近且不冲突的格子；有一条放不下就返回 null。 */
+    fun arrange(ids: List<Long>, blank: Rect, outside: List<NoteCandidate>): List<NoteChoice>? {
+        val group = ArrayList<NoteChoice>(ids.size)
+        val used = ArrayList<NoteCandidate>(ids.size)
+        for (id in ids) {
+            val note = byId[id] ?: return null
+            val list = candidatesByNote[id].orEmpty()
+                .filter { sameBlank(it.freeRect, blank) }
+                .sortedWith(order)
+            fun free(c: NoteCandidate): Boolean =
+                !used.any { c.conflicts(it, marginX, marginY) } &&
+                    !outside.any { c.conflicts(it, marginX, marginY) }
+            var pick = list.firstOrNull { free(it) }
+            // 最近的那几格都被组员占了：沿同一块空白滑到最近的空格（规则 6），不要因为
+            // 「候选表里没有那一格」就把这条挪到隔行的空白或塌成小图标。
+            if (pick == null) {
+                val blocked = used + outside
+                pick = list.firstNotNullOfOrNull { c ->
+                    slideWithinBlank(c, note.rects, blocked, marginX, marginY, em)
+                }
+            }
+            if (pick == null) return null
+            group += NoteChoice(note, pick)
+            used += pick
+        }
+        return group
+    }
+
+    /** 组内所有放置顺序（≤ 5 条穷举；更多时只试几套确定性顺序）。 */
+    fun orders(ids: List<Long>): List<List<Long>> {
+        if (ids.size <= 1) return listOf(ids)
+        if (ids.size > MAX_SHARE_GROUP) {
+            return listOf(
+                ids,
+                ids.sortedBy { id -> chosen[id]?.candidate?.distance ?: Float.MAX_VALUE },
+                ids.sortedByDescending { id -> candidatesByNote[id]?.minOfOrNull { it.distance } ?: Float.MAX_VALUE },
+            ).distinct()
+        }
+        val out = ArrayList<List<Long>>()
+        fun permute(prefix: MutableList<Long>, rest: MutableList<Long>) {
+            if (rest.isEmpty()) {
+                out += prefix.toList()
+                return
+            }
+            for (k in rest.indices) {
+                val v = rest.removeAt(k)
+                prefix += v
+                permute(prefix, rest)
+                prefix.removeAt(prefix.size - 1)
+                rest.add(k, v)
+            }
+        }
+        permute(ArrayList(ids.size), ids.toMutableList())
+        return out
+    }
+
+    /** 处理一块空白：[members] = 组内批注 id（含还没放下的）。 */
+    fun solveBlank(blank: Rect, members: List<Long>) {
+        if (members.size < 2) return
+        val outside = chosen.values
+            .filter { it.note.annotationId !in members }
+            .map { it.candidate }
+        var best: List<NoteChoice>? = null
+        for (o in orders(members)) {
+            val arrangement = arrange(o, blank, outside) ?: continue
+            if (best == null || better(arrangement, best!!)) best = arrangement
+        }
+        val win = best ?: return
+        // 与现状比：只有「真的更好」才替换（现状里没放下的成员 = 无穷远，一定更好）。
+        val current = members.mapNotNull { chosen[it] }
+        val improves = win.any { w -> chosen[w.note.annotationId] == null } ||
+            current.isEmpty() || better(win, current)
+        if (!improves) return
+        for (c in win) chosen[c.note.annotationId] = c
+        for (c in win) placedIds += c.note.annotationId
+    }
+
+    // 空白区按面积从大到小处理：大块空白最可能装下多条，先谈拢。
+    val blanks = candidatesByNote.values.asSequence()
+        .flatten()
+        .map { it.freeRect }
+        .distinct()
+        .sortedByDescending { it.width * it.height }
+        .toList()
+
+    for (pass in 0 until 2) {
+        for (blank in blanks) {
+            val members = LinkedHashSet<Long>()
+            for ((id, list) in candidatesByNote) {
+                val cur = chosen[id]
+                if (pass == 0) {
+                    // 第一遍按「**在这块空白里有候选**」收组，而不是只看当前落在哪：
+                    // 已经放到别处、但本来可以把这块空白当最近位置的批注也要请回来一起排
+                    // （规则 6/7 的联合布放，真机「are / boxes」就是被这一条拉回同一行的）。
+                    if (list.any { sameBlank(it.freeRect, blank) }) members += id
+                } else if (cur != null && sameBlank(cur.candidate.freeRect, blank)) {
+                    // 第二遍只做已放批注之间的互换。
+                    members += id
+                }
+            }
+            if (members.size >= 2) solveBlank(blank, members.toList())
+        }
+    }
+    return notes.mapNotNull { chosen[it.annotationId] }
+}
+
+/** 组内穷举放置顺序的上限（5! = 120 种；再多只试几套确定性顺序）。 */
+private const val MAX_SHARE_GROUP: Int = 5
+
+/** 一条批注最多给几个「被占住的最近候选」试滑到空格（规则 6）。 */
+private const val NOTE_SLIDE_TRIES: Int = 6

@@ -1548,7 +1548,10 @@ internal fun noteCandidates(
             (axis(rect.left) shl 39) or (axis(rect.top) shl 26) or
             (axis(rect.right) shl 13) or axis(rect.bottom)
         if (!seen.add(key)) return
-        val distance = note.rects.minOf { rectDistance(rect, it) }
+        // 距离也按**字墨迹**量（与落位、引线同一把尺子）：选区矩形就是行盒，上下各带半段行距，
+        // 上边多出十来像素；按它量时框贴到字上反而算「已经压住选区」（距离 0），
+        // 在距离排序里白占便宜，同距的「长批注优先」根本轮不到比。
+        val distance = note.arrowInk.ifEmpty { note.rects }.minOf { rectDistance(rect, it) }
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
         // 排序先比**超出自然留白的那一段**，避免把 1em 的侧边箭头空档误当成「远」。
@@ -1677,8 +1680,8 @@ internal fun noteCandidates(
         if (hi < lo - NOTE_GEOM_EPS) return Float.NaN
         val y = when {
             rowIndex == base -> row.rect.center.y - size.height / 2f
-            rowIndex < base -> firstRow.rect.top - NOTE_MIN_MARGIN_PX - size.height
-            else -> baseRow.rect.bottom + NOTE_MIN_MARGIN_PX
+            rowIndex < base -> firstRow.inkTop - marginY - size.height
+            else -> baseRow.inkBottom + marginY
         }
         return y.coerceIn(lo, max(lo, hi))
     }
@@ -1863,8 +1866,10 @@ internal fun noteCandidates(
         farX: Float,
         farY: Float,
     ): Pair<Rect, NoteBoxSize>? {
-        val top = if (above) f.top else max(row.rect.bottom + NOTE_MIN_MARGIN_PX, f.top)
-        val bottom = if (above) min(row.rect.top - NOTE_MIN_MARGIN_PX, f.bottom) else f.bottom
+        // 纵向近侧统一从**字墨迹**留 [marginY]（行盒上下各有半段行距，上面还多出十来像素）：
+        // 空白区里贴着正文的那一边只有这一把尺子，不再一条按行盒、一条按空白带。
+        val top = if (above) f.top else max(row.inkBottom + marginY, f.top)
+        val bottom = if (above) min(row.inkTop - marginY, f.bottom) else f.bottom
         val lo: Float
         val hi: Float
         if (rightSide) {
@@ -3763,7 +3768,17 @@ internal fun routeNoteArrow(
             // 高亮底色下边 1202）。只认行框的话，竖进的箭头尖会落在底色里，整条干净的 L 被判成
             // 「扎进自己的选区」，四角只能退化成贴边横走的杂线（规则第 9 条口径「宁可被框盖住，
             // 也不能扎进高亮底色」）。所以竖进端点取**两者的并集**，谁更低就停在谁的外侧。
-            val entryBox = if (rowBoxEntry) box else rectUnion(listOf(box) + rowInk)
+            // 高亮标注：箭头停在行盒边上（规则第 9 条）。行盒边只有在框**外面**时才够得着——
+            // 框的近侧现在按字墨迹留 0.1em，会压进行盒的半段行距里，这时行盒边就在框背后
+            // （竖段长度 ≤ 0），只能停在字墨迹边上；否则要么画不出来，要么尖端落在高亮底色的
+            // 边框上、看着像指着那一格而不是那个字。
+            val inkRowBox = rectUnion(rowInk)
+            val entryBox = when {
+                rowBoxEntry -> box
+                arrowSide == NoteSide.BELOW && box.bottom > bubble.top - NOTE_ARROW_MIN_GAP_PX -> inkRowBox
+                arrowSide == NoteSide.ABOVE && box.top < bubble.bottom + NOTE_ARROW_MIN_GAP_PX -> inkRowBox
+                else -> rectUnion(listOf(box) + rowInk)
+            }
             // 正上 / 正下再补一个「刚好画得下箭头」的折点：竖缝够长、但行间中线正好卡在
             // 箭头画不下的位置时（真机「弹簧」：中线距字顶只有十来像素），末段就会被省掉，
             // 读者看到的是一根横线戳在字边上。把折点挪到入口前 `shortTail` 处，竖段就立得住。

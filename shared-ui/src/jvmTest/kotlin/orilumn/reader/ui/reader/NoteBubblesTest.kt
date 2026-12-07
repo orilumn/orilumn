@@ -142,11 +142,13 @@ class NoteBubblesTest {
         text: String = "想法",
         argb: Int = 0xFF3366CC.toInt(),
         underline: List<Rect> = emptyList(),
+        ink: List<Rect> = emptyList(),
     ) = NoteInk(
         annotationId = id,
         text = text,
         argb = argb,
         rects = rects,
+        arrowRects = ink,
         underlineRects = underline,
     )
 
@@ -1496,14 +1498,14 @@ class NoteBubblesTest {
         val middleBubble = bubbles.single { it.annotationId == 2L }
         val rightBubble = bubbles.single { it.annotationId == 3L }
         assertEquals(
-            "右侧那条要留在本行下方最近的格子：$middleBubble",
-            row.bottom + 2f,
+            "右侧那条要留在本行下方最近的格子（字墨迹外 0.1em）：$middleBubble",
+            row.bottom + noteMetrics.marginY,
             middleBubble.topPx,
             0.5f,
         )
         assertEquals(
-            "右侧那条要留在本行下方最近的格子：$rightBubble",
-            row.bottom + 2f,
+            "右侧那条要留在本行下方最近的格子（字墨迹外 0.1em）：$rightBubble",
+            row.bottom + noteMetrics.marginY,
             rightBubble.topPx,
             0.5f,
         )
@@ -3720,8 +3722,8 @@ class NoteBubblesTest {
         )
         val belowRight = list.first { it.side == NoteSide.BELOW_RIGHT }
         assertEquals(
-            "近侧贴着行（2px 的 L 走廊）：top=${belowRight.rect.top}",
-            140f + 2f,
+            "近侧贴着字（字墨迹外 0.1em）：top=${belowRight.rect.top}",
+            140f + noteMetrics.marginY,
             belowRight.rect.top,
             0.5f,
         )
@@ -4652,10 +4654,23 @@ class NoteBubblesTest {
             glyphRow(1147f, 1190f, 1715f) +
             glyphRow(1218f, 1258f, 956f) +
             glyphRow(1288f, 1330f, 1715f)
+        fun inkOnRow(y0: Float, y1: Float, left: Float, right: Float) = text.filter {
+            it.top >= y0 && it.bottom <= y1 && it.right > left && it.left < right
+        }
         val bubbles = place(
             notes = listOf(
-                noteInk(313, listOf(rect(806.6f, 1134f, 1260.6f, 1202f)), "不足以引发质的形变。"),
-                noteInk(318, listOf(rect(1115f, 1270f, 1205f, 1338f)), "变化"),
+                noteInk(
+                    313,
+                    listOf(rect(806.6f, 1134f, 1260.6f, 1202f)),
+                    "不足以引发质的形变。",
+                    ink = inkOnRow(1147f, 1190f, 806.6f, 1260.6f),
+                ),
+                noteInk(
+                    318,
+                    listOf(rect(1115f, 1270f, 1205f, 1338f)),
+                    "变化",
+                    ink = inkOnRow(1288f, 1330f, 1115f, 1205f),
+                ),
             ),
             textInk = text,
             arrowInk = text,
@@ -4675,16 +4690,16 @@ class NoteBubblesTest {
         val long = bubbles.getValue(313)
         assertTrue("313 不该退成小图标：$long", !long.compact)
         assertTrue(
-            "313 要落回行末脚边（1204 上下），而不是被挤到上一行：top=${long.topPx}",
-            long.topPx in 1200f..1215f,
+            "313 要落回行末脚边（字墨迹外 0.1em），而不是被挤到上一行：top=${long.topPx}",
+            long.topPx in 1190f..1205f,
         )
         assertTrue(
             "313 的框要给原文右侧让出 1em 真空白（不能压在 956 那一段正文上）：left=${long.leftPx}",
             long.leftPx >= 956f + long.fontPx - 1f,
         )
-        // 引线：先横后竖，竖段垂直扎进高亮带下边（规则 4 / 9）。
+        // 引线：先横后竖，竖段垂直扎进字墨迹下边（规则 4 / 9）：框现在贴进行盒下半段
+        // 行距里，再按行盒边算就会落在框背后，只能停在字上。
         val pts = arrowPoints(long.arrow!!)
-        assertEquals("313 应是两段 L：$pts", 3, pts.size)
-        assertEquals("竖段停在高亮带下边", 1202f, pts.last().y, 1f)
+        assertEquals("竖段停在字墨迹下边：$pts", 1190f, pts.last().y, 1f)
     }
 }

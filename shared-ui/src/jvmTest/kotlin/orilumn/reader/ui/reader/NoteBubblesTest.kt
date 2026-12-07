@@ -576,6 +576,66 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `same row side bubble is centred on its line`() {
+        // 右侧框贴在行上沿（候选按「右上」先挑到这一格）：要挪到这一行的竖直中线上。
+        val row = rect(0f, 40f, 500f, 80f)
+        val box = rect(510f, 40f, 600f, 67.6f)
+        val moved = centerBesideBubble(
+            rect = box,
+            rowRect = row,
+            ink = rect(0f, 40f, 200f, 80f),
+            freeRect = rect(510f, 0f, 600f, 300f),
+            otherRects = emptyList(),
+        )
+        assertEquals("框的竖直中线要落在行中线上", row.center.y, moved.center.y, 0.5f)
+        assertEquals(box.left, moved.left, 0.01f)
+        assertEquals(box.height, moved.height, 0.01f)
+    }
+
+    @Test
+    fun `a neighbour touching by a fraction of a pixel does not block centring`() {
+        // 相邻框本来就贴边（各自带外扩留白），差半个像素不算撞上，否则居中永远动不了。
+        val row = rect(0f, 40f, 500f, 80f)
+        val box = rect(510f, 40f, 600f, 67.6f)
+        val moved = centerBesideBubble(
+            rect = box,
+            rowRect = row,
+            ink = rect(0f, 40f, 200f, 80f),
+            freeRect = rect(510f, 0f, 600f, 300f),
+            otherRects = listOf(rect(510f, 73.6f, 600f, 120f)),
+        )
+        assertEquals("框的竖直中线要落在行中线上", row.center.y, moved.center.y, 0.5f)
+    }
+
+    @Test
+    fun `a neighbour really in the way keeps the box where it is`() {
+        val row = rect(0f, 40f, 500f, 80f)
+        val box = rect(510f, 40f, 600f, 67.6f)
+        val moved = centerBesideBubble(
+            rect = box,
+            rowRect = row,
+            ink = rect(0f, 40f, 200f, 80f),
+            freeRect = rect(510f, 0f, 600f, 300f),
+            otherRects = listOf(rect(510f, 60f, 600f, 120f)),
+        )
+        assertEquals("会压到别条批注就不挪", box, moved)
+    }
+
+    @Test
+    fun `a box above the line is not pulled down`() {
+        // 只处理「落在这一行左右两侧、且纵向与这一行重叠」的框；整块在上方的不动。
+        val box = rect(510f, 0f, 600f, 27.6f)
+        val moved = centerBesideBubble(
+            rect = box,
+            rowRect = rect(0f, 40f, 500f, 80f),
+            ink = rect(0f, 40f, 200f, 80f),
+            freeRect = rect(510f, 0f, 600f, 300f),
+            otherRects = emptyList(),
+        )
+        assertEquals(box, moved)
+    }
+
+    @Test
     fun `placement is deterministic`() {
         // 同一页同一输入：两次调用结果完全一致（翻页回来不闪、不跳位）。
         val lines = (0 until 20).map { i -> rect(0f, i * 40f, 600f, i * 40f + 40f) }

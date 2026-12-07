@@ -2037,6 +2037,40 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `note beside its word crosses the gap between lines instead of the line box`() {
+        // 真机「变化」（2026-12-07）：框落在同一行的右侧、与原文几乎同一水平线。引线本该
+        // 「竖出 → 行间横穿 → 竖进」，实际却贴着行盒顶边横着抹过去（y 只差 1px 就压到字），
+        // 两截竖线只剩几像素，读者看到的是一根横线压在字头上。
+        val box = rect(125f, 1270f, 1715f, 1338f)
+        val ink = rect(1115f, 1284.5f, 1205f, 1328.5f)
+        val bubble = rect(1320f, 1270.1f, 1522.8f, 1328.8f)
+        // 上一行正文：横穿只能从这两行之间过，中线 = (1192.5 + 1270) / 2 = 1231.25。
+        val above = (0 until 34).map { i ->
+            rect(180f + i * 45f, 1147.5f, 220f + i * 45f, 1192.5f)
+        }
+        // 「变化」右边还有「呢？】」这些字：直线横着扎进去会穿字，只能绕行间。
+        val after = listOf(
+            rect(1209f, 1284.5f, 1253f, 1328.5f),
+            rect(1255f, 1284.5f, 1299f, 1328.5f),
+        )
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(ink),
+            glyphs = above + after,
+            lineH = 58.65f,
+            side = NoteSide.RIGHT,
+            lineBoxes = listOf(box),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖 + 横 + 竖：$pts", 4, pts.size)
+        assertTrue("第一段竖着出框：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
+        assertTrue("最后一段竖着进字：$pts", abs(pts[2].x - pts[3].x) < 0.01f)
+        assertEquals("横穿是一段水平线：$pts", pts[1].y, pts[2].y, 0.01f)
+        assertTrue("横线不许落在行盒里（不贴字头）：$pts", pts[1].y < box.top - 0.5f)
+        assertEquals("横线走在两行中间：$pts", (1192.5f + box.top) * 0.5f, pts[1].y, 0.5f)
+    }
+
+    @Test
     fun `note below its text rises from the top edge`() {
         val bubble = rect(0f, 200f, 100f, 240f)
         val ink = rect(0f, 100f, 100f, 140f)

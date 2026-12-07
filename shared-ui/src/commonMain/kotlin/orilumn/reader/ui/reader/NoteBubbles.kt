@@ -301,6 +301,12 @@ private const val ARROW_SOLID_CLEAR_EM: Float = 0.25f
 private const val ARROW_LEADER_CLEAR_LINES: Float = 0.2f
 
 /**
+ * 短于此的横段不算「横穿」：它是接字 / 接框的那一小截，不是行间那条水平线
+ * （见 [arrowForm] 的 `insideLine`）。
+ */
+private const val ARROW_INLINE_MIN_PX: Float = 8f
+
+/**
  * 无布点方向的斜向引线把 L 收成弧线时，控制点沿两段折线外伸的比例。
  *
  * 0.55 ≈ 圆角：「起点垂直离开框、终点垂直扎向正文」（规则第 5 条）不变，中间不再走直角，
@@ -3136,6 +3142,12 @@ private data class ArrowPath(
     val entersInk: Boolean = false,
     /** 形状名次（[ARROW_FORM_STRAIGHT] …）：规则第 1 / 2 / 3 条先定线型。 */
     val form: Int = ARROW_FORM_OTHER,
+    /**
+     * 这次量的是「横着贴字头」的走法（跨线那截落在目标行盒里，见 [measureArrowRoute] 的
+     * `insideLine`）：形状排后备档，而且**不能因为少一折就早停**——更折一次、竖着落到
+     * 原文上的走法才有意义。
+     */
+    val flatOverHead: Boolean = false,
     /** 末段长度：短于「画得下箭头」的门槛时按第 11 条省掉末折（见 `finish`）。 */
     val tailLen: Float = Float.MAX_VALUE,
     /**
@@ -3650,13 +3662,45 @@ internal fun routeNoteArrow(
             // （真机「使用 var」，2026-10-26）。框的上 / 下沿各让出一个折点，横线才算有地方放。
             // 让出的量取三分之一行高：比箭头本身（≈0.25 行高）长一截，末折才立得住、画得下。
             val liftPad = max(ARROW_BEND_CLEARANCE_PX * 2f, lineH * 0.35f)
-            val liftYs = listOf(bubble.top - liftPad, bubble.bottom + liftPad)
             // 目标那一行的墨迹（箭头只能停在它边上）：多行选区时不能拿整段包围盒当它，
             // 否则「穿过行间空白」也会被当成压字。
             val rowInk = inkRects.filter {
                 abs(it.center.y - glyph.center.y) <= max(it.height, glyph.height) * 0.6f
             }
             val box = boxOf(glyph)
+            // 框与原文在**同一行**（上下沿互相重叠）时，竖着进出只能走行上方 / 下方那条空白，
+            // 横穿那一段必须走在**两行中间**（2026-12-07 用户，真机「变化」）。贴着行盒顶边
+            // 横着抹过去时，上下两截竖线只剩一两像素，读者看到的是一根横线压在字头上。
+            // 有相邻行可量时就取「上一行墨迹下缘 ↔ 行盒上边」的中点（下方同理）；
+            // 那一侧量不到才退回「框边外让出 liftPad」。
+            val besideRow = bubble.top < box.bottom - NOTE_GEOM_EPS &&
+                bubble.bottom > box.top + NOTE_GEOM_EPS
+            val upBottom = if (besideRow) {
+                nearObstacles.map { it.rect }
+                    .filter { it.bottom <= box.top + 0.5f }
+                    .maxOfOrNull { it.bottom }
+            } else {
+                null
+            }
+            val downTop = if (besideRow) {
+                nearObstacles.map { it.rect }
+                    .filter { it.top >= box.bottom - 0.5f }
+                    .minOfOrNull { it.top }
+            } else {
+                null
+            }
+            val sideMidYs = listOfNotNull(
+                upBottom?.let { (it + box.top) * 0.5f },
+                downTop?.let { (box.bottom + it) * 0.5f },
+            )
+            val liftYs = if (besideRow) {
+                listOfNotNull(
+                    if (upBottom == null) bubble.top - liftPad else null,
+                    if (downTop == null) bubble.bottom + liftPad else null,
+                )
+            } else {
+                listOf(bubble.top - liftPad, bubble.bottom + liftPad)
+            }
             // 划线标注：箭头进得行盒，但停在「这一行墨迹 + 这条线」的外侧（规则第 9 条）。
             val noTouch = if (rowBoxEntry) {
                 rectUnion(rowInk + listOfNotNull(underlineOf(glyph, box)))
@@ -3690,7 +3734,9 @@ internal fun routeNoteArrow(
             ArrowTarget(
                 glyph = glyph,
                 obstacles = nearObstacles,
-                gapYs = liftYs + arrowGapMidYs(nearObstacles).sortedBy { abs(it - midY) } + tailYs,
+                // 有真中线时不再留「框边让出 liftPad」那一条：它离行盒太近，横线会贴着字头走。
+                gapYs = liftYs + sideMidYs +
+                    arrowGapMidYs(nearObstacles).sortedBy { abs(it - midY) } + tailYs,
                 box = entryBox,
                 // 指到哪个字，就从那个字的边上进：它自己不算「穿字」。整行字高不齐时
                 // （'r' 比汉字矮）旧口径会把「落在字顶边」当成扎进行内，干净的竖进全被毙掉。
@@ -3752,7 +3798,7 @@ internal fun routeNoteArrow(
             limitClear = best, limitFallback = fallback, side = arrowSide, own = target.own,
             breakout = breakout, corner = corner,
             // 正上 / 正下不省末折（见 [verticalArrow]）：量出来就该是画出来的样子。
-            shortTail = if (verticalArrow) 0f else shortTail,
+            shortTail = if (verticalArrow) 0f else shortTail, lineBand = target.box,
         )
         if (measured == null) return
         val path = if (marginLeg) measured.copy(marginLeg = true) else measured
@@ -3907,6 +3953,10 @@ internal fun routeNoteArrow(
             // 「下横上」就永远轮不到（2026-10-25 用户第 8 条）。
             val b = best
             if (b != null && b.order >= orderBefore && b.clear && b.rawBends <= bends &&
+                // 形状已经首选、也不是「贴着字头横着走」才值得早停：否则少一折的
+                // 后备形状压不住首选的多折（2026-12-07「变化」：一折的横线贴字头，
+                // 三折的「行间横穿再竖着落下」才是读者要的）。
+                (b.form <= ARROW_FORM_FIRST || !b.flatOverHead) &&
                 (b.crosses == 0 || !anyDrawn)
             ) {
                 break
@@ -3964,7 +4014,7 @@ internal fun routeNoteArrow(
             if (m < 3) continue
             val route = measureArrowRoute(
                 ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, hugDistance,
-                side = arrowSide, own = t.own, shortTail = shortTail,
+                side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.box,
             ) ?: continue
             if (!route.clear || route.crosses > 0) continue
             val leg = route.copy(marginLeg = true)
@@ -4051,7 +4101,7 @@ internal fun routeNoteArrow(
                     if (m < 2 || !orthogonalShaped(ptsX, ptsY, m, true, false)) continue
                     val route = measureArrowRoute(
                         ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, hugDistance,
-                        side = arrowSide, own = t.own, shortTail = shortTail,
+                        side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.box,
                     ) ?: continue
                     if (route.clear && route.betterThan(out)) out = route
                 }
@@ -4194,7 +4244,9 @@ internal fun routeNoteArrow(
             path
         }
         // 正上 / 正下保留竖着收尾的末折：省掉它，线就横着戳在字边上了（2026-12-07 用户定口）。
-        val trimmed = if (verticalArrow) chosen else chosen.withoutUndrawableTail(lineH)
+        // 左右两侧同理：末折一省，箭头就悬在两行之间的空白里，哪儿也不指（真机「变化」）。
+        val keepTail = verticalArrow || arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
+        val trimmed = if (keepTail) chosen else chosen.withoutUndrawableTail(lineH)
         // 末折被省掉时，剩下的横段先离框边远一点（不然就是框底下一条平行的影子），
         // 再只走到最近那条选区边框外（箭头叠在选区底色上就看不见了）。
         val clipped = if (trimmed.points.size < chosen.points.size) {
@@ -4266,7 +4318,7 @@ internal fun routeNoteArrow(
             val own = rectUnion(inkRects.filter { it != g }.ifEmpty { listOf(g) })
             val route = measureArrowRoute(
                 ptsX, ptsY, m, order++, first.index, bubble, drawnIndex, hugDistance,
-                side = arrowSide, own = own, shortTail = shortTail,
+                side = arrowSide, own = own, shortTail = shortTail, lineBand = first.box,
             ) ?: return
             // 高亮标注的引线不得画进选区内部（规则第 9 条）：不通畅的候选一概不用。
             if (!route.clear || route.crosses > 0) return
@@ -5051,7 +5103,8 @@ private fun arrowSideEntries(
     }
     // 左右两侧被正文挡住时，规则第 3 条要「下横上 / 上横下」：竖着从框的上 / 下边出去，
     // 沿两行之间的空隙横穿，再竖着进目标字的上 / 下边。这里把上 / 下两条边也补成入口。
-    if (side == NoteSide.RIGHT || side == NoteSide.LEFT) {
+    // 四个角同样算「在字的左右」：框与原文在同一行时，只有竖着进才画得出竖直的箭头。
+    if (side == NoteSide.RIGHT || side == NoteSide.LEFT || overlapY) {
         for (above in booleanArrayOf(true, false)) {
             val y = verticalEntryEdge(box, above = above, noTouch = noTouch)
             for (p in edgePoints(
@@ -5465,7 +5518,10 @@ private fun arrowSideExits(
     // 规则第 3 条「下横上 / 上横下」：左右两侧**同一行**被文字阻隔时，竖着从框的上 / 下边
     // 出去、沿行间横穿、再竖着进目标字。没有这一对出口，候选里只剩「横出 → 竖走 → 横进」
     // 的之字形，画出来就是绕到字外面再折回来（2026-10-25 用户第 2 / 8 条）。
-    if (side == NoteSide.RIGHT || side == NoteSide.LEFT) {
+    // 四个角同理：框与原文在同一行（上下沿互相重叠）时，它也算「在字的左右」。
+    val sameRow = bubble.top < glyph.bottom - NOTE_GEOM_EPS &&
+        bubble.bottom > glyph.top + NOTE_GEOM_EPS
+    if (side == NoteSide.RIGHT || side == NoteSide.LEFT || sameRow) {
         edgeX(bubble.top)
         edgeX(bubble.bottom)
     }
@@ -6044,11 +6100,31 @@ private fun arrowForm(
     count: Int,
     firstVertical: Boolean,
     lastVertical: Boolean,
+    /** 横穿那一段落在行盒里（不是走在两行中间，见 [measureArrowRoute]）。 */
+    insideLine: Boolean = false,
+    /** 末折短到画不下箭头、画出来会被省掉（见 [measureArrowRoute] 的 `hideTail`）。 */
+    lostTail: Boolean = false,
 ): Int {
-    if (count <= 2) return ARROW_FORM_STRAIGHT
-    val bends = count - 2
+    // 左右两侧；四个角也算「在字的左右」——只有判断「横线是不是贴着字头走」时用得上。
     val beside = side == NoteSide.RIGHT || side == NoteSide.LEFT
+    val besideOrCorner = beside ||
+        side == NoteSide.ABOVE_RIGHT || side == NoteSide.BELOW_RIGHT ||
+        side == NoteSide.ABOVE_LEFT || side == NoteSide.BELOW_LEFT
+    // 一条**横着贴字头**的直线不算首选：它停在字的上边，指不出上下关系
+    // （真机「变化」：框在行末右边，直线正好压在「呢？】」字头上）。
+    if (count <= 2) {
+        return if (besideOrCorner && insideLine) ARROW_FORM_OTHER else ARROW_FORM_STRAIGHT
+    }
+    val bends = count - 2
     return when {
+        // 左右侧、与原文几乎同一水平线的批注：横段贴着行盒走时，上下两截竖线只剩一两像素，
+        // 读者看到的是「一条横线抹过字头」（2026-12-07 用户，真机「变化」）。这种形状排到
+        // 后备档，让「竖出 → 行间横穿 → 竖进」的两折（首选折法）赢它。
+        besideOrCorner && insideLine -> ARROW_FORM_OTHER
+        // 左右侧、末折画不下被省掉：箭头落在两行之间的空白里，既不贴字也不指字
+        // （真机「变化」：横线走在行盒下方，末折只剩 11px 被省掉，箭头悬在空白中）。
+        // 这种形状同样排后备档——宁可多一折，也要让末段竖着落到行盒边上。
+        beside && lostTail -> ARROW_FORM_OTHER
         // 正上 / 正下：以横线收尾只可能是「末折短到画不下箭头被省掉」留下的横截
         // （真机「弹簧」：框在上面、竖段只剩十来像素，最后画成一根横线戳在字边）。
         // 那一截指不出上下关系，排到后备档，让「横段挪高、竖段画得下」的正常 L 赢它。
@@ -6083,6 +6159,9 @@ private fun canStillWin(
     // 「贴别人的框」（[ArrowPath.grip]）排在长度前面：只要现有最优还贴着谁，一条更长但离得开的
     // 候选就有可能赢，此时不能拿长度把它判死。
     if (best.grip > 0f) return true
+    // 现有最优还是「横着贴字头」的那条时同理：任何竖着落到原文上的走法都能翻盘，
+    // 不能拿长度把它判死（2026-12-07「变化」）。
+    if (best.flatOverHead) return true
     val lastVertical = abs(xs[count - 2] - xs[count - 1]) < 0.01f
     val tailDx = xs[count - 1] - xs[count - 2]
     val tailDy = ys[count - 1] - ys[count - 2]
@@ -6191,6 +6270,8 @@ private fun measureArrowRoute(
      * 判形状时要把这一折扣掉：比的是画出来的形状（见 [ArrowPath.rawBends]）。
      */
     shortTail: Float = 0f,
+    /** 要指那一行的行盒：横段落在这条带子里就算「贴着字走」（见 [arrowForm] 的 `insideLine`）。 */
+    lineBand: Rect? = null,
 ): ArrowPath? {
     noteArrowRouteTries++
     if (count < 2) return null
@@ -6219,7 +6300,27 @@ private fun measureArrowRoute(
     } else {
         lastVertical
     }
-    val form = arrowForm(side, count - (if (hideTail) 1 else 0), firstVertical, shownLastVertical)
+    // 横段几乎与正文同一高度（落在行盒里）时，上下两截竖线只剩一两个像素，箭头立不住
+    // （2026-12-07 用户，真机「变化」：落在左右侧、与原文几乎同一水平线的批注必须「竖横竖」，
+    // 横线走在两行中间）。只量**接箭头的那条横段**——跨线的是它；从框边出来的那一小截
+    // 本来就跟正文同高，拿它判会把「竖出去 → 行间横穿 → 竖下来」也一起毙掉。
+    var insideLine = false
+    if (lineBand != null) {
+        var k = count - 1
+        while (k >= 1 &&
+            (abs(ys[k] - ys[k - 1]) > 0.01f || abs(xs[k] - xs[k - 1]) < ARROW_INLINE_MIN_PX)
+        ) {
+            k--
+        }
+        if (k >= 1) {
+            val y = ys[k]
+            insideLine = y > lineBand.top + 1f && y < lineBand.bottom - 1f
+        }
+    }
+    val form = arrowForm(
+        side, count - (if (hideTail) 1 else 0), firstVertical, shownLastVertical, insideLine,
+        lostTail = hideTail,
+    )
     var length = 0f
     var hits = 0f
     var crosses = 0
@@ -6365,6 +6466,7 @@ private fun measureArrowRoute(
         entersInk = entersInk,
         order = order,
         form = form,
+        flatOverHead = insideLine,
         tailLen = tailLen,
         drawable = drawable,
         breakout = breakout,

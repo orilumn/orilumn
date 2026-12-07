@@ -4408,15 +4408,39 @@ internal fun routeNoteArrow(
         //    近旁（一个字以内）时，从框的右边横出去、在选区右端外侧竖着下来——先横后竖，
         //    箭头朝下。框的右边越过选区右端（真机「内 {}」，框伸进右侧页边）或离得太远时
         //    （横段会长得像横穿整行）这一档不成立，交给下面的页边距 L。
+        /**
+         * 选区这一端后面是不是**紧接着还有正文**（同一行、贴着这一端）。
+         *
+         * 是的话，竖段落在端字外侧就正好是正文里的一条缝：箭头指在选区的边框上，
+         * 读者看不到它指向哪个字（真机「多小？」：箭头贴在小幅度右边界上，像指着高亮框）。
+         * 不是（选区就在行末 / 行首）时外侧本来就是行外空白，落在那里反而干净。
+         */
+        fun textContinuesPast(g: Rect, sign: Int): Boolean = glyphs.any { o ->
+            o.top < g.bottom - NOTE_GEOM_EPS && o.bottom > g.top + NOTE_GEOM_EPS &&
+                if (sign > 0) {
+                    o.left >= g.right - NOTE_GEOM_EPS && o.left < g.right + max(g.height, o.height)
+                } else {
+                    o.right <= g.left + NOTE_GEOM_EPS && o.right > g.left - max(g.height, o.height)
+                }
+        }
+        // 端字里离角 0.5em 的那个点（≈ 字身中间）：规则第 4 条的下限，也正好落在字上。
+        fun tipInside(g: Rect, sign: Int): Float = clampInset(
+            g.left, g.right,
+            if (sign > 0) g.right - bubbleEm * 0.5f else g.left + bubbleEm * 0.5f,
+        )
         val rightGap = anchor.right - bubble.right
-        if (rightGap >= shortTail && rightGap <= max(reach, bubbleEm) && abs(boxEdge - sideY) >= shortTail) {
+        val lastG = inkRects.maxByOrNull { it.right }
+        if (rightGap >= shortTail && rightGap <= max(reach, bubbleEm) &&
+            abs(boxEdge - sideY) >= shortTail && lastG != null
+        ) {
+            val tipX = if (textContinuesPast(lastG, 1)) tipInside(lastG, 1) else anchor.right
             rawX[0] = bubble.right
             rawY[0] = sideY
-            rawX[1] = anchor.right
+            rawX[1] = tipX
             rawY[1] = sideY
-            rawX[2] = anchor.right
+            rawX[2] = tipX
             rawY[2] = boxEdge
-            inkRects.maxByOrNull { it.right }?.let { attempt(it) }
+            attempt(lastG)
         }
         out?.let { return it }
         // ② 其余：两端各试一次。不贴页边距时两侧都试「先横后竖」；「先竖后横」只是后备，
@@ -4431,12 +4455,15 @@ internal fun routeNoteArrow(
             // 先横后竖：从框的侧边横出去，竖着落到行盒边（框横向错开在一边时的首选）。
             if (!marginOnly) {
                 val exitX = if (sign > 0) bubble.right else bubble.left
+                // 端字后面还有正文时，竖段往选区里收半个字、落到这个字上，
+                // 不去指选区的边框（见 [textContinuesPast]）。
+                val tipX = if (textContinuesPast(g, sign)) tipInside(g, sign) else face
                 if (abs(exitX - face) >= shortTail && abs(boxEdge - sideY) >= shortTail) {
                     rawX[0] = exitX
                     rawY[0] = sideY
-                    rawX[1] = face
+                    rawX[1] = tipX
                     rawY[1] = sideY
-                    rawX[2] = face
+                    rawX[2] = tipX
                     rawY[2] = boxEdge
                     attempt(g)
                 }

@@ -112,6 +112,8 @@ class NoteBubblesTest {
         is NoteArrow.Straight -> listOf(arrow.start, arrow.end)
         is NoteArrow.Elbow -> arrow.points
         is NoteArrow.Curve -> listOf(arrow.start, arrow.end)
+        // 圆弧折线量的是**骨架**：弧是往拐角里收的，骨架才是「从哪儿出、走哪条带子、落在哪」。
+        is NoteArrow.Rounded -> arrow.points
     }
 
     private val noteMetrics = NoteMetrics.forBody(20f)
@@ -2130,6 +2132,40 @@ class NoteBubblesTest {
         assertEquals("横穿是一段水平线：$pts", pts[1].y, pts[2].y, 0.01f)
         assertTrue("横线不许落在行盒里（不贴字头）：$pts", pts[1].y < box.top - 0.5f)
         assertEquals("横线走在两行中间：$pts", (1192.5f + box.top) * 0.5f, pts[1].y, 0.5f)
+
+        // 两截竖线都只有一个行距上下：两个直角必须换成圆弧（2026-12-08 用户定口），
+        // 否则就是这样一根「两头各长了一个钩子」的横线。
+        val rounded = arrow as? NoteArrow.Rounded
+        assertTrue("很短的竖—横—竖要画成圆弧折线，实际=$arrow", rounded != null)
+        val r = rounded!!.radii
+
+        assertEquals("首尾不是拐角，半径为零：$r", 4, r.size)
+        assertEquals(0f, r.first(), 0.001f)
+        assertEquals(0f, r.last(), 0.001f)
+        assertTrue("两个拐角都要收圆：$r", r[1] > 1f && r[2] > 1f)
+        // 圆弧吃不满整段竖线时也得从框边 / 行盒边垂直出发、垂直落下：收圆只换拐角，不换端点。
+        val traced = roundedPolyline(rounded)
+        assertEquals("起点不动", pts.first(), traced.first())
+        assertEquals("落点不动", pts.last(), traced.last())
+        assertTrue(
+            "起点要竖着离开框（圆弧与框边相切）：${traced[0]} → ${traced[1]}",
+            abs(traced[0].x - traced[1].x) < 0.6f,
+        )
+        val n = traced.size
+        assertTrue(
+            "终点要竖着扎进行盒（圆弧与行盒边相切）：${traced[n - 2]} → ${traced[n - 1]}",
+            abs(traced[n - 2].x - traced[n - 1].x) < 0.6f,
+        )
+        // 整条弧都在两行之间的空白里：不穿上一行、也不压到本行的字。
+        assertTrue("弧线不许穿上一行：$traced", traced.all { it.y > 1192.5f })
+        assertTrue("弧线不许压到本行的字：$traced", traced.all { it.y <= ink.top + 0.01f })
+        // 中间还要留得下一截直线：圆弧—直线—圆弧，不是两段弧直接对成一个尖角。
+        assertTrue(
+            "中间要有一截横直线：$traced",
+            traced.zipWithNext().any { (a: Offset, b: Offset) ->
+                abs(a.y - b.y) < 0.01f && abs(a.x - b.x) > 4f
+            },
+        )
     }
 
     @Test

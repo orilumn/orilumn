@@ -1986,6 +1986,57 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `note above the anchor enters vertically even when its blank row is to the right`() {
+        // 真机「弹簧」：框落在上一行末的右侧空白里（布点 side=RIGHT），要指的原文在下面两行、
+        // 横向还重叠——引线必须竖着扎进原文上边，不能横着从字边扎进去。
+        val ink = rect(0f, 120f, 100f, 160f)
+        // 中间那一行正文在上方留了一道字缝，竖线从缝里落下去。
+        val above = listOf(rect(0f, 60f, 45f, 100f), rect(55f, 60f, 400f, 100f))
+        val bubble = rect(0f, 0f, 300f, 40f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(ink),
+            glyphs = above,
+            lineH = 40f,
+            side = NoteSide.RIGHT,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("末端落在原文上边", ink.top, pts.last().y, 0.01f)
+        assertTrue("末端必须是竖线：$pts", abs(pts[pts.size - 2].x - pts.last().x) < 0.01f)
+        assertTrue("落点要落在原文的横向范围里：$pts", pts.last().x in ink.left..ink.right)
+    }
+
+    @Test
+    fun `note above a word drops straight through the hairline gap of the line in between`() {
+        // 真机「弹簧」（2026-12-07）：框落在原文上方第二行的行尾空白里，中间隔着整整一行
+        // 正文（1080..1124）。那一行只有 1.5px 的字缝正对着原文——旧实现「贴字边 ±2px」在
+        // 这么窄的缝里一步跨进隔壁字，缝一个候选也没有，引线只好从 140px 外那条宽缝绕下来
+        // 再横着折回，箭头横着戳在字边上（读者两次要求「直接往下画直线」「末端要垂直」）。
+        val target = rect(579.4f, 1148.5f, 668.9f, 1192.5f)
+        val middle = listOf(
+            rect(533.3f, 1080.5f, 577.3f, 1124.5f),
+            rect(582.8f, 1080.5f, 622.8f, 1123.5f),
+            rect(624.2f, 1081.5f, 668.2f, 1123.5f),
+            rect(669.7f, 1080.5f, 714.7f, 1123.5f),
+            rect(761.6f, 1080.5f, 804.6f, 1124.5f),
+            rect(813.1f, 1113.5f, 822.1f, 1129.5f),
+            rect(852.6f, 1081.5f, 895.6f, 1123.5f),
+        )
+        val bubble = rect(591.5f, 1016.4f, 1340.4f, 1075.0f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(target),
+            glyphs = middle,
+            lineH = 58.65f,
+            side = NoteSide.ABOVE,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条竖线直落，不该绕回：$pts", 2, pts.size)
+        assertTrue("从中间那行正对原文的字缝里下去：$pts", pts.last().x in 622.9f..624.1f)
+        assertEquals("箭头停在原文上边", target.top, pts.last().y, 0.01f)
+    }
+
+    @Test
     fun `note below its text rises from the top edge`() {
         val bubble = rect(0f, 200f, 100f, 240f)
         val ink = rect(0f, 100f, 100f, 140f)
@@ -2917,12 +2968,14 @@ class NoteBubblesTest {
         val clear = 56f * 0.25f
         assertEquals("起点落在邻框右边留出余量的那条竖线上：$pts", 1543f + clear, pts.first().x, 1f)
         assertEquals("从框朝正文的那条边（上边）竖着出去", bubble.top, pts.first().y, 0.01f)
-        assertEquals("竖 + 横两段就到，不该绕到框右端：$pts", 3, pts.size)
+        // 正下 / 正上的末段一律竖着收尾（2026-12-07 用户定口）：竖段只剩几像素也照画，
+        // 不再按第 11 条省掉（省掉就成了横线戳在字边上，看不出上下关系）。
+        assertEquals("竖 + 横 + 最后那截竖段：$pts", 4, pts.size)
         assertTrue("整条引线不往右绕：$pts", pts.all { it.x <= 1543f + clear + 1f })
-        // 横着收尾（末折被省掉）时只走到最近那条选区边框外 2px：不伸到选区上方，
-        // 免得箭头叠在选区底色上（2026-10-31 用户定口）。
-        assertEquals("箭头停在「讨论」右边框外 2px：$pts", 1412f + 2f, pts.last().x, 1f)
-        assertEquals("箭头停在行盒底边（贴着边、差半个像素以内都算）", 1696f, pts.last().y, 1f)
+        assertEquals("最后一段是竖线：$pts", pts[pts.size - 2].x, pts.last().x, 0.01f)
+        assertTrue("末端落在「讨论」的横向范围里：$pts", pts.last().x in 1321f..1412f)
+        // 划线标注：竖着停在「墨迹 + 划线」这条禁触带的下缘外 2px，不压在下划线上。
+        assertEquals("箭头停在划线下方 2px", 1688f + 2f, pts.last().y, 1f)
     }
 
     @Test

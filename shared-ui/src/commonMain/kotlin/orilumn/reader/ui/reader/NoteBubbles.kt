@@ -4423,17 +4423,22 @@ internal fun routeNoteArrow(
                     o.right <= g.left + NOTE_GEOM_EPS && o.right > g.left - max(g.height, o.height)
                 }
         }
-        // 端字里离角 0.5em 的那个点（≈ 字身中间）：规则第 4 条的下限，也正好落在字上。
-        fun tipInside(g: Rect, sign: Int): Float = clampInset(
-            g.left, g.right,
-            if (sign > 0) g.right - bubbleEm * 0.5f else g.left + bubbleEm * 0.5f,
+        /**
+         * 端字的**横向字心**：箭头落在这个字身上。
+         *
+         * 不按「离角半个 em」内缩——[bubbleEm] 是行高，半个行高比一个汉字的字身还宽，
+         * 收进来的点会越过这个字、贴在它的左沿上（真机「多小？」：「度」字宽 40px，
+         * 半个行高 56px，落点又回到了字的边上）。字心既落在字身上，离选区边框也够远。
+         */
+        fun tipInside(g: Rect): Float = clampInset(
+            g.left + NOTE_GEOM_EPS, g.right - NOTE_GEOM_EPS, g.center.x,
         )
         val rightGap = anchor.right - bubble.right
         val lastG = inkRects.maxByOrNull { it.right }
         if (rightGap >= shortTail && rightGap <= max(reach, bubbleEm) &&
             abs(boxEdge - sideY) >= shortTail && lastG != null
         ) {
-            val tipX = if (textContinuesPast(lastG, 1)) tipInside(lastG, 1) else anchor.right
+            val tipX = if (textContinuesPast(lastG, 1)) tipInside(lastG) else anchor.right
             rawX[0] = bubble.right
             rawY[0] = sideY
             rawX[1] = tipX
@@ -4455,9 +4460,9 @@ internal fun routeNoteArrow(
             // 先横后竖：从框的侧边横出去，竖着落到行盒边（框横向错开在一边时的首选）。
             if (!marginOnly) {
                 val exitX = if (sign > 0) bubble.right else bubble.left
-                // 端字后面还有正文时，竖段往选区里收半个字、落到这个字上，
+                // 端字后面还有正文时，竖段落到这个字的字心上，
                 // 不去指选区的边框（见 [textContinuesPast]）。
-                val tipX = if (textContinuesPast(g, sign)) tipInside(g, sign) else face
+                val tipX = if (textContinuesPast(g, sign)) tipInside(g) else face
                 if (abs(exitX - face) >= shortTail && abs(boxEdge - sideY) >= shortTail) {
                     rawX[0] = exitX
                     rawY[0] = sideY

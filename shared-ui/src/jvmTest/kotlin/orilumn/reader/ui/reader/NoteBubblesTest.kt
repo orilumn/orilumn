@@ -4594,6 +4594,43 @@ class NoteBubblesTest {
     }
 
     /**
+     * 真机「多小？」（2026-12-08）：选区「小幅度」后面紧跟着正文（「的时」），批注框在
+     * 选区的右上。竖段落在选区的右边界时正好是「度」与「的」之间那条字缝，箭头看着像
+     * 指着选区的边框；收进端字里也不能贴在它的左沿上（半个行高比一个汉字还宽，收进来
+     * 又回到了字的边上）——落在**字心**才算指着这个字。
+     */
+    @Test
+    fun `arrow lands on the centre of the last glyph instead of the selection border`() {
+        val row = rect(132f, 799f, 901.7f, 840f)
+        val sel = listOf(
+            rect(800f, 806.9f, 844f, 830.9f),
+            rect(844f, 806.9f, 888f, 830.9f),
+            rect(888f, 806.9f, 932f, 830.9f),
+        )
+        // 选区后面紧跟着正文：竖段落在这条字缝里就是指着选区边框。
+        val next = rect(932f, 806.9f, 976f, 830.9f)
+        val bubble = rect(700f, 756.42f, 900f, 797f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = sel,
+            glyphs = sel + next,
+            lineH = 56f,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(row),
+            targetInk = sel,
+            rowBoxEntry = true,
+            underlineBands = listOf(rect(800f, 834f, 932f, 837f)),
+            cornerInk = listOf(rect(800f, 799f, 932f, 840f)),
+            pageLines = listOf(rect(800f, 834f, 932f, 837f)),
+        )
+        val pts = arrowPoints(arrow!!)
+        val last = sel.last()
+        assertEquals("箭头落在端字的字心：$pts", last.center.x, pts.last().x, 0.5f)
+        assertTrue("落点要在端字里面，不能贴在字沿上：$pts", pts.last().x < last.right - 2f)
+        assertTrue("也不能越过端字跑到字缝里：$pts", pts.last().x > last.left + 2f)
+    }
+
+    /**
      * 真机复现（桌面样例页 534×973，2026-11-23）：「boxes」的框（右下 795.3/750.5）正下方被
      * 「of」的框（628.3–1053.3 / 756.4–797）堵死，只有两块邻框之间 x≈610–628 那条竖缝能下去。
      *

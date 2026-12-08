@@ -825,10 +825,14 @@ class NoteBubblesTest {
             freeRects = listOf(rect(0f, 40f, 640f, 400f)),
             lines = listOf(NoteTextLine(rect = line, index = 0)),
         )
-        val below = list.filter { it.side == NoteSide.BELOW }
-        assertTrue("行末也该有正下候选", below.isNotEmpty())
-        val snug = below.first()
-        assertEquals("行末不再外推 1em，只留最小缝", 40f + 2f, snug.rect.top, 0.5f)
+        // 方向按框**当时的位置**算：行末那条把右缘伸进页边空白一个走廊宽，几何上已经是
+        // 「右下 / 左下」，不再由生成端指定成正下（2026-12-08）。所以这里按「贴最小缝、且
+        // 右缘伸进页边」认这一格，不按 side / left 挑——左侧同样贴缝的那一格会抢先。
+        val snug = list
+            .filter { it.rect.top <= 40f + 2f + 0.5f && it.rect.right > line.right }
+            .maxByOrNull { it.rect.right }
+        assertTrue("行末也该有贴到最小缝的正下候选", snug != null)
+        assertEquals("行末不再外推 1em，只留最小缝", 40f + 2f, snug!!.rect.top, 1f)
         assertTrue(
             "框右缘应伸进右侧页边空白一个走廊宽（L 的竖段），实际 right=${snug.rect.right}",
             snug.rect.right >= line.right + noteMarginLegPx(noteLine) - 1f,
@@ -3280,7 +3284,7 @@ class NoteBubblesTest {
             lines = 1,
             complete = true,
             shownChars = 4,
-            side = side,
+            fixedSide = side,
             ring = ring,
             distance = 0f,
         )
@@ -3743,7 +3747,7 @@ class NoteBubblesTest {
             lines = 1,
             complete = true,
             shownChars = 4,
-            side = side,
+            fixedSide = side,
             ring = 0,
             distance = 5f,
         )
@@ -3855,12 +3859,13 @@ class NoteBubblesTest {
         )
         assertTrue("四角要折 L，不能退化成一点：$arrow", arrow is NoteArrow.Elbow)
         val pts = arrowPoints(arrow!!)
-        // 引线收角仍按选区矩形量：落点 = 选区右缘 − 0.5em = 320，框右缘 280，横段 40px。
+        // 落点按**字心**（2026-12-08）：末字墨迹 280~300，竖段落在 290，
+        // 不再按选区矩形收 0.5em 退到 320（那一带是字的后侧留白，箭头指着选区边框）。
         val legX = pts[pts.size - 1].x
-        assertEquals("竖段要落在选区右缘左半个 em 处：$arrow", 320f, legX, 0.5f)
+        assertEquals("竖段要落在末字字心：$arrow", 290f, legX, 0.5f)
         assertEquals(
-            "横向走廊 = 一个字 + 选区后侧留白 − 0.5em = 40px：$arrow",
-            40f,
+            "横向走廊 = 框右缘到字心 = 10px：$arrow",
+            10f,
             abs(legX - bubble.right),
             0.5f,
         )
@@ -4659,19 +4664,22 @@ class NoteBubblesTest {
     /**
      * 真机 313（2026-12-08，章 373 / 页 4404-4834）：批注「相邻批注在左右侧留出引线空间。」
      * 的框落在原文正下方 6.7px（高亮底色下边 1329，框上边也是 1329），框比选区还宽、
-     * 横向把选区末端（「。」）盖在下面。旧画法从框里竖上去、再横着扎进「。」的右侧，
-     * 读者看不出它在指这一段；现在只画一根竖线，箭头朝上停在字的下沿。
+     * 横向把选区末端（「。」）盖在下面。
+     *
+     * 高亮标注的箭头**不许进高亮底色**（规则第 9 条，没有例外），竖着进只剩 0~3px；
+     * 框与选区横向错开、框左边到空白左界还有一条走廊时改画「先横后竖」的 L：
+     * 从框左边横出去、在**框的横向范围之外**竖直落到行盒边框，箭头照样指着一个字。
      */
     @Test
-    fun `below note with a six pixel gap still points straight up at the last glyph`() {
+    fun `below note leaves through the corridor and points up at a glyph`() {
         val row = rect(760f, 1266f, 1246f, 1329f)
-        val glyphs = listOf(
-            rect(783f, 1279f, 825f, 1322f),
-            rect(826f, 1279f, 868f, 1322f),
-            rect(1100f, 1279f, 1142f, 1322f),
-            rect(1143f, 1279f, 1185f, 1322f),
-            rect(1186f, 1300f, 1218f, 1322f),
-        )
+        val glyphs = buildList {
+            var x = 783f
+            while (x < 1218f) {
+                add(rect(x, 1279f, min(x + 43.5f, 1218f), 1322f))
+                x += 43.5f
+            }
+        }
         val bubble = rect(1014.7f, 1329f, 1693f, 1389.3f)
         val arrow = routeNoteArrow(
             bubble = bubble,
@@ -4684,15 +4692,17 @@ class NoteBubblesTest {
             otherBubbles = listOf(rect(1247f, 1393.6f, 1454.6f, 1453.9f)),
         )
         val pts = arrowPoints(arrow!!)
-        assertEquals("只画一根竖线：$pts", 2, pts.size)
-        assertEquals("从框的上边出去：$pts", bubble.top, pts[0].y, 0.01f)
-        assertTrue("要竖：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
-        assertTrue("箭头朝上：$pts", pts[1].y < pts[0].y)
-        assertTrue("停在字的下沿：$pts", pts[1].y in 1317f..1322.5f)
+        assertEquals("先横后竖的 L：$pts", 3, pts.size)
+        assertEquals("竖段停在行盒边框上（不进高亮底色）：$pts", row.bottom, pts.last().y, 0.01f)
+        assertTrue("末段要竖：$pts", abs(pts[1].x - pts[2].x) < 0.01f)
+        assertTrue("箭头朝上：$pts", pts[2].y < pts[1].y)
+        assertTrue("竖段要落在框的横向范围之外：$pts", pts[2].x < bubble.left - 0.5f)
         assertTrue(
-            "竖段落在选区里（不在选区右边横着戳）：${pts[0].x}",
-            pts[0].x in 783f..1218f,
+            "竖段要落在一个字身上（不是字缝、也不是选区边框）：$pts",
+            glyphs.any { it.left <= pts[2].x && it.right >= pts[2].x },
         )
+        assertTrue("横段不超过一个 em：$pts", abs(pts[0].x - pts[1].x) <= 60.2f + 0.5f)
+        assertTrue("竖段要画得下箭头（≥ 行高 × 0.25）：$pts", abs(pts[1].y - pts[2].y) >= 15.05f)
     }
 
     /**
@@ -4828,17 +4838,21 @@ class NoteBubblesTest {
         ).associateBy { it.annotationId }
         val long = bubbles.getValue(313)
         assertTrue("313 不该退成小图标：$long", !long.compact)
+        // 2026-12-08：贴近脚边那一格（字下沿 7px）画不出箭头，框被推到「刚好画得下箭头」的
+        // 位置（仍在脚边这块空白里），而不是干脆退到上一行。
         assertTrue(
-            "313 要落回行末脚边（字墨迹外 0.1em），而不是被挤到上一行：top=${long.topPx}",
-            long.topPx in 1190f..1205f,
+            "313 要落回行末脚边、并留出可画的竖缝，而不是被挤到上一行：top=${long.topPx}",
+            long.topPx > 1190f + 10f && long.topPx < 1230f,
         )
         assertTrue(
             "313 的框要给原文右侧让出 1em 真空白（不能压在 956 那一段正文上）：left=${long.leftPx}",
             long.leftPx >= 956f + long.fontPx - 1f,
         )
-        // 引线：先横后竖，竖段垂直扎进字墨迹下边（规则 4 / 9）：框现在贴进行盒下半段
-        // 行距里，再按行盒边算就会落在框背后，只能停在字上。
+        // 引线：高亮标注一律停在行盒 / 高亮底色的外侧（规则第 9 条，没有例外），
+        // 不退回字墨迹；竖缝不够时靠「先横后竖」的 L 把它画出来。
+        // 这块空白在合成数据里被 318 占住了 313 左边的走廊（真机 318 在下一格），
+        // 所以这里只验端点在底色外侧；走廊可用时的形态见「below note leaves through the corridor」。
         val pts = arrowPoints(long.arrow!!)
-        assertEquals("竖段停在字墨迹下边：$pts", 1190f, pts.last().y, 1f)
+        assertEquals("高亮端点停在行盒 / 底色外侧：$pts", 1202f, pts.last().y, 1f)
     }
 }

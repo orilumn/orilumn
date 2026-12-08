@@ -40,7 +40,7 @@ class NotePlacementTest {
         lines = lines,
         complete = true,
         shownChars = 5,
-        side = side,
+        fixedSide = side,
         ring = 0,
         distance = distance,
         corridorEnough = corridorEnough,

@@ -133,6 +133,8 @@ internal fun placeNotesByDistance(
     marginY: Float,
     /** 旁注字号（px）：规则 4 的 1em 空档按它量。 */
     em: Float,
+    /** 竖直引线至少要留的缝（px，见 `noteArrowNeckPx`）：短到画不下箭头的位置不让滑动落进去。 */
+    neck: Float = 0f,
 ): List<NoteChoice> {
     val order = notePlacementOrder()
     val remaining = notes
@@ -164,7 +166,7 @@ internal fun placeNotesByDistance(
             } else if (tries < NOTE_SLIDE_TRIES) {
                 // 只给最近的几格试滑动：再远的位置滑出来也不会比已经拿到的更近。
                 tries++
-                val s = slideWithinBlank(c, note.rects, placedCands, marginX, marginY, em)
+                val s = slideWithinBlank(c, note.rects, placedCands, marginX, marginY, em, neck)
                 if (s != null && fits(s)) {
                     found = s
                     slid = true
@@ -217,6 +219,8 @@ internal fun slideWithinBlank(
     marginX: Float,
     marginY: Float,
     em: Float,
+    /** 竖直进线的最小缝（见 [noteVerticalNeckOk]）：0 = 不量。 */
+    neck: Float = 0f,
 ): NoteCandidate? {
     val f = c.freeRect
     val w = c.rect.width
@@ -265,6 +269,7 @@ internal fun slideWithinBlank(
                 }
                 if (!noteRule4Ok(r, union, em, c.snugMargin)) continue
                 if (!noteCorridorOk(r, union, em, f)) continue
+                if (!noteVerticalNeckOk(r, union, neck, c.snugMargin, c.anchor)) continue
                 val d = anchors.minOf { noteRectDistance(r, it) }
                 if (d < bestDistance) {
                     bestDistance = d
@@ -345,6 +350,32 @@ private fun noteCorridorOk(rect: Rect, union: Rect, em: Float, freeRect: Rect): 
 }
 
 /**
+ * 竖直进线的缝太短就不让滑动把框贴回字上（2026-12-08 用户定口）。
+ *
+ * 框沿空白滑到最近的空格时，往往会一路贴到字边上（真机 313：框顶离字下沿只剩 7px）。
+ * 那个缝里画出来的箭头只剩一个三角疙瘩，读者看不出它指向哪一段。这类格子直接淘汰，
+ * 让这条批注去用候选表里那格「离字 1em」的位置——距离远一点点，但引线看得见。
+ *
+ * 四个角不量这一道：它们的引线先横后竖，竖段落在框外的横向走廊里，不需要近侧缝。
+ */
+private fun noteVerticalNeckOk(
+    rect: Rect,
+    union: Rect,
+    neck: Float,
+    snugMargin: Boolean,
+    anchor: NoteAnchorGeometry?,
+): Boolean {
+    if (neck <= 0f || snugMargin || anchor == null) return true
+    val side = anchor.sideOf(rect)
+    if (side != NoteSide.ABOVE && side != NoteSide.BELOW) return true
+    val lateral = rect.left < union.right - NOTE_PLACE_EPS &&
+        rect.right > union.left + NOTE_PLACE_EPS
+    if (!lateral) return true
+    val gap = if (side == NoteSide.BELOW) rect.top - union.bottom else union.top - rect.bottom
+    return gap + NOTE_PLACE_EPS >= neck
+}
+
+/**
  * 规则 6 / 7：同一块空白里的多条批注**联合布放**。
  *
  * - 规则 6：新批注在对应位置放不下时，先看这块空白**一起**能不能放下（可以请已放的让一让）。
@@ -374,6 +405,8 @@ internal fun shareBlankNotes(
     marginY: Float,
     /** 旁注字号（px）：共用空白时滑动仍要守规则 4 的 1em 空档。 */
     em: Float,
+    /** 竖直引线的最小缝（px）：滑动同样不许把框贴回字上。 */
+    neck: Float = 0f,
 ): List<NoteChoice> {
     if (candidatesByNote.isEmpty()) return choices
     val order = notePlacementOrder()
@@ -439,7 +472,7 @@ internal fun shareBlankNotes(
             if (pick == null) {
                 val blocked = used + outside
                 pick = list.firstNotNullOfOrNull { c ->
-                    slideWithinBlank(c, note.rects, blocked, marginX, marginY, em)
+                    slideWithinBlank(c, note.rects, blocked, marginX, marginY, em, neck)
                 }
             }
             if (pick == null) return null
@@ -460,7 +493,7 @@ internal fun shareBlankNotes(
         list.firstOrNull(::free)?.let { return it }
         for ((i, c) in list.withIndex()) {
             if (i >= NOTE_SLIDE_TRIES) break
-            slideWithinBlank(c, note.rects, blocked, marginX, marginY, em)?.let { return it }
+            slideWithinBlank(c, note.rects, blocked, marginX, marginY, em, neck)?.let { return it }
         }
         return null
     }
@@ -494,7 +527,7 @@ internal fun shareBlankNotes(
             var pick = inBlank.firstOrNull { !blocked(it) }
             if (pick == null) {
                 pick = inBlank.firstNotNullOfOrNull { c ->
-                    slideWithinBlank(c, note.rects, outside + used, marginX, marginY, em)
+                    slideWithinBlank(c, note.rects, outside + used, marginX, marginY, em, neck)
                 }
             }
             if (pick == null) {

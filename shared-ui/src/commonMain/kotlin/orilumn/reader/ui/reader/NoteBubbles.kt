@@ -595,6 +595,73 @@ private const val NOTE_SLIDE_STEPS: Int = 4
 private const val NOTE_ROOM_MAX_RING: Int = 1
 
 /**
+ * 布点用的**锚点几何**：判断「框落在原文的哪一侧」只需要这几个数。
+ *
+ * 方向的定义（2026-12-08 用户定口）：
+ *
+ * - **每次尝试摆放时现算**，不由「生成它的是哪一族」指定；
+ * - 框因为竞争失败被让位、滑动、居中之后，**按新位置重新算**——
+ *   名字、坐标、引线三者同源，不会再出现「画在右上、却按正右取值」。
+ *
+ * [glyphs] 是选区的逐字墨迹：上下摆法要把框的横向中心对准**离框最近的那个字**。
+ */
+internal data class NoteAnchorGeometry(
+    /** 选区首行的行盒上边：框底在它上面 ⇒ 正上方。 */
+    val firstRowTop: Float,
+    /** 选区末行（基准行）的行盒下边：框顶在它下面 ⇒ 正下方。 */
+    val baseRowBottom: Float,
+    /** 基准行的竖直中线：上下都沾一点时按框心在它的哪边判上 / 下。 */
+    val baseRowCenterY: Float,
+    /** 「右上 / 右下」的横向基准：首字墨迹左缘右移一个汉字。 */
+    val cornerRightX: Float,
+    /** 「左上 / 左下」的横向基准：末字墨迹右缘左移一个汉字。 */
+    val cornerLeftX: Float,
+    val firstGlyphLeft: Float,
+    val lastGlyphRight: Float,
+    /** 选区逐字墨迹（页坐标）：只用来给上下摆法找「最近的那个字」。 */
+    val glyphs: List<Rect> = emptyList(),
+) {
+    /** 框 [rect] 相对原文的方向（每次摆放 / 每次挪动都重算）。 */
+    fun sideOf(rect: Rect): NoteSide {
+        if (rect.bottom <= firstRowTop + NOTE_GEOM_EPS) {
+            return when {
+                rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.ABOVE_RIGHT
+                rect.right <= cornerLeftX + NOTE_GEOM_EPS -> NoteSide.ABOVE_LEFT
+                else -> NoteSide.ABOVE
+            }
+        }
+        if (rect.top >= baseRowBottom - NOTE_GEOM_EPS) {
+            return when {
+                rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.BELOW_RIGHT
+                rect.right <= cornerLeftX + NOTE_GEOM_EPS -> NoteSide.BELOW_LEFT
+                else -> NoteSide.BELOW
+            }
+        }
+        if (rect.right <= firstGlyphLeft + NOTE_GEOM_EPS) return NoteSide.LEFT
+        if (rect.left >= lastGlyphRight - NOTE_GEOM_EPS) return NoteSide.RIGHT
+        return if (rect.center.y <= baseRowCenterY) NoteSide.ABOVE else NoteSide.BELOW
+    }
+
+    /**
+     * 离 [x] 最近的锚点字的**字心**（上下摆法的横向基准）；没有逐字几何时返回 `null`。
+     *
+     * 取字心而不是「选区左缘」：框的横向中心对准它要指的那个字，读者才看得出这条旁注
+     * 说的是哪一个字（2026-12-08 用户定口：x 坐标必须有规律，不许由空白边界拍出来）。
+     */
+    fun nearestGlyphCenterX(x: Float): Float? =
+        glyphs.minByOrNull { abs(it.center.x - x) }?.center?.x
+}
+
+/**
+ * 竖直引线至少要在框与字墨迹之间留出的缝（px）。
+ *
+ * 短到画不下箭头时这个位置就不许用（2026-12-08 用户定口）：硬画出来只剩一个三角疙瘩，
+ * 读者看不出它指的是哪一段，还不如把框推到下一个能画的位置。
+ */
+internal fun noteArrowNeckPx(lineH: Float): Float =
+    max(lineH * NOTE_ARROW_UNDRAWABLE_LINES, 10f)
+
+/**
  * 一条批注的一个候选框（纯几何）。
  *
  * 字段只服务两件事：**排序**（整句 → 环数 → 折行 → 就近 → 方向 / 留白）
@@ -613,8 +680,12 @@ internal data class NoteCandidate(
     val complete: Boolean,
     /** 折行后实际能显示的字数（不含换行符）。 */
     val shownChars: Int,
-    /** 相对锚点的方向。 */
-    val side: NoteSide,
+    /**
+     * 生成这个候选时框相对原文的方向：**只在没有 [anchor] 的手搓候选里**直接使用。
+     *
+     * 实际方向由 [side] 按框当前的位置现算（见 [NoteAnchorGeometry]）。
+     */
+    private val fixedSide: NoteSide = NoteSide.OTHER,
     /** 第几环：0 = 直接相邻，1 = 隔 1 行，依此类推。 */
     val ring: Int,
     /** 框到锚点墨迹的边到边最短距离。 */
@@ -661,7 +732,7 @@ internal data class NoteCandidate(
      * 命中「右侧还有 1em 以上空白」或「左侧有缩进」时由生成端提前。
      * 存在候选上而不是排序时现算：它取决于**这一行**的几何，不是方向的固定属性。
      */
-    val sideRank: Int = noteSideRank(side),
+    val sideRank: Int = noteSideRank(NoteSide.OTHER),
     /**
      * 规则第 10 条「跨越其他标注视同跨行」：这个框与锚点之间**隔着几行别的批注墨迹**。
      *
@@ -708,7 +779,17 @@ internal data class NoteCandidate(
      * 不做例外时，贴着放的竖直相邻候选一律不要——那几像素的缝里画不下箭头。
      */
     val snugMargin: Boolean = false,
+    /** 锚点几何：方向按框当前的位置现算的输入；手搓候选没有它时退回 [fixedSide]。 */
+    val anchor: NoteAnchorGeometry? = null,
 ) {
+    /**
+     * 框相对原文的方向：**每次摆放时**按框当时的位置定（2026-12-08 用户定口）。
+     *
+     * 框因为竞争失败被让位、沿空白滑动、同一行的框被挪到竖直中线之后，这里都跟着变——
+     * 不会拿「生成它时那一族」的名字去给新位置取值。
+     */
+    val side: NoteSide get() = anchor?.sideOf(rect) ?: fixedSide
+
     /**
      * 四个斜向（右上 / 右下 / 左上 / 左下）。
      *
@@ -1463,26 +1544,22 @@ internal fun noteCandidates(
      * 生成端有几处会把「上一行右侧那一列」标成右上 / 右下（规则第 5 条：上一行、下一行的左右两侧
      * 属于本行相邻空间）——那一列对锚点来说其实落在**左边**，标成右下就会凭「离得更近」抢走
      * 真正右下角的位置（真机上就是「用几章来」明明有右下角，却摆到了左下）。
+     *
+     * 2026-12-08：同一套判法抽到 [NoteAnchorGeometry] 里，候选框被让位 / 滑动之后按新位置重算，
+     * 方向不再停在生成那一刻。
      */
-    fun classify(rect: Rect): NoteSide {
-        if (rect.bottom <= firstRow.rect.top + NOTE_GEOM_EPS) {
-            return when {
-                rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.ABOVE_RIGHT
-                rect.right <= cornerLeftX + NOTE_GEOM_EPS -> NoteSide.ABOVE_LEFT
-                else -> NoteSide.ABOVE
-            }
-        }
-        if (rect.top >= baseRow.rect.bottom - NOTE_GEOM_EPS) {
-            return when {
-                rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.BELOW_RIGHT
-                rect.right <= cornerLeftX + NOTE_GEOM_EPS -> NoteSide.BELOW_LEFT
-                else -> NoteSide.BELOW
-            }
-        }
-        if (rect.right <= firstGlyph.left + NOTE_GEOM_EPS) return NoteSide.LEFT
-        if (rect.left >= lastGlyph.right - NOTE_GEOM_EPS) return NoteSide.RIGHT
-        return if (rect.center.y <= baseRow.rect.center.y) NoteSide.ABOVE else NoteSide.BELOW
-    }
+    val anchorGeometry = NoteAnchorGeometry(
+        firstRowTop = firstRow.rect.top,
+        baseRowBottom = baseRow.rect.bottom,
+        baseRowCenterY = baseRow.rect.center.y,
+        cornerRightX = cornerRightX,
+        cornerLeftX = cornerLeftX,
+        firstGlyphLeft = firstGlyph.left,
+        lastGlyphRight = lastGlyph.right,
+        glyphs = note.arrowInk.ifEmpty { note.rects },
+    )
+
+    fun classify(rect: Rect): NoteSide = anchorGeometry.sideOf(rect)
 
     fun add(
         rowIndex: Int,
@@ -1492,12 +1569,6 @@ internal fun noteCandidates(
         left: Float,
         top: Float,
         size: NoteBoxSize,
-        /**
-         * 布点方向由生成端**指定**（规则第 13 条的上下例外）：框为了画页边距里的 L
-         * 已经把靠页边距那一头伸出去，几何上会被 [classify] 判成斜向，
-         * 但它本来就在选区上方 / 下方、横向还压着选区，该按正上 / 正下参与排序。
-         */
-        intendedSide: NoteSide? = null,
     ) {
         if (size.width <= 0f || size.height <= 0f) return
         if (left < f.left - NOTE_GEOM_EPS || left + size.width > f.right + NOTE_GEOM_EPS ||
@@ -1597,7 +1668,29 @@ internal fun noteCandidates(
                 )
             }
         }
-        val side = intendedSide ?: classify(rect)
+        var side = classify(rect)
+        // 竖直进线的缝短到画不下箭头时，先在这块空白里把框往外推（2026-12-08 用户定口）：
+        // 真机 313 的框被摆到字下沿 7px 处，硬画出来只剩一个三角疙瘩。空白够就把框推到
+        // 「刚好放得下箭头」的位置（仍在同一块空白里，离原文只差十几像素）；推不动就留原位。
+        if (!snugMargin && (side == NoteSide.ABOVE || side == NoteSide.BELOW)) {
+            val gap = if (side == NoteSide.BELOW) rect.top - inkUnion.bottom else inkUnion.top - rect.bottom
+            val lateral = rect.left < inkUnion.right - NOTE_GEOM_EPS &&
+                rect.right > inkUnion.left + NOTE_GEOM_EPS
+            val neck = noteArrowNeckPx(metrics.lineH)
+            if (lateral && gap + NOTE_GEOM_EPS < neck) {
+                val shift = neck - gap
+                val moved = if (side == NoteSide.BELOW) {
+                    Rect(rect.left, rect.top + shift, rect.right, rect.bottom + shift)
+                } else {
+                    Rect(rect.left, rect.top - shift, rect.right, rect.bottom - shift)
+                }
+                // 空白顶到头（上面那一行就贴着字）时推不动：留着原位，别把这条批注赶到远处的空白。
+                if (moved.top >= f.top - NOTE_GEOM_EPS && moved.bottom <= f.bottom + NOTE_GEOM_EPS) {
+                    rect = moved
+                    side = classify(rect)
+                }
+            }
+        }
         // 规则第 6 条（2026-10-27 用户定口）：满行的左右页边距可以用，但名次排在四个角
         // 之后。满行在相邻一圈时，几何上会被判成右上 / 右下，这里按「页边距那一列」改用
         // 正右 / 正左的名次（10 / 20），不会被当成斜向抢在四个角前面。
@@ -1665,7 +1758,7 @@ internal fun noteCandidates(
             lines = size.lines,
             complete = size.complete,
             shownChars = size.shownChars,
-            side = side,
+            fixedSide = side,
             ring = ring,
             distance = distance,
             excessDistance = if (excess <= NOTE_GEOM_EPS) {
@@ -1685,6 +1778,7 @@ internal fun noteCandidates(
             nativeHalf = aloneOnRow || coversRightText ||
                 ((rect.left + rect.right) / 2f <= groupMidX) == (anchorMidX <= groupMidX),
             anchorRow = rowIndex,
+            anchor = anchorGeometry,
         )
     }
 
@@ -1784,6 +1878,23 @@ internal fun noteCandidates(
         }
     }
 
+    /**
+     * 上 / 下摆法的横向位置（2026-12-08 用户定口）：框的**横向中心**对准离它最近的锚点字的字心。
+     *
+     * 旧口径是「框左缘对齐选区左缘、再被空白边界夹住」——空白边界算到哪儿，框就摆到哪儿，
+     * 读者看到的 x 就是空白拍出来的。现在先把框放进空白允许的区间，再把中心挪到最近的那个字；
+     * 字心被区间夹住时才停在区间边上（夹住的是「离那个字最近的可放位置」，不是随手一个边）。
+     */
+    fun alignedLeft(lo: Float, hi: Float, width: Float): Float {
+        if (hi < lo - NOTE_GEOM_EPS) return lo
+        var left = ((anchor.left + anchor.right) / 2f - width / 2f).coerceIn(lo, max(lo, hi))
+        repeat(2) {
+            val center = anchorGeometry.nearestGlyphCenterX(left + width / 2f) ?: return left
+            left = (center - width / 2f).coerceIn(lo, max(lo, hi))
+        }
+        return left
+    }
+
     /** 正下：近侧 1em（竖直引线要从这段空档出去），下方按档位。 */
     fun emitBelow(f: Rect, rowIndex: Int, row: NoteTextLine, ring: Int, tier: Int, reserveX: Float?) {
         // 近侧从**字墨迹下缘**算起（不是行盒下缘）：行盒底下那半段行距也是空白（§2.1）。
@@ -1810,13 +1921,13 @@ internal fun noteCandidates(
         if (!size.readable) return
         val hi = hiLimit - size.width
         if (hi < lo - NOTE_GEOM_EPS) return
-        val aligned = anchor.left.coerceIn(lo, max(lo, hi))
+        val aligned = alignedLeft(lo, hi, size.width)
         val left = if (exception) {
             corridorLeft(marginSide, size.width, lo, hi, rowIndex, aligned) ?: aligned
         } else {
             aligned
         }
-        add(rowIndex, ring, tier, f, left, top, size, intendedSide = if (exception) NoteSide.BELOW else null)
+        add(rowIndex, ring, tier, f, left, top, size)
         if (exception) {
             // 常规的 1em 候选也发一份：被规则 4 判成「包含且贴太近」时还有它兜底。
             val normalTop = row.inkBottom + preferred
@@ -1845,13 +1956,13 @@ internal fun noteCandidates(
         if (!size.readable) return
         val hi = hiLimit - size.width
         if (hi < lo - NOTE_GEOM_EPS) return
-        val aligned = anchor.left.coerceIn(lo, max(lo, hi))
+        val aligned = alignedLeft(lo, hi, size.width)
         val left = if (exception) {
             corridorLeft(marginSide, size.width, lo, hi, rowIndex, aligned) ?: aligned
         } else {
             aligned
         }
-        add(rowIndex, ring, tier, f, left, bottom - size.height, size, intendedSide = if (exception) NoteSide.ABOVE else null)
+        add(rowIndex, ring, tier, f, left, bottom - size.height, size)
         if (exception) {
             val normalBottom = row.inkTop - preferred
             if (normalBottom - size.height >= f.top + farY - NOTE_GEOM_EPS) {
@@ -2166,7 +2277,7 @@ internal fun noteRowMarginSide(
  * 竖段只能挤在字上方 / 下方那两三像素的缝里，箭头又看不见了。
  */
 internal fun noteMarginLegPx(lineH: Float): Float {
-    val shortTail = max(lineH * NOTE_ARROW_UNDRAWABLE_LINES, 10f)
+    val shortTail = noteArrowNeckPx(lineH)
     val corridor = max(shortTail, lineH * 0.5f)
     return corridor + max(lineH * 0.5f, NOTE_GEOM_EPS) + 1f
 }
@@ -2638,7 +2749,7 @@ internal fun noteBubblePlacements(
     val candMs = placeMark.elapsedNow().inWholeMilliseconds - freeMs
     // 规则 1：谁离自己的原文最近，谁先拿位置；规则 6 / 7：同一块空白里的几条再联合布放，
     // 让离得近的那条占近格子，放得下的就共用一块空白（不许先到先得把别人的近位占掉）。
-    val greedy = placeNotesByDistance(ordered, candidatesByNote, marginX, marginY, small)
+    val greedy = placeNotesByDistance(ordered, candidatesByNote, marginX, marginY, small, noteArrowNeckPx(lineH))
     val choices = shareBlankNotes(
         notes = ordered,
         choices = greedy,
@@ -2646,6 +2757,7 @@ internal fun noteBubblePlacements(
         marginX = marginX,
         marginY = marginY,
         em = small,
+        neck = noteArrowNeckPx(lineH),
     )
     val assignMs = placeMark.elapsedNow().inWholeMilliseconds - freeMs - candMs
     val assigned = choices.associateBy { it.note.annotationId }
@@ -3673,7 +3785,15 @@ internal fun routeNoteArrow(
     }
     val cornerSide = side == NoteSide.BELOW_RIGHT || side == NoteSide.ABOVE_RIGHT ||
         side == NoteSide.BELOW_LEFT || side == NoteSide.ABOVE_LEFT
-    val arrowSide = if (cornerSide || relationSide == null) side else relationSide
+    // 方向按**框与要指那一行**的真实关系走（2026-12-08）：框在那一行上方 / 下方就是正上 / 正下，
+    // 哪怕它在斜角（几何上算「右下」）——角部的 L 只在框确实在字的一侧时才用。
+    // 真机 313：框被推到字下沿 15px（右下角），角部 L 的竖段太短被省掉，读者只看到一根横线。
+    val arrowSide = when {
+        relationSide == NoteSide.ABOVE || relationSide == NoteSide.BELOW -> relationSide
+        cornerSide -> side
+        relationSide != null -> relationSide
+        else -> side
+    }
     // 正上 / 正下的引线**必须竖着收尾**（规则第 9 条；2026-12-07 用户两次指出「末端要垂直」）。
     // 末折短到画不下箭头时不再省掉（那一省就把线变成横着戳在字边上），改为照画、箭头按末段缩。
     val verticalArrow = arrowSide == NoteSide.ABOVE || arrowSide == NoteSide.BELOW
@@ -3740,7 +3860,7 @@ internal fun routeNoteArrow(
     // 择优时也要按「画出来」的段数算（见 [ArrowPath.rawBends]）。
     val cornerFamily = side == NoteSide.BELOW_RIGHT || side == NoteSide.ABOVE_RIGHT ||
         side == NoteSide.BELOW_LEFT || side == NoteSide.ABOVE_LEFT
-    val shortTail = max(lineH * NOTE_ARROW_UNDRAWABLE_LINES, 10f)
+    val shortTail = noteArrowNeckPx(lineH)
     // 目标：右侧摆法指向**要指那一行**的终点（最右那个字），左侧摆法指向起点；
     // 正下 / 正上 / 退化调用才回到「最近的几个字」。
     val targetPool = arrowTargetGlyphs(arrowSide, inkRects, bubble, targetInk)
@@ -3809,22 +3929,13 @@ internal fun routeNoteArrow(
             } else {
                 null
             }
-            // 高亮标注停在「行框」上，可高亮底色（选区墨迹）与行框并不总是逐像素对齐：
-            // 选区按字身盒量，行框按排版行量，真机上能差两三个像素（真机 313：行框下边 1199.2，
-            // 高亮底色下边 1202）。只认行框的话，竖进的箭头尖会落在底色里，整条干净的 L 被判成
-            // 「扎进自己的选区」，四角只能退化成贴边横走的杂线（规则第 9 条口径「宁可被框盖住，
-            // 也不能扎进高亮底色」）。所以竖进端点取**两者的并集**，谁更低就停在谁的外侧。
-            // 高亮标注：箭头停在行盒边上（规则第 9 条）。行盒边只有在框**外面**时才够得着——
-            // 框的近侧现在按字墨迹留 0.1em，会压进行盒的半段行距里，这时行盒边就在框背后
-            // （竖段长度 ≤ 0），只能停在字墨迹边上；否则要么画不出来，要么尖端落在高亮底色的
-            // 边框上、看着像指着那一格而不是那个字。
-            val inkRowBox = rectUnion(rowInk)
-            val entryBox = when {
-                rowBoxEntry -> box
-                arrowSide == NoteSide.BELOW && box.bottom > bubble.top - NOTE_ARROW_MIN_GAP_PX -> inkRowBox
-                arrowSide == NoteSide.ABOVE && box.top < bubble.bottom + NOTE_ARROW_MIN_GAP_PX -> inkRowBox
-                else -> rectUnion(listOf(box) + rowInk)
-            }
+            // 高亮标注的箭头**一律停在行盒边框上**（规则第 9 条，2026-11-01 用户定口「没有例外」）：
+            // 框与行盒搭在一起时也不许退回字墨迹，箭头尖宁可被框盖住，也不能扎进高亮底色。
+            // 高亮底色与行框并不逐像素对齐（真机 313：底色下边 1202、行框下边 1199.2），
+            // 所以端点取两者的**并集**——谁更靠外就停在谁的外侧，两根尺子都不进。
+            // 竖缝因此可能只剩两三像素：这种情形不靠改入口来救，而是走「先横后竖」的 L
+            // （见 [shortGapL]：从框边横出去、在**框的横向范围之外**竖直落到这条边上）。
+            val entryBox = if (rowBoxEntry) box else rectUnion(listOf(box) + rowInk)
             // 正上 / 正下再补一个「刚好画得下箭头」的折点：竖缝够长、但行间中线正好卡在
             // 箭头画不下的位置时（真机「弹簧」：中线距字顶只有十来像素），末段就会被省掉，
             // 读者看到的是一根横线戳在字边上。把折点挪到入口前 `shortTail` 处，竖段就立得住。
@@ -4560,6 +4671,36 @@ internal fun routeNoteArrow(
             rawY[2] = midY
             attempt(g)
         }
+        // ③ 框与选区横向错开、端字却够不着时，竖段指向**紧挨框边的那一个字**
+        //    （2026-12-08 用户定口，真机「不足以引发质的形变。」）：框脚边的缝只有两三个像素，
+        //    选区两端的字可能在两百像素外，①② 都因「横段超过一个 em」不成立；可框边内侧
+        //    就有自己的字。从框边横出去、在**框的横向范围之外**竖直落到行盒边，
+        //    横段 ≤ 一个 em，箭头既落在字身上，又仍停在行盒边框（规则第 9 条）。
+        if (!marginOnly && abs(boxEdge - sideY) >= shortTail) {
+            val own = inkRects.flatMap { sel -> glyphs.filter { it.overlaps(sel) } }
+            for (sign in intArrayOf(1, -1)) {
+                val exitX = if (sign > 0) bubble.right else bubble.left
+                val g = own
+                    .filter {
+                        if (sign > 0) it.left >= bubble.right - NOTE_GEOM_EPS
+                        else it.right <= bubble.left + NOTE_GEOM_EPS
+                    }
+                    .minByOrNull { abs(tipInside(it) - exitX) }
+                    ?: continue
+                val tipX = tipInside(g)
+                val outside = if (sign > 0) tipX > bubble.right + NOTE_GEOM_EPS
+                else tipX < bubble.left - NOTE_GEOM_EPS
+                // 横段不超过一个 em（same 尺子 as ①②），否则就是横穿半行正文。
+                if (!outside || abs(tipX - exitX) > max(reach, bubbleEm)) continue
+                rawX[0] = exitX
+                rawY[0] = sideY
+                rawX[1] = tipX
+                rawY[1] = sideY
+                rawX[2] = tipX
+                rawY[2] = boxEdge
+                attempt(g)
+            }
+        }
         return out
     }
 
@@ -5263,8 +5404,15 @@ private fun arrowSideEntries(
             // 与布点改按逐字墨迹的一个字分开。
             val h = cornerRowEm(anchor, glyph)
             val (ilo, ihi) = bandOf(xAnchor.left + h * 0.5f, xAnchor.right - h * 0.5f)
+            // 正上 / 正下落在**要指的那个字的字心**（2026-12-08 用户定口）：旧口径按「选区矩形
+            // 内缩半个字」取近端，框与选区横向错开时会落在末尾那条边框上、或两字之间的缝里，
+            // 读者看不出指的是哪个字。字心落在框的横向范围内才改（竖线能直接下来）；
+            // 框整个在字的一侧时仍走角落取点，避免多出一段横线。
+            val centerX = clampInset(ilo, ihi, glyph.center.x)
+            val verticalCenter = (side == NoteSide.ABOVE || side == NoteSide.BELOW) &&
+                centerX > bubble.left + NOTE_GEOM_EPS && centerX < bubble.right - NOTE_GEOM_EPS
             out += ArrowEntry(
-                Offset(cornerEntryX(bubble, anchor, glyph, gap, xAnchor), y),
+                Offset(if (verticalCenter) centerX else cornerEntryX(bubble, anchor, glyph, gap, xAnchor), y),
                 horizontal = false, lo = ilo, hi = ihi,
                 edgeLo = xAnchor.left, edgeHi = xAnchor.right,
                 edge = if (above) ARROW_EDGE_TOP else ARROW_EDGE_BOTTOM,
@@ -6790,7 +6938,7 @@ private fun ArrowPath.withoutUndrawableTail(lineH: Float): ArrowPath {
     val end = points[points.size - 1]
     val bend = points[points.size - 2]
     if (abs(end.x - bend.x) >= 0.01f) return this
-    if (tailLen >= max(lineH * NOTE_ARROW_UNDRAWABLE_LINES, 10f)) return this
+    if (tailLen >= noteArrowNeckPx(lineH)) return this
     return copy(points = points.subList(0, points.size - 1).toList())
 }
 

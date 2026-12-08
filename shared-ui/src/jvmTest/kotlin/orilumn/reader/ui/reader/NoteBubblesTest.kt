@@ -4608,15 +4608,14 @@ class NoteBubblesTest {
     }
 
     /**
-     * 真机复现（桌面样例页 534×973，2026-11-23）：「of」的框底（797）到字顶（806.9）只剩十来个像素，
-     * 直着下去竖段 7.9px，箭头被夹到 7px，读者只看到一根戳了两像素的短线。
+     * 真机复现（桌面样例页 534×973，2026-11-23）：「of」的框底（797）到字顶（806.9）只剩十来个像素。
      *
-     * 竖缝短到画不下箭头时，「竖着进」这一族入口整族不生成，改从框底、字的外侧竖下去，
-     * 过了字的高度再横着扎进字的侧面——两段都够长，画出来是一个 L。
-     * 用户定口：「为什么不在右边画 L 型？」
+     * 2026-12-08 定口（真机「不足以引发质的形变。」）：正上 / 正下的引线**一律竖着收尾**。
+     * 竖缝短到画不下箭头也照画、箭头按末段缩，不再从框边竖下去、再横着扎进字的侧面——
+     * 读者看到的是一条横线戳在字边上，看不出它指的是哪个字。
      */
     @Test
-    fun `short vertical gap draws an L into the right side of the word`() {
+    fun `short vertical gap still points straight down at the word`() {
         val row = rect(132f, 799f, 901.7f, 840f)
         val of = listOf(
             rect(852.5f, 811.9f, 868.5f, 830.9f),
@@ -4646,15 +4645,54 @@ class NoteBubblesTest {
             otherBubbles = listOf(rect(390.63f, 756.42f, 609.76f, 797f)),
         )
         val pts = arrowPoints(arrow!!)
-        assertEquals("要画成一个 L（三段两个折）：$pts", 3, pts.size)
-        assertEquals("第一段从框底竖着下去：$pts", bubble.bottom, pts[0].y, 0.01f)
-        assertTrue("第一段要竖：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
-        assertTrue("竖段要长到画得下箭头（≥10px）：$pts", pts[1].y - pts[0].y >= 10f)
-        assertTrue("最后一段要横着扎进字：$pts", abs(pts[1].y - pts[2].y) < 0.01f)
-        assertTrue("竖段要走字的右侧：$pts", pts[0].x > of.last().right)
-        assertTrue("横段要向左扎进字：$pts", pts[2].x < pts[1].x)
-        assertEquals("横段落在字的右边缘：$pts", of.last().right, pts[2].x, 0.5f)
-        assertTrue("入口要落在字的竖向范围里：$pts", pts[2].y in of.last().top..of.last().bottom)
+        assertEquals("只画一根竖线（两段三点都不该有）：$pts", 2, pts.size)
+        assertEquals("从框底竖着下去：$pts", bubble.bottom, pts[0].y, 0.01f)
+        assertTrue("要竖：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
+        assertTrue("箭头朝下：$pts", pts[1].y > pts[0].y + 5f)
+        assertTrue(
+            "竖段要落在字身上（指向这个字，不是字的侧面）：$pts",
+            pts[0].x >= of.first().left && pts[0].x <= of.last().right,
+        )
+        assertTrue("末段止于字的上沿：$pts", pts[1].y <= of.last().top + 2.5f)
+    }
+
+    /**
+     * 真机 313（2026-12-08，章 373 / 页 4404-4834）：批注「相邻批注在左右侧留出引线空间。」
+     * 的框落在原文正下方 6.7px（高亮底色下边 1329，框上边也是 1329），框比选区还宽、
+     * 横向把选区末端（「。」）盖在下面。旧画法从框里竖上去、再横着扎进「。」的右侧，
+     * 读者看不出它在指这一段；现在只画一根竖线，箭头朝上停在字的下沿。
+     */
+    @Test
+    fun `below note with a six pixel gap still points straight up at the last glyph`() {
+        val row = rect(760f, 1266f, 1246f, 1329f)
+        val glyphs = listOf(
+            rect(783f, 1279f, 825f, 1322f),
+            rect(826f, 1279f, 868f, 1322f),
+            rect(1100f, 1279f, 1142f, 1322f),
+            rect(1143f, 1279f, 1185f, 1322f),
+            rect(1186f, 1300f, 1218f, 1322f),
+        )
+        val bubble = rect(1014.7f, 1329f, 1693f, 1389.3f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = glyphs,
+            glyphs = glyphs,
+            lineH = 60.2f,
+            side = NoteSide.BELOW,
+            lineBoxes = listOf(row),
+            targetInk = glyphs,
+            otherBubbles = listOf(rect(1247f, 1393.6f, 1454.6f, 1453.9f)),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("只画一根竖线：$pts", 2, pts.size)
+        assertEquals("从框的上边出去：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("要竖：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
+        assertTrue("箭头朝上：$pts", pts[1].y < pts[0].y)
+        assertTrue("停在字的下沿：$pts", pts[1].y in 1317f..1322.5f)
+        assertTrue(
+            "竖段落在选区里（不在选区右边横着戳）：${pts[0].x}",
+            pts[0].x in 783f..1218f,
+        )
     }
 
     /**

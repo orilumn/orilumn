@@ -4401,17 +4401,19 @@ internal fun routeNoteArrow(
     /**
      * 正上 / 正下竖缝短到画不下箭头时的折线（规则第 11 条，2026-11-23 用户定口「of」）。
      *
-     * 框沿与行盒之间只剩两三个像素时，竖着进的末段短到画不出箭头；这时只画两段：
+     * 框沿与行盒之间只剩两三个像素时，竖着进的末段短到画不出箭头；这时只画**先横后竖**：
+     * 从框的**侧边**横出去，再竖着落到行盒边 / 字墨迹边，**箭头朝下（朝上）**。整条线都在
+     * 框外，框边一点不碰——框横向错开在一边时走这条。
      *
-     * - **先横后竖**（规则第 2 条的四角口径，2026-11-24 用户定口）：从框的**侧边**横出去，
-     *   竖着落到行盒边。整条线都在行盒外，高亮底色一点不碰——框横向错开在一边
-     *   （左上 / 右上那一类）时走这条。
-     * - **先竖后横**：框横跨选区、横着够不到选区外侧时，从框边竖下来，在**选区墨迹之外**的
-     *   空白里竖过字高，再横着扎进选区端字的侧面。竖段必须整段在选区外：中间那些字的
-     *   「侧面」就在选区里，从两个字之间切下去就是压在正文上（旧画法：真机「内 {}」竖段
-     *   落在「内」与「{}」之间；「使用 val」横段挤进项目符号与首字之间那条十几像素的缝里）。
+     * 竖段必须落在框的横向范围**之外**：落在框的正上方 / 正下方时横段就要从框身上横穿过去，
+     * 画出来是一条压在框里的红线（2026-12-08 真机「不足以引发质的形变。」）。
+     * 框横跨选区、两侧都没有走廊时这里返回 `null`，调用方按竖着进枚举（竖段短就按末段缩箭头）。
      *
-     * 两端、两种折法都量一遍，按「通畅 → 更短」择优（规则第 1 / 6 / 8 条）。
+     * 页边距那一侧例外（2026-11-23 用户定口，第 13 条）：选区贴行首 / 行末、框贴在页边那一列时，
+     * 从框底（顶）顺着页边空白竖下去、竖起一段再横着扎进端字的侧面——那一侧是一整条长空白，
+     * 竖段才立得住；正文里同样形状的「先竖后横」一律不画（会横着戳在字侧面上）。
+     *
+     * 两端都量一遍，按「通畅 → 更短」择优（规则第 1 / 6 / 8 条）。
      * 都画不成就返回 `null`，调用方照旧按「竖着进」枚举。
      */
     fun shortGapL(): ArrowPath? {
@@ -4493,13 +4495,16 @@ internal fun routeNoteArrow(
             abs(boxEdge - sideY) >= shortTail && lastG != null
         ) {
             val tipX = if (textContinuesPast(lastG, 1)) tipInside(lastG) else anchor.right
-            rawX[0] = bubble.right
-            rawY[0] = sideY
-            rawX[1] = tipX
-            rawY[1] = sideY
-            rawX[2] = tipX
-            rawY[2] = boxEdge
-            attempt(lastG)
+            // 竖段要在框的右侧之外，否则横段从框身上横穿过去。
+            if (tipX > bubble.right + NOTE_GEOM_EPS) {
+                rawX[0] = bubble.right
+                rawY[0] = sideY
+                rawX[1] = tipX
+                rawY[1] = sideY
+                rawX[2] = tipX
+                rawY[2] = boxEdge
+                attempt(lastG)
+            }
         }
         out?.let { return it }
         // ② 其余：两端各试一次。不贴页边距时两侧都试「先横后竖」；「先竖后横」只是后备，
@@ -4517,7 +4522,14 @@ internal fun routeNoteArrow(
                 // 端字后面还有正文时，竖段落到这个字的字心上，
                 // 不去指选区的边框（见 [textContinuesPast]）。
                 val tipX = if (textContinuesPast(g, sign)) tipInside(g) else face
-                if (abs(exitX - face) >= shortTail && abs(boxEdge - sideY) >= shortTail) {
+                val outside = if (sign > 0) {
+                    tipX > bubble.right + NOTE_GEOM_EPS
+                } else {
+                    tipX < bubble.left - NOTE_GEOM_EPS
+                }
+                // 横段不超过一个 em：更远的「端点」属于别的字，从框那头横过去就是横穿半行正文。
+                val near = abs(tipX - exitX) <= max(reach, bubbleEm)
+                if (outside && near && abs(exitX - face) >= shortTail && abs(boxEdge - sideY) >= shortTail) {
                     rawX[0] = exitX
                     rawY[0] = sideY
                     rawX[1] = tipX
@@ -4527,6 +4539,8 @@ internal fun routeNoteArrow(
                     attempt(g)
                 }
             }
+            // 正文里不画「先竖后横」（横段会扎进字侧面）；只有「页边距里的 L」这道例外继续往下走。
+            if (!marginOnly) continue
             // 先竖后横：竖段在选区外侧的空白里竖过字高，再横着扎进端字的侧面。
             // 竖段要落在框边 0.5em 内缩带里，否则「从框底下竖下去」这一笔画不出来。
             // 贴页边距时按布点伸出去的那一截夹进来（伸出的宽度就是这个走廊宽），
@@ -4552,7 +4566,11 @@ internal fun routeNoteArrow(
     /** 按「允不允许突破 0.5em」把端点组合枚举一遍；拿到无条件最优的直线就当场收尾。 */
     fun enumerate(breakoutAllowed: Boolean): NoteArrow? {
         if (belowFamily) {
-            // 竖缝短到画不下箭头：只画两段 L（竖段一定在选区外），见 [shortGapL]。
+            // 竖起 / 竖下**一律竖着收尾**（2026-12-07 用户两次定口）：竖缝短到画不下箭头时
+            // 也照画、箭头按末段缩；竖缝短、但框与原文横向错开时只画「先横后竖」的 L
+            // （横段走框外那条走廊，末段竖着扎进字）。**正文里的「先竖后横」一概不画**——
+            // 真机「不足以引发质的形变。」那条就是这样绕过原文、横着戳在字的右边，读者看不出
+            // 它在指这一段（2026-12-08 用户指出）。
             shortGapL()?.let { return finish(it, null) }
             // 正下 / 正上：竖着进出，横向优先落在「框与选区的重叠段」里（规则第 1 条）。
             val below = arrowSide == NoteSide.BELOW
@@ -7189,7 +7207,8 @@ internal fun NoteBubbleHitAreas(
  *
  * **两臂必须整段落在末段以内**：末段只剩几个像素时还按死 5dp 画，两臂的根部就退到
  * 上一段上，看上去像「横线末端长了个竖箭头」（箭头和末端引线垂直，2026-10-25 用户第 3 条）。
- * 所以臂长夹在末段长度的 90% 以内，半宽随之等比缩小。
+ * 所以臂长夹在末段长度的 **60%** 以内（留出可见的一小截线身，否则整个箭头就是一个三角疙瘩，
+ * 2026-12-08 真机「不足以引发质的形变。」：框贴在字下沿、竖段只有 7px），半宽随之等比缩小。
  */
 internal fun noteArrowHead(end: Offset, tail: Offset, headPx: Float, halfPx: Float): Pair<Offset, Float> {
     val dx = end.x - tail.x
@@ -7198,7 +7217,7 @@ internal fun noteArrowHead(end: Offset, tail: Offset, headPx: Float, halfPx: Flo
     if (len < 0.01f) return end to 0f
     val ux = dx / len
     val uy = dy / len
-    val head = min(headPx, len * 0.9f)
+    val head = min(headPx, len * 0.6f)
     val half = min(halfPx, head * 0.6f)
     return Offset(end.x - ux * head, end.y - uy * head) to half
 }

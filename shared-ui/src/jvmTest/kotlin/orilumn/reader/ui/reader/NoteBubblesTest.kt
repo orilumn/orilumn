@@ -2359,22 +2359,23 @@ class NoteBubblesTest {
         assertEquals("第一段要竖着从框上边出去：$pts", bubble.top, pts.first().y, 0.01f)
         assertTrue("起点 x 要落在框的横向范围里：$pts", pts.first().x in bubble.left..bubble.right)
         for (i in 1 until pts.size) {
-            assertTrue("引线必须横平竖直：$pts", abs(pts[i - 1].x - pts[i].x) < 0.01f || abs(pts[i - 1].y - pts[i].y) < 0.01f)
+            assertTrue("引线骨架必须横平竖直：$pts", abs(pts[i - 1].x - pts[i].x) < 0.01f || abs(pts[i - 1].y - pts[i].y) < 0.01f)
             assertTrue("不许折回自己的框：$pts", !entersInterior(pts[i - 1], pts[i], bubble))
         }
-        val end = pts.last()
-        // 2026-10-31 用户定口（撤销 2026-10-28 的「末折不得省略」）：这一段行间空档只有 12px，
-        // 竖段短到画不下箭头时按第 11 条省掉末折——箭头落在横段末端、方向随横段。
-        // 宁可画一根横着的箭头，也不画一根按比例缩到零点几像素、等于没有的箭头。
-        assertTrue(
-            "末折画不下时省成横段，箭头沿横段指：$pts",
-            abs(pts[pts.size - 1].y - pts[pts.size - 2].y) < 0.01f,
-        )
-        assertTrue("横段落在两行文字之间：$pts", end.y > ink.bottom && end.y < rows[1].top)
-        assertEquals("横着收尾时停在选区右边框外 2px", ink.right + 2f, end.x, 1f)
+        // 2026-12-08 用户定口（取代 2026-10-31 的「省掉末折」）：这一段行间空档只有 12px，
+        // 竖段短到画不下箭头时，末折改画 1/4 横向椭圆弧——弧一直吃到落点，末端切线转斜，
+        // 箭头顺着它斜着指向原文。
+        assertTrue("末折画不下箭头时应改成圆弧收尾：$arrow", arrow is NoteArrow.Rounded)
+        val drawn = roundedPolyline(arrow as NoteArrow.Rounded)
+        val tip = drawn.last()
+        assertEquals("弧末停在原文下边：$drawn", ink.bottom, tip.y, 0.01f)
+        assertTrue("落点要落在原文的横向范围里：$drawn", tip.x in ink.left..ink.right)
+        val d = tip - drawn[drawn.size - 2]
+        assertTrue("箭头要顺着弧的切线斜着指：$d", abs(d.x) > 0.5f && abs(d.y) > 0.5f)
+        val horizontal = pts.zipWithNext().first { (a, b) -> abs(a.y - b.y) < 0.01f }
+        assertTrue("横段落在两行文字之间：$pts", horizontal.first.y > ink.bottom && horizontal.first.y < rows[1].top)
         // 文字在框的左边：第一段（竖线）之后第一段横线不许朝右（背离文字）跑。
-        val firstHorizontal = pts.zipWithNext().first { (a, b) -> abs(a.y - b.y) < 0.01f }
-        assertTrue("不许朝背离文字的方向起步：$pts", firstHorizontal.second.x <= firstHorizontal.first.x + 0.01f)
+        assertTrue("不许朝背离文字的方向起步：$pts", horizontal.second.x <= horizontal.first.x + 0.01f)
     }
 
     @Test
@@ -3144,15 +3145,15 @@ class NoteBubblesTest {
 
     @Test
     fun `a diagonal leader drops the tail when the vertical is too short for an arrow`() {
-        // 2026-10-31 用户定口（撤销 2026-10-28 的「末折不得省略」）：走廊竖段只剩 9px（门槛 10px）时，
-        // 末折按第 11 条省掉，箭头落在横段末端、方向随横段——真机「函数体」就是这么一根
-        // 贴着波浪线的横线，末折 1px、箭头 0.9px，读者只看见线没有箭头。
+        // 2026-12-08 用户定口：末折短到画不下箭头时先改画 1/4 横向椭圆弧（箭头顺着弧斜指原文）；
+        // 这里的圆弧会压到字，退回「省掉末折」的兜底——箭头落在横段末端、方向随横段。
+        // 真机「函数体」就是这么一根贴着波浪线的横线，末折 1px、箭头 0.9px，读者只看见线没有箭头。
         val glyph = rect(200f, 140f, 240f, 180f)
         val bubble = rect(320f, 185f, 420f, 193f)
         val arrow = routeNoteArrow(bubble, listOf(glyph), side = NoteSide.BELOW_RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("末折画不下就省掉，只剩横段：$pts", 2, pts.size)
+        assertEquals("圆弧压到字、退回省末折，只剩横段：$pts", 2, pts.size)
         val tip = pts.last()
         assertEquals("横段在框侧边的中线上横着走", pts[0].y, tip.y, 0.01f)
         // 横着收尾时停在最近那条边框外，不伸到选区上方（否则箭头叠在选区底色上看不清）。
@@ -3165,8 +3166,8 @@ class NoteBubblesTest {
     @Test
     fun `an underline note at a corner drops the tail when it cannot hold an arrow`() {
         // 下划线标注的箭头要进到行盒里、停在划线下缘外 2px，竖段因此比高亮短一截。
-        // 2026-10-31 用户定口（撤销 2026-10-28 的「末折不得省略」）：竖段短到画不下箭头时
-        // 按第 11 条省掉，箭头落在横段末端——保持 L 换来的是「按比例缩到看不见的箭头」。
+        // 2026-12-08 用户定口：末折短到画不下箭头时先改画 1/4 横向椭圆弧（箭头顺弧斜指原文）；
+        // 这里的圆弧会压到字，退回「省掉末折」的兜底——箭头落在横段末端。
         for (bodyEm in listOf(28f, 32f, 36f, 40f, 48f)) {
             val noteEm = bodyEm * NOTE_BUBBLE_FONT_RATIO
             val noteLineH = noteEm * NOTE_BUBBLE_LINE_RATIO

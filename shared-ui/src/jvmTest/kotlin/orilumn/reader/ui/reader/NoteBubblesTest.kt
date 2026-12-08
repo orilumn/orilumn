@@ -2147,25 +2147,51 @@ class NoteBubblesTest {
         val traced = roundedPolyline(rounded)
         assertEquals("起点不动", pts.first(), traced.first())
         assertEquals("落点不动", pts.last(), traced.last())
-        assertTrue(
-            "起点要竖着离开框（圆弧与框边相切）：${traced[0]} → ${traced[1]}",
-            abs(traced[0].x - traced[1].x) < 0.6f,
+        val arcs = roundedPieces(rounded).filterIsInstance<ArcPiece.Cubic>()
+        assertEquals("两个拐角各一截弧：$arcs", 2, arcs.size)
+        assertEquals(
+            "起点要竖着离开框（弧的首个控制点在竖线上）：${arcs.first()}",
+            traced.first().x,
+            arcs.first().c1.x,
+            0.01f,
         )
-        val n = traced.size
+        // 落点这一端不再竖直：弧一直吃到落点时，末端切线转成斜的，箭头顺着它
+        // （2026-12-08 用户定口：箭头不能与弧拧着，「圆弧要指向箭头中心」）。
+        val endArc = arcs.last()
+        val endDir = endArc.to - endArc.c2
         assertTrue(
-            "终点要竖着扎进行盒（圆弧与行盒边相切）：${traced[n - 2]} → ${traced[n - 1]}",
-            abs(traced[n - 2].x - traced[n - 1].x) < 0.6f,
+            "末端切线要斜着扎向字、不再正交：$endArc",
+            abs(endDir.x) > 1f && abs(endDir.y) > 1f,
+        )
+        // 箭头就画在这条切线上：折线最后一段必须与末端切线同向，中间不许拐。
+        val last = traced.size - 1
+        val chord = traced[last] - traced[last - 1]
+        val cos = (chord.x * endDir.x + chord.y * endDir.y) /
+            (chord.getDistance() * endDir.getDistance())
+        assertTrue(
+            "末段折线要顺着弧的末端切线（箭头才不会拧着）：chord=$chord endDir=$endDir cos=$cos",
+            cos > 0.99f,
         )
         // 整条弧都在两行之间的空白里：不穿上一行、也不压到本行的字。
         assertTrue("弧线不许穿上一行：$traced", traced.all { it.y > 1192.5f })
         assertTrue("弧线不许压到本行的字：$traced", traced.all { it.y <= ink.top + 0.01f })
-        // 中间还要留得下一截直线：圆弧—直线—圆弧，不是两段弧直接对成一个尖角。
-        assertTrue(
-            "中间要有一截横直线：$traced",
-            traced.zipWithNext().any { (a: Offset, b: Offset) ->
-                abs(a.y - b.y) < 0.01f && abs(a.x - b.x) > 4f
-            },
-        )
+        // 1/4 圆横向拉宽成 2:1 的 1/4 椭圆（2026-12-08 用户定口）：竖向半径还是那截短竖线，
+        // 横向是它的两倍，转角才够缓。
+        var cur = rounded.points.first()
+        for (piece in roundedPieces(rounded)) {
+            when (piece) {
+                is ArcPiece.Line -> cur = piece.to
+                is ArcPiece.Cubic -> {
+                    val dy = abs(piece.to.y - cur.y)
+                    val dx = abs(piece.to.x - cur.x)
+                    assertTrue(
+                        "弧的横向跨度要是竖向的两倍（dx=$dx dy=$dy）：$piece",
+                        abs(dx - dy * 2f) < 0.75f,
+                    )
+                    cur = piece.to
+                }
+            }
+        }
     }
 
     @Test

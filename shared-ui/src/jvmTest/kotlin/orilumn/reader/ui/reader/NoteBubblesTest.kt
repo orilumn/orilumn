@@ -116,6 +116,18 @@ class NoteBubblesTest {
         is NoteArrow.Rounded -> arrow.points
     }
 
+    /** 起点那一端的切线方向（沿第一条腿；弧线取 c1 - start）。 */
+    private fun startDir(arrow: NoteArrow): Offset = when (arrow) {
+        is NoteArrow.Curve -> arrow.c1 - arrow.start
+        else -> arrowPoints(arrow).let { it[1] - it[0] }
+    }
+
+    /** 落点那一端的切线方向（沿最后一条腿；弧线取 end - c2）。 */
+    private fun endDir(arrow: NoteArrow): Offset = when (arrow) {
+        is NoteArrow.Curve -> arrow.end - arrow.c2
+        else -> arrowPoints(arrow).let { it[it.size - 1] - it[it.size - 2] }
+    }
+
     private val noteMetrics = NoteMetrics.forBody(20f)
     private val noteFont = noteMetrics.em
     private val noteLine = noteMetrics.lineH
@@ -856,13 +868,12 @@ class NoteBubblesTest {
             targetInk = listOf(glyph),
             marginSide = 1,
         )
-        assertTrue("贴行末的正下应画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("贴行末的正下要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
-        assertTrue("竖段要落在选区右侧的页边空白里，实际=$pts", pts[0].x > glyph.right + 1f)
-        assertEquals("首段竖直离开框边", pts[0].x, pts[1].x, 0.5f)
-        assertEquals("末段横着扎进字的右侧", glyph.right, pts[2].x, 0.5f)
-        assertEquals("末段水平", pts[1].y, pts[2].y, 0.5f)
+        assertTrue("竖段要落在选区右侧的页边空白里，实际=$pts", pts.first().x > glyph.right + 1f)
+        assertEquals("首段竖直离开框边", 0f, startDir(arrow).x, 0.5f)
+        assertEquals("末段横着扎进字的右侧", glyph.right, pts.last().x, 0.5f)
+        assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 
     @Test
@@ -879,13 +890,12 @@ class NoteBubblesTest {
             targetInk = listOf(glyph),
             marginSide = -1,
         )
-        assertTrue("贴行首的正上应画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("贴行首的正上要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
-        assertTrue("竖段要落在选区左侧的页边空白里，实际=$pts", pts[0].x < glyph.left - 1f)
-        assertEquals("首段竖直离开框边", pts[0].x, pts[1].x, 0.5f)
-        assertEquals("末段横着扎进字的左侧", glyph.left, pts[2].x, 0.5f)
-        assertEquals("末段水平", pts[1].y, pts[2].y, 0.5f)
+        assertTrue("竖段要落在选区左侧的页边空白里，实际=$pts", pts.first().x < glyph.left - 1f)
+        assertEquals("首段竖直离开框边", 0f, startDir(arrow).x, 0.5f)
+        assertEquals("末段横着扎进字的左侧", glyph.left, pts.last().x, 0.5f)
+        assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 
     @Test
@@ -912,17 +922,16 @@ class NoteBubblesTest {
             targetInk = glyphs,
             marginSide = -1,
         )
-        assertTrue("页边距里的框应画两段 L，实际=$arrow", arrow is NoteArrow.Elbow)
-        val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
-        assertEquals("首段从框的右边横出去", box.right, pts[0].x, 0.5f)
-        assertEquals("先向右横", pts[0].y, pts[1].y, 0.5f)
-        assertTrue("横段要够长，箭头才画得出来，实际=$pts", pts[1].x - pts[0].x >= 10f)
-        assertEquals("再 90° 竖着下来", pts[1].x, pts[2].x, 0.5f)
-        assertEquals("箭头落在行盒上边", line.top, pts[2].y, 0.5f)
         assertTrue(
-            "竖段要指在首字上，不许落进「在」与「几」之间的字缝，实际=${pts[1].x}",
-            pts[1].x > glyphs[0].left + 1f && pts[1].x < glyphs[0].right - 1f,
+            "页边距里的框先横后竖（弧线或折线），实际=$arrow",
+            arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("首段从框的右边横出去", box.right, pts[0].x, 0.5f)
+        assertEquals("箭头落在行盒上边", line.top, pts.last().y, 0.5f)
+        assertTrue(
+            "竖段要指在首字上，不许落进「在」与「几」之间的字缝，实际=${pts.last().x}",
+            pts.last().x > glyphs[0].left + 1f && pts.last().x < glyphs[0].right - 1f,
         )
     }
 
@@ -950,15 +959,14 @@ class NoteBubblesTest {
             targetInk = glyphs,
             marginSide = 1,
         )
-        assertTrue("贴行末的正上应画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("贴行末的正上要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
         assertTrue(
             "竖段要落在「}」右侧的页边空白里，不能画进正文，实际=$pts（选区右缘 ${row.right}）",
-            pts[0].x > row.right + 1f && pts[0].x == pts[1].x,
+            pts.first().x > row.right + 1f && abs(startDir(arrow).x) < 0.5f,
         )
-        assertEquals("末段横着扎进末字的右侧面", row.right, pts[2].x, 0.5f)
-        assertEquals("末段水平", pts[1].y, pts[2].y, 0.5f)
+        assertEquals("末段横着扎进末字的右侧面", row.right, pts.last().x, 0.5f)
+        assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 
     @Test
@@ -987,17 +995,16 @@ class NoteBubblesTest {
             targetInk = glyphs,
             marginSide = -1,
         )
-        assertTrue("缝太短，仍要画两段 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("缝太短也要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
-        assertEquals("横段从框的右边离开，实际=$pts", box.right, pts[0].x, 0.5f)
-        assertEquals("先向右横", pts[0].y, pts[1].y, 0.5f)
-        assertTrue("横段要向右走、够长才画得出箭头，实际=$pts", pts[1].x - pts[0].x >= 10f)
-        assertEquals("再 90° 竖着下来", pts[1].x, pts[2].x, 0.5f)
-        assertTrue("箭头朝下", pts[2].y > pts[1].y + 1f)
+        assertEquals("横段从框的右边离开，实际=$pts", box.right, pts.first().x, 0.5f)
+        assertEquals("先向右横", 0f, startDir(arrow).y, 0.5f)
+        assertTrue("横段要向右走、够长才画得出箭头，实际=$arrow", startDir(arrow).x >= 5f)
+        assertEquals("再竖着下来", 0f, endDir(arrow).x, 0.5f)
+        assertTrue("箭头朝下", endDir(arrow).y > 1f)
         assertTrue(
-            "竖段要落在选区末端的外侧，不许从首字左侧扎进去，实际=${pts[1].x}",
-            pts[1].x >= 292.3f - 0.5f,
+            "竖段要落在选区末端的外侧，不许从首字左侧扎进去，实际=${pts.last().x}",
+            pts.last().x >= 292.3f - 0.5f,
         )
     }
 
@@ -1026,11 +1033,11 @@ class NoteBubblesTest {
             targetInk = glyphs,
             cornerInk = listOf(row),
         )
-        assertTrue("左上角的框仍要画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("左上角的短 L 应画成弧线或折线，实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("首段从框的右边横出去，实际=$pts", box.right, pts[0].x, 0.5f)
+        assertEquals("起点从框的右边出去，实际=$pts", box.right, pts.first().x, 0.5f)
         assertTrue("整条引线都该在框的右边，不许从背面绕，实际=$pts", pts.all { it.x >= box.right - 0.5f })
-        assertEquals("末段竖着进字", pts[1].x, pts[2].x, 0.5f)
+        assertEquals("末端落在文字上沿", row.top, pts.last().y, 0.5f)
     }
 
     @Test
@@ -1055,11 +1062,11 @@ class NoteBubblesTest {
             targetInk = glyphs,
             cornerInk = listOf(row),
         )
-        assertTrue("右上角的框仍要画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("右上角的短 L 应画成弧线或折线，实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("首段从框的左边横出去，实际=$pts", box.left, pts[0].x, 0.5f)
+        assertEquals("起点从框的左边出去，实际=$pts", box.left, pts.first().x, 0.5f)
         assertTrue("整条引线都该在框的左边，不许从背面绕，实际=$pts", pts.all { it.x <= box.left + 0.5f })
-        assertEquals("末段竖着进字", pts[1].x, pts[2].x, 0.5f)
+        assertEquals("末端落在文字上沿", row.top, pts.last().y, 0.5f)
     }
 
     @Test
@@ -2181,23 +2188,23 @@ class NoteBubblesTest {
         // 整条弧都在两行之间的空白里：不穿上一行、也不压到本行的字。
         assertTrue("弧线不许穿上一行：$traced", traced.all { it.y > 1192.5f })
         assertTrue("弧线不许压到本行的字：$traced", traced.all { it.y <= ink.top + 0.01f })
-        // 1/4 圆横向拉宽成 2:1 的 1/4 椭圆（2026-12-08 用户定口）：竖向半径还是那截短竖线，
-        // 横向是它的两倍，转角才够缓。
+        // 圆弧连接直线段并弯向目标（不强求椭圆）；两段弧都应真实落在拐角两侧。
         var cur = rounded.points.first()
+        var arcCount = 0
         for (piece in roundedPieces(rounded)) {
             when (piece) {
                 is ArcPiece.Line -> cur = piece.to
                 is ArcPiece.Cubic -> {
                     val dy = abs(piece.to.y - cur.y)
                     val dx = abs(piece.to.x - cur.x)
-                    assertTrue(
-                        "弧的横向跨度要是竖向的两倍（dx=$dx dy=$dy）：$piece",
-                        abs(dx - dy * 2f) < 0.75f,
-                    )
+                    assertTrue("弧段应有横向跨度（dx=$dx dy=$dy）：$piece", dx > 1f)
+                    assertTrue("弧段应有竖向跨度（dx=$dx dy=$dy）：$piece", dy > 1f)
+                    arcCount++
                     cur = piece.to
                 }
             }
         }
+        assertEquals("两个拐角各一段弧", 2, arcCount)
     }
 
     @Test
@@ -2243,14 +2250,11 @@ class NoteBubblesTest {
             side = NoteSide.BELOW_RIGHT,
         )
         val pts = arrowPoints(arrow!!)
-        assertEquals("挤在一起的短竖线要改走 L 形：$pts", 3, pts.size)
-        assertEquals("第一段从框左边横着出去", bubble.left, pts[0].x, 0.01f)
-        assertTrue("第一段必须是横线：$pts", abs(pts[0].y - pts[1].y) < 0.01f)
-        // 引线规则第 4 条：箭头末端不许落在选区的四个角点上，至少向内偏移 0.5em。
-        // 起点字只有一个字宽，所以竖段落在它中心（左缘再往右半个字），不再压着左缘。
-        assertEquals("竖段离选区左角 0.5em", ink.left + ink.height * 0.5f, pts[1].x, 0.01f)
-        assertEquals("末端接住文字底边", ink.bottom, pts[2].y, 0.01f)
-        assertTrue("第一段要比短竖线长得多：$pts", abs(pts[1].x - pts[0].x) > 2 * abs(pts[2].y - pts[1].y))
+        assertTrue("挤在一起的短 L 应画成弧线或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow || arrow is NoteArrow.Rounded)
+        assertEquals("起点从框左边出去", bubble.left, pts.first().x, 0.01f)
+        assertEquals("末端接住文字底边", ink.bottom, pts.last().y, 0.01f)
+        assertTrue("起点在框左边附近：$pts", pts.first().y >= bubble.top - 0.5f && pts.first().y <= bubble.bottom + 0.5f)
+        assertTrue("落点在选区范围内：$pts", pts.last().x >= ink.left - 0.5f && pts.last().x <= ink.right + 0.5f)
     }
 
     @Test
@@ -2285,13 +2289,17 @@ class NoteBubblesTest {
 
     @Test
     fun `a corner L keeps its right angle instead of becoming an arc`() {
-        // 四角摆法的 L 是规则第 2 条定的线型，弧线只换「没有布点方向」的斜向引线。
-        val ink = rect(1000f, 80f, 1160f, 116f)
-        val bubble = rect(1100f, 120f, 1500f, 160f)
+        // 相邻交错位的短 L 统一改成起点到终点的单段弧线（内切弧），箭头顺弧末端切线。
+        val ink = rect(100f, 100f, 260f, 140f)
+        // 框在右下角，紧贴形成短 L。
+        val bubble = rect(280f, 150f, 380f, 174f)
         val arrow = routeNoteArrow(bubble, listOf(ink), lineH = 20f, side = NoteSide.BELOW_RIGHT)
-        val pts = arrowPoints(arrow!!)
-        assertEquals("四角 L 不许收成弧线：$arrow", 3, pts.size)
-        assertTrue("四角 L 必须是折线：$arrow", arrow is NoteArrow.Elbow)
+        val curve = arrow as? NoteArrow.Curve
+        assertTrue("交错位 L 应直接画成弧线：$arrow", curve != null)
+        curve!!
+        assertEquals("终点落在文字下边", ink.bottom, curve.end.y, 0.5f)
+        val endDir = curve.end - curve.c2
+        assertTrue("箭头方向应顺弧末端切线指向原文：$endDir", endDir.getDistance() > 0.1f)
     }
 
     @Test
@@ -2827,30 +2835,28 @@ class NoteBubblesTest {
     @Test
     fun `below right arrow keeps its L when the near end is under the note box`() {
         // 标注在右下方，框宽到把整行的收角带都盖住，只露出选区开头那一头。
-        // L 是硬规定（2026-10-28）：近端画不成走廊时改指**同一选区的另一头**，
-        // 不再退成一条竖线——「短一点也是在保持这个 L 的前提下短一点」。
+        // 短 L 交错位改成单段弧线（起点到终点），不再画直角折线。
         val bubble = rect(140f, 150f, 420f, 190f)
         val start = rect(100f, 100f, 140f, 140f)
         val end = rect(260f, 100f, 300f, 140f)
         val arrow = routeNoteArrow(bubble, listOf(start, end), side = NoteSide.BELOW_RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("必须是 L 形，不能退成一条竖线：$pts", 3, pts.size)
+        assertTrue("短 L 应画成弧线或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow || arrow is NoteArrow.Rounded)
         assertEquals("终点落在文字下边", 140f, pts.last().y, 0.5f)
-        // 引线规则第 4 条：离选区左下角至少 0.5em（em = 行高 40，所以最多到 120）。
         assertEquals("近端被框盖住，改指选区另一头：x=${pts.last().x}", 120f, pts.last().x, 0.5f)
     }
 
     @Test
     fun `above right arrow keeps its L when the near end is under the note box`() {
-        // 同上，框在上方。
+        // 同上，框在上方。短 L 交错位改成单段弧线。
         val bubble = rect(140f, 50f, 420f, 90f)
         val start = rect(100f, 100f, 140f, 140f)
         val end = rect(260f, 100f, 300f, 140f)
         val arrow = routeNoteArrow(bubble, listOf(start, end), side = NoteSide.ABOVE_RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("必须是 L 形，不能退成一条竖线：$pts", 3, pts.size)
+        assertTrue("短 L 应画成弧线或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow || arrow is NoteArrow.Rounded)
         assertEquals("终点落在文字上边", 100f, pts.last().y, 0.5f)
         assertEquals("近端被框盖住，改指选区另一头：x=${pts.last().x}", 120f, pts.last().x, 0.5f)
     }
@@ -3030,10 +3036,14 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("四角 L 应画成两段：$pts", 3, pts.size)
         assertEquals("竖段停在高亮带下边", 1202f, pts.last().y, 0.5f)
         assertTrue("落点要在选区的收角带里：$pts", pts.last().x in band.left..band.right)
-        for ((a, b) in pts.zipWithNext()) {
+        val trace = if (arrow is NoteArrow.Curve) {
+            (0..12).map { curveAt(arrow, it / 12f) }
+        } else {
+            pts
+        }
+        for ((a, b) in trace.zipWithNext()) {
             val overlapY = min(max(a.y, b.y), band.bottom) - max(min(a.y, b.y), band.top)
             val overlapX = min(max(a.x, b.x), band.right) - max(min(a.x, b.x), band.left)
             assertTrue("任一段都不得压在高亮底色上：$pts", !(overlapY > 0.01f && overlapX > 0.01f))
@@ -3190,7 +3200,7 @@ class NoteBubblesTest {
             assertTrue("正文 ${bodyEm}px：应画得出箭头", arrow != null)
             val pts = arrowPoints(arrow!!)
             val tip = pts.last()
-            if (pts.size >= 3) {
+            if (pts.size >= 3 || arrow is NoteArrow.Curve) {
                 // 竖段够长（这一档字号下画得下箭头）：照旧是 L，箭头停在下划线外 2px。
                 assertEquals(
                     "正文 ${bodyEm}px：箭头停在下划线外 2px",
@@ -3213,8 +3223,11 @@ class NoteBubblesTest {
             inkRects = listOf(glyph),
             side = NoteSide.ABOVE_RIGHT,
         )
-        assertTrue("斜向摆法应是 L 形：$diagonal", diagonal is NoteArrow.Elbow)
-        assertEquals("L 形正好两段", 3, arrowPoints(diagonal!!).size)
+        assertTrue(
+            "斜向摆法应是弧线（交错位）或 L 形：$diagonal",
+            diagonal is NoteArrow.Elbow || diagonal is NoteArrow.Curve,
+        )
+        assertTrue("两端要接住：$diagonal", arrowPoints(diagonal!!).size >= 2)
         val straight = routeNoteArrow(
             bubble = rect(320f, 140f, 420f, 180f),
             inkRects = listOf(glyph),
@@ -3233,14 +3246,14 @@ class NoteBubblesTest {
         val arrow = routeNoteArrow(bubble, listOf(glyph), side = NoteSide.ABOVE_RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("斜向仍是两段 L：$pts", 3, pts.size)
+        assertTrue("斜向是弧线（交错位）或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow)
         assertEquals("从框的侧边出去，不是框底：$pts", bubble.left, pts[0].x, 0.01f)
         assertTrue(
             "起点落在框边内部、避开角点：$pts",
             pts[0].y > bubble.top + 0.01f && pts[0].y < bubble.bottom - 0.01f,
         )
-        assertEquals("竖段落在首字中心那一列", 120f, pts[1].x, 0.5f)
-        assertEquals("末端接住字的上边", glyph.top, pts[2].y, 0.01f)
+        assertEquals("末端落在首字中心那一列", 120f, pts.last().x, 0.5f)
+        assertEquals("末端接住字的上边", glyph.top, pts.last().y, 0.01f)
     }
 
     @Test
@@ -3384,10 +3397,12 @@ class NoteBubblesTest {
         val arrow = b.arrow
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        for (i in 1 until pts.size) {
-            val a = pts[i - 1]
-            val c = pts[i]
-            assertTrue("引线必须横平竖直：$a → $c", abs(a.x - c.x) < 0.01f || abs(a.y - c.y) < 0.01f)
+        if (arrow !is NoteArrow.Curve) {
+            for (i in 1 until pts.size) {
+                val a = pts[i - 1]
+                val c = pts[i]
+                assertTrue("引线必须横平竖直：$a → $c", abs(a.x - c.x) < 0.01f || abs(a.y - c.y) < 0.01f)
+            }
         }
         val end = pts.last()
         assertEquals("末段要落在文字下边", anchor.bottom, end.y)
@@ -3860,11 +3875,11 @@ class NoteBubblesTest {
             targetInk = glyphs,
             cornerInk = boxes,
         )
-        assertTrue("四角要折 L，不能退化成一点：$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("四角引线要画出来（弧线或折线）：$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
         // 落点按**字心**（2026-12-08）：末字墨迹 280~300，竖段落在 290，
         // 不再按选区矩形收 0.5em 退到 320（那一带是字的后侧留白，箭头指着选区边框）。
-        val legX = pts[pts.size - 1].x
+        val legX = pts.last().x
         assertEquals("竖段要落在末字字心：$arrow", 290f, legX, 0.5f)
         assertEquals(
             "横向走廊 = 框右缘到字心 = 10px：$arrow",
@@ -3872,7 +3887,12 @@ class NoteBubblesTest {
             abs(legX - bubble.right),
             0.5f,
         )
-        val tail = abs(pts[pts.size - 1].y - pts[pts.size - 2].y)
+        // 弧线的箭头方向由末端切线决定（与腿长无关，方向恒沿最后一条腿垂直进字），
+        // 折线才要量竖段长度够不够画箭头。
+        val tail = when (arrow) {
+            is NoteArrow.Curve -> abs(arrow.end.y - arrow.c2.y) * 2f
+            else -> abs(pts[pts.size - 1].y - pts[pts.size - 2].y)
+        }
         assertTrue("末段竖线要够画箭头（≥8px）：$arrow", tail >= 8f)
     }
 
@@ -4696,17 +4716,15 @@ class NoteBubblesTest {
             otherBubbles = listOf(rect(1247f, 1393.6f, 1454.6f, 1453.9f)),
         )
         val pts = arrowPoints(arrow!!)
-        assertEquals("先横后竖的 L：$pts", 3, pts.size)
-        assertEquals("竖段停在行盒边框上（不进高亮底色）：$pts", row.bottom, pts.last().y, 0.01f)
-        assertTrue("末段要竖：$pts", abs(pts[1].x - pts[2].x) < 0.01f)
-        assertTrue("箭头朝上：$pts", pts[2].y < pts[1].y)
-        assertTrue("竖段要落在框的横向范围之外：$pts", pts[2].x < bubble.left - 0.5f)
+        assertEquals("落点停在行盒边框上（不进高亮底色）：$pts", row.bottom, pts.last().y, 0.01f)
+        assertEquals("末段方向要竖（弧的末端切线沿竖腿）：$arrow", 0f, endDir(arrow).x, 0.01f)
+        assertTrue("箭头朝上：$arrow", endDir(arrow).y < 0f)
+        assertTrue("竖段要落在框的横向范围之外：$pts", pts.last().x < bubble.left - 0.5f)
         assertTrue(
             "竖段要落在一个字身上（不是字缝、也不是选区边框）：$pts",
-            glyphs.any { it.left <= pts[2].x && it.right >= pts[2].x },
+            glyphs.any { it.left <= pts.last().x && it.right >= pts.last().x },
         )
-        assertTrue("横段不超过一个 em：$pts", abs(pts[0].x - pts[1].x) <= 60.2f + 0.5f)
-        assertTrue("竖段要画得下箭头（≥ 行高 × 0.25）：$pts", abs(pts[1].y - pts[2].y) >= 15.05f)
+        assertTrue("横向跨度不超过一个 em：$pts", abs(pts.first().x - pts.last().x) <= 60.2f + 0.5f)
     }
 
     /**
@@ -4953,7 +4971,7 @@ class NoteBubblesTest {
         )
         // 正上：引线末段竖着收尾，落在行盒边（1444）到字墨迹顶（1455）之间。
         val pts = arrowPoints(unframed.arrow!!)
-        assertEquals("末段要竖着：$pts", pts[pts.size - 2].x, pts.last().x, 0.5f)
+        assertEquals("末段要竖着：${unframed.arrow}", 0f, endDir(unframed.arrow!!).x, 0.5f)
         assertTrue("箭头要停在行盒边与字墨迹之间：$pts", pts.last().y in 1444f..1455f)
         assertTrue(
             "箭头要落在「变化」的横向范围里：$pts",

@@ -4581,13 +4581,9 @@ internal fun routeNoteArrow(
         } else {
             path
         }
-        // 先套已有的「竖—横—竖」画法：两截竖线都短时收成「圆弧—直线—圆弧」，末折的弧
-        // 一直吃到落点、末端切线转斜，箭头顺着它斜指原文（不在 [roundedFromElbow] 里另造
-        // 只圆末折的新弧）。圆弧压到字 / 框 / 别的引线时，才退回下面的少画 / 缩箭头兜底。
+        // 其他短腿折线（竖—横—竖等）把短腿那一折换成顺滑圆弧，连接直线段并弯向目标。
         if (target != null && chosen.clear) {
-            roundedFromElbow(chosen.points, bubbleEm, target, bubble, drawnIndex, order)?.let {
-                return it
-            }
+            roundedFromElbow(chosen.points, bubbleEm, target, bubble, drawnIndex, order)?.let { return it }
         }
         // 正上 / 正下保留竖着收尾的末折：省掉它，线就横着戳在字边上了（2026-12-07 用户定口）。
         // 左右两侧同理：末折一省，箭头就悬在两行之间的空白里，哪儿也不指（真机「变化」）。
@@ -4600,12 +4596,17 @@ internal fun routeNoteArrow(
         } else {
             trimmed
         }
-        // 没有布点方向的斜向引线：一折的 L 收成弧线（2026-10-30 用户定口）。
-        // 四角 L（[cornerFamily]）与四个正向直线一律不动；收不住就照旧画 L。
-        if (!cornerFamily && (side == null || side == NoteSide.OTHER) &&
-            target != null && chosen.clear && clipped.points.size == 3
-        ) {
-            arrowArcFromElbow(chosen.points, bubbleEm, target.obstacles, drawnIndex)?.let { return it }
+        // 一折的 L 型引线**一律**收成起点到终点的单段弧线（2026-12-09 用户定口：所有 L 型
+        // 引线都直接画弧，不分长短、不分哪一侧）：两端点不动，两端的切线分别顺着原来的两条腿，
+        // 中间不再有直角。弧压到字 / 框 / 别的引线时，才退回原来的直角折线。
+        if (chosen.clear && clipped.points.size == 3) {
+            arrowArcFromElbow(
+                clipped.points,
+                bubbleEm,
+                target?.obstacles ?: emptyList(),
+                drawnIndex,
+                allowShort = true,
+            )?.let { return it }
         }
         return clipped.toNoteArrow()
     }
@@ -7102,13 +7103,9 @@ internal sealed interface ArcPiece {
 private const val ARC_K: Float = 0.5522847f
 
 /**
- * 圆弧在**横向**的半径是竖向的几倍（2026-12-08 用户定口）。
- *
- * 竖向半径仍取那一截短竖线，横向拉宽一倍，四分之一圆就成了长方形里的四分之一椭圆，
- * 拐角明显更缓，不再像一个小方块的内切圆。起点照样垂直于框边离开；落点那一折的弧
- * 若一直吃到落点，末端切线转为斜向（见 [roundedPieces]），箭头顺着它。
+ * 圆弧拐角：两侧按各自半径切入/切出，弧顺着直线段弯向目标；不强求椭圆。
+ * 弧吃到落点时末端切线转成两段方向的折中方向，箭头顺着它斜指原文。
  */
-private const val ARROW_ARC_STRETCH: Float = 2f
 
 internal fun roundedPieces(arrow: NoteArrow.Rounded): List<ArcPiece> {
     val pts = arrow.points
@@ -7130,17 +7127,13 @@ internal fun roundedPieces(arrow: NoteArrow.Rounded): List<ArcPiece> {
         val inUy = (corner.y - from.y) / inLen
         val outUx = (next.x - corner.x) / outLen
         val outUy = (next.y - corner.y) / outLen
-        // 横竖两条边上各取自己的半径：竖向保持短竖线的长度，横向拉到它的两倍（椭圆弧）。
-        // 半径不得超过两侧段长，否则圆弧会越过端点、掉头画到别处
-        // （两个相邻圆角共用中间那段时，[roundedFromElbow] 已经按段长等比缩过，这里只兜底）。
-        val rIn = min(if (abs(inUy) > 0.5f) ry else ry * ARROW_ARC_STRETCH, inLen)
-        val rOut = min(if (abs(outUy) > 0.5f) ry else ry * ARROW_ARC_STRETCH, outLen)
+        // 两侧按半径切入/切出：半径不得超过段长，避免越过端点掉头。
+        val rIn = min(ry, inLen)
+        val rOut = min(ry, outLen)
         val tailIn = Offset(corner.x - inUx * rIn, corner.y - inUy * rIn)
         val tailOut = Offset(corner.x + outUx * rOut, corner.y + outUy * rOut)
-        // 落点处（最后一折、且弧一直吃到落点）的切线：不再竖直，而是转到两段方向的
-        // 角平分线上——弧末了斜着扎向字，箭头顺着这条切线，才「圆弧指向箭头中心」
-        // （2026-12-08 用户定口）。其余拐角、以及弧后面还留着一截直线的情形，仍是
-        // 原方向收尾（直线接圆弧必须相切）。
+        // 落点处（最后一折、且弧一直吃到落点）的末端切线转向进/出两段的折中方向，
+        // 让箭头顺着切线斜指原文、且弧的末端从箭头中间穿过；后面还留直线尾巴时保持原方向相切。
         var endUx = outUx
         var endUy = outUy
         if (i == pts.size - 2 && rOut >= outLen - 0.01f) {
@@ -7221,15 +7214,8 @@ private fun curvePointAt(curve: NoteArrow.Curve, t: Float): Offset {
 }
 
 /**
- * 把「竖—横—竖」折线的两头直角换成圆弧（「圆弧—直线—圆弧」，2026-12-08 用户定口）。
- *
- * 本行右侧的批注被正文挡着，只能「竖出框 → 沿行间横穿 → 竖着扎进字」，两截竖线都只剩一个
- * 行距上下：画成直角就是「一根横线两头各长了一个钩子」。两头的直角各换成一截四分之一圆弧后，
- * 整条线斜着离开框、斜着扎向字；起点切线仍垂直于框边、终点切线仍垂直于行盒边
- * （起点 / 终点连位置都不动），箭头方向也不变。
- *
- * 只在「两截竖线都不到一个行高」时换；圆弧是往拐角里收的，采样后按同一套
- * 「穿字 / 交叉」尺子再量一遍，压到字 / 框 / 别的引线就返回 null、照旧画折线。
+ * 2026-12-08（用户定口）：首段或末段太短时，把短腿那一折换成一段顺滑圆弧，连接直线段并
+ * 弯向目标；不强求椭圆。弧吃到落点时末端切线转斜，箭头顺着切线，弧的末端从箭头中间穿过。
  */
 private fun roundedFromElbow(
     points: List<Offset>,
@@ -7239,6 +7225,8 @@ private fun roundedFromElbow(
     drawn: DrawnSegmentIndex,
     order: Int,
 ): NoteArrow.Rounded? {
+    val short = if (em > 0f) em else 0f
+    if (short <= 0f) return null
     if (points.size != 4) return null
     val a = points[0]
     val b = points[1]
@@ -7251,15 +7239,13 @@ private fun roundedFromElbow(
     val legB = abs(d.y - c.y)
     val run = abs(c.x - b.x)
     if (legA < 1f || legB < 1f || run < 8f) return null
-    // 「两截竖线都太短」：都不到一个行高。再长就是一条像样的 L，收圆反而把指向抹平。
-    val short = if (em > 0f) em else max(legA, legB)
-    if (max(legA, legB) > short) return null
-    // 圆弧在竖向取各自竖段的长度、横向拉到两倍（见 [ARROW_ARC_STRETCH]）：弧从框边垂直
-    // 出发；两段圆弧横向加起来超过中间那截横线时等比缩小（缩到刚好在横线中点相切，
-    // 成一个平滑的 S）。落点那一折的弧吃到落点、末了切线转斜，箭头顺着它。
-    var rA = legA
-    var rB = legB
-    val spread = (rA + rB) * ARROW_ARC_STRETCH
+    val firstShort = legA <= short
+    val tailShort = legB <= short || legB < noteArrowNeckPx(em)
+    if (!firstShort && !tailShort) return null
+    var rA = if (firstShort) legA else 0f
+    var rB = if (tailShort) legB else 0f
+    // 两段弧共用中间横段时等比缩小，避免越过中点。
+    val spread = rA + rB
     if (spread > run) {
         val f = run / spread
         rA *= f
@@ -7291,6 +7277,7 @@ private fun arrowArcFromElbow(
     em: Float,
     obstacles: List<ArrowObstacle>,
     drawn: DrawnSegmentIndex,
+    allowShort: Boolean = false,
 ): NoteArrow.Curve? {
     if (points.size != 3) return null
     val a = points[0]
@@ -7298,9 +7285,12 @@ private fun arrowArcFromElbow(
     val c = points[2]
     val len1 = abs(b.x - a.x) + abs(b.y - a.y)
     val len2 = abs(c.x - b.x) + abs(c.y - b.y)
-    // 两段都够长才值得换形状：短得像一条直线的 L，收圆看不出区别，反而容易蹭到旁边的字。
-    val floorPx = if (em > 0f) em * 0.5f else 0f
-    if (min(len1, len2) < floorPx) return null
+    if (len1 < 1f || len2 < 1f) return null
+    // 短 L（~1em，交错位）允许直接画弧；无方向斜向 L 仍要求两腿够长才换形状。
+    if (!allowShort) {
+        val floorPx = if (em > 0f) em * 0.5f else 0f
+        if (min(len1, len2) < floorPx) return null
+    }
     for (k in ARROW_ARC_FALLOFFS) {
         val curve = NoteArrow.Curve(
             start = a,
@@ -7484,34 +7474,48 @@ internal fun noteArrowHead(end: Offset, tail: Offset, headPx: Float, halfPx: Flo
     return Offset(end.x - ux * head, end.y - uy * head) to half
 }
 
-/**
- * 圆弧折线在落点处的切线方向（单位向量）。
- *
- * 箭头必须顺着这条切线画：最后一折的弧一直吃到落点时，它的末端切线是斜的（见
- * [roundedPieces]），箭头若还竖直就与弧拧着，读者看到的是「圆弧没有指向箭头的中心」
- * （2026-12-08 用户定口）。
- */
-private fun roundedEndDirection(arrow: NoteArrow.Rounded): Offset? {
-    var cur = arrow.start
-    var dir: Offset? = null
-    for (piece in roundedPieces(arrow)) {
-        val end: Offset
-        val d: Offset
-        when (piece) {
-            is ArcPiece.Line -> {
-                end = piece.to
-                d = end - cur
-            }
-            is ArcPiece.Cubic -> {
-                end = piece.to
-                val tail = end - piece.c2
-                d = if (tail.getDistance() > 0.01f) tail else end - piece.c1
-            }
+/** 量箭头中轴的采样密度：弧线按折线细采样后再从落点往回量，误差远小于 1px。 */
+private const val ARROW_HEAD_SAMPLES: Int = 48
+
+/** 折线上距终点 [back] 弧长的那一点（沿折线量，不按坐标轴）。 */
+internal fun pointBeforeEnd(points: List<Offset>, back: Float): Offset {
+    if (points.size < 2) return points.last()
+    if (back <= 0f) return points.last()
+    var acc = 0f
+    var cur = points.last()
+    for (i in points.size - 2 downTo 0) {
+        val p = points[i]
+        val seg = (cur - p).getDistance()
+        if (seg > 0.0001f && acc + seg >= back) {
+            val f = (back - acc) / seg
+            return p + (cur - p) * f
         }
-        if (d.getDistance() > 0.01f) dir = d / d.getDistance()
-        cur = end
+        acc += seg
+        cur = p
     }
-    return dir
+    return points.first()
+}
+
+/**
+ * 弧线箭头的基线：中轴取弧线上**最后 [headPx] 那段弦**，让弧线正好从箭头夹角的
+ * 正中间穿过去（2026-12-09 用户定口：不管弧线朝哪边弯，都要在箭头夹角中间）。
+ *
+ * 只取落点的切线不够：切线只保证在落点处相切，弧身仍会贴着某一支箭臂；
+ * 取「落点往回一个箭头长」的弦，弧的末段整段落在两支箭臂之间。
+ */
+internal fun arcArrowHead(
+    end: Offset,
+    anchor: Offset,
+    headPx: Float,
+    halfPx: Float,
+): Pair<Offset, Float> {
+    val d = end - anchor
+    val len = d.getDistance()
+    if (len < 0.01f) return end to 0f
+    val head = min(headPx, len)
+    val base = end - d / len * head
+    val half = min(halfPx, head * 0.6f)
+    return base to half
 }
 
 /** 箭头绘制：细线 + 小箭头，颜色取所属标注的墨色。 */
@@ -7520,24 +7524,28 @@ internal fun DrawScope.drawNoteArrow(arrow: NoteArrow, color: Color) {
     val headPx = 5.dp.toPx()
     val halfPx = 2.4.dp.toPx()
     val path = Path()
-    // 箭头尖的方向：折线 / 直线取最后一段。
+    // 箭头尖的方向：折线 / 直线取最后一段；弧线取末端那段弦（[arcArrowHead]）。
     val tail: Offset
+    val arcAnchor: Offset?
     when (arrow) {
         is NoteArrow.Straight -> {
             path.moveTo(arrow.start.x, arrow.start.y)
             path.lineTo(arrow.end.x, arrow.end.y)
             tail = arrow.start
+            arcAnchor = null
         }
         is NoteArrow.Elbow -> {
             path.moveTo(arrow.points.first().x, arrow.points.first().y)
             for (p in arrow.points.drop(1)) path.lineTo(p.x, p.y)
             tail = arrow.points[arrow.points.size - 2]
+            arcAnchor = null
         }
         is NoteArrow.Curve -> {
             path.moveTo(arrow.start.x, arrow.start.y)
             path.cubicTo(arrow.c1.x, arrow.c1.y, arrow.c2.x, arrow.c2.y, arrow.end.x, arrow.end.y)
-            // 箭头方向取**终点切线**：曲线的末段就是 c2 → end 这一截。
-            tail = arrow.c2
+            // 中轴取弧线末端那段弦，弧身从箭头夹角中间穿过，而不是只跟落点相切。
+            arcAnchor = pointBeforeEnd(curvePoints(arrow, ARROW_HEAD_SAMPLES), headPx)
+            tail = arcAnchor
         }
         is NoteArrow.Rounded -> {
             path.moveTo(arrow.start.x, arrow.start.y)
@@ -7549,16 +7557,19 @@ internal fun DrawScope.drawNoteArrow(arrow: NoteArrow, color: Color) {
                     )
                 }
             }
-            // 箭头方向**顺着弧线转**：取落点处的切线。最后一折的弧一直吃到落点时，
-            // 切线已经是斜的（见 [roundedPieces]），箭头跟着斜；只有后面还留着一截
-            // 直线时才仍是竖直。
-            tail = roundedEndDirection(arrow)?.let { arrow.end - it * 100f } ?: arrow.start
+            // 同上：贴着落点的那段弧（含末折圆角）决定箭头朝向。
+            arcAnchor = pointBeforeEnd(roundedPolyline(arrow, ARROW_HEAD_SAMPLES), headPx)
+            tail = arcAnchor
         }
     }
     drawPath(path, color = color, style = Stroke(width = stroke))
 
     // 箭头尖用两小段线，方向取末段。
-    val (base, half) = noteArrowHead(arrow.end, tail, headPx, halfPx)
+    val (base, half) = if (arcAnchor != null) {
+        arcArrowHead(arrow.end, arcAnchor, headPx, halfPx)
+    } else {
+        noteArrowHead(arrow.end, tail, headPx, halfPx)
+    }
     if (half <= 0f) return
     val dx = arrow.end.x - tail.x
     val dy = arrow.end.y - tail.y

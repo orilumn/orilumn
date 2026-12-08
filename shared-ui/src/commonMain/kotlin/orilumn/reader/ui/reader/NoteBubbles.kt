@@ -1573,15 +1573,20 @@ internal fun noteCandidates(
         //      字的侧面（规则第 13 条例外）；
         //   3) 其余（包含关系、凸出不足 1em）⇒ 贴着放不要，改由外推 1em 的那格参选。
         // 近侧够 1em 的照旧允许：竖直引线本身就要这么长。
+        // 规则 4 量的是**字墨迹**，不是行盒（2026-12-08 真机）：行盒上下各带半段行距，
+        // 框落在行距里时 `rect.bottom` 已经越过行盒上边，会被当成「压住行盒」而整条规则被绕过。
+        // 结果框贴着上一行、与原文横向完全包含，竖直引线只剩负数长度——画出来什么也没有。
+        // （横向的凸出与走廊仍按行盒量，与「近侧留白」同一把尺子。）
         val srcUnion = rectUnion(note.rects)
-        val vertical = rect.bottom <= srcUnion.top + NOTE_GEOM_EPS ||
-            rect.top >= srcUnion.bottom - NOTE_GEOM_EPS
+        val inkUnion = rectUnion(note.arrowInk.ifEmpty { note.rects })
+        val vertical = rect.bottom <= inkUnion.top + NOTE_GEOM_EPS ||
+            rect.top >= inkUnion.bottom - NOTE_GEOM_EPS
         // 横向互相包含：包含时没有「原文凸出的一侧」，贴着放画不出 L 形引线（规则 4），
         // 由后面的 1em 走廊判定剔除。
-        val verticalGap = if (rect.top >= srcUnion.bottom - NOTE_GEOM_EPS) {
-            rect.top - srcUnion.bottom
+        val verticalGap = if (rect.top >= inkUnion.bottom - NOTE_GEOM_EPS) {
+            rect.top - inkUnion.bottom
         } else {
-            srcUnion.top - rect.bottom
+            inkUnion.top - rect.bottom
         }
         var snugMargin = false
         if (vertical && verticalGap + NOTE_GEOM_EPS < metrics.em) {

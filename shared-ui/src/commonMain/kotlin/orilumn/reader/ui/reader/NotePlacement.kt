@@ -135,6 +135,8 @@ internal fun placeNotesByDistance(
     em: Float,
     /** 竖直引线至少要留的缝（px，见 `noteArrowNeckPx`）：短到画不下箭头的位置不让滑动落进去。 */
     neck: Float = 0f,
+    /** 旁注度量：透明框按字墨迹量滑动后的框高与边界；缺省按整框。 */
+    metrics: NoteMetrics? = null,
 ): List<NoteChoice> {
     val order = notePlacementOrder()
     val remaining = notes
@@ -166,7 +168,17 @@ internal fun placeNotesByDistance(
             } else if (tries < NOTE_SLIDE_TRIES) {
                 // 只给最近的几格试滑动：再远的位置滑出来也不会比已经拿到的更近。
                 tries++
-                val s = slideWithinBlank(c, note.rects, placedCands, marginX, marginY, em, neck)
+                val s = slideWithinBlank(
+                    c,
+                    note.arrowInk.ifEmpty { note.rects },
+                    placedCands,
+                    marginX,
+                    marginY,
+                    em,
+                    neck,
+                    srcRects = note.rects,
+                    metrics = metrics,
+                )
                 if (s != null && fits(s)) {
                     found = s
                     slid = true
@@ -221,29 +233,44 @@ internal fun slideWithinBlank(
     em: Float,
     /** 竖直进线的最小缝（见 [noteVerticalNeckOk]）：0 = 不量。 */
     neck: Float = 0f,
+    /** 原文选区矩形（规则 4 的横向凸出按它量）；缺省 = [anchors]。 */
+    srcRects: List<Rect> = anchors,
+    /**
+     * 旁注度量：没有底色 / 边框时按字墨迹量框高与竖直边界；缺省按整框（旧调用与纯几何测试）。
+     */
+    metrics: NoteMetrics? = null,
 ): NoteCandidate? {
     val f = c.freeRect
     val w = c.rect.width
     val h = c.rect.height
-    if (w <= 0f || h <= 0f) return null
-    if (w > f.width + NOTE_PLACE_EPS || h > f.height + NOTE_PLACE_EPS) return null
+    // 透明框的行距不占地方：竖直方向只按字墨迹（与 `add()` 的 fit 检查同一把尺子）。
+    // 带底色 / 边框时框是实心的，仍按整框量——否则透明的行距会被当成空白，框被滑进正文。
+    val inkOnly = metrics != null && !metrics.framed
+    val topPad = if (inkOnly) metrics.inkTopInset else 0f
+    val solidH = if (inkOnly) metrics.inkHeight(c.lines) else h
+    if (w <= 0f || solidH <= 0f) return null
+    if (w > f.width + NOTE_PLACE_EPS || solidH > f.height + NOTE_PLACE_EPS) return null
     val xs = LinkedHashSet<Float>(placed.size * 2 + 3)
     val ys = LinkedHashSet<Float>(placed.size * 2 + 3)
     xs += c.rect.left
     xs += f.left
     xs += f.right - w
     ys += c.rect.top
-    ys += f.top
-    ys += f.bottom - h
+    ys += f.top - topPad
+    ys += f.bottom - solidH - topPad
     for (p in placed) {
         xs += p.rect.right + marginX
         xs += p.rect.left - marginX - w
-        ys += p.rect.bottom + marginY
-        ys += p.rect.top - marginY - h
+        ys += p.rect.bottom + marginY - topPad
+        ys += p.rect.top - marginY - solidH - topPad
     }
     val union = anchors.reduceOrNull { a, b ->
         Rect(min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom))
     } ?: return null
+    // 规则 4 的横向凸出按**原文选区**量（与 `add()` 对齐）：引线竖段落在原文凸出的那一侧。
+    val srcUnion = srcRects.reduceOrNull { a, b ->
+        Rect(min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom))
+    } ?: union
     // 规则 7：几条批注共用一块空白时排成整齐的一列 / 一行，不要为了少几个像素就横着错开
     // （同一列的框左右错半格，读者会以为是两条不同位置的批注）。所以先只沿空白的长边走
     // （横带左右滑、竖列上下滑），这样一条也找不到时才允许两轴一起动。
@@ -256,25 +283,31 @@ internal fun slideWithinBlank(
             if (x < f.left - NOTE_PLACE_EPS || x + w > f.right + NOTE_PLACE_EPS) continue
             for (y in ys) {
                 if (!slideY && y != c.rect.top) continue
-                if (y < f.top - NOTE_PLACE_EPS || y + h > f.bottom + NOTE_PLACE_EPS) continue
+                if (y + topPad < f.top - NOTE_PLACE_EPS ||
+                    y + topPad + solidH > f.bottom + NOTE_PLACE_EPS
+                ) {
+                    continue
+                }
                 val r = Rect(x, y, x + w, y + h)
+                val solid = metrics?.solidRect(r, c.lines) ?: r
                 if (placed.any {
-                        r.left < it.rect.right + marginX - NOTE_PLACE_EPS &&
-                            it.rect.left < r.right + marginX - NOTE_PLACE_EPS &&
-                            r.top < it.rect.bottom + marginY - NOTE_PLACE_EPS &&
-                            it.rect.top < r.bottom + marginY - NOTE_PLACE_EPS
+                        solid.left < it.solid.right + marginX - NOTE_PLACE_EPS &&
+                            it.solid.left < solid.right + marginX - NOTE_PLACE_EPS &&
+                            solid.top < it.solid.bottom + marginY - NOTE_PLACE_EPS &&
+                            it.solid.top < solid.bottom + marginY - NOTE_PLACE_EPS
                     }
                 ) {
                     continue
                 }
-                if (!noteRule4Ok(r, union, em, c.snugMargin)) continue
-                if (!noteCorridorOk(r, union, em, f)) continue
-                if (!noteVerticalNeckOk(r, union, neck, c.snugMargin, c.anchor)) continue
-                val d = anchors.minOf { noteRectDistance(r, it) }
+                if (!noteRule4Ok(solid, union, em, c.snugMargin, srcUnion)) continue
+                if (!noteCorridorOk(solid, union, em, f, srcUnion)) continue
+                if (!noteVerticalNeckOk(solid, union, neck, c.snugMargin, c.anchor, em, srcUnion)) continue
+                val d = anchors.minOf { noteRectDistance(solid, it) }
                 if (d < bestDistance) {
                     bestDistance = d
                     best = c.copy(
                         rect = r,
+                        solid = solid,
                         distance = d,
                     )
                 }
@@ -305,7 +338,14 @@ private fun noteRectDistance(a: Rect, b: Rect): Float {
  * 2. 原文在任何一侧凸出框外 ≥ 1em ⇒ 算错开，L 的竖段落在框外那一侧的空白里；
  * 3. 原文贴行首 / 行末、框伸进了页边距走廊（[snugMargin]）⇒ 引线走那一侧。
  */
-internal fun noteRule4Ok(rect: Rect, union: Rect, em: Float, snugMargin: Boolean = false): Boolean {
+internal fun noteRule4Ok(
+    rect: Rect,
+    union: Rect,
+    em: Float,
+    snugMargin: Boolean = false,
+    /** 原文选区矩形：横向凸出按它量（缺省 = [union]，即按墨迹并集）。 */
+    srcUnion: Rect = union,
+): Boolean {
     val vertical = rect.bottom <= union.top + NOTE_PLACE_EPS ||
         rect.top >= union.bottom - NOTE_PLACE_EPS
     if (!vertical) return true
@@ -316,7 +356,7 @@ internal fun noteRule4Ok(rect: Rect, union: Rect, em: Float, snugMargin: Boolean
     }
     if (gap + NOTE_PLACE_EPS >= em) return true
     if (snugMargin) return true
-    val protrusion = max(rect.left - union.left, union.right - rect.right)
+    val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
     return protrusion + NOTE_PLACE_EPS >= em
 }
 
@@ -326,7 +366,14 @@ internal fun noteRule4Ok(rect: Rect, union: Rect, em: Float, snugMargin: Boolean
  *
  * 滑动出来的格子同样要过这一关：滑动把框贴回空白边上以后，L 的竖段又没地方画了。
  */
-private fun noteCorridorOk(rect: Rect, union: Rect, em: Float, freeRect: Rect): Boolean {
+private fun noteCorridorOk(
+    rect: Rect,
+    union: Rect,
+    em: Float,
+    freeRect: Rect,
+    /** 原文选区矩形：横向凸出按它量（缺省 = [union]）。 */
+    srcUnion: Rect = union,
+): Boolean {
     val vertical = rect.bottom <= union.top + NOTE_PLACE_EPS ||
         rect.top >= union.bottom - NOTE_PLACE_EPS
     if (!vertical) return true
@@ -337,15 +384,17 @@ private fun noteCorridorOk(rect: Rect, union: Rect, em: Float, freeRect: Rect): 
     }
     if (gap + NOTE_PLACE_EPS >= em) return true
     // 横向完全错开：本来就不是「贴着原文」，引线走另一道弯，不设这道门槛。
-    if (union.left >= rect.right - NOTE_PLACE_EPS || rect.left >= union.right - NOTE_PLACE_EPS) return true
+    if (srcUnion.left >= rect.right - NOTE_PLACE_EPS || rect.left >= srcUnion.right - NOTE_PLACE_EPS) {
+        return true
+    }
     val blankLo = freeRect.left - NOTE_MIN_MARGIN_PX
     val blankHi = freeRect.right + NOTE_MIN_MARGIN_PX
     if (blankHi - blankLo + NOTE_PLACE_EPS < rect.width + em) return false
-    val leftOut = union.left < rect.left - NOTE_PLACE_EPS
-    val rightOut = union.right > rect.right + NOTE_PLACE_EPS
+    val leftOut = srcUnion.left < rect.left - NOTE_PLACE_EPS
+    val rightOut = srcUnion.right > rect.right + NOTE_PLACE_EPS
     if (!leftOut && !rightOut) return false
-    val leftRun = if (leftOut) rect.left - max(blankLo, union.left) else 0f
-    val rightRun = if (rightOut) min(blankHi, union.right) - rect.right else 0f
+    val leftRun = if (leftOut) rect.left - max(blankLo, srcUnion.left) else 0f
+    val rightRun = if (rightOut) min(blankHi, srcUnion.right) - rect.right else 0f
     return max(leftRun, rightRun) + NOTE_PLACE_EPS >= em
 }
 
@@ -364,6 +413,8 @@ private fun noteVerticalNeckOk(
     neck: Float,
     snugMargin: Boolean,
     anchor: NoteAnchorGeometry?,
+    em: Float,
+    srcUnion: Rect = union,
 ): Boolean {
     if (neck <= 0f || snugMargin || anchor == null) return true
     val side = anchor.sideOf(rect)
@@ -371,6 +422,10 @@ private fun noteVerticalNeckOk(
     val lateral = rect.left < union.right - NOTE_PLACE_EPS &&
         rect.right > union.left + NOTE_PLACE_EPS
     if (!lateral) return true
+    // 错开的框（原文在两侧凸出 ≥ 1em）画的是 L 形引线：先横出去、再在框外的走廊里竖着
+    // 落到字边，不需要近侧那段 15px 的缝（2026-12-08 用户定口）。这道门槛只管**单直线**。
+    val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
+    if (protrusion + NOTE_PLACE_EPS >= em) return true
     val gap = if (side == NoteSide.BELOW) rect.top - union.bottom else union.top - rect.bottom
     return gap + NOTE_PLACE_EPS >= neck
 }
@@ -407,6 +462,8 @@ internal fun shareBlankNotes(
     em: Float,
     /** 竖直引线的最小缝（px）：滑动同样不许把框贴回字上。 */
     neck: Float = 0f,
+    /** 旁注度量：透明框按字墨迹量滑动后的框高与边界；缺省按整框。 */
+    metrics: NoteMetrics? = null,
 ): List<NoteChoice> {
     if (candidatesByNote.isEmpty()) return choices
     val order = notePlacementOrder()
@@ -472,7 +529,17 @@ internal fun shareBlankNotes(
             if (pick == null) {
                 val blocked = used + outside
                 pick = list.firstNotNullOfOrNull { c ->
-                    slideWithinBlank(c, note.rects, blocked, marginX, marginY, em, neck)
+                    slideWithinBlank(
+                        c,
+                        note.arrowInk.ifEmpty { note.rects },
+                        blocked,
+                        marginX,
+                        marginY,
+                        em,
+                        neck,
+                        srcRects = note.rects,
+                        metrics = metrics,
+                    )
                 }
             }
             if (pick == null) return null
@@ -493,7 +560,17 @@ internal fun shareBlankNotes(
         list.firstOrNull(::free)?.let { return it }
         for ((i, c) in list.withIndex()) {
             if (i >= NOTE_SLIDE_TRIES) break
-            slideWithinBlank(c, note.rects, blocked, marginX, marginY, em, neck)?.let { return it }
+            slideWithinBlank(
+                c,
+                note.arrowInk.ifEmpty { note.rects },
+                blocked,
+                marginX,
+                marginY,
+                em,
+                neck,
+                srcRects = note.rects,
+                metrics = metrics,
+            )?.let { return it }
         }
         return null
     }
@@ -527,7 +604,17 @@ internal fun shareBlankNotes(
             var pick = inBlank.firstOrNull { !blocked(it) }
             if (pick == null) {
                 pick = inBlank.firstNotNullOfOrNull { c ->
-                    slideWithinBlank(c, note.rects, outside + used, marginX, marginY, em, neck)
+                    slideWithinBlank(
+                        c,
+                        note.arrowInk.ifEmpty { note.rects },
+                        outside + used,
+                        marginX,
+                        marginY,
+                        em,
+                        neck,
+                        srcRects = note.rects,
+                        metrics = metrics,
+                    )
                 }
             }
             if (pick == null) {

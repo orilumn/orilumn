@@ -694,6 +694,12 @@ internal data class NoteCandidate(
     val annotationId: Long,
     /** 候选框本身（已按行数定好高）。 */
     val rect: Rect,
+    /**
+     * 框里**真正落墨**的那一块（见 [NoteMetrics.solidRect]）：带底色 / 边框时等于 [rect]，
+     * 透明框上下各收掉自己的行距。批注之间让位、按距离比较都用它——行距里什么都不画，
+     * 不该替一条不存在的框白占地方（2026-12-08 用户定口）。
+     */
+    val solid: Rect = rect,
     /** 这个候选来自哪块空白：宽度 / 高度都是从它里面扣出来的。 */
     val freeRect: Rect,
     /** 候选框占几行（1 起）。 */
@@ -825,13 +831,16 @@ internal data class NoteCandidate(
             side == NoteSide.ABOVE_LEFT || side == NoteSide.BELOW_LEFT
 
     /**
-     * 两个候选框是否冲突：矩形相交，或间距（横向 [marginX]、纵向 [marginY]）不足。
+     * 两个候选框是否冲突：**落墨区**相交，或间距（横向 [marginX]、纵向 [marginY]）不足。
+     *
+     * 用 [solid] 而不是 [rect]：透明框的行距是空的，两条批注的墨迹隔着最小间距就不算冲突
+     * （2026-12-08 用户定口「不能为不存在的框白占空间」）。
      */
     fun conflicts(other: NoteCandidate, marginX: Float = 0f, marginY: Float = marginX): Boolean =
-        rect.left < other.rect.right + marginX - NOTE_GEOM_EPS &&
-            other.rect.left < rect.right + marginX - NOTE_GEOM_EPS &&
-            rect.top < other.rect.bottom + marginY - NOTE_GEOM_EPS &&
-            other.rect.top < rect.bottom + marginY - NOTE_GEOM_EPS
+        solid.left < other.solid.right + marginX - NOTE_GEOM_EPS &&
+            other.solid.left < solid.right + marginX - NOTE_GEOM_EPS &&
+            solid.top < other.solid.bottom + marginY - NOTE_GEOM_EPS &&
+            other.solid.top < solid.bottom + marginY - NOTE_GEOM_EPS
 }
 
 /**
@@ -993,6 +1002,19 @@ internal data class NoteMetrics(
 
     /** 一条批注占 [lines] 行时**字墨迹**的高度：首行整字，之后每多一行只多一段行距。 */
     fun inkHeight(lines: Int): Float = max(0, lines - 1) * lineH + inkH
+
+    /**
+     * 框 [rect] 里**真正落墨**的那一块：没有底色 / 边框时上下各收掉自己的行距，有则就是框本身。
+     *
+     * 竖直方向的一切判断（放不放得下、与原文的缝、方向、滑动）都用它——行距里什么都不画，
+     * 不该白占地方；横向仍用框本身（左右内缩就是字与框边的距离，不是透明的）。
+     */
+    fun solidRect(rect: Rect, lines: Int): Rect =
+        if (framed) {
+            rect
+        } else {
+            Rect(rect.left, rect.top + inkTopInset, rect.right, rect.top + inkTopInset + inkHeight(lines))
+        }
 
     /**
      * 可用高 [maxHeight] 最多能放几行（0 = 一行都放不下）。
@@ -1628,18 +1650,16 @@ internal fun noteCandidates(
         size: NoteBoxSize,
     ) {
         if (size.width <= 0f || size.height <= 0f) return
-        // 「放不放得下」按**字墨迹**量（2026-12-08 用户定口）：框是透明的，行距里那一段不占地方，
-        // 空白矮半行时也能放进来。框本身仍按整行行盒画、按整行行盒让位——批注自己的行距就是
-        // 默认间距，探出空白的那一圈只是它自己的行距，不压任何东西。
+        // 「放不放得下」按**字墨迹 + 最小间距**量（2026-12-08 用户定口）：框是透明的，行距里那一段
+        // 不占地方；空白矩形已按 0.1em 外扩障碍，字墨迹落在里面就等于「墨迹 + 最小间距」放得下。
         // 带底色 / 边框时框是实心的，整行行盒都得在空白里（旧口径）。
-        val fitTop = if (metrics.framed) top else top + metrics.inkTopInset
-        val fitBottom = if (metrics.framed) top + size.height else fitTop + metrics.inkHeight(size.lines)
+        var rect = Rect(left, top, left + size.width, top + size.height)
+        var solid = metrics.solidRect(rect, size.lines)
         if (left < f.left - NOTE_GEOM_EPS || left + size.width > f.right + NOTE_GEOM_EPS ||
-            fitTop < f.top - NOTE_GEOM_EPS || fitBottom > f.bottom + NOTE_GEOM_EPS
+            solid.top < f.top - NOTE_GEOM_EPS || solid.bottom > f.bottom + NOTE_GEOM_EPS
         ) {
             return
         }
-        var rect = Rect(left, top, left + size.width, top + size.height)
         // 规则 4（2026-12-07 用户定口）：与原文上下相邻、横向**没有错开**的框不许贴着放——
         // 贴近的那几像素缝里画不下箭头，引线只能横着从字上方抹过去（真机「变化」）。
         //   1) 原文在任何一侧凸出框外 ≥ 1em ⇒ 算错开：L 的竖段落在框外、原文凸出的那一侧；
@@ -1652,18 +1672,21 @@ internal fun noteCandidates(
         // （横向的凸出与走廊仍按行盒量，与「近侧留白」同一把尺子。）
         val srcUnion = rectUnion(note.rects)
         val inkUnion = rectUnion(note.arrowInk.ifEmpty { note.rects })
-        val vertical = rect.bottom <= inkUnion.top + NOTE_GEOM_EPS ||
-            rect.top >= inkUnion.bottom - NOTE_GEOM_EPS
-        val verticalGap = if (rect.top >= inkUnion.bottom - NOTE_GEOM_EPS) {
-            rect.top - inkUnion.bottom
+        // 竖直方向按**字墨迹**（[solid]）量：框是透明的，它探进邻行行距的那一截不是实体，
+        // 不能因为「框底越过了行盒上边」就绕过规则 4（2026-12-08 真机 318）。
+        val vertical = solid.bottom <= inkUnion.top + NOTE_GEOM_EPS ||
+            solid.top >= inkUnion.bottom - NOTE_GEOM_EPS
+        val verticalGap = if (solid.top >= inkUnion.bottom - NOTE_GEOM_EPS) {
+            solid.top - inkUnion.bottom
         } else {
-            inkUnion.top - rect.bottom
+            inkUnion.top - solid.bottom
         }
         var snugMargin = false
+        // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。凸出 ≥1em 才算错开。
+        val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
+        val staggered = protrusion + NOTE_GEOM_EPS >= metrics.em
         if (vertical && verticalGap + NOTE_GEOM_EPS < metrics.em) {
-            // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。凸出 ≥1em 才算错开。
-            val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
-            if (protrusion + NOTE_GEOM_EPS < metrics.em) {
+            if (!staggered) {
                 val mSide = marginSideOf(rowIndex)
                 val glyphs = if (mSide == 0) emptyList() else marginGlyphs(rowIndex)
                 val leg = if (glyphs.isEmpty()) 0f else noteMarginLegPx(metrics.lineH)
@@ -1735,8 +1758,9 @@ internal fun noteCandidates(
         // 竖直进线的缝短到画不下箭头时，先在这块空白里把框往外推（2026-12-08 用户定口）：
         // 真机 313 的框被摆到字下沿 7px 处，硬画出来只剩一个三角疙瘩。空白够就把框推到
         // 「刚好放得下箭头」的位置（仍在同一块空白里，离原文只差十几像素）；推不动就留原位。
-        if (!snugMargin && (side == NoteSide.ABOVE || side == NoteSide.BELOW)) {
-            val gap = if (side == NoteSide.BELOW) rect.top - inkUnion.bottom else inkUnion.top - rect.bottom
+        if (!snugMargin && !staggered && (side == NoteSide.ABOVE || side == NoteSide.BELOW)) {
+            // 缝按**字墨迹**量：透明框底下那半段行距是空的，不算进「画不下箭头」的缝。
+            val gap = if (side == NoteSide.BELOW) solid.top - inkUnion.bottom else inkUnion.top - solid.bottom
             val lateral = rect.left < inkUnion.right - NOTE_GEOM_EPS &&
                 rect.right > inkUnion.left + NOTE_GEOM_EPS
             val neck = noteArrowNeckPx(metrics.lineH)
@@ -1747,13 +1771,17 @@ internal fun noteCandidates(
                 } else {
                     Rect(rect.left, rect.top - shift, rect.right, rect.bottom - shift)
                 }
+                val movedSolid = metrics.solidRect(moved, size.lines)
                 // 空白顶到头（上面那一行就贴着字）时推不动：留着原位，别把这条批注赶到远处的空白。
-                if (moved.top >= f.top - NOTE_GEOM_EPS && moved.bottom <= f.bottom + NOTE_GEOM_EPS) {
+                if (movedSolid.top >= f.top - NOTE_GEOM_EPS && movedSolid.bottom <= f.bottom + NOTE_GEOM_EPS) {
                     rect = moved
+                    solid = movedSolid
                     side = classify(rect)
                 }
             }
         }
+        // 走廊平移只改了 x；竖直位置在推缝之后才算定，落墨区到这里再取一次。
+        solid = metrics.solidRect(rect, size.lines)
         // 规则第 6 条（2026-10-27 用户定口）：满行的左右页边距可以用，但名次排在四个角
         // 之后。满行在相邻一圈时，几何上会被判成右上 / 右下，这里按「页边距那一列」改用
         // 正右 / 正左的名次（10 / 20），不会被当成斜向抢在四个角前面。
@@ -1798,7 +1826,7 @@ internal fun noteCandidates(
         // 距离也按**字墨迹**量（与落位、引线同一把尺子）：选区矩形就是行盒，上下各带半段行距，
         // 上边多出十来像素；按它量时框贴到字上反而算「已经压住选区」（距离 0），
         // 在距离排序里白占便宜，同距的「长批注优先」根本轮不到比。
-        val distance = note.arrowInk.ifEmpty { note.rects }.minOf { rectDistance(rect, it) }
+        val distance = note.arrowInk.ifEmpty { note.rects }.minOf { rectDistance(solid, it) }
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
         // 排序先比**超出自然留白的那一段**，避免把 1em 的侧边箭头空档误当成「远」。
@@ -1817,6 +1845,7 @@ internal fun noteCandidates(
         out += NoteCandidate(
             annotationId = note.annotationId,
             rect = rect,
+            solid = solid,
             freeRect = f,
             lines = size.lines,
             complete = size.complete,
@@ -2625,6 +2654,11 @@ internal fun noteBubblePlacements(
     val lineH = metrics.lineH
     val marginX = metrics.marginX
     val marginY = metrics.marginY
+    // 批注与批注的**纵向**最小间距：带底色 / 边框时框本身就是边界，两个框可以边贴边——
+    // 框内自带内边距，再留 0.1em 会让两行批注之间白空一截，逼得后一条去压正文
+    // （2026-12-08 真机「变化」：上方只剩 65px，框高 60.3px，按 0.1em 差 4px 放不下）。
+    // 透明框仍按字墨迹留 0.1em（两段字墨迹贴在一起会看成同一段）。
+    val noteGapY = if (noteFramed) 0f else marginY
     // 旁注框与墨迹之间留一线：贴在字上会让人觉得把正文框进去了。
     val gap = body * 0.25f
 
@@ -2822,15 +2856,24 @@ internal fun noteBubblePlacements(
     val candMs = placeMark.elapsedNow().inWholeMilliseconds - freeMs
     // 规则 1：谁离自己的原文最近，谁先拿位置；规则 6 / 7：同一块空白里的几条再联合布放，
     // 让离得近的那条占近格子，放得下的就共用一块空白（不许先到先得把别人的近位占掉）。
-    val greedy = placeNotesByDistance(ordered, candidatesByNote, marginX, marginY, small, noteArrowNeckPx(lineH))
+    val greedy = placeNotesByDistance(
+        ordered,
+        candidatesByNote,
+        marginX,
+        noteGapY,
+        small,
+        noteArrowNeckPx(lineH),
+        metrics = metrics,
+    )
     val choices = shareBlankNotes(
         notes = ordered,
         choices = greedy,
         candidatesByNote = candidatesByNote,
         marginX = marginX,
-        marginY = marginY,
+        marginY = noteGapY,
         em = small,
         neck = noteArrowNeckPx(lineH),
+        metrics = metrics,
     )
     val assignMs = placeMark.elapsedNow().inWholeMilliseconds - freeMs - candMs
     val assigned = choices.associateBy { it.note.annotationId }
@@ -2842,7 +2885,11 @@ internal fun noteBubblePlacements(
             .filter { it.note.annotationId != choice.note.annotationId }
             .map { it.candidate.rect }
         val moved = centerBesideBubble(c.rect, rowRect, ink, c.freeRect, otherRects)
-        if (moved == c.rect) choice else choice.copy(candidate = c.copy(rect = moved))
+        if (moved == c.rect) {
+            choice
+        } else {
+            choice.copy(candidate = c.copy(rect = moved, solid = metrics.solidRect(moved, c.lines)))
+        }
     }
     // 一条都分不到的批注退成小椭圆（[iconBubble]）。
     val out = ordered.map { note ->

@@ -4078,7 +4078,8 @@ class NoteBubblesTest {
         )
         val sorted = page.sortedBy { it.topPx }
         val gap = sorted[1].topPx - (sorted[0].topPx + sorted[0].maxLines * noteLine)
-        assertTrue("上下叠放且留出 0.1em 间距：gap=$gap", gap >= noteMetrics.marginY - 0.5f)
+        // 带底色 / 边框的框本身就是边界，两个框可以边贴边（框内自带内边距），不再强留 0.1em。
+        assertTrue("上下叠放且不重叠：gap=$gap", gap >= -0.5f)
     }
 
     /**
@@ -4840,11 +4841,11 @@ class NoteBubblesTest {
         ).associateBy { it.annotationId }
         val long = bubbles.getValue(313)
         assertTrue("313 不该退成小图标：$long", !long.compact)
-        // 2026-12-08：贴近脚边那一格（字下沿 7px）画不出箭头，框被推到「刚好画得下箭头」的
-        // 位置（仍在脚边这块空白里），而不是干脆退到上一行。
+        // 2026-12-08：横向错开、走「先横后竖」的 L 时，竖缝不需要 15px——框就贴在自己行脚下
+        // 那点最小缝里（字墨迹下沿 1190 之下、下一行字墨迹上沿 1218 之上），不再被推到上一行。
         assertTrue(
-            "313 要落回行末脚边、并留出可画的竖缝，而不是被挤到上一行：top=${long.topPx}",
-            long.topPx > 1190f + 10f && long.topPx < 1230f,
+            "313 要落回行末脚边，而不是被挤到上一行：top=${long.topPx}",
+            long.topPx > 1190f && long.topPx < 1218f,
         )
         assertTrue(
             "313 的框要给原文右侧让出 1em 真空白（不能压在 956 那一段正文上）：left=${long.leftPx}",
@@ -4899,7 +4900,10 @@ class NoteBubblesTest {
         }
         val text = glyphRow(1279f, 1322f, 1715f) +
             glyphRow(1344f, 1387f, 1715f) +
-            glyphRow(1455f, 1498f, 1210f)
+            glyphRow(1455f, 1498f, 1210f) +
+            // 真机这一页「变化」下方紧贴着另一条长批注（蓝字），下方没有空白可用。
+            // 这里用一行满宽墨迹占住，等价于「下方放不下」，把 318 逼回上方的段间空白。
+            glyphRow(1513f, 1551f, 1715f)
         fun inkOnRow(y0: Float, y1: Float, left: Float, right: Float) = text.filter {
             it.top >= y0 && it.bottom <= y1 && it.right > left && it.left < right
         }
@@ -4924,6 +4928,7 @@ class NoteBubblesTest {
                 NoteTextLine(rect(125f, 1268f, 1715f, 1333f), 0, 0),
                 NoteTextLine(rect(125f, 1333f, 1715f, 1398f), 0, 1),
                 NoteTextLine(rect(125f, 1444f, 1210f, 1509f), 0, 2),
+                NoteTextLine(rect(125f, 1509f, 1715f, 1575f), 0, 3),
             ),
             contentLeft = 125f,
             contentRight = 1715f,

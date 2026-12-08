@@ -171,6 +171,7 @@ class NoteBubblesTest {
         fontPx: Float = 20f,
         collapseAll: Boolean = false,
         iconEmPx: Float = NOTE_ICON_FONT_DP,
+        noteFramed: Boolean = true,
     ) = noteBubblePlacements(
         noteInk = notes,
         obstacles = NoteObstacles(
@@ -190,6 +191,7 @@ class NoteBubblesTest {
         noteTextSizer = sizer,
         collapseAll = collapseAll,
         iconEmPx = iconEmPx,
+        noteFramed = noteFramed,
     )
 
     private fun boxOf(b: NoteBubble) = rect(
@@ -4854,5 +4856,107 @@ class NoteBubblesTest {
         // 所以这里只验端点在底色外侧；走廊可用时的形态见「below note leaves through the corridor」。
         val pts = arrowPoints(long.arrow!!)
         assertEquals("高亮端点停在行盒 / 底色外侧：$pts", 1202f, pts.last().y, 1f)
+    }
+
+    /**
+     * 没有底色 / 边框时，**放不放得下**按字墨迹量，框本身不缩（2026-12-08 用户定口）。
+     *
+     * 批注自己的行距就是读者看到的默认间距，不能因为「框是透明的」就把它删掉：
+     * 一行框仍是 1.38em（`lines × 行高`），只是判定空白够不够时看 0.95em 的字墨迹。
+     */
+    @Test
+    fun `unframed fit measures the ink while the box keeps its line height`() {
+        val body = 60.7f
+        val unframed = NoteMetrics(NoteStyle.forBody(body), framed = false)
+        val framed = NoteMetrics(NoteStyle.forBody(body), framed = true)
+        // 两行正文之间 46px 的净空：字墨迹 41.5px 放得下，整行行盒 60.3px 放不下。
+        val gap = 46f
+        val fit = noteBoxFit("弹性形变", unframed, 600f, gap)
+        assertEquals("一行字墨迹放得下 46px 空白", 1, fit.lines)
+        assertEquals("框高仍是整行行盒，不缩成字墨迹", unframed.lineH, fit.height, 0.6f)
+        assertEquals(
+            "带底色 / 边框的框是实心的，仍按整行行盒算",
+            0,
+            noteBoxFit("弹性形变", framed, 600f, gap).lines,
+        )
+    }
+
+    /**
+     * 真机 2026-12-08（313 / 318）：旁注没有底色 / 边框时，「放不放得下」按字墨迹量。
+     *
+     * 「变化」正上方那段 46px 的段间空白，一行框 60.3px 放不下、字墨迹 41.5px 放得下：
+     * 318 于是能落回「变化」正上方（横向错开 1em 走 L 形引线），不再被挤到 110px 外；
+     * 带底色 / 边框时框是实心的，仍按整行行盒判，挤不进这条缝。
+     */
+    @Test
+    fun `an unframed note may sit in the paragraph gap above its line`() {
+        fun glyphRow(y0: Float, y1: Float, right: Float) = buildList {
+            var x = 125f
+            while (x < right) {
+                add(rect(x, y0, min(x + 41.27f, right), y1))
+                x += 41.27f
+            }
+        }
+        val text = glyphRow(1279f, 1322f, 1715f) +
+            glyphRow(1344f, 1387f, 1715f) +
+            glyphRow(1455f, 1498f, 1210f)
+        fun inkOnRow(y0: Float, y1: Float, left: Float, right: Float) = text.filter {
+            it.top >= y0 && it.bottom <= y1 && it.right > left && it.left < right
+        }
+        fun placeFor(framed: Boolean) = place(
+            notes = listOf(
+                noteInk(
+                    313,
+                    listOf(rect(780f, 1268f, 1247f, 1333f)),
+                    "相邻批注在左右侧留出引线空间。",
+                    ink = inkOnRow(1279f, 1322f, 780f, 1247f),
+                ),
+                noteInk(
+                    318,
+                    listOf(rect(1049f, 1444f, 1155f, 1509f)),
+                    "变化",
+                    ink = inkOnRow(1455f, 1498f, 1049f, 1155f),
+                ),
+            ),
+            textInk = text,
+            arrowInk = text,
+            textLines = listOf(
+                NoteTextLine(rect(125f, 1268f, 1715f, 1333f), 0, 0),
+                NoteTextLine(rect(125f, 1333f, 1715f, 1398f), 0, 1),
+                NoteTextLine(rect(125f, 1444f, 1210f, 1509f), 0, 2),
+            ),
+            contentLeft = 125f,
+            contentRight = 1715f,
+            contentBottom = 2800f,
+            pageRight = 1840f,
+            pageBottom = 2800f,
+            fontPx = 60.7f,
+            noteFramed = framed,
+        ).associateBy { it.annotationId }
+        val inkTop = NoteMetrics(NoteStyle.forBody(60.7f), framed = false).inkTopInset
+        val unframed = placeFor(false).getValue(318)
+        assertTrue("318 不该退成小图标：$unframed", !unframed.compact)
+        assertTrue(
+            "318 的字墨迹要落在「变化」上方（行盒顶 1444 之上）：top=${unframed.topPx}",
+            unframed.topPx + inkTop < 1444f,
+        )
+        assertTrue(
+            "318 的字墨迹底也要在「变化」的字墨迹顶（1455）之上：top=${unframed.topPx}",
+            unframed.topPx + inkTop + NoteMetrics(NoteStyle.forBody(60.7f), framed = false)
+                .inkHeight(unframed.maxLines) <= 1455f + 1f,
+        )
+        // 正上：引线末段竖着收尾，落在行盒边（1444）到字墨迹顶（1455）之间。
+        val pts = arrowPoints(unframed.arrow!!)
+        assertEquals("末段要竖着：$pts", pts[pts.size - 2].x, pts.last().x, 0.5f)
+        assertTrue("箭头要停在行盒边与字墨迹之间：$pts", pts.last().y in 1444f..1455f)
+        assertTrue(
+            "箭头要落在「变化」的横向范围里：$pts",
+            pts.last().x in 1049f..1155f,
+        )
+        val framed = placeFor(true).getValue(318)
+        assertTrue(
+            "带底色 / 边框时整行行盒挤不进 46px 的缝：top=${framed.topPx} h=${framed.heightPx}",
+            framed.compact || framed.topPx + inkTop >= 1444f,
+        )
     }
 }

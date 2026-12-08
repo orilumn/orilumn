@@ -136,6 +136,8 @@ internal class PageNoteLane(
         collapseAll: Boolean,
         /** 小图标的 em（物理像素）：固定大小，见 [NOTE_ICON_FONT_DP]。 */
         iconEmPx: Float,
+        /** 框有没有看得见的底 / 边框（见 [noteBubblePlacements] 的 `noteFramed`）。 */
+        noteFramed: Boolean,
     ): List<NoteBubble> = computePageNotes(
         content = content,
         chapter = chapter,
@@ -154,6 +156,7 @@ internal class PageNoteLane(
         fontScale = fontScale,
         collapseAll = collapseAll,
         iconEmPx = iconEmPx,
+        noteFramed = noteFramed,
     )
 }
 
@@ -200,6 +203,11 @@ internal fun rememberPageNotes(
     fontScale: Float,
     /** 读者打开了「折叠所有批注」（`ReaderSettings.noteCollapseAll`）：整页只留小图标。 */
     collapseAll: Boolean,
+    /**
+     * 框有没有看得见的底 / 边框（`ReaderSettings.noteBackground || noteBorder`）。
+     * 没有时布点只按字墨迹占位，行距那一段不白占（见 [noteBubblePlacements]）。
+     */
+    noteFramed: Boolean,
     lane: PageNoteLane,
     memo: PageNoteMemo,
     /** 标注修订号（[AnnotationState.revision]）：只当「这一页要重算一遍」的触发键，不进缓存判据。 */
@@ -238,7 +246,8 @@ internal fun rememberPageNotes(
     // 写进缓存 ⇒ 下一轮又从头算，同一页连算三遍还一直「没算完」（真机 2026-11-01：
     // 同一页 3 秒内 NOTE-LAYOUT 三次，翻页进去旁注仍然晚到）。
     LaunchedEffect(
-        pageKey, memo, lane, content != null, bodyFontPx, fontScale, decorRevision, notesReady,
+        pageKey, memo, lane, content != null, bodyFontPx, fontScale, collapseAll, noteFramed,
+        decorRevision, notesReady,
     ) {
         val c = contentNow ?: run {
             bubbles = emptyList()
@@ -283,6 +292,7 @@ internal fun rememberPageNotes(
                         fontScale = fontScale,
                         collapseAll = collapseAll,
                         iconEmPx = iconEmPx,
+                        noteFramed = noteFramed,
                     )
                 }
             } ?: return@withContext
@@ -326,6 +336,8 @@ private fun computePageNotes(
     collapseAll: Boolean,
     /** 小图标的 em（物理像素，[NOTE_ICON_FONT_DP] × 密度）：固定大小，与批注字号 / 正文字号无关。 */
     iconEmPx: Float,
+    /** 框有没有看得见的底 / 边框：没有时布点只按字墨迹占位（见 [noteBubblePlacements]）。 */
+    noteFramed: Boolean,
 ): List<NoteBubble> {
     val lines = content.lines.orEmpty()
     val shift = if (lines.isEmpty()) {
@@ -527,6 +539,7 @@ private fun computePageNotes(
         collapseAll = collapseAll,
         // 小图标是固定大小的记号（约 16.5 号）：批注字号、正文字号怎么调都不变。
         iconEmPx = iconEmPx,
+        noteFramed = noteFramed,
     )
     // 真机计时留档（P5）：只在按页缓存失效时打一行，翻页 / 改批注才出现。
     // geo = 本页整页几何（行 / 逐字墨迹 / 圆点），ink = 各条批注自己的墨迹，
@@ -604,6 +617,8 @@ internal fun WarmAdjacentPageNotes(
     fontScale: Float,
     /** 折叠所有批注（同 [rememberPageNotes]）：预热出来的也是小图标，翻过去直接命中。 */
     collapseAll: Boolean,
+    /** 框有没有看得见的底 / 边框（同 [rememberPageNotes]）：预热与翻页那次必须同一个口径。 */
+    noteFramed: Boolean,
     lane: PageNoteLane,
     memo: PageNoteMemo,
     /** 最近翻页方向（+1 前 / -1 后 / 0 无）：预热先排需求最大的一侧。 */
@@ -617,7 +632,7 @@ internal fun WarmAdjacentPageNotes(
     LaunchedEffect(
         pos, host, memo, lane, dataVersion,
         contentLeft, contentTop, contentRight, contentBottom, pageWidth, pageHeight,
-        bodyFontPx, fontScale, collapseAll,
+        bodyFontPx, fontScale, collapseAll, noteFramed,
     ) {
         val anchor = pos ?: return@LaunchedEffect
         val hostNow = hostRef.value
@@ -689,6 +704,7 @@ internal fun WarmAdjacentPageNotes(
                             fontScale = fontScale,
                             collapseAll = collapseAll,
                             iconEmPx = iconEmPx,
+                            noteFramed = noteFramed,
                         )
                     }
                 } ?: return@withContext

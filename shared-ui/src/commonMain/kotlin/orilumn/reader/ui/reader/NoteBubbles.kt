@@ -95,6 +95,28 @@ internal const val NOTE_BUBBLE_FONT_RATIO: Float = 0.72f
 /** 旁注行高相对自身字号的比例（与正文行高无关：旁注自己排自己的）。 */
 internal const val NOTE_BUBBLE_LINE_RATIO: Float = 1.38f
 
+/**
+ * 旁注一行**字墨迹**的高度（相对自身字号）。
+ *
+ * 行盒 [NOTE_BUBBLE_LINE_RATIO] 上下各带一段行距，那一段不落墨：读者关掉底色与边框后，
+ * 框是透明的，只剩字本身。判「这块空白放不放得下」时按它量，行距不该把空白占掉
+ * （真机 313 / 318 之间 77px 的字间空白里，一行框要 60px、字其实只有 40px）。
+ *
+ * 0.95 而不是 0.89：字墨迹并不从行盒顶起笔，基线之上那截（见 [NOTE_BUBBLE_INK_TOP_RATIO]）
+ * 也算进墨迹块，墨迹块才不会探出框底。多行按 `(行数−1) × 行高 + 这一行` 累加。
+ *
+ * **只管「放不放得下」，不管间距**：框仍按整行行盒画、按整行行盒让位（2026-12-08 用户定口）。
+ */
+internal const val NOTE_BUBBLE_INK_RATIO: Float = 0.95f
+
+/**
+ * 行盒顶到首行**可见字墨迹**顶的那一小截（相对字号）。
+ *
+ * 与 [NOTE_BUBBLE_INK_RATIO] 合起来才是字墨迹在行盒里的位置：`顶 + 0.04em` 起笔、
+ * 高 `0.95em`，剩下 `0.39em` 是字下方的行距。框探出空白时，允许探出的就是这一圈透明行距。
+ */
+internal const val NOTE_BUBBLE_INK_TOP_RATIO: Float = 0.04f
+
 /** 旁注文字单侧内缩相对自身字号的比例（两侧合计 [NOTE_BUBBLE_PAD_RATIO] × 2）：落位估宽与绘制同源。 */
 internal const val NOTE_BUBBLE_PAD_RATIO: Float = 0.35f
 
@@ -946,12 +968,46 @@ internal data class NoteStyle(
  * 这里是唯一把「字号 / 行距 / 内缩 / 留白」变成像素的地方，避免三处各写一套比例
  * （旧实现曾出现「文字框内缩按 0.35 算、落位按 0.7 算」这种对不上、Text 多折一行被截掉）。
  */
-internal data class NoteMetrics(val style: NoteStyle) {
+internal data class NoteMetrics(
+    val style: NoteStyle,
+    /**
+     * 框有没有**看得见的底 / 边框**：有就整行行盒都是「实体」，没有时行距那一段是透明的。
+     *
+     * 只影响**放不放得下**（[lineCapacity]）与框能探出空白多少（[inkTopInset] / [inkHeight]）：
+     * 框本身的高度、绘制与框与框之间的让位一律按整行行盒（那是批注自己的行距 = 默认间距）。
+     * 读者关掉底色与边框后，行距里什么都不画，空白矮半行时不该判成「放不下」。
+     */
+    val framed: Boolean = true,
+) {
     /** 旁注字号。 */
     val em: Float get() = style.fontPx
 
     /** 旁注行高：旁注自己排自己的，与正文行高无关。 */
     val lineH: Float get() = em * style.lineHeightRatio
+
+    /** 一行**字墨迹**的高度（见 [NOTE_BUBBLE_INK_RATIO]）。 */
+    val inkH: Float get() = em * NOTE_BUBBLE_INK_RATIO
+
+    /** 框顶到首行字墨迹顶的那一小截（行盒顶上不落墨的部分，见 [NOTE_BUBBLE_INK_TOP_RATIO]）。 */
+    val inkTopInset: Float get() = em * NOTE_BUBBLE_INK_TOP_RATIO
+
+    /** 一条批注占 [lines] 行时**字墨迹**的高度：首行整字，之后每多一行只多一段行距。 */
+    fun inkHeight(lines: Int): Float = max(0, lines - 1) * lineH + inkH
+
+    /**
+     * 可用高 [maxHeight] 最多能放几行（0 = 一行都放不下）。
+     *
+     * 带底色 / 边框：可见的框铺满整行行盒，一行要占 [lineH]；不带：框是透明的，
+     * 行距那一段不占地方，一行只要 [inkH]（多行仍按 `(行数−1) × 行高 + 字墨迹`）。
+     */
+    fun lineCapacity(maxHeight: Float): Int =
+        if (framed) {
+            (maxHeight / lineH).toInt()
+        } else if (maxHeight + NOTE_GEOM_EPS < inkH) {
+            0
+        } else {
+            ((maxHeight - inkH) / lineH).toInt() + 1
+        }
 
     /** 左侧内缩（绘制时文本块的左 padding）；右侧默认相同，句末标点见 [rightPadFor]。 */
     val padX: Float get() = em * style.padEm
@@ -1019,7 +1075,7 @@ internal fun noteEndsWithSentencePunctuation(text: String): Boolean {
  *
  * @property width 框宽（像素，含两侧内缩）。
  * @property lines 实际显示几行（受空白高度限制，可能少于整句所需行数）。
- * @property height 框高 = [lines] × [lineH][NoteMetrics.lineH]。
+ * @property height 框高 = [lines] × [lineH][NoteMetrics.lineH]（批注自己的行距就是间距，不缩）。
  * @property shownChars 放得下几个字（整体带省略号时小于 [totalChars]）。
  * @property totalChars 整句字数（不计换行符）。
  */
@@ -1075,7 +1131,7 @@ internal fun noteBoxFit(
     // 不得超过这一行能放下的字数（否则就成了又窄又高的竖条，读者要歪头看）。
     // 整句档会因此直接放弃这种窄缝，改去更宽的空白；只有实在没地方时才截断到这条上限。
     val charsPerLine = max(1, (innerW / metrics.em).toInt())
-    val capacity = min((maxHeight / metrics.lineH).toInt(), charsPerLine)
+    val capacity = min(metrics.lineCapacity(maxHeight), charsPerLine)
     if (innerW <= 0f || capacity < 1) return NoteBoxSize(0f, 0, 0f, 0, total)
 
     val desired = sizer.naturalWidth(content, metrics.em)
@@ -1525,7 +1581,8 @@ internal fun noteCandidates(
             else -> 0f
         }
         // 先排除「连一行都放不下」的薄缝（贴边的切口），再按横向距离、可用进深取。
-        val usable = band.filter { depth(it) >= metrics.lineH - marginY - NOTE_GEOM_EPS }
+        val need = if (metrics.framed) metrics.lineH else metrics.inkHeight(1)
+        val usable = band.filter { depth(it) >= need - marginY - NOTE_GEOM_EPS }
         val pool = usable.ifEmpty { band }
         // **不能只留「最近 / 最深」两块**（2026-10-24 用户定口）：锚在行首时斜向基准点落在左边，
         // 页面左侧页边距那条窄缝既更近又更深，于是正文右侧的大块空白被整块挤掉——
@@ -1571,8 +1628,14 @@ internal fun noteCandidates(
         size: NoteBoxSize,
     ) {
         if (size.width <= 0f || size.height <= 0f) return
+        // 「放不放得下」按**字墨迹**量（2026-12-08 用户定口）：框是透明的，行距里那一段不占地方，
+        // 空白矮半行时也能放进来。框本身仍按整行行盒画、按整行行盒让位——批注自己的行距就是
+        // 默认间距，探出空白的那一圈只是它自己的行距，不压任何东西。
+        // 带底色 / 边框时框是实心的，整行行盒都得在空白里（旧口径）。
+        val fitTop = if (metrics.framed) top else top + metrics.inkTopInset
+        val fitBottom = if (metrics.framed) top + size.height else fitTop + metrics.inkHeight(size.lines)
         if (left < f.left - NOTE_GEOM_EPS || left + size.width > f.right + NOTE_GEOM_EPS ||
-            top < f.top - NOTE_GEOM_EPS || top + size.height > f.bottom + NOTE_GEOM_EPS
+            fitTop < f.top - NOTE_GEOM_EPS || fitBottom > f.bottom + NOTE_GEOM_EPS
         ) {
             return
         }
@@ -2543,12 +2606,20 @@ internal fun noteBubblePlacements(
      * 图标是固定大小的记号，与批注字号、正文字号都无关；缺省用 [NOTE_ICON_FONT_DP]（纯几何单测口径）。
      */
     iconEmPx: Float = NOTE_ICON_FONT_DP,
+    /**
+     * 框有没有看得见的底 / 边框（`ReaderSettings.noteBackground || noteBorder`）。
+     *
+     * 两者都关掉时框是透明的：**放不放得下**按字墨迹量（[NoteMetrics.lineCapacity]），
+     * 行距那一段不占空白；框本身仍按整行行盒画、按整行行盒让位——那是批注自己的行距，
+     * 也就是读者看到的默认间距，不缩。
+     */
+    noteFramed: Boolean = true,
 ): List<NoteBubble> {
     if (noteInk.isEmpty()) return emptyList()
     // 分阶段计时：真机上「一页十条批注」慢的时候，要知道是切空白、量候选、还是排位置慢。
     val placeMark = TimeSource.Monotonic.markNow()
     noteArrowRouteTries = 0
-    val metrics = NoteMetrics(noteStyle)
+    val metrics = NoteMetrics(noteStyle, framed = noteFramed)
     val body = fontPx.coerceAtLeast(1f)
     val small = metrics.em
     val lineH = metrics.lineH
@@ -2646,7 +2717,9 @@ internal fun noteBubblePlacements(
         bounds = blankBounds,
         obstacles = inflatedObstacles,
         minW = max(small * 1.2f, 1f),
-        minH = lineH,
+        // 框是透明的（读者关掉底色与边框）时行距那一段不占地方：整行宽、只放得下字墨迹的
+        // 段间空白也是一块能用的空白，不能在这里就按整行行盒丢掉（2026-12-08 用户定口）。
+        minH = if (metrics.framed) lineH else metrics.inkHeight(1),
     )
     val freeMs = placeMark.elapsedNow().inWholeMilliseconds
 

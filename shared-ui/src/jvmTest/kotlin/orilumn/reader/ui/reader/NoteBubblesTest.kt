@@ -3976,14 +3976,15 @@ class NoteBubblesTest {
     }
 
     /**
-     * 2026-11-03 用户定口：本行上方那一格被同排右侧的框**压住十几像素**时，
-     * 请那条往下挪一点点就够，不必自己跳到隔行去。
+     * 2026-11-03 用户定口 + 2026-12-08 补充：本行上方那一格被同排右侧的框**压住十几像素**时，
+     * 请其中一条往下挪一点点就够，不必自己跳到隔行去。两条争同一块空白时**内容长的先占**
+     * （2026-12-08 用户定口），所以这次让位的是短的那条，长的留在自己那一格。
      *
      * 版面按真机（Kotlin 中文文档「函数体」）缩排：左边那条整句比本行还宽（遮住右侧
      * 那条的选区，规则第 8 条里的「来让位的那条」），以前它连请人让一让的资格都没有。
      */
     @Test
-    fun `a sliver of overlap nudges the neighbour instead of jumping rows`() {
+    fun `a sliver of overlap leaves the shorter note right above the row`() {
         val r0 = rect(100f, 783f, 322f, 839f)
         val r1 = rect(168f, 876f, 470f, 932f)
         val r2 = rect(168f, 969f, 744f, 1025f)
@@ -4029,9 +4030,10 @@ class NoteBubblesTest {
         )
         val neighbour = both.first { it.annotationId == 2L }
         assertTrue(
-            "右侧那条只需往下挪一点点（单独 top=${alone.topPx}，现在 ${neighbour.topPx}）；两条=$both",
-            neighbour.topPx > alone.topPx + 0.5f && neighbour.topPx < alone.topPx + 32f,
+            "右侧那条不跳到隔段去（单独 top=${alone.topPx}，现在 ${neighbour.topPx}）；两条=$both",
+            neighbour.topPx < row.top,
         )
+        assertTrue("两条不能重叠：$both", !boxOf(wide).overlaps(boxOf(neighbour)))
     }
 
     /** 2026-10-24 用户定口：让位后新批注**折行**也要能放下（不是只认一行）。 */

@@ -215,7 +215,7 @@ private const val NOTE_MARGIN_TIER_PREFERRED: Int = 0
 private const val NOTE_MARGIN_TIER_FAR_MIN: Int = 1
 
 /** 留白压缩的下限（规则第 13 条：压到 2px 才算这个方向不可用）。 */
-private const val NOTE_MIN_MARGIN_PX: Float = 2f
+internal const val NOTE_MIN_MARGIN_PX: Float = 2f
 
 /**
  * 「会遮住右侧文字」的那条批注请人让位时，挡路框**最多挪多少**（em）。
@@ -1505,16 +1505,107 @@ internal fun noteCandidates(
         ) {
             return
         }
-        val rect = Rect(left, top, left + size.width, top + size.height)
+        var rect = Rect(left, top, left + size.width, top + size.height)
+        // 规则 4（2026-12-07 用户定口）：与原文上下相邻、横向**没有错开**的框不许贴着放——
+        // 贴近的那几像素缝里画不下箭头，引线只能横着从字上方抹过去（真机「变化」）。
+        //   1) 原文在任何一侧凸出框外 ≥ 1em ⇒ 算错开：L 的竖段落在框外、原文凸出的那一侧；
+        //   2) 原文贴行首 / 行末 ⇒ 允许贴着放：那一侧是页边距走廊，引线从旁边竖下去再横着扎进
+        //      字的侧面（规则第 13 条例外）；
+        //   3) 其余（包含关系、凸出不足 1em）⇒ 贴着放不要，改由外推 1em 的那格参选。
+        // 规则 4 量的是**字墨迹**，不是行盒（2026-12-08 真机）：行盒上下各带半段行距，
+        // 框落在行距里时 `rect.bottom` 已经越过行盒上边，会被当成「压住行盒」而整条规则被绕过。
+        // 结果框贴着上一行、与原文横向完全包含，竖直引线只剩负数长度——画出来什么也没有。
+        // （横向的凸出与走廊仍按行盒量，与「近侧留白」同一把尺子。）
+        val srcUnion = rectUnion(note.rects)
+        val inkUnion = rectUnion(note.arrowInk.ifEmpty { note.rects })
+        val vertical = rect.bottom <= inkUnion.top + NOTE_GEOM_EPS ||
+            rect.top >= inkUnion.bottom - NOTE_GEOM_EPS
+        val verticalGap = if (rect.top >= inkUnion.bottom - NOTE_GEOM_EPS) {
+            rect.top - inkUnion.bottom
+        } else {
+            inkUnion.top - rect.bottom
+        }
+        var snugMargin = false
+        if (vertical && verticalGap + NOTE_GEOM_EPS < metrics.em) {
+            // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。凸出 ≥1em 才算错开。
+            val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
+            if (protrusion + NOTE_GEOM_EPS < metrics.em) {
+                val mSide = marginSideOf(rowIndex)
+                val glyphs = if (mSide == 0) emptyList() else marginGlyphs(rowIndex)
+                val leg = if (glyphs.isEmpty()) 0f else noteMarginLegPx(metrics.lineH)
+                // 贴着放的唯一例外：原文贴行首 / 行末，且框靠页边距那一头真的伸出了一个走廊
+                // （引线在那一侧竖下去、再横着扎进字的侧面）。伸不出去就没有地方画箭头。
+                snugMargin = when {
+                    glyphs.isEmpty() -> false
+                    mSide > 0 -> rect.right + NOTE_GEOM_EPS >= glyphs.maxOf { it.right } + leg
+                    else -> rect.left <= glyphs.minOf { it.left } - leg + NOTE_GEOM_EPS
+                } && marginCorridor(f, rowIndex, mSide, farExtraX(tier))
+                if (!snugMargin) return
+            }
+        }
+        // 规则 4 的横向走廊（2026-12-08 用户定口）：判的是**这块空白放不放得下「框宽 + 1em」**；
+        // 放得下就算错开得成，并把框朝远离原文凸出侧平移，**真让出 1em** —— 不是先贴到空白边、
+        // 再量剩下的那几像素（真机「不足以引发质的形变。」：原文左边凸出 149px，可这块空白
+        // 从 x≈1016 才开始，框贴边后走廊只剩 20px，明明放得下「框 + 1em」却被判死）。
+        //
+        // 只对**横向有重叠**的框设这道门槛：横向完全错开（框整个在原文一侧、如页边距那一列）
+        // 本来就不属于「横向没错开」，引线由布线另走一道弯，不在这里卡死——否则整列页边距
+        // 只剩锚点自己那一行能用，长批注全被逼成小图标（真机整页排满时的老问题）。
+        var needsCorridor = false
+        var corridorPx = 0f
+        if (vertical && !snugMargin && verticalGap + NOTE_GEOM_EPS < metrics.em) {
+            val xOverlap = srcUnion.left < rect.right - NOTE_GEOM_EPS &&
+                rect.left < srcUnion.right - NOTE_GEOM_EPS
+            if (xOverlap) {
+                needsCorridor = true
+                val leftOut = srcUnion.left < rect.left - NOTE_GEOM_EPS
+                val rightOut = srcUnion.right > rect.right + NOTE_GEOM_EPS
+                // 横向互相包含：没有「原文凸出的那一侧」，L 的竖段落不进任何一块空白。
+                if (!leftOut && !rightOut) return
+                // 空白矩形是按 [NOTE_MIN_MARGIN_PX] 外扩障碍后切出来的：它的边界比**真空白**
+                // 内缩了那一圈，走廊量的是能画线的真空白，所以要把这 2px 补回去。
+                val blankLo = f.left - NOTE_MIN_MARGIN_PX
+                val blankHi = f.right + NOTE_MIN_MARGIN_PX
+                if (blankHi - blankLo + NOTE_GEOM_EPS < rect.width + metrics.em) return
+                // 两侧都凸出时选**让位最少**的那侧；只认平移后仍压着原文的那侧
+                // （整个落到原文外侧就成了正右 / 正左，那一类候选自有它的落点）。
+                val leftPlan = if (leftOut) max(rect.left, blankLo + metrics.em) else Float.NaN
+                val rightPlan = if (rightOut) {
+                    min(rect.left, blankHi - metrics.em - rect.width)
+                } else {
+                    Float.NaN
+                }
+                val okLeft = !leftPlan.isNaN() &&
+                    leftPlan + rect.width <= f.right + NOTE_GEOM_EPS &&
+                    leftPlan < srcUnion.right - NOTE_GEOM_EPS
+                val okRight = !rightPlan.isNaN() &&
+                    rightPlan >= f.left - NOTE_GEOM_EPS &&
+                    rightPlan + rect.width > srcUnion.left + NOTE_GEOM_EPS
+                val newLeft = when {
+                    okLeft && okRight ->
+                        if (abs(leftPlan - rect.left) <= abs(rightPlan - rect.left)) leftPlan else rightPlan
+                    okLeft -> leftPlan
+                    okRight -> rightPlan
+                    else -> return
+                }
+                if (newLeft != rect.left) {
+                    rect = Rect(newLeft, rect.top, newLeft + rect.width, rect.bottom)
+                }
+                corridorPx = max(
+                    if (leftOut) rect.left - max(blankLo, srcUnion.left) else 0f,
+                    if (rightOut) min(blankHi, srcUnion.right) - rect.right else 0f,
+                )
+            }
+        }
         val side = intendedSide ?: classify(rect)
         // 规则第 6 条（2026-10-27 用户定口）：满行的左右页边距可以用，但名次排在四个角
         // 之后。满行在相邻一圈时，几何上会被判成右上 / 右下，这里按「页边距那一列」改用
         // 正右 / 正左的名次（10 / 20），不会被当成斜向抢在四个角前面。
         val rowFull = spansContent(lines.getOrNull(rowIndex) ?: baseRow)
         val inRightMargin = contentRight < Float.MAX_VALUE / 2f &&
-            left >= contentRight - NOTE_GEOM_EPS
+            rect.left >= contentRight - NOTE_GEOM_EPS
         val inLeftMargin = contentLeft != null &&
-            left + size.width <= contentLeft + NOTE_GEOM_EPS
+            rect.right <= contentLeft + NOTE_GEOM_EPS
         val marginRank = when {
             rowFull && inRightMargin -> noteSideRank(NoteSide.RIGHT)
             rowFull && inLeftMargin -> noteSideRank(NoteSide.LEFT)
@@ -1565,80 +1656,8 @@ internal fun noteCandidates(
             NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT -> max(0f, cornerLeftX - rect.right)
             else -> 0f
         }
-        // 规则 4（2026-12-07 用户定口）：与原文上下相邻、横向**没有错开**的框不许贴着放——
-        // 贴近的那几像素缝里画不下箭头，引线只能横着从字上方抹过去（真机「变化」）。
-        //   1) 原文在任何一侧凸出框外 ≥ 1em ⇒ 算错开：L 的竖段落在框外、原文凸出的那一侧，
-        //      贴多近都画得出来；
-        //   2) 原文贴行首 / 行末 ⇒ 允许贴着放：那一侧是页边距走廊，引线从旁边竖下去再横着扎进
-        //      字的侧面（规则第 13 条例外）；
-        //   3) 其余（包含关系、凸出不足 1em）⇒ 贴着放不要，改由外推 1em 的那格参选。
-        // 近侧够 1em 的照旧允许：竖直引线本身就要这么长。
-        // 规则 4 量的是**字墨迹**，不是行盒（2026-12-08 真机）：行盒上下各带半段行距，
-        // 框落在行距里时 `rect.bottom` 已经越过行盒上边，会被当成「压住行盒」而整条规则被绕过。
-        // 结果框贴着上一行、与原文横向完全包含，竖直引线只剩负数长度——画出来什么也没有。
-        // （横向的凸出与走廊仍按行盒量，与「近侧留白」同一把尺子。）
-        val srcUnion = rectUnion(note.rects)
-        val inkUnion = rectUnion(note.arrowInk.ifEmpty { note.rects })
-        val vertical = rect.bottom <= inkUnion.top + NOTE_GEOM_EPS ||
-            rect.top >= inkUnion.bottom - NOTE_GEOM_EPS
-        // 横向互相包含：包含时没有「原文凸出的一侧」，贴着放画不出 L 形引线（规则 4），
-        // 由后面的 1em 走廊判定剔除。
-        val verticalGap = if (rect.top >= inkUnion.bottom - NOTE_GEOM_EPS) {
-            rect.top - inkUnion.bottom
-        } else {
-            inkUnion.top - rect.bottom
-        }
-        var snugMargin = false
-        if (vertical && verticalGap + NOTE_GEOM_EPS < metrics.em) {
-            // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。凸出 ≥1em 才算错开：
-            // 那一段就是 L 形引线的走廊，从框的侧边横出去、再竖着扎进原文。
-            val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
-            val offsetEnough = protrusion + NOTE_GEOM_EPS >= metrics.em
-            if (!offsetEnough) {
-                val mSide = marginSideOf(rowIndex)
-                val glyphs = if (mSide == 0) emptyList() else marginGlyphs(rowIndex)
-                val leg = if (glyphs.isEmpty()) 0f else noteMarginLegPx(metrics.lineH)
-                // 贴着放的唯一例外：原文贴行首 / 行末，且框靠页边距那一头真的伸出了一个走廊
-                // （引线在那一侧竖下去、再横着扎进字的侧面）。伸不出去就没有地方画箭头。
-                snugMargin = when {
-                    glyphs.isEmpty() -> false
-                    mSide > 0 -> rect.right + NOTE_GEOM_EPS >= glyphs.maxOf { it.right } + leg
-                    else -> rect.left <= glyphs.minOf { it.left } - leg + NOTE_GEOM_EPS
-                } && marginCorridor(f, rowIndex, mSide, farExtraX(tier))
-                if (!snugMargin) return
-            }
-        }
-        // 规则 4：与原文上下相邻、近侧又不足 1em 时，引线只能走 L（先横后竖），横段必须落在
-        // **原文凸出、且真是空白**的那一侧。只按「原文凸出多少」算会把下一行正文占掉的地方
-        // 也算成走廊（真机「不足以引发质的形变。」：原文左边凸出 149px，可这块空白从 x=956
-        // 才开始，走廊实际是 0）。留不出走廊的候选直接不要，由「远离原文 1em」的单引线候选
-        // 接手，不再退化成一条贴着字底横穿正文的引线。
-        //
-        // 只对**横向有重叠**的框设这道门槛：这时 L 的竖段就落在重叠处，横段必须挤在原文与框
-        // 之间那 1em 里，没空白就跨不过去。横向完全错开（框整个在原文一侧、如页边距那一列）
-        // 本来就不属于「横向没错开」，引线由布线另走一道弯，不在这里卡死——否则整列页边距
-        // 只剩锚点自己那一行能用，长批注全被逼成小图标（真机整页排满时的老问题）。
-        val xOverlap = srcUnion.left < rect.right - NOTE_GEOM_EPS &&
-            rect.left < srcUnion.right - NOTE_GEOM_EPS
-        // 空白矩形是按 `NOTE_MIN_MARGIN_PX` 外扩障碍后切出来的：它的边界比**真空白**内缩了
-        // 那一圈（例如 f.left = 真空白起点 + 2）。走廊量的是能画线的真空白，所以要把这 2px 补回去，
-        // 否则 1em 走廊永远差 2px（真机 313：框推到 f.left + 43 就已经是真空白 + 45，却被判成 43）。
-        val blankLo = f.left - NOTE_MIN_MARGIN_PX
-        val blankHi = f.right + NOTE_MIN_MARGIN_PX
-        val corridorPx = if (vertical && xOverlap) {
-            val leftOut = srcUnion.left < rect.left - NOTE_GEOM_EPS
-            val rightOut = srcUnion.right > rect.right + NOTE_GEOM_EPS
-            max(
-                if (leftOut) min(rect.left, srcUnion.right) - max(blankLo, srcUnion.left) else 0f,
-                if (rightOut) min(blankHi, srcUnion.right) - max(rect.right, srcUnion.left) else 0f,
-            )
-        } else {
-            0f
-        }
-        val needsCorridor = vertical && xOverlap && verticalGap + NOTE_GEOM_EPS < metrics.em
+        // 走廊在这里已经兑现（放不下就 return 了）：页边距例外与横向完全错开的框不受这道门槛约束。
         val corridorEnough = !needsCorridor || corridorPx + NOTE_GEOM_EPS >= metrics.em
-        // 页边距例外（原文贴行首 / 行末，引线改走页边空白）不要求版心内的这条走廊。
-        if (!corridorEnough && !snugMargin) return
         out += NoteCandidate(
             annotationId = note.annotationId,
             rect = rect,

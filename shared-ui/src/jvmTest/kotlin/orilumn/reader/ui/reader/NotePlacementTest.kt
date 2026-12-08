@@ -252,14 +252,14 @@ class NotePlacementTest {
         assertEquals("短批注退到自己的下一个位置", 40f, byId.getValue(1L).candidate.distance, 0.01f)
     }
 
-    /** 距离仍在长度之前：更远的长批注不能抢走近处那格。 */
+    /** 同一块空白只看长度（2026-12-08 用户定口）：长批注先占，即使它比短的那条远。 */
     @Test
-    fun `a longer note does not take a blank from a much nearer one`() {
+    fun `a longer note takes the blank even when the short one is much nearer`() {
         val blank = rect(0f, 0f, 200f, 20f)
         val other = rect(0f, 200f, 200f, 300f)
         val short = NoteInk(1, "短", 0, listOf(rect(0f, 20f, 40f, 40f)))
         val long = NoteInk(2, "长".repeat(8), 0, listOf(rect(0f, 40f, 40f, 60f)))
-        // 长的在这块空白里离原文 11px，短的是 2px：不是同距，长度不参与（规则 1 绝对第一）。
+        // 两条最近的候选都在这块空白里：距离只决定「用不用这块空白」，谁占由内容长度定。
         val candidates = mapOf(
             1L to listOf(
                 cand(1, rect(0f, 0f, 40f, 19f), free = blank, side = NoteSide.ABOVE, distance = 2f),
@@ -278,18 +278,18 @@ class NotePlacementTest {
             em = 10f,
         )
         val byId = placed.associateBy { it.note.annotationId }
-        assertEquals("近的那条保住空白", blank, byId.getValue(1L).candidate.freeRect)
-        assertEquals(2f, byId.getValue(1L).candidate.distance, 0.01f)
-        assertEquals("长批注退到自己的下一个位置", 41f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals("长的先占这块空白", blank, byId.getValue(2L).candidate.freeRect)
+        assertEquals(11f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals("短批注退到自己的下一个位置", 40f, byId.getValue(1L).candidate.distance, 0.01f)
     }
 
     /**
-     * C 案（2026-12-07 用户定口）：这块空白一条长、一条短，加起来放不下 ⇒ 长批注优先；
-     * 长批注换过来要真的更近，短批注多走的距离由长批注省下的距离来抵，净值在预算内就让位。
-     * 真机「修复 / 变化」就是这种形态：长批注从远处回到脚边，短批注退到同一行的右侧。
+     * 这块空白一条长、一条短，加起来放不下 ⇒ **内容长的先占**（2026-12-08 用户定口），
+     * 不算距离、不算净代价。真机「修复 / 变化」就是这种形态：长批注回到脚边，
+     * 短批注退到自己下一个位置。
      */
     @Test
-    fun `long note takes back the blank when the short note only moves a little`() {
+    fun `long note takes back the blank from the short one`() {
         val blank = rect(0f, 0f, 200f, 60f)
         val longElsewhere = rect(0f, 200f, 200f, 300f)
         val shortElsewhere = rect(300f, 200f, 500f, 300f)
@@ -307,9 +307,9 @@ class NotePlacementTest {
         )
         val greedy = placeNotesByDistance(listOf(short, long), candidates, marginX = 0f, marginY = 0f, em = 10f)
         assertEquals(
-            "先按距离：短批注占住 2px",
-            2f,
-            greedy.first { it.note.annotationId == 1L }.candidate.distance,
+            "长的在同块空白里先占",
+            60f,
+            greedy.first { it.note.annotationId == 2L }.candidate.distance,
             0.01f,
         )
         val result = shareBlankNotes(listOf(short, long), greedy, candidates, marginX = 0f, marginY = 0f, em = 10f)
@@ -319,9 +319,9 @@ class NotePlacementTest {
         assertEquals("短批注退到自己的下一个位置", 90f, byId.getValue(1L).candidate.distance, 0.01f)
     }
 
-    /** C 案的边界：让位净值超过预算（3 行高）就不换，短批注保住近处那格。 */
+    /** 没有净代价预算（2026-12-08 用户定口）：短批注让位要走多远都不参与，长的照样先占。 */
     @Test
-    fun `long note keeps the short note in place when the swap costs too much`() {
+    fun `long note takes the blank even when the short one has to move far`() {
         val blank = rect(0f, 0f, 200f, 60f)
         val longElsewhere = rect(0f, 200f, 200f, 300f)
         val shortElsewhere = rect(300f, 200f, 500f, 300f)
@@ -341,8 +341,8 @@ class NotePlacementTest {
         val greedy = placeNotesByDistance(listOf(short, long), candidates, marginX = 0f, marginY = 0f, em = 10f)
         val result = shareBlankNotes(listOf(short, long), greedy, candidates, marginX = 0f, marginY = 0f, em = 10f)
         val byId = result.associateBy { it.note.annotationId }
-        assertEquals("短批注保住近处那格", 2f, byId.getValue(1L).candidate.distance, 0.01f)
-        assertEquals("长批注留在自己的次近位置", 65f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals("长批注先占这块空白", 60f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals("短批注退到自己下一个位置", 200f, byId.getValue(1L).candidate.distance, 0.01f)
     }
 
     /**
@@ -407,10 +407,10 @@ class NotePlacementTest {
         val notes = listOf(long, a, b)
         val greedy = placeNotesByDistance(notes, candidates, marginX = 0f, marginY = 0f, em = 10f)
         val greedyById = greedy.associateBy { it.note.annotationId }
-        // 贪心：短甲按距离先占 12px，短乙被挤到 80px，长批注退到 200px。
-        assertEquals(12f, greedyById.getValue(2L).candidate.distance, 0.01f)
+        // 贪心：同块空白里长的先占（30px），两条短的各自退到下一个位置。
+        assertEquals(30f, greedyById.getValue(1L).candidate.distance, 0.01f)
+        assertEquals(20f, greedyById.getValue(2L).candidate.distance, 0.01f)
         assertEquals(80f, greedyById.getValue(3L).candidate.distance, 0.01f)
-        assertEquals(200f, greedyById.getValue(1L).candidate.distance, 0.01f)
         val result = shareBlankNotes(notes, greedy, candidates, marginX = 0f, marginY = 0f, em = 10f)
         val byId = result.associateBy { it.note.annotationId }
         assertEquals("长批注拿回这块空白", 30f, byId.getValue(1L).candidate.distance, 0.01f)

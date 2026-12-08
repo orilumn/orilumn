@@ -2877,20 +2877,12 @@ internal fun noteBubblePlacements(
     )
     val assignMs = placeMark.elapsedNow().inWholeMilliseconds - freeMs - candMs
     val assigned = choices.associateBy { it.note.annotationId }
-    val chosen = assigned.mapValues { (_, choice) ->
-        val c = choice.candidate
-        val ink = rectUnion(choice.note.rects)
-        val rowRect = lines.getOrNull(c.anchorRow)?.rect ?: ink
-        val otherRects = choices
-            .filter { it.note.annotationId != choice.note.annotationId }
-            .map { it.candidate.rect }
-        val moved = centerBesideBubble(c.rect, rowRect, ink, c.freeRect, otherRects)
-        if (moved == c.rect) {
-            choice
-        } else {
-            choice.copy(candidate = c.copy(rect = moved, solid = metrics.solidRect(moved, c.lines)))
-        }
-    }
+    // 框的位置就是候选算出来的位置：不再做「落在某一行左右的框按这一行的行盒竖直居中」
+    // 的收尾微调（2026-12-09 用户定口：有段间距时，按行盒居中会把框拉到离原文很远的地方）。
+    //
+    // 只剩一件必要的事：相邻两块空白带拼在一起时，两条框可能贴得比最小纵向间距还近，
+    // 这里沿竖直方向把它们**顶开**到 [noteGapY]（各自不越出自己的空白带，推不动就留原位）。
+    val chosen = assigned
     // 一条都分不到的批注退成小椭圆（[iconBubble]）。
     val out = ordered.map { note ->
         val choice = chosen[note.annotationId]
@@ -3003,47 +2995,6 @@ internal fun noteBubblePlacements(
             " total=${placeMark.elapsedNow().inWholeMilliseconds}",
     )
     return routed
-}
-
-/**
- * 框落在原文这一行的左右两侧时，**垂直方向尽量与原文居中**（2026-12-07 用户）。
- *
- * 候选是按「离原文最近」挑的，可是同一块空白里贴着上一行那一端的格子距离一样远，
- * 方向名次还更靠前（右上 / 右下排在正右之前），于是框被摆到了字的上沿，看着比原文
- * 高一截。这里把这一行左右两侧的框挪到该行的竖直中线上——只要不越出那块空白、
- * 也不压到别的批注（挪不动就保持原样）。
- *
- * @param rect 候选框（已含内缩与留白）。
- * @param rowRect 锚点所在行的行盒。
- * @param ink 这条批注选中文字的墨迹并集（判断框在字的左 / 右哪一侧）。
- * @param freeRect 这个候选所占的那块空白。
- * @param otherRects 这一页已经分给别的批注的框。
- * @return 挪好之后的框；不该挪、挪不动或会压到别条批注时原样返回 [rect]。
- */
-internal fun centerBesideBubble(
-    rect: Rect,
-    rowRect: Rect,
-    ink: Rect,
-    freeRect: Rect,
-    otherRects: List<Rect>,
-): Rect {
-    val beside = rect.left >= ink.right - NOTE_GEOM_EPS || rect.right <= ink.left + NOTE_GEOM_EPS
-    val sameRow = rect.bottom > rowRect.top + NOTE_GEOM_EPS && rect.top < rowRect.bottom - NOTE_GEOM_EPS
-    if (!beside || !sameRow) return rect
-    val lo = freeRect.top
-    val hi = max(lo, freeRect.bottom - rect.height)
-    val top = (rowRect.center.y - rect.height / 2f).coerceIn(lo, hi)
-    if (abs(top - rect.top) < 0.5f) return rect
-    val moved = Rect(rect.left, top, rect.right, top + rect.height)
-    // 判定「压到别的批注」时留 [NOTE_GEOM_EPS] 的余量：布点本来就允许相邻两框
-    // 贴边（各自带着外扩的留白），差半个像素也算撞上会让居中永远动不了。
-    val probe = Rect(
-        moved.left + NOTE_GEOM_EPS,
-        moved.top + NOTE_GEOM_EPS,
-        moved.right - NOTE_GEOM_EPS,
-        moved.bottom - NOTE_GEOM_EPS,
-    )
-    return if (otherRects.any { it.overlaps(probe) }) rect else moved
 }
 
 /** 全页分配的结果：这条批注最终用哪个候选框。 */

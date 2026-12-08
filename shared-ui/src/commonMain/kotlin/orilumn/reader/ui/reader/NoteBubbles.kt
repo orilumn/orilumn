@@ -4351,7 +4351,7 @@ internal fun routeNoteArrow(
         // 「一根横线两头各长了一个钩子」。两头改成圆弧，成了「圆弧—直线—圆弧」，
         // 线斜着离开框、斜着扎向字（2026-12-08 用户定口，见 [NoteArrow.Rounded]）。
         if (target != null && clipped.clear) {
-            roundedFromElbow(clipped.points, bubbleEm, target, bubble, drawnIndex, order++)?.let {
+            roundedFromElbow(clipped.points, bubbleEm, target, bubble, drawnIndex, order)?.let {
                 return it
             }
         }

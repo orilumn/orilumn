@@ -354,7 +354,9 @@ internal fun slideWithinBlank(
                 } else {
                     0f
                 }
-                val roomToFull = hugging && if (belowNow) {
+                // 只有段间距 / 宽行距那条缝才按「1em 让位」计名次；普通行距里 1em 那格
+                // 其实在下一行旁边（见 [NoteCandidate.openNearGap]）。
+                val roomToFull = hugging && c.openNearGap && if (belowNow) {
                     solid.bottom + (em - gapNow) <= f.bottom + NOTE_PLACE_EPS
                 } else {
                     solid.top - (em - gapNow) >= f.top - NOTE_PLACE_EPS

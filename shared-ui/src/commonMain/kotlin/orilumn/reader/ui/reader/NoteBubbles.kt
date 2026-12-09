@@ -665,6 +665,15 @@ internal data class NoteCandidate(
      */
     val rankDistance: Float = distance,
     /**
+     * 这一格近侧隔着的**行距够不够一条缝**（相邻正文行距 ≥ 1em）。
+     *
+     * 只有行距本身就宽（段间距 / 宽行距）时，贴着字的斜角才该按 1em 计名次让位；
+     * 普通行距那条十几像素的窄缝里根本没有「同一块空白里的 1em 竖直引线」，
+     * 让位只会把批注推到下一行旁边、引线反而接到另一行的字上（2026-12-09 真机
+     * 「不足以引发质的形变。」：框被推到下一行，引线扎进了「能」）。滑动让位时同样按它。
+     */
+    val openNearGap: Boolean = true,
+    /**
      * 名次里**按行计的退路**（贴着字、只能画最小箭头，或上方被挤多折一行；见 `noteCandidates`
      * 的 `rankDistance`）。生成、沿空白滑动、让位三处都要带上它——否则被挪远的「退路」会凭
      * 原始距离重新抢先（真机「变化呢？」：滑到左上角后自称 33px，把本行右侧 77px 的一行位挤掉）。
@@ -1239,12 +1248,38 @@ internal fun noteCandidates(
     val total = text.count { it != '\n' }
     if (total == 0) return emptyList()
     val anchor = rectUnion(note.rects)
+    // 正上 / 正下的 1em 从**这一行里这条批注自己的字墨迹**量起（2026-12-09 用户定口）：
+    // 整行的 [NoteTextLine.inkTop] / [NoteTextLine.inkBottom] 取的是全行最高 / 最低的那个字，
+    // 批注压着矮一些的字时，「1em」会变成 1em + 二十像素，恰好只比「贴着字的斜角按 1em
+    // 计名次」多 1px——两个主题各赢一次，同一个词一会儿正上方、一会儿左上方
+    // （真机「小幅度」）。摆放与距离、推缝本来都按选区墨迹，这里统一同一把尺子。
+    val noteRowInk = note.arrowInk.ifEmpty { note.rects }
+    fun selectionInkTopOf(r: NoteTextLine): Float = noteRowInk
+        .filter { it.bottom > r.rect.top + NOTE_GEOM_EPS && it.top < r.rect.bottom - NOTE_GEOM_EPS }
+        .minOfOrNull { it.top } ?: r.inkTop
+    fun selectionInkBottomOf(r: NoteTextLine): Float = noteRowInk
+        .filter { it.bottom > r.rect.top + NOTE_GEOM_EPS && it.top < r.rect.bottom - NOTE_GEOM_EPS }
+        .maxOfOrNull { it.bottom } ?: r.inkBottom
     val noteRows = noteRowsBottomUp(note.rects, lines)
     if (noteRows.isEmpty()) return emptyList()
     val base = noteRows.first()
     val first = noteRows.last()
     val baseRow = lines[base]
     val firstRow = lines[first]
+    // 选区上 / 下最近的那一行正文离它多远（按字墨迹量，没有就是无穷远）：
+    // 只有这段距离够 1em（段间距 / 宽行距）时，贴着字的斜角才让位给 1em 那格；
+    // 普通行距的窄缝里让位，框会被推到下一行旁边，引线反而接到下一行的字上
+    // （2026-12-09 真机「不足以引发质的形变。」）。
+    val nextRowInkTop = lines.asSequence()
+        .map { it.inkTop }
+        .filter { it > baseRow.inkBottom + NOTE_GEOM_EPS }
+        .minOrNull()
+    val gapBelowBase = nextRowInkTop?.minus(baseRow.inkBottom) ?: Float.MAX_VALUE
+    val prevRowInkBottom = lines.asSequence()
+        .map { it.inkBottom }
+        .filter { it < firstRow.inkTop - NOTE_GEOM_EPS }
+        .maxOrNull()
+    val gapAboveFirst = prevRowInkBottom?.let { firstRow.inkTop - it } ?: Float.MAX_VALUE
 
     val marginY = metrics.marginY
     val preferred = metrics.preferredMargin
@@ -1773,6 +1808,8 @@ internal fun noteCandidates(
         // 以及行距 / 段间距那条空白顶端到头的正上 / 正下。看这块空白够不够它再朝远离原文的
         // 方向走 away 到 1em：够就**按 1em 计排名**（框不动），让位给空白里真能画出 1em 引线
         // 的候选（2026-12-09 用户定口）。
+        // 行距那条窄缝里不算「够」：相邻正文行离锚点不到 1em 时，1em 那格其实落在**下一行旁边**，
+        // 框让过去、引线却要横着抹过那一行才找得到锚点（真机「足以」旁边的「能」）。
         val belowNow = solid.top >= inkUnion.bottom - NOTE_GEOM_EPS
         val gapNow = when {
             belowNow -> solid.top - inkUnion.bottom
@@ -1784,8 +1821,11 @@ internal fun noteCandidates(
         // 换回 [solid] 的口径要补上它，否则正上 / 正下真摆在 1em 上时反而输给贴字的那一格
         // （真机「不足以引发质的形变。」：斜角按 +1.2px 赢正下，差的就是这一截）。
         val nearInset = if (belowNow) solid.top - rect.top else rect.bottom - solid.bottom
+        // 近侧那条缝是**行距**还是**段间距**：普通行距不到 1em，1em 那格会落到下一行旁边。
+        val nearRowGap = if (belowNow) gapBelowBase else gapAboveFirst
+        val openNearGap = nearRowGap + NOTE_GEOM_EPS >= metrics.preferredMargin
         val away = metrics.preferredMargin - gapNow
-        val roomToFullGap = huggingNow && if (belowNow) {
+        val roomToFullGap = huggingNow && openNearGap && if (belowNow) {
             solid.bottom + away <= f.bottom + NOTE_GEOM_EPS
         } else {
             solid.top - away >= f.top - NOTE_GEOM_EPS
@@ -1898,6 +1938,7 @@ internal fun noteCandidates(
             ring = ring,
             distance = distance,
             rankDistance = rankDistance,
+            openNearGap = openNearGap,
             retreatLines = retreatLines,
             excessDistance = if (excess <= NOTE_GEOM_EPS) {
                 0f
@@ -2047,7 +2088,7 @@ internal fun noteCandidates(
         val marginSide = marginSideOf(rowIndex)
         val exception = marginCorridor(f, rowIndex, marginSide, farX)
         val near = if (exception) NOTE_MIN_MARGIN_PX else preferred
-        val y = row.inkBottom + near
+        val y = selectionInkBottomOf(row) + near
         val farY = farExtraY(marginY, tier)
         // 正上 / 正下的左右两侧不画横线，按非出线侧取 0.5em（不足压到 2px）。
         val top = max(y, f.top)
@@ -2069,7 +2110,7 @@ internal fun noteCandidates(
         add(rowIndex, ring, tier, f, left, top, size)
         if (exception) {
             // 常规的 1em 候选也发一份：被规则 4 判成「包含且贴太近」时还有它兜底。
-            val normalTop = row.inkBottom + preferred
+            val normalTop = selectionInkBottomOf(row) + preferred
             if (normalTop + size.height <= f.bottom - farY + NOTE_GEOM_EPS) {
                 add(rowIndex, ring, tier, f, aligned, max(normalTop, f.top), size)
             }
@@ -2083,7 +2124,7 @@ internal fun noteCandidates(
         val farX = farExtraX(tier)
         val marginSide = marginSideOf(rowIndex)
         val exception = marginCorridor(f, rowIndex, marginSide, farX)
-        val y = row.inkTop - if (exception) NOTE_MIN_MARGIN_PX else preferred
+        val y = selectionInkTopOf(row) - if (exception) NOTE_MIN_MARGIN_PX else preferred
         val farY = farExtraY(marginY, tier)
         val bottom = min(y, f.bottom)
         val maxH = bottom - f.top - farY
@@ -2103,7 +2144,7 @@ internal fun noteCandidates(
         }
         add(rowIndex, ring, tier, f, left, bottom - size.height, size)
         if (exception) {
-            val normalBottom = row.inkTop - preferred
+            val normalBottom = selectionInkTopOf(row) - preferred
             if (normalBottom - size.height >= f.top + farY - NOTE_GEOM_EPS) {
                 add(rowIndex, ring, tier, f, aligned, min(normalBottom, f.bottom) - size.height, size)
             }

@@ -309,7 +309,7 @@ internal fun slideWithinBlank(
     val alongX = f.width >= f.height
     fun search(slideX: Boolean, slideY: Boolean): NoteCandidate? {
         var best: NoteCandidate? = null
-        var bestDistance = Float.MAX_VALUE
+        var bestRanked = Float.MAX_VALUE
         for (x in xs) {
             if (!slideX && x != c.rect.left) continue
             if (x < f.left - NOTE_PLACE_EPS || x + w > f.right + NOTE_PLACE_EPS) continue
@@ -338,15 +338,38 @@ internal fun slideWithinBlank(
                 if (!noteCorridorOk(solid, union, em, f, srcUnion)) continue
                 if (!noteVerticalNeckOk(solid, union, neck, c.snugMargin, c.anchor, em, srcUnion)) continue
                 val d = anchors.minOf { noteRectDistance(solid, it) }
-                if (d < bestDistance) {
-                    bestDistance = d
+                // 名次和生成端同一口径（见 `noteCandidates` 的 `rankDistance`）：贴着字的退路按
+                // 1em 计，退路档按行加——滑动只改坐标，不该让一个更远的「退路」凭原始距离翻盘
+                // （真机「变化呢？」：滑到左上角后自称 33px，把本行右侧 77px 的一行位置挤掉）。
+                val lineH = metrics?.lineH ?: em
+                val belowNow = solid.top >= union.bottom - NOTE_PLACE_EPS
+                val gapNow = if (belowNow) {
+                    solid.top - union.bottom
+                } else {
+                    union.top - solid.bottom
+                }
+                val hugging = !c.snugMargin && gapNow + NOTE_PLACE_EPS < em
+                val nearInset = if (metrics != null && !metrics.framed) {
+                    if (belowNow) solid.top - r.top else r.bottom - solid.bottom
+                } else {
+                    0f
+                }
+                val roomToFull = hugging && if (belowNow) {
+                    solid.bottom + (em - gapNow) <= f.bottom + NOTE_PLACE_EPS
+                } else {
+                    solid.top - (em - gapNow) >= f.top - NOTE_PLACE_EPS
+                }
+                val ranked = (if (hugging && roomToFull) max(d, em + nearInset) else d) +
+                    c.retreatLines * lineH
+                if (ranked < bestRanked) {
+                    bestRanked = ranked
                     best = c.copy(
                         rect = r,
                         solid = solid,
                         distance = d,
                         // 滑动之后的实际距离才是它的名次（和 [NoteCandidate.movedTo] 同一口径）：
                         // 不跟着改，滑到远处的那一格仍自称 1em，会把真正更近的候选挤掉。
-                        rankDistance = d,
+                        rankDistance = ranked,
                     )
                 }
             }

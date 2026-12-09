@@ -114,6 +114,17 @@ class NoteShortLineLeaderSpaceTest {
 
         assertEquals("长批注也是整句一行", 1, long.maxLines)
         assertTrue("长批注仍要画得出引线：$long", long.arrow != null)
+        // 2026-12-09 用户定口：正上 / 正下只要空白放得下就真让出 1em —— 框贴在字下沿 7px 时，
+        // 竖段只剩几像素，画出来是一个悬空的钩子。锚点这一行的字墨迹是 1279–1320。
+        val corridor = if (long.topPx >= 1320f) {
+            long.topPx - 1320f
+        } else {
+            1279f - (long.topPx + long.heightPx)
+        }
+        assertTrue(
+            "长批注近侧要让出 1em 的引线走廊（实际 ${corridor}px，top=${long.topPx}）",
+            corridor >= long.fontPx - 0.5f,
+        )
         assertTrue(
             "长批注的引线要有横向走廊，不能只剩贴字的三角疙瘩（实际 ${length(long.arrow!!)}px）",
             length(long.arrow!!) >= 150f,

@@ -560,10 +560,16 @@ private const val NOTE_ROOM_MAX_RING: Int = 1
  * [glyphs] 是选区的逐字墨迹：上下摆法要把框的横向中心对准**离框最近的那个字**。
  */
 internal data class NoteAnchorGeometry(
-    /** 选区首行的行盒上边：框底在它上面 ⇒ 正上方。 */
-    val firstRowTop: Float,
-    /** 选区末行（基准行）的行盒下边：框顶在它下面 ⇒ 正下方。 */
-    val baseRowBottom: Float,
+    /**
+     * 选区首行的**字墨迹**上边：框底在它上面 ⇒ 正上方。
+     *
+     * 2026-12-09 用户定口：判方向一律按字墨迹，不按行盒。行盒上下各带半段行距，
+     * 框落在行距里时按行盒会判成「压住这一行」，方向、引线出口整条跟着翻身
+     * （真机「面对面」：明明在字下面 7px，却被判成正右）。
+     */
+    val firstInkTop: Float,
+    /** 选区末行（基准行）的**字墨迹**下边：框顶在它下面 ⇒ 正下方。 */
+    val baseInkBottom: Float,
     /** 基准行的竖直中线：上下都沾一点时按框心在它的哪边判上 / 下。 */
     val baseRowCenterY: Float,
     /** 「右上 / 右下」的横向基准：首字墨迹左缘右移一个汉字。 */
@@ -577,14 +583,14 @@ internal data class NoteAnchorGeometry(
 ) {
     /** 框 [rect] 相对原文的方向（每次摆放 / 每次挪动都重算）。 */
     fun sideOf(rect: Rect): NoteSide {
-        if (rect.bottom <= firstRowTop + NOTE_GEOM_EPS) {
+        if (rect.bottom <= firstInkTop + NOTE_GEOM_EPS) {
             return when {
                 rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.ABOVE_RIGHT
                 rect.right <= cornerLeftX + NOTE_GEOM_EPS -> NoteSide.ABOVE_LEFT
                 else -> NoteSide.ABOVE
             }
         }
-        if (rect.top >= baseRowBottom - NOTE_GEOM_EPS) {
+        if (rect.top >= baseInkBottom - NOTE_GEOM_EPS) {
             return when {
                 rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.BELOW_RIGHT
                 rect.right <= cornerLeftX + NOTE_GEOM_EPS -> NoteSide.BELOW_LEFT
@@ -658,6 +664,12 @@ internal data class NoteCandidate(
      * 框本身不动，只有名次按这个值比。
      */
     val rankDistance: Float = distance,
+    /**
+     * 名次里**按行计的退路**（贴着字、只能画最小箭头，或上方被挤多折一行；见 `noteCandidates`
+     * 的 `rankDistance`）。生成、沿空白滑动、让位三处都要带上它——否则被挪远的「退路」会凭
+     * 原始距离重新抢先（真机「变化呢？」：滑到左上角后自称 33px，把本行右侧 77px 的一行位挤掉）。
+     */
+    val retreatLines: Int = 0,
     /**
      * 超出这个方向「自然留白」的距离（2026-10-27 用户定口：位置选择改为就近）。
      *
@@ -1586,8 +1598,8 @@ internal fun noteCandidates(
      * 方向不再停在生成那一刻。
      */
     val anchorGeometry = NoteAnchorGeometry(
-        firstRowTop = firstRow.rect.top,
-        baseRowBottom = baseRow.rect.bottom,
+        firstInkTop = firstRow.inkTop,
+        baseInkBottom = baseRow.inkBottom,
         baseRowCenterY = baseRow.rect.center.y,
         cornerRightX = cornerRightX,
         cornerLeftX = cornerLeftX,
@@ -1657,24 +1669,9 @@ internal fun noteCandidates(
         }
         // 段间距 / 宽行距（2026-12-09 用户定口）：这块空白**放得下 1em 的竖直引线**时，
         // 贴着字放就不再是「最近」——四个斜角贴着字只是行距那条窄缝里画不出箭头时的退路。
-        // 框停在原地，但**排名按 1em 算**（[rankDistance]）：不这样的话，离字 3px 的斜角永远
-        // 比空白里的 1em 候选「更近」，段间距调多大都轮不到那条空白，x 也就一直停在
-        // 上一行文字末缘。书里行与行之间本来就不一定挨着，那一段空白不该被这一格吃掉。
-        // 空白里推不出 1em（行距本来就窄、这块空白就到这儿为止）时照旧：错开的可以贴着放，
-        // 不错开的这个方向不要。
-        val hugging = vertical && !snugMargin && verticalGap + NOTE_GEOM_EPS < metrics.em
-        var roomToFullGap = false
-        if (hugging) {
-            val away = metrics.preferredMargin - verticalGap
-            val below = solid.top >= inkUnion.bottom - NOTE_GEOM_EPS
-            roomToFullGap = if (below) {
-                solid.bottom + away <= f.bottom + NOTE_GEOM_EPS
-            } else {
-                solid.top - away >= f.top - NOTE_GEOM_EPS
-            }
-            // 空白顶到头、推不出 1em：这一格画不出箭头，不错开就不要。
-            if (!roomToFullGap && !staggered) return
-        }
+        // 斜角框停在原地，但**排名按 1em 算**（见 [rankDistance]）：不这样的话，离字 3px 的
+        // 斜角永远比空白里的 1em 候选「更近」，段间距调多大都轮不到那条空白。
+        // 正上 / 正下另有更硬的要求：真把框推到 1em（见下），斜角才只改排名。
         // 规则 4 的横向走廊（2026-12-08 用户定口）：判的是**这块空白放不放得下「框宽 + 1em」**；
         // 放得下就算错开得成，并把框朝远离原文凸出侧平移，**真让出 1em** —— 不是先贴到空白边、
         // 再量剩下的那几像素（真机「不足以引发质的形变。」：原文左边凸出 149px，可这块空白
@@ -1733,33 +1730,66 @@ internal fun noteCandidates(
             }
         }
         var side = classify(rect)
-        // 竖直进线的缝短到画不下箭头时，先在这块空白里把框往外推（2026-12-08 用户定口）：
-        // 真机 313 的框被摆到字下沿 7px 处，硬画出来只剩一个三角疙瘩。空白够就把框推到
-        // 「刚好放得下箭头」的位置（仍在同一块空白里，离原文只差十几像素）；推不动就留原位。
-        if (!snugMargin && !staggered && (side == NoteSide.ABOVE || side == NoteSide.BELOW)) {
+        // 竖直引线走廊（2026-12-09 用户定口）：框横着压住所选字时，引线是一根竖线，
+        // 近侧必须真让出 1em —— 只「横向错开」不能换掉纵向这条缝。真机「不足以引发质的形变。」
+        // 的框被摆到字下沿 7px 处，竖段只有几像素，画出来是一个悬空的钩子，读者看不出指哪儿。
+        // 空白里放得下就**把框推出去**（不是只改名次：名次按 1em 算、框还贴在字上，一样画不出线）；
+        // 放不下时退回「刚好画得下箭头」的那条最小缝（[noteArrowNeckPx]），错开的斜角再不行就不生成。
+        if (!snugMargin && (side == NoteSide.ABOVE || side == NoteSide.BELOW)) {
             // 缝按**字墨迹**量：透明框底下那半段行距是空的，不算进「画不下箭头」的缝。
             val gap = if (side == NoteSide.BELOW) solid.top - inkUnion.bottom else inkUnion.top - solid.bottom
             val lateral = rect.left < inkUnion.right - NOTE_GEOM_EPS &&
                 rect.right > inkUnion.left + NOTE_GEOM_EPS
-            val neck = noteArrowNeckPx(metrics.lineH)
-            if (lateral && gap + NOTE_GEOM_EPS < neck) {
-                val shift = neck - gap
-                val moved = if (side == NoteSide.BELOW) {
-                    Rect(rect.left, rect.top + shift, rect.right, rect.bottom + shift)
-                } else {
-                    Rect(rect.left, rect.top - shift, rect.right, rect.bottom - shift)
-                }
-                val movedSolid = metrics.solidRect(moved, size.lines)
-                // 空白顶到头（上面那一行就贴着字）时推不动：留着原位，别把这条批注赶到远处的空白。
-                if (movedSolid.top >= f.top - NOTE_GEOM_EPS && movedSolid.bottom <= f.bottom + NOTE_GEOM_EPS) {
+            if (lateral && gap + NOTE_GEOM_EPS < metrics.preferredMargin) {
+                fun pushBy(px: Float): Boolean {
+                    if (px <= NOTE_GEOM_EPS) return true
+                    val moved = if (side == NoteSide.BELOW) {
+                        Rect(rect.left, rect.top + px, rect.right, rect.bottom + px)
+                    } else {
+                        Rect(rect.left, rect.top - px, rect.right, rect.bottom - px)
+                    }
+                    val movedSolid = metrics.solidRect(moved, size.lines)
+                    if (movedSolid.top < f.top - NOTE_GEOM_EPS ||
+                        movedSolid.bottom > f.bottom + NOTE_GEOM_EPS
+                    ) {
+                        return false
+                    }
                     rect = moved
                     solid = movedSolid
                     side = classify(rect)
+                    return true
+                }
+                // 先要整条 1em 走廊；空白到顶时退到「画得下箭头」的最小缝。
+                // 连最小缝都推不出来就留原位（空白就这么点，不把这条批注赶去远处的空白）：
+                // 名次会按「贴着字」计，让位给真能画出 1em 引线的候选。
+                if (!pushBy(metrics.preferredMargin - gap)) {
+                    pushBy(noteArrowNeckPx(metrics.lineH) - gap)
                 }
             }
         }
         // 走廊平移只改了 x；竖直位置在推缝之后才算定，落墨区到这里再取一次。
         solid = metrics.solidRect(rect, size.lines)
+        // 排名口径在这里定（与框的最终位置同一把尺子）：推完之后近侧仍不到 1em 的只有斜角，
+        // 以及行距 / 段间距那条空白顶端到头的正上 / 正下。看这块空白够不够它再朝远离原文的
+        // 方向走 away 到 1em：够就**按 1em 计排名**（框不动），让位给空白里真能画出 1em 引线
+        // 的候选（2026-12-09 用户定口）。
+        val belowNow = solid.top >= inkUnion.bottom - NOTE_GEOM_EPS
+        val gapNow = when {
+            belowNow -> solid.top - inkUnion.bottom
+            solid.bottom <= inkUnion.top + NOTE_GEOM_EPS -> inkUnion.top - solid.bottom
+            else -> 0f
+        }
+        val huggingNow = vertical && !snugMargin && gapNow + NOTE_GEOM_EPS < metrics.em
+        // 这块框的**近侧透明边**有多厚（行距里不落墨的那一截）：排名按「框边”量 1em，
+        // 换回 [solid] 的口径要补上它，否则正上 / 正下真摆在 1em 上时反而输给贴字的那一格
+        // （真机「不足以引发质的形变。」：斜角按 +1.2px 赢正下，差的就是这一截）。
+        val nearInset = if (belowNow) solid.top - rect.top else rect.bottom - solid.bottom
+        val away = metrics.preferredMargin - gapNow
+        val roomToFullGap = huggingNow && if (belowNow) {
+            solid.bottom + away <= f.bottom + NOTE_GEOM_EPS
+        } else {
+            solid.top - away >= f.top - NOTE_GEOM_EPS
+        }
         // 规则第 10 条：框与锚点之间隔了几行**别的批注**，就当多跨了几行。
         // `otherRowLeft` 的键就是「这一行有别的批注墨迹」，直接数它们有几行落在这段空档里。
         val crossed = if (otherRowLeft.isEmpty()) {
@@ -1811,7 +1841,7 @@ internal fun noteCandidates(
         val above = side == NoteSide.ABOVE || side == NoteSide.ABOVE_LEFT ||
             side == NoteSide.ABOVE_RIGHT
         val bestLines = bestLinesIn(f)
-        val extraLines = if (hugging && above && bestLines > 0) {
+        val extraLines = if (huggingNow && above && bestLines > 0) {
             max(0, size.lines - bestLines)
         } else {
             0
@@ -1820,10 +1850,11 @@ internal fun noteCandidates(
         // 没有这行空档时（本行排到接近版心右缘）照旧按距离，2026-11-24「右下角贴着一行」
         // 那种情况不会被打扰——那一行右边只剩几十像素，一行放不下，[sideOneLine] 为 false。
         val retreat = if (above && sideOneLine) 1 else 0
+        val retreatLines = extraLines + retreat
         val rankDistance = when {
-            hugging && roomToFullGap ->
-                max(distance, metrics.preferredMargin) + retreat * metrics.lineH
-            else -> distance + (extraLines + retreat) * metrics.lineH
+            huggingNow && roomToFullGap ->
+                max(distance, metrics.preferredMargin + nearInset) + retreatLines * metrics.lineH
+            else -> distance + retreatLines * metrics.lineH
         }
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
@@ -1867,6 +1898,7 @@ internal fun noteCandidates(
             ring = ring,
             distance = distance,
             rankDistance = rankDistance,
+            retreatLines = retreatLines,
             excessDistance = if (excess <= NOTE_GEOM_EPS) {
                 0f
             } else {

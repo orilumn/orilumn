@@ -4147,10 +4147,10 @@ internal fun routeNoteArrow(
      * 从框底竖着下去又只能落在原文旁边那条字缝上——剩下的竖段只有十几像素，圆角一吃，
      * 箭头就成了 45° 的斜头，读者看到的是「没有垂着指向原文」。
      *
-     * 改法：横段抬到**框朝原文那条边所在的行间空隙**里，按第 10 条走两行正中间（中线被框
-     * 自己占住时贴框边），从那一头离框角 0.5em 的地方横出去，走到本文一条**字缝**的正上方
-     * 再竖着落下去（字缝要落在收角带里、且从框边到原文一路不碰字），末段有一整行高，
-     * 箭头才是垂直的。
+     * 改法：横段抬到**框与原文之间的那条行间空隙**里，按第 10 条走两行正中间，再走到本文一条
+     * **字缝**的正上方竖着落下去（字缝要落在收角带里、且从框边到原文一路不碰字），末段有一整行高，
+     * 箭头才是垂直的。出口仍守 §0.4 第 1 条（第一段垂直于它离开的那条框边）：横段落在框外时从
+     * 框底 / 框顶竖直出去一小截再横；横段落在框的行距里（透明框）时只能从侧边横着出去。
      *
      * 只在这条路通畅、且不与已画引线交叉时才认（判据同 [ArrowPath.betterThan]）；
      * 画不出来返回 `null`，调用方照旧走四角走廊 / 竖着进。
@@ -4175,21 +4175,23 @@ internal fun routeNoteArrow(
                 above -> max(gapMid, edgeY)
                 else -> min(gapMid, edgeY)
             }
-            // 透明框借了框底那一截行距时，量通畅性要把框截到横段所在的那条线上：
-            // 横段贴着框边走，不算「进了框」。
-            val measureBubble = when {
-                nearY < bubble.bottom - NOTE_GEOM_EPS && above -> bubble.copy(bottom = nearY)
-                nearY > bubble.top + NOTE_GEOM_EPS && !above -> bubble.copy(top = nearY)
-                else -> bubble
-            }
             val yEntry = verticalEntryEdge(t.box, above = above, noTouch = t.noTouch)
-            // 横段从**朝原文那一侧**的框角内缩 0.5em 处出去：另一边是页边距 / 更远的字。
-            val exitX = if (anchor.center.x < bubble.center.x) {
-                bubble.left + pad
+            // 出口：§0.4 第 1 条——第一段必须垂直于它离开的那条框边。
+            // 横段落在框外（框底以下 / 框顶以上）时从底边 / 顶边**竖着**出去一小截再横；落在框的
+            // 行距里（透明框借的那一截）时从**侧边横着**出去。
+            val toLeft = anchor.center.x < bubble.center.x
+            val sideX = if (toLeft) bubble.left else bubble.right
+            // 沿底边 / 顶边量 0.5em 内缩（另一边是页边距 / 更远的字）。
+            val exitX = if (toLeft) bubble.left + pad else bubble.right - pad
+            val borderY = if (above) bubble.bottom else bubble.top
+            val inPadding = if (above) {
+                nearY < borderY - NOTE_GEOM_EPS
             } else {
-                bubble.right - pad
+                nearY > borderY + NOTE_GEOM_EPS
             }
-            if (exitX < bubble.left - NOTE_GEOM_EPS || exitX > bubble.right + NOTE_GEOM_EPS) continue
+            if (!inPadding && (exitX < bubble.left - NOTE_GEOM_EPS || exitX > bubble.right + NOTE_GEOM_EPS)) {
+                continue
+            }
             // 竖段只能落在选区上，且优先落在「离选区角 0.5em」那条带里（规则第 4 条）：
             // 带里找不到干净的字缝时才退到带外（选区里其它字缝——箭头指着选区边框的观感
             // 是用户在「尝试」那条里指出的问题）。
@@ -4203,19 +4205,36 @@ internal fun routeNoteArrow(
             val outside = gaps.filter { (it < bandLo || it > bandHi) && it in anchor.left..anchor.right }
             // 规则第 4 条：收角带里有干净的字缝就用它，带外只当兜底——带外那一条虽然近一点，
             // 箭头就指到选区边上了（读者看到的是「引线在指边框」）。
+            // 需要「先竖出去一小截」时才补那个折点：横段就在框边上时省掉它。
+            val stub = !inPadding && abs(nearY - borderY) > NOTE_GEOM_EPS
+            val startX = if (inPadding) sideX else exitX
+            val startY = if (inPadding) nearY else borderY
             for ((i, x) in (inBand + outside).withIndex()) {
-                rawX[0] = exitX
-                rawY[0] = nearY
-                rawX[1] = x
-                rawY[1] = nearY
-                rawX[2] = x
-                rawY[2] = yEntry
-                val m = simplifyInto(rawX, rawY, 3, ptsX, ptsY)
+                val raw = if (!stub) {
+                    rawX[0] = startX
+                    rawY[0] = startY
+                    rawX[1] = x
+                    rawY[1] = nearY
+                    rawX[2] = x
+                    rawY[2] = yEntry
+                    3
+                } else {
+                    rawX[0] = startX
+                    rawY[0] = startY
+                    rawX[1] = startX
+                    rawY[1] = nearY
+                    rawX[2] = x
+                    rawY[2] = nearY
+                    rawX[3] = x
+                    rawY[3] = yEntry
+                    4
+                }
+                val m = simplifyInto(rawX, rawY, raw, ptsX, ptsY)
                 if (m < 3) continue
-                // 第一段横、末段竖：横段贴在框边，竖段落进原文。
-                if (!orthogonalShaped(ptsX, ptsY, m, true, false)) continue
+                // 首段垂直于框边（横段在行距里是横着出、在框外是竖着出），末段竖着落进原文。
+                if (!orthogonalShaped(ptsX, ptsY, m, exitHorizontal = inPadding || !stub, false)) continue
                 val route = measureArrowRoute(
-                    ptsX, ptsY, m, order++, t.index, measureBubble, drawnIndex, hugDistance,
+                    ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, hugDistance,
                     side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.box,
                 ) ?: continue
                 if (!route.clear || route.crosses > 0) continue

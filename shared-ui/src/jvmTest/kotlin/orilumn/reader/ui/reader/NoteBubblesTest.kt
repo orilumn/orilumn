@@ -1075,10 +1075,11 @@ class NoteBubblesTest {
         assertTrue("隔行错开的批注要画出引线，实际=$arrow", arrow != null)
         assertTrue("隔行的 L 保留直角折线，不收成单段弧，实际=$arrow", arrow is NoteArrow.Elbow)
         val pts = arrowPoints(arrow!!)
-        assertEquals("先横着走，实际=$pts", 0f, startDir(arrow).y, 0.5f)
+        // §0.4 第 1 条：第一段必须垂直于它离开的那条框边——横段在框底以下时，先从底边竖着出去。
+        assertEquals("起点落在框底边上，实际=$pts", bubble.bottom, pts.first().y, 0.5f)
+        assertEquals("先从框底竖着出去", 0f, startDir(arrow).x, 0.5f)
         // 规则第 10 条：行间穿行的横段走两行正中间（上一行墨迹下缘 1352、下一行墨迹上缘 1364）。
-        assertEquals("横段走在两行正中间，实际=$pts", 1358f, pts.first().y, 0.5f)
-        assertTrue("横段要落在框外，实际=$pts", pts.first().y >= bubble.bottom - 0.5f)
+        assertEquals("横段走在两行正中间，实际=$pts", 1358f, pts[1].y, 0.5f)
         assertEquals("再竖直落向原文，实际=$pts", 0f, endDir(arrow).x, 0.5f)
         assertTrue(
             "末段竖线要够长（旧画法只剩十几像素），实际=${abs(endDir(arrow).y)}",
@@ -1132,9 +1133,14 @@ class NoteBubblesTest {
         val clear = jiuXiangArrow(edge, solid = false)
         val clearPts = arrowPoints(clear!!)
         assertEquals("透明框：横段走在两行正中间，实际=$clearPts", 1358f, clearPts.first().y, 0.5f)
+        // §0.4 第 1 条：横段在框的行距里时，从**侧边**横着出去（水平 ⟂ 竖边），起点落在框边上。
+        assertEquals("起点落在框的左边框上，实际=$clearPts", edge.left, clearPts.first().x, 0.5f)
+        assertEquals("横着出去", 0f, startDir(clear).y, 0.5f)
+        assertTrue("起点不许悬在框里，实际=$clearPts", clearPts.first().x <= edge.left + 0.5f)
         val framed = jiuXiangArrow(edge, solid = true)
         val framedPts = arrowPoints(framed!!)
-        assertEquals("有底 / 边框：横段贴框边，实际=$framedPts", edge.bottom, framedPts.first().y, 0.5f)
+        assertEquals("有底 / 边框：横段贴框边", edge.bottom, framedPts.first().y, 0.5f)
+        assertEquals("起点落在框底边的收角带里", edge.left + 29.3f, framedPts.first().x, 0.5f)
     }
 
     @Test

@@ -1221,8 +1221,8 @@ class NoteBubblesTest {
 
     @Test
     fun `same line notes each find their own spot`() {
-        // 行只占 300 / 700：两条同行的批注各自独立取位——先算的那条占行右（留 1em），
-        // 第二条不再被「统一在右边竖向排成一列」拽过去，而是自己落到行右下。
+        // 行只占 300 / 700：两条同行的批注各自独立取位——先算的那条贴在本行右侧的角上，
+        // 第二条不再被「统一在右边竖向排成一列」拽过去，而是自己落到行左下。
         val anchor = rect(0f, 0f, 300f, 40f)
         val bubbles = place(
             notes = listOf(
@@ -1236,10 +1236,11 @@ class NoteBubblesTest {
         )
         assertEquals(2, bubbles.size)
         assertTrue(
-            // 2026-12-09：贴着字的候选按 1em 计名次以后，同距按规则 2「上 → 右 → 下 → 左」，
-            // 行右侧又是空白，先算的那条落到正右 1em 那格。
-            "距离相同、右侧有空白时先走正右（不再凭贴着字的几像素抢先）：left=${bubbles[0].leftPx}",
-            bubbles[0].leftPx >= anchor.right - 0.5f,
+            // 2026-12-09 用户定口：名次按真距离。正上 / 正下要外推 1em，贴着字的斜角本就比它近，
+            // 所以先算的那条贴在本行右侧的角上（纵向也不到 1em），不再被硬推到 1em 之外。
+            "第一条贴在本行右侧的角上：left=${bubbles[0].leftPx} top=${bubbles[0].topPx}",
+            bubbles[0].leftPx >= anchor.right - noteFont - 0.5f &&
+                bubbles[0].topPx - anchor.bottom < noteFont,
         )
         assertTrue("两条都要能整句读完", bubbles.none { it.compact })
         assertTrue(
@@ -1273,9 +1274,9 @@ class NoteBubblesTest {
             bubbles[1].leftPx < right.right && bubbles[1].leftPx + bubbles[1].widthPx > right.left,
         )
         assertTrue(
-            // 2026-12-09：竖直相邻的近侧固定 1em（引线空档），贴着字那 0.1em 只在窄缝里用。
-            "两条都落在本行下方 1em 的竖直引线空档里：top=${bubbles.map { it.topPx }}",
-            bubbles.all { abs(it.topPx - (row.bottom + noteMetrics.preferredMargin)) <= 1f },
+            // 2026-12-09 用户定口：名次按真距离，正上 / 正下外推 1em 反而比贴着字的斜角远。
+            "两条都贴在本行行边（纵向不到 1em）：top=${bubbles.map { it.topPx }}",
+            bubbles.all { it.topPx - row.bottom < noteFont },
         )
         assertTrue("两条不能重叠", !boxOf(bubbles[0]).overlaps(boxOf(bubbles[1])))
     }

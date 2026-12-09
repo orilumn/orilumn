@@ -338,31 +338,11 @@ internal fun slideWithinBlank(
                 if (!noteCorridorOk(solid, union, em, f, srcUnion)) continue
                 if (!noteVerticalNeckOk(solid, union, neck, c.snugMargin, c.anchor, em, srcUnion)) continue
                 val d = anchors.minOf { noteRectDistance(solid, it) }
-                // 名次和生成端同一口径（见 `noteCandidates` 的 `rankDistance`）：贴着字的退路按
-                // 1em 计，退路档按行加——滑动只改坐标，不该让一个更远的「退路」凭原始距离翻盘
+                // 名次和生成端同一口径（见 `noteCandidates` 的 `rankDistance`）：距离就是距离，
+                // 再按退路档加行高——滑动只改坐标，不该让一个更远的「退路」凭原始距离翻盘
                 // （真机「变化呢？」：滑到左上角后自称 33px，把本行右侧 77px 的一行位置挤掉）。
                 val lineH = metrics?.lineH ?: em
-                val belowNow = solid.top >= union.bottom - NOTE_PLACE_EPS
-                val gapNow = if (belowNow) {
-                    solid.top - union.bottom
-                } else {
-                    union.top - solid.bottom
-                }
-                val hugging = !c.snugMargin && gapNow + NOTE_PLACE_EPS < em
-                val nearInset = if (metrics != null && !metrics.framed) {
-                    if (belowNow) solid.top - r.top else r.bottom - solid.bottom
-                } else {
-                    0f
-                }
-                // 只有段间距 / 宽行距那条缝才按「1em 让位」计名次；普通行距里 1em 那格
-                // 其实在下一行旁边（见 [NoteCandidate.openNearGap]）。
-                val roomToFull = hugging && c.openNearGap && if (belowNow) {
-                    solid.bottom + (em - gapNow) <= f.bottom + NOTE_PLACE_EPS
-                } else {
-                    solid.top - (em - gapNow) >= f.top - NOTE_PLACE_EPS
-                }
-                val ranked = (if (hugging && roomToFull) max(d, em + nearInset) else d) +
-                    c.retreatLines * lineH
+                val ranked = d + c.retreatLines * lineH
                 if (ranked < bestRanked) {
                     bestRanked = ranked
                     best = c.copy(

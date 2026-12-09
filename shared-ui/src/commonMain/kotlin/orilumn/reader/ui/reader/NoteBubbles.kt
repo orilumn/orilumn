@@ -665,15 +665,6 @@ internal data class NoteCandidate(
      */
     val rankDistance: Float = distance,
     /**
-     * 这一格近侧隔着的**行距够不够一条缝**（相邻正文行距 ≥ 1em）。
-     *
-     * 只有行距本身就宽（段间距 / 宽行距）时，贴着字的斜角才该按 1em 计名次让位；
-     * 普通行距那条十几像素的窄缝里根本没有「同一块空白里的 1em 竖直引线」，
-     * 让位只会把批注推到下一行旁边、引线反而接到另一行的字上（2026-12-09 真机
-     * 「不足以引发质的形变。」：框被推到下一行，引线扎进了「能」）。滑动让位时同样按它。
-     */
-    val openNearGap: Boolean = true,
-    /**
      * 名次里**按行计的退路**（贴着字、只能画最小箭头，或上方被挤多折一行；见 `noteCandidates`
      * 的 `rankDistance`）。生成、沿空白滑动、让位三处都要带上它——否则被挪远的「退路」会凭
      * 原始距离重新抢先（真机「变化呢？」：滑到左上角后自称 33px，把本行右侧 77px 的一行位挤掉）。
@@ -1266,20 +1257,6 @@ internal fun noteCandidates(
     val first = noteRows.last()
     val baseRow = lines[base]
     val firstRow = lines[first]
-    // 选区上 / 下最近的那一行正文离它多远（按字墨迹量，没有就是无穷远）：
-    // 只有这段距离够 1em（段间距 / 宽行距）时，贴着字的斜角才让位给 1em 那格；
-    // 普通行距的窄缝里让位，框会被推到下一行旁边，引线反而接到下一行的字上
-    // （2026-12-09 真机「不足以引发质的形变。」）。
-    val nextRowInkTop = lines.asSequence()
-        .map { it.inkTop }
-        .filter { it > baseRow.inkBottom + NOTE_GEOM_EPS }
-        .minOrNull()
-    val gapBelowBase = nextRowInkTop?.minus(baseRow.inkBottom) ?: Float.MAX_VALUE
-    val prevRowInkBottom = lines.asSequence()
-        .map { it.inkBottom }
-        .filter { it < firstRow.inkTop - NOTE_GEOM_EPS }
-        .maxOrNull()
-    val gapAboveFirst = prevRowInkBottom?.let { firstRow.inkTop - it } ?: Float.MAX_VALUE
 
     val marginY = metrics.marginY
     val preferred = metrics.preferredMargin
@@ -1804,12 +1781,7 @@ internal fun noteCandidates(
         }
         // 走廊平移只改了 x；竖直位置在推缝之后才算定，落墨区到这里再取一次。
         solid = metrics.solidRect(rect, size.lines)
-        // 排名口径在这里定（与框的最终位置同一把尺子）：推完之后近侧仍不到 1em 的只有斜角，
-        // 以及行距 / 段间距那条空白顶端到头的正上 / 正下。看这块空白够不够它再朝远离原文的
-        // 方向走 away 到 1em：够就**按 1em 计排名**（框不动），让位给空白里真能画出 1em 引线
-        // 的候选（2026-12-09 用户定口）。
-        // 行距那条窄缝里不算「够」：相邻正文行离锚点不到 1em 时，1em 那格其实落在**下一行旁边**，
-        // 框让过去、引线却要横着抹过那一行才找得到锚点（真机「足以」旁边的「能」）。
+        // 贴着字放的斜角不再另算名次（见下面的 [rankDistance]）。
         val belowNow = solid.top >= inkUnion.bottom - NOTE_GEOM_EPS
         val gapNow = when {
             belowNow -> solid.top - inkUnion.bottom
@@ -1817,19 +1789,7 @@ internal fun noteCandidates(
             else -> 0f
         }
         val huggingNow = vertical && !snugMargin && gapNow + NOTE_GEOM_EPS < metrics.em
-        // 这块框的**近侧透明边**有多厚（行距里不落墨的那一截）：排名按「框边”量 1em，
-        // 换回 [solid] 的口径要补上它，否则正上 / 正下真摆在 1em 上时反而输给贴字的那一格
-        // （真机「不足以引发质的形变。」：斜角按 +1.2px 赢正下，差的就是这一截）。
-        val nearInset = if (belowNow) solid.top - rect.top else rect.bottom - solid.bottom
-        // 近侧那条缝是**行距**还是**段间距**：普通行距不到 1em，1em 那格会落到下一行旁边。
-        val nearRowGap = if (belowNow) gapBelowBase else gapAboveFirst
-        val openNearGap = nearRowGap + NOTE_GEOM_EPS >= metrics.preferredMargin
-        val away = metrics.preferredMargin - gapNow
-        val roomToFullGap = huggingNow && openNearGap && if (belowNow) {
-            solid.bottom + away <= f.bottom + NOTE_GEOM_EPS
-        } else {
-            solid.top - away >= f.top - NOTE_GEOM_EPS
-        }
+
         // 规则第 10 条：框与锚点之间隔了几行**别的批注**，就当多跨了几行。
         // `otherRowLeft` 的键就是「这一行有别的批注墨迹」，直接数它们有几行落在这段空档里。
         val crossed = if (otherRowLeft.isEmpty()) {
@@ -1870,9 +1830,10 @@ internal fun noteCandidates(
             else -> 0f
         }
         val distance = note.arrowInk.ifEmpty { note.rects }.minOf { visibleGap(solid, it, nearPad) }
-        // 排序用的距离：贴着字放（近侧不到 1em）而这块空白里明明放得下 1em 时，按 1em 计。
-        // 框的位置不动（读者看到的还是那条缝），只是不再凭那几像素抢先（2026-12-09 用户定口）。
-        // 另外，贴着字放却**比同一块空白能给的折得更多行**时，多出来的每一行按一个行高计入名次
+        // 名次先按**真距离**（2026-12-09 用户定口）：贴着字的斜角离原文那几像素是真的，
+        // 不能因为「正上 / 正下要外推 1em」就把它按 1em 计——那样更远的正上方反而赢，
+        // 同一个词在两个主题里一会儿斜前方、一会儿正上方（真机「小幅度」）。
+        // 贴着字放却**比同一块空白能给的折得更多行**时，多出来的每一行按一个行高计入名次
         // （2026-12-09 用户定口）：斜角只是退路，被挤进窄缝才会多折一行；同一块空白里有一行
         // 放得下的格子时，读者不该为那十几像素去读一个折行。只算落在锚点**上方**的斜角——
         // 真机「变化呢？」的四字批注为了贴到锚点上方，被上一行的末字卡成「弹性形／变」两行；
@@ -1891,11 +1852,7 @@ internal fun noteCandidates(
         // 那种情况不会被打扰——那一行右边只剩几十像素，一行放不下，[sideOneLine] 为 false。
         val retreat = if (above && sideOneLine) 1 else 0
         val retreatLines = extraLines + retreat
-        val rankDistance = when {
-            huggingNow && roomToFullGap ->
-                max(distance, metrics.preferredMargin + nearInset) + retreatLines * metrics.lineH
-            else -> distance + retreatLines * metrics.lineH
-        }
+        val rankDistance = distance + retreatLines * metrics.lineH
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
         // 排序先比**超出自然留白的那一段**，避免把 1em 的侧边箭头空档误当成「远」。
@@ -1938,7 +1895,6 @@ internal fun noteCandidates(
             ring = ring,
             distance = distance,
             rankDistance = rankDistance,
-            openNearGap = openNearGap,
             retreatLines = retreatLines,
             excessDistance = if (excess <= NOTE_GEOM_EPS) {
                 0f
@@ -2223,7 +2179,11 @@ internal fun noteCandidates(
                 min(hi - size.width, anchor.left - nearClear),
                 anchor.right - nearClear - size.width,
             )
-            max(want, lo)
+            val leftMost = max(want, lo)
+            // 同一行左侧还有批注时，左上 / 左下同样要让过它首字那一格（见 `leftReserve`）：
+            // 框再宽也不能铺到那一格上，否则左侧那条的引线没处接进首字。
+            if (reserveX != null && leftMost < reserveX - NOTE_GEOM_EPS) return null
+            leftMost
         }
         val boxTop = if (above) bottom - size.height else top
         return Rect(left, boxTop, left + size.width, boxTop + size.height) to size
@@ -2294,7 +2254,7 @@ internal fun noteCandidates(
                 emitCorner(f, rowIndex, row, ring, tier, rightSide = true, above = false, reserveX)
             }
             for (f in bandRects(y, cornerLeftX, below = true)) {
-                emitCorner(f, rowIndex, row, ring, tier, rightSide = false, above = false, reserveX = null)
+                emitCorner(f, rowIndex, row, ring, tier, rightSide = false, above = false, reserveX)
             }
         }
     }
@@ -2318,7 +2278,7 @@ internal fun noteCandidates(
                 emitCorner(f, rowIndex, row, ring, tier, rightSide = true, above = true, reserveX)
             }
             for (f in bandRects(y, cornerLeftX, below = false)) {
-                emitCorner(f, rowIndex, row, ring, tier, rightSide = false, above = true, reserveX = null)
+                emitCorner(f, rowIndex, row, ring, tier, rightSide = false, above = true, reserveX)
             }
         }
     }

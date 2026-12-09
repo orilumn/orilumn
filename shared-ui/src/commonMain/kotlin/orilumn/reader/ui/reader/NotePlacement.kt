@@ -313,6 +313,9 @@ internal fun slideWithinBlank(
         for (x in xs) {
             if (!slideX && x != c.rect.left) continue
             if (x < f.left - NOTE_PLACE_EPS || x + w > f.right + NOTE_PLACE_EPS) continue
+            // 与基准行并排的框：近侧那 1em 是硬约束，就近滑动不许把它吃掉。
+            if (x < c.nearFloorX - NOTE_PLACE_EPS) continue
+            if (x + w > c.nearCeilX + NOTE_PLACE_EPS) continue
             for (y in ys) {
                 if (!slideY && y != c.rect.top) continue
                 if (y + topPad < f.top - NOTE_PLACE_EPS ||

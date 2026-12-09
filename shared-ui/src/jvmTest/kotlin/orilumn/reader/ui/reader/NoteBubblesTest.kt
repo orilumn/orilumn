@@ -4901,7 +4901,7 @@ class NoteBubblesTest {
         )
         assertTrue(
             "313 的框要给原文右侧让出 1em 真空白（不能压在 956 那一段正文上）：left=${long.leftPx}",
-            long.leftPx + long.fontPx * NOTE_BUBBLE_PAD_RATIO >= 956f + long.fontPx - 1f,
+            long.leftPx >= 956f + long.fontPx - 1f,
         )
         // 引线：高亮标注一律停在行盒 / 高亮底色的外侧（规则第 9 条，没有例外），
         // 不退回字墨迹；竖缝不够时靠「先横后竖」的 L 把它画出来。
@@ -5014,6 +5014,129 @@ class NoteBubblesTest {
         assertTrue(
             "带底色 / 边框时整行行盒挤不进 46px 的缝：top=${framed.topPx} h=${framed.heightPx}",
             framed.compact || framed.topPx + inkTop >= 1444f,
+        )
+    }
+
+    /**
+     * 近侧那 1em 量到读者**看得见的那条边**（2026-12-09 定口）。
+     *
+     * 有底色 / 边框时框边就是那条边：1em 从正文墨迹到框边。框透明时框边看不见，
+     * 框里那层 0.35em 内边距是纯空白，读者看到的是 1.35em——扣掉它，让批注的**字**
+     * 离正文墨迹正好 1em（引线的横段也随之短同样的 0.35em）。
+     * 名次（[noteNaturalDistance]）与落位同一把尺子，否则透明的框边会被算得比「正下 1em」更近。
+     */
+    @Test
+    fun `the side gap ends at the visible edge of the bubble`() {
+        val framed = NoteMetrics(NoteStyle.forBody(50f), framed = true)
+        val unframed = NoteMetrics(NoteStyle.forBody(50f), framed = false)
+        assertEquals("有框：1em 停在框边", framed.sideGap, framed.nearGapX, 0.01f)
+        assertEquals(
+            "透明：框边只让出 1em − 内边距，字才在 1em 上",
+            unframed.sideGap - unframed.padX,
+            unframed.nearGapX,
+            0.01f,
+        )
+        assertEquals(
+            "名次也得按看得见的边算",
+            framed.sideGap,
+            noteNaturalDistance(NoteSide.RIGHT, framed),
+            0.01f,
+        )
+        assertEquals(
+            "透明的正右与正下应当同距（1em 的字），不能被内边距算近",
+            noteNaturalDistance(NoteSide.BELOW, unframed),
+            noteNaturalDistance(NoteSide.RIGHT, unframed),
+            0.01f,
+        )
+    }
+
+    /** 同一条几何、只切框的有无：透明框的**框边**更靠里，但批注的字仍在 1em 上。 */
+    @Test
+    fun `a transparent note puts its text one em from the line`() {
+        fun placeFramed(framed: Boolean): NoteBubble {
+            val anchor = rect(0f, 0f, 200f, 40f)
+            val next = rect(0f, 40f, 600f, 80f)
+            return place(
+                notes = listOf(noteInk(1, listOf(anchor))),
+                textInk = listOf(anchor, next),
+                noteFramed = framed,
+            ).single()
+        }
+        val m = NoteMetrics(NoteStyle.forBody(20f), framed = false)
+        val framed = placeFramed(true)
+        val unframed = placeFramed(false)
+        assertEquals("有框：框边在 1em 处", 200f + m.sideGap, framed.leftPx, 0.5f)
+        assertEquals("透明：框边让出内边距", 200f + m.sideGap - m.padX, unframed.leftPx, 0.5f)
+        assertEquals("透明：批注的字仍在 1em 处", 200f + m.sideGap, unframed.leftPx + m.padX, 0.5f)
+    }
+
+    /**
+     * 真机 2026-12-09「尝试」：框生成时在行末 1em 处，随后为「离锚点更近」横向滑进右边那片空白，
+     * 一路滑到句号旁只剩 2px —— 读者看到的是「左侧没有空隙了」。
+     *
+     * 与这一行并排（纵向相交）的框，近侧那 1em 是**硬约束**：就近滑动只能在它之外找位置。
+     */
+    @Test
+    fun `sliding into the blank keeps one em from the line end`() {
+        // 行盒 0..500，句号的墨迹只到 470：右侧空白从 470 + 2px 才开始。
+        val row = NoteTextLine(rect(0f, 0f, 500f, 40f), blockId = 0, index = 0, inkLeft = 0f, inkRight = 470f)
+        val anchor = rect(150f, 5f, 250f, 35f)
+        val next = rect(0f, 40f, 600f, 80f)
+        val bubbles = place(
+            notes = listOf(noteInk(1, listOf(anchor), "加个批注看看")),
+            textInk = listOf(rect(0f, 0f, 470f, 40f), next),
+            arrowInk = listOf(anchor),
+            textLines = listOf(row, NoteTextLine(next, blockId = 0, index = 1)),
+        )
+        val b = bubbles.single()
+        val m = NoteMetrics.forBody(20f)
+        assertTrue(
+            "并排的框要留出行末 1em，不能滑到 ${b.leftPx}",
+            b.leftPx + 0.5f >= 470f + m.nearGapX,
+        )
+    }
+
+    /**
+     * 同上那条约束的单元级检查：原地被占、只能滑进空白时，也不许滑到行末 1em 以内。
+     *
+     * 空白左缘（472）比候选原位（470 + 1em）更靠左、也更靠近锚点：没有硬约束时它会滑到 472。
+     */
+    @Test
+    fun `slide within a blank respects the near floor`() {
+        val m = NoteMetrics.forBody(20f)
+        val floor = 470f + m.nearGapX
+        val blank = rect(472f, 0f, 700f, 200f)
+        val c = NoteCandidate(
+            annotationId = 1,
+            rect = rect(floor, 0f, floor + 80f, 20f),
+            freeRect = blank,
+            lines = 1,
+            complete = true,
+            shownChars = 4,
+            fixedSide = NoteSide.RIGHT,
+            ring = 0,
+            distance = m.nearGapX,
+            nearFloorX = floor,
+        )
+        // 先到的那条占着框中右侧，逼它往旁边滑；左边那块（472）空着，也离锚点更近。
+        val blocker = c.copy(
+            annotationId = 2,
+            rect = rect(560f, 0f, 640f, 20f),
+            solid = rect(560f, 0f, 640f, 20f),
+            nearFloorX = Float.NEGATIVE_INFINITY,
+        )
+        val slid = slideWithinBlank(
+            c,
+            listOf(rect(150f, 0f, 250f, 20f)),
+            listOf(blocker),
+            m.marginX,
+            m.marginY,
+            m.em,
+            metrics = m,
+        )
+        assertTrue(
+            "滑出来的位置也不能吃掉行末那 1em：${slid?.rect?.left}",
+            slid == null || slid.rect.left >= floor - 0.01f,
         )
     }
 }

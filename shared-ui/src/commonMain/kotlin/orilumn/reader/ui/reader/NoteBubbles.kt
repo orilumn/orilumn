@@ -707,6 +707,15 @@ internal data class NoteCandidate(
      */
     val onBaseRow: Boolean = false,
     /**
+     * 滑进空白时的横向**硬下限 / 上限**（`-∞ / +∞` = 不限）。
+     *
+     * 框与基准行并排（纵向相交）、整个人在行的右 / 左侧时，近侧那 1em 是硬约束：落进空白后
+     * 还会为「离锚点更近」横向滑动，滑动不许把这 1em 吃掉（2026-12-09 真机「尝试」：
+     * 框本来在行末 1em 处，滑动把它贴到句号旁只剩 2px，看着像没有空隙）。
+     */
+    val nearFloorX: Float = Float.NEGATIVE_INFINITY,
+    val nearCeilX: Float = Float.POSITIVE_INFINITY,
+    /**
      * 这个候选是从**哪一行**生成的（`lines` 的行下标）。
      *
      * 引线落点**不再**跟着它走（2026-10-25 用户改口）：布线时按「框离选区开头近还是离末尾近」
@@ -775,17 +784,15 @@ internal data class NoteCandidate(
  *
  * 生成候选（[noteCandidates] 的 `add`）与挪动之后重算名次（[NoteCandidate.movedTo]）共用这一个口径。
  */
-internal fun noteNaturalDistance(side: NoteSide, metrics: NoteMetrics): Float {
-    // 近侧 1em 按**墨迹到墨迹**算（扣掉框自己的内缩，见 [NoteMetrics.nearGapX]）。
-    val near = metrics.nearGapX
-    return when (side) {
-        NoteSide.RIGHT, NoteSide.LEFT -> near
-        NoteSide.ABOVE, NoteSide.BELOW -> metrics.preferredMargin
-        NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT,
-        NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
-            sqrt(near * near + NOTE_MIN_MARGIN_PX * NOTE_MIN_MARGIN_PX)
-        NoteSide.OTHER -> 0f
-    }
+internal fun noteNaturalDistance(side: NoteSide, metrics: NoteMetrics): Float = when (side) {
+    // 近侧 1em：透明框也算到批注的字（[visibleGap] 已把看不见的内边距补回去），
+    // 所以这里与框边 / 字墨迹无关，就是那 1em 空档本身。
+    NoteSide.RIGHT, NoteSide.LEFT -> metrics.sideGap
+    NoteSide.ABOVE, NoteSide.BELOW -> metrics.preferredMargin
+    NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT,
+    NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
+        sqrt(metrics.sideGap * metrics.sideGap + NOTE_MIN_MARGIN_PX * NOTE_MIN_MARGIN_PX)
+    NoteSide.OTHER -> 0f
 }
 
 /**
@@ -800,11 +807,11 @@ internal fun NoteCandidate.movedTo(
     metrics: NoteMetrics,
 ): NoteCandidate {
     if (rect == this.rect) return this
-    // 与生成端同一把尺子：横向近侧补回框自己的内缩（见 [visibleGap]）。
+    // 与生成端同一把尺子：透明框把看不见的内缩补回来（见 [visibleGap] / [NoteMetrics.nearInset]）。
     val nearPad = when (side) {
         NoteSide.RIGHT, NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT,
         NoteSide.LEFT, NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT,
-        -> metrics.padX
+        -> metrics.nearInset
         else -> 0f
     }
     val d = anchors.minOf { visibleGap(rect, it, nearPad) }
@@ -1004,16 +1011,24 @@ internal data class NoteMetrics(
         if (noteEndsWithSentencePunctuation(text)) NOTE_MIN_MARGIN_PX else padX
 
     /**
-     * 靠近正文那一侧的**可见空档**：正文墨迹到批注**字**的距离（2026-12-09 用户定口，A 口径）。
+     * 框边到框内文字、且**读者看不见**的那一层内缩：只有框透明（既没底色也没边框）时才存在。
      *
-     * [sideGap] 量的是「正文墨迹 → 框边」，框里还有一层 [padX] 内缩。没有底色 / 边框时
-     * 那层内缩是纯空白，读者看到的就是 `sideGap + padX`（1.35em）。这里把内缩扣掉，
-     * 让批注的字离正文墨迹正好 [sideGap]：落位按它算，引线的横段也随之收短同样的 0.35em。
+     * 有底色 / 边框时，框边本身就是眼下看得见的边界，[padX] 是框内的排版内边距，不是空白。
+     */
+    val nearInset: Float get() = if (framed) 0f else padX
+
+    /**
+     * 靠近正文那一侧的**可见空档**：正文墨迹到批注**看得见的那条边**的距离（2026-12-09 定口）。
+     *
+     * [sideGap] 量的是「正文墨迹 → 框边」：有底色 / 边框时框边就是读者看到的边，照旧 1em；
+     * 框透明时框边不可见，框里那层 [padX] 内缩是纯空白，读者看到的是 `sideGap + padX`（1.35em）。
+     * 后一种情况把内缩扣掉（[nearInset]），让批注的**字**离正文墨迹正好 [sideGap]，
+     * 引线的横段也随之收短同样的 0.35em。
      *
      * 正右 / 正左与四角横向共用这一个值（[rightPadFor] 只决定框自身的右内缩与宽度，
      * 不再参与「离正文多远」）。
      */
-    val nearGapX: Float get() = max(NOTE_MIN_MARGIN_PX, sideGap - padX)
+    val nearGapX: Float get() = max(NOTE_MIN_MARGIN_PX, sideGap - nearInset)
 
     /** 标注离屏幕边的距离。 */
     val edge: Float get() = em * style.edgeEm
@@ -1619,8 +1634,8 @@ internal fun noteCandidates(
                 // 内缩了那一圈，走廊量的是能画线的真空白，所以要把这 2px 补回去。
                 val blankLo = f.left - NOTE_MIN_MARGIN_PX
                 val blankHi = f.right + NOTE_MIN_MARGIN_PX
-                // 走廊也按**墨迹到墨迹**的 1em 算（[NoteMetrics.nearGapX]）：框边只让出 0.65em，
-                // 批注的字离原文墨迹才是 1em。
+                // 走廊也按**看得见的边**算 1em（[NoteMetrics.nearGapX]）：透明框的框边只让出 0.65em，
+                // 批注的字离原文墨迹才是 1em；有底色 / 边框时框边本身就是那条边。
                 val corridorGap = metrics.nearGapX
                 if (blankHi - blankLo + NOTE_GEOM_EPS < rect.width + corridorGap) return
                 // 两侧都凸出时选**让位最少**的那侧；只认平移后仍压着原文的那侧
@@ -1712,12 +1727,12 @@ internal fun noteCandidates(
         // 距离也按**字墨迹**量（与落位、引线同一把尺子）：选区矩形就是行盒，上下各带半段行距，
         // 上边多出十来像素；按它量时框贴到字上反而算「已经压住选区」（距离 0），
         // 在距离排序里白占便宜，同距的「长批注优先」根本轮不到比。
-        // 横向还要按**可见空档**量（见 [visibleGap]）：正右 / 正左与四角横向补回框自己的内缩，
-        // 否则「框边 0.65em」会被当成比「正下 1em」更近。
+        // 横向还要按**可见空档**量（见 [visibleGap]）：透明框里那层看不见的内缩不算距离，
+        // 否则「框边 0.65em」会被当成比「正下 1em」更近，正下方那段空档反被页边距抢走。
         val nearPad = when (side) {
             NoteSide.RIGHT, NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT,
             NoteSide.LEFT, NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT,
-            -> metrics.padX
+            -> metrics.nearInset
             else -> 0f
         }
         val distance = note.arrowInk.ifEmpty { note.rects }.minOf { visibleGap(solid, it, nearPad) }
@@ -1743,6 +1758,21 @@ internal fun noteCandidates(
         }
         // 走廊在这里已经兑现（放不下就 return 了）：页边距例外与横向完全错开的框不受这道门槛约束。
         val corridorEnough = !needsCorridor || corridorPx + NOTE_GEOM_EPS >= metrics.nearGapX
+        // 与这一行并排（纵向相交）、整个人在行的右 / 左侧：近侧那 1em 是硬约束，
+        // 后面滑进空白时不许再往这一行贴（见 [NoteCandidate.nearFloorX]）。
+        var nearFloorX = Float.NEGATIVE_INFINITY
+        var nearCeilX = Float.POSITIVE_INFINITY
+        val row = lines.getOrNull(rowIndex)
+        if (row != null &&
+            rect.top < row.inkBottom - NOTE_GEOM_EPS && rect.bottom > row.inkTop + NOTE_GEOM_EPS
+        ) {
+            if (rect.left >= row.inkRight - NOTE_GEOM_EPS) {
+                nearFloorX = row.inkRight + metrics.nearGapX
+            }
+            if (rect.right <= row.inkLeft + NOTE_GEOM_EPS) {
+                nearCeilX = row.inkLeft - metrics.nearGapX
+            }
+        }
         out += NoteCandidate(
             annotationId = note.annotationId,
             rect = rect,
@@ -1770,6 +1800,8 @@ internal fun noteCandidates(
             snugMargin = snugMargin,
             anchorRow = rowIndex,
             anchor = anchorGeometry,
+            nearFloorX = nearFloorX,
+            nearCeilX = nearCeilX,
         )
     }
 
@@ -1798,8 +1830,9 @@ internal fun noteCandidates(
     /**
      * 正右：近侧固定 1em（水平引线要从这段空档出去），远侧 0.5em / 2px。
      *
-     * 这 1em 按**墨迹到墨迹**算（[NoteMetrics.nearGapX]）：框边只让出 `1em − 左内缩`，
-     * 批注的字才对得上这 1em；从**末字墨迹右缘**量起（缺省回退行盒右缘），正文以「。」
+     * 这 1em 量到**读者看得见的边**（[NoteMetrics.nearGapX]）：透明框的框边只让出
+     * `1em − 左内缩`，批注的字才对得上这 1em；有底色 / 边框时框边本身就是那条边。
+     * 从**末字墨迹右缘**量起（缺省回退行盒右缘），正文以「。」
      * 结尾时末字的 advance 盒右缘比墨迹右缘宽出半格，按行盒量会把框白推远一截。
      *
      * 上下两条边不是「与正文的间距」，沿用空白自带的纵向 0.1em 最小缝即可——
@@ -1844,7 +1877,7 @@ internal fun noteCandidates(
         }
     }
 
-    /** 正左：与正右对称（1em 从首字墨迹左缘量起、按墨迹到墨迹算，含规则第 6 条：页边距那一列最多折两行）。 */
+    /** 正左：与正右对称（1em 从首字墨迹左缘量起、透明框扣掉看不见的内缩，含规则第 6 条：页边距那一列最多折两行）。 */
     fun emitLeft(f: Rect, rowIndex: Int, row: NoteTextLine, ring: Int, tier: Int) {
         val x = row.inkLeft - metrics.nearGapX
         val far = farExtraX(tier)
@@ -1968,8 +2001,8 @@ internal fun noteCandidates(
      *
      * 四角画的是 L 形引线，不是「单行横线 + 箭头」；1em 处放不下时允许压到 2px，
      * 换取更少的折行 / 更完整的句子（沿用 2026-10-27 的口径，只把下限从 0.1em 收到 2px）。
-     * 空白已按 [NOTE_MIN_MARGIN_PX] 外扩，所以首选档只补 `1em - 2px`，再扣掉框自己那一侧的
-     * 内缩（[nearPadX]）：四角横向与正右 / 正左同口径，1em 按**墨迹到墨迹**算。
+     * 空白已按 [NOTE_MIN_MARGIN_PX] 外扩，所以首选档只补 `1em - 2px`，再扣掉框自己那一侧
+     * **读者看不见**的内缩（[nearPadX]，透明框才有）：四角横向与正右 / 正左同口径。
      *
      * 纵向近侧仍是 [NOTE_MIN_MARGIN_PX]：那 2px 是贴着行盒放，横向错开的这一个字
      * 才是 L 形引线的走廊，不是摆放留白。
@@ -1998,8 +2031,8 @@ internal fun noteCandidates(
         farX: Float,
         farY: Float,
     ): Pair<Rect, NoteBoxSize>? {
-        // 近侧内缩：框压在正文旁边那一侧的内缩（左右对称取 [NoteMetrics.padX]）。
-        val nearPad = metrics.padX
+        // 近侧内缩：框压在正文旁边那一侧、读者看不见的那层空白（透明框才扣，[NoteMetrics.nearInset]）。
+        val nearPad = metrics.nearInset
         val nearPadX = cornerNearPadX(tier, nearPad)
         val nearClear = max(0f, preferred - nearPad)
         // 纵向近侧统一从**字墨迹**留 [marginY]（行盒上下各有半段行距，上面还多出十来像素）：
@@ -2023,7 +2056,7 @@ internal fun noteCandidates(
         // 规则 4（2026-12-07 用户定口）：与原文上下相邻的框要和原文在 x 上错开，不能一个把另一个
         // 横向完全盖住；原文凸出那一侧要给引线留出 1em。这里让框在角落一侧伸出 1em，
         // 同时保证它不会反过来把原文整个罩住（框够宽时向另一侧也让出去）。
-        // 这 1em 同样按墨迹到墨迹算（[nearClear]），与 [NoteMetrics.nearGapX] 一个口径。
+        // 这 1em 同样扣掉看不见的内缩（[nearClear]），与 [NoteMetrics.nearGapX] 一个口径。
         val left = if (rightSide) {
             val want = max(
                 max(lo, anchor.right + nearClear - size.width),
@@ -3146,12 +3179,13 @@ private fun rectDistance(a: Rect, b: Rect): Float {
 }
 
 /**
- * 框到锚点墨迹的**可见空档**：横向把框自己的内缩补回去（A 口径，见 [NoteMetrics.nearGapX]）。
+ * 框到锚点墨迹的**可见空档**：透明框横向把读者看不见的那层内缩补回去
+ * （[NoteMetrics.nearInset]，有底色 / 边框时为 0）。
  *
- * 只补横向那一段：正上 / 正下没有那层内缩（[padX] 传 0）；四角补横向、纵向仍是 2px；
+ * 只补横向那一段：正上 / 正下没有那一层；四角补横向、纵向仍是 2px；
  * 框横向压着墨迹（`dx = 0`）时只有竖直缝，那一层内缩不参与。
  *
- * 距离排序必须用它：不补的话「框边 0.65em」会被算得比「正下 1em」更近，
+ * 距离排序必须用它：不补的话透明框的「框边 0.65em」会被算得比「正下 1em」更近，
  * 正下方那段空档就会输给页边距（2026-12-09）。
  */
 private fun visibleGap(rect: Rect, ink: Rect, padX: Float): Float {

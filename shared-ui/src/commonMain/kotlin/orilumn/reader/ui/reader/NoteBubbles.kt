@@ -1238,6 +1238,54 @@ internal fun noteCandidates(
     val preferred = metrics.preferredMargin
 
     /**
+     * 锚点自己那一行的右侧（或左侧）空档能不能**一行**放下这条批注（规则 3「短行的右侧空白」）。
+     *
+     * 2026-12-09 用户定口（真机「变化呢？」）：短行右边明明就空着一整行，四字批注却被塞进
+     * 上一行与本行之间的行距里折成两行，既读着别扭，又占掉了相邻那条长批注的引线走廊。
+     * 以后短行有能一行放下的侧边空档时，行距里贴着字的上下位置就算「退路」，名次按多一行计。
+     *
+     * 只认版心内的空档（不把页边距那一列算进来）：页边距是另一档候选，靠距离自己决定。
+     */
+    val sideOneLine: Boolean by lazy {
+        // 多行选区不套这条：框落在整个选区上方 / 下方才是它的「本行」，末行右侧那块空档
+        // 与选区开头并不相邻（真机多行注释「想法」仍要落在选区上面）。
+        if (first != base) {
+            false
+        } else {
+            fun fits(width: Float): Boolean {
+                if (width <= 1f) return false
+                val size = noteBoxFit(
+                    text,
+                    metrics,
+                    width,
+                    metrics.lineH * 1.5f,
+                    sizer,
+                    completeOnly,
+                    metrics.rightPadFor(text),
+                )
+                return size.complete && size.lines <= 1
+            }
+            // 只认**这一行旁边真有空白**（空白矩形与这一行的墨迹纵向相交），并按版心右缘封顶：
+            // 页边距那一列虽然也能放下，但那是另一档候选，不能拿来把行距里的位置算成退路。
+            // 也不可从 contentRight 硬推「右边应该有空」——中间可能隔着图 / 表格 / 另一条批注。
+            val leftEdge = contentLeft ?: lines.minOf { it.rect.left }
+            freeRects.any { f ->
+                val meetsRow = f.top <= baseRow.inkBottom - NOTE_GEOM_EPS &&
+                    f.bottom >= baseRow.inkTop + NOTE_GEOM_EPS
+                if (!meetsRow) {
+                    false
+                } else {
+                    val rightBlank = f.left >= baseRow.inkRight - NOTE_GEOM_EPS &&
+                        fits(minOf(f.right, contentRight) - maxOf(f.left, baseRow.inkRight + metrics.nearGapX))
+                    val leftBlank = f.right <= baseRow.inkLeft + NOTE_GEOM_EPS &&
+                        fits(minOf(f.right, baseRow.inkLeft - metrics.nearGapX) - maxOf(f.left, leftEdge))
+                    rightBlank || leftBlank
+                }
+            }
+        }
+    }
+
+    /**
      * 规则第 6 条的「分割行」：左右都顶满版心的行把上下空白切断，范围到此为止。
      *
      * 2026-10-27 用户定口：**不再按 p 段落截断**（段的规则已删）。范围只由空白是否连成
@@ -1433,6 +1481,22 @@ internal fun noteCandidates(
     /** 纵向远侧留白：仍按原口径，首选 1em、压缩 0.1em（用户只调了横向）。 */
     fun farExtraY(axisMin: Float, tier: Int): Float =
         if (tier == NOTE_MARGIN_TIER_PREFERRED) max(0f, preferred - axisMin) else 0f
+
+    /**
+     * 这块空白里这条批注**最少折几行**（按空白的最宽处量，不留额外边距）。
+     *
+     * 用来判「贴着字的那一格是不是被挤多折了一行」：同一块空白里明明一行放得下，
+     * 折成两行的斜角就不该凭离字近十几像素排在前面（2026-12-09 用户定口）。
+     * 一条批注在同一块空白里会生成十几个候选，按空白矩形缓存，量一次就够。
+     */
+    val blankBestLines = HashMap<Rect, Int>(8)
+    fun bestLinesIn(f: Rect): Int = blankBestLines.getOrPut(f) {
+        if (f.width <= 1f) {
+            0
+        } else {
+            noteBoxFit(text, metrics, f.width, f.height, sizer, completeOnly, metrics.rightPadFor(text)).lines
+        }
+    }
 
     /**
      * 规则第 6 条：左右**只剩页边距**那一列时最多折两行——那一列本来就窄，再多折会折成竖条。
@@ -1738,10 +1802,28 @@ internal fun noteCandidates(
         val distance = note.arrowInk.ifEmpty { note.rects }.minOf { visibleGap(solid, it, nearPad) }
         // 排序用的距离：贴着字放（近侧不到 1em）而这块空白里明明放得下 1em 时，按 1em 计。
         // 框的位置不动（读者看到的还是那条缝），只是不再凭那几像素抢先（2026-12-09 用户定口）。
-        val rankDistance = if (hugging && roomToFullGap) {
-            max(distance, metrics.preferredMargin)
+        // 另外，贴着字放却**比同一块空白能给的折得更多行**时，多出来的每一行按一个行高计入名次
+        // （2026-12-09 用户定口）：斜角只是退路，被挤进窄缝才会多折一行；同一块空白里有一行
+        // 放得下的格子时，读者不该为那十几像素去读一个折行。只算落在锚点**上方**的斜角——
+        // 真机「变化呢？」的四字批注为了贴到锚点上方，被上一行的末字卡成「弹性形／变」两行；
+        // 而正下 / 右下角贴着字（2026-11-24 用户定口）要保留：那一行右边往往已排到版心右缘，
+        // [sideOneLine] 为 false，不会走到这里。
+        val above = side == NoteSide.ABOVE || side == NoteSide.ABOVE_LEFT ||
+            side == NoteSide.ABOVE_RIGHT
+        val bestLines = bestLinesIn(f)
+        val extraLines = if (hugging && above && bestLines > 0) {
+            max(0, size.lines - bestLines)
         } else {
-            distance
+            0
+        }
+        // 本行有能一行放下的侧边空档时，上方的位置再近也只是退路：加一行按「多读一行」计。
+        // 没有这行空档时（本行排到接近版心右缘）照旧按距离，2026-11-24「右下角贴着一行」
+        // 那种情况不会被打扰——那一行右边只剩几十像素，一行放不下，[sideOneLine] 为 false。
+        val retreat = if (above && sideOneLine) 1 else 0
+        val rankDistance = when {
+            hugging && roomToFullGap ->
+                max(distance, metrics.preferredMargin) + retreat * metrics.lineH
+            else -> distance + (extraLines + retreat) * metrics.lineH
         }
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
@@ -2170,8 +2252,11 @@ internal fun noteCandidates(
 
     fun emitLeftFamily(rowIndex: Int, ring: Int) {
         val row = lines.getOrNull(rowIndex) ?: return
+        // 探针用**字的左缘**（与 [emitLeft] 自己取位同一把尺子），不用行盒左缘：行盒是满版心的，
+        // 短行的行盒左缘落在页边距那一列，把这一行左侧真正的大块空白漏掉。
+        val probe = row.inkLeft - metrics.sideGap
         for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
-            for (f in columnRects(row.rect.left - metrics.sideGap, row.rect, toRight = false)) {
+            for (f in columnRects(probe, row.rect, toRight = false)) {
                 emitLeft(f, rowIndex, row, ring, tier)
             }
         }
@@ -2186,8 +2271,13 @@ internal fun noteCandidates(
      */
     fun emitRightFamily(rowIndex: Int, ring: Int) {
         val row = lines.getOrNull(rowIndex) ?: return
+        // 探针用**字的右缘**（与 [emitRight] 自己取位同一把尺子），不用行盒右缘：行盒是满版心的，
+        // 短行的行盒右缘落在页边距那一列，那一列和右侧大块空白同高，`columnRects` 会挑更高的
+        // 页边距列，于是「这一行右边明明空着」永远生成不出正右候选（2026-12-09 真机「变化呢？」：
+        // 四字批注被挤成两行摆在上一行右侧，而它自己那一行右边一行就放得下）。
+        val probe = row.inkRight + metrics.nearGapX
         for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
-            for (f in columnRects(row.rect.right + metrics.sideGap, row.rect, toRight = true)) {
+            for (f in columnRects(probe, row.rect, toRight = true)) {
                 emitRight(f, rowIndex, row, ring, tier)
             }
         }

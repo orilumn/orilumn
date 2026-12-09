@@ -1,0 +1,127 @@
+package orilumn.reader.ui.reader
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.hypot
+
+/**
+ * 真机复现（2026-12-09，桌面样例页 1840×2800）：
+ * 「不足以引发质的形变。」的长批注与「变化呢？」的四字批注上下相邻。
+ *
+ * 旧结果：四字批注被挤进上一行与本行之间的行距里、折成「弹性形／变」两行，压在长批注
+ * 左侧；长批注的引线只剩高亮下沿的一个三角疙瘩。用户在这两处写了批注：
+ * 「相邻批注左右留引线空间。」
+ *
+ * 现口径：短行右边有一行放得下的空档时，上方行距里的位置算退路（[noteCandidates] 的
+ * `sideOneLine`）；四字批注落到本行右侧一行放得下，长批注的左右引线走廊也不再被占。
+ */
+class NoteShortLineLeaderSpaceTest {
+
+    private fun rect(left: Float, top: Float, right: Float, bottom: Float) = Rect(left, top, right, bottom)
+
+    private fun glyphRow(y0: Float, y1: Float, left: Float, right: Float) = buildList {
+        var x = left
+        while (x < right) {
+            add(rect(x, y0, minOf(x + 44f, right), y1))
+            x += 44f
+        }
+    }
+
+    private data class Row(val y0: Float, val y1: Float, val left: Float, val right: Float)
+
+    private fun placeBothNotes(): List<NoteBubble> {
+        val rows = listOf(
+            Row(993f, 1033f, 128f, 1067f),
+            Row(1104f, 1143f, 128f, 464f),
+            Row(1214f, 1255f, 128f, 1711f),
+            Row(1279f, 1320f, 128f, 1711f),
+            Row(1344f, 1385f, 128f, 970f),
+            Row(1455f, 1496f, 156f, 1244f),
+            Row(1566f, 1606f, 128f, 510f),
+            Row(1788f, 1829f, 129f, 1711f),
+            // 这一页下方紧贴着一条蓝字长批注，等价于「下方放不下」。
+            Row(1513f, 1551f, 600f, 1711f),
+        )
+        val text = rows.sortedBy { it.y0 }.flatMap { glyphRow(it.y0, it.y1, it.left, it.right) }
+        fun rowInk(y0: Float, y1: Float, left: Float, right: Float) = text.filter {
+            it.top >= y0 && it.bottom <= y1 && it.right > left && it.left < right
+        }
+        val lines = rows.sortedBy { it.y0 }.mapIndexed { i, r ->
+            NoteTextLine(
+                rect = rect(r.left, r.y0 - 14f, 1715f, r.y1 + 15f),
+                blockId = 0,
+                index = i,
+                inkTop = r.y0,
+                inkBottom = r.y1,
+                inkLeft = r.left,
+                inkRight = r.right,
+            )
+        }
+        val notes = listOf(
+            NoteInk(
+                313, "相邻批注左右留引线空间。", 0xff0000,
+                listOf(rect(780f, 1279f, 1246f, 1320f)),
+                arrowRects = rowInk(1279f, 1320f, 780f, 1246f),
+            ),
+            NoteInk(
+                318, "弹性形变", 0xff8800,
+                listOf(rect(1035f, 1455f, 1210f, 1496f)),
+                arrowRects = rowInk(1455f, 1496f, 1035f, 1210f),
+            ),
+        )
+        return noteBubblePlacements(
+            noteInk = notes,
+            obstacles = NoteObstacles(textInk = text, textLines = lines, arrowInk = text),
+            contentLeft = 128f,
+            contentRight = 1711f,
+            contentBottom = 2800f,
+            pageRight = 1840f,
+            fontPx = 62.5f,
+            pageBottom = 2800f,
+            noteFramed = false,
+        )
+    }
+
+    private fun points(arrow: NoteArrow): List<Offset> = when (arrow) {
+        is NoteArrow.Straight -> listOf(arrow.start, arrow.end)
+        is NoteArrow.Elbow -> arrow.points
+        is NoteArrow.Curve -> listOf(arrow.start, arrow.c1, arrow.c2, arrow.end)
+        is NoteArrow.Rounded -> arrow.points
+    }
+
+    private fun length(arrow: NoteArrow): Float =
+        points(arrow).zipWithNext().sumOf { (a, b) -> hypot(b.x - a.x, b.y - a.y).toDouble() }.toFloat()
+
+    @Test
+    fun `short line takes its own right side one line and keeps the long note leader clear`() {
+        val placed = placeBothNotes()
+        val short = placed.single { it.annotationId == 318L }
+        val long = placed.single { it.annotationId == 313L }
+
+        assertEquals("四字批注该一行放下，不再折成「弹性形／变」", 1, short.maxLines)
+        assertTrue(
+            "该落在自己这一行的右侧（锚点墨迹右缘 1210 之外），实际 left=${short.leftPx}",
+            short.leftPx > 1210f,
+        )
+        assertTrue(
+            "纵向应与锚点同一行（行盒 1441–1511），实际 top=${short.topPx}",
+            short.topPx >= 1441f && short.topPx < 1511f,
+        )
+        assertTrue("四字批注仍要画得出引线：$short", short.arrow != null)
+
+        assertEquals("长批注也是整句一行", 1, long.maxLines)
+        assertTrue("长批注仍要画得出引线：$long", long.arrow != null)
+        assertTrue(
+            "长批注的引线要有横向走廊，不能只剩贴字的三角疙瘩（实际 ${length(long.arrow!!)}px）",
+            length(long.arrow!!) >= 150f,
+        )
+        val overlapX = minOf(short.leftPx + short.widthPx, long.leftPx + long.widthPx) -
+            maxOf(short.leftPx, long.leftPx)
+        val overlapY = minOf(short.topPx + short.heightPx, long.topPx + long.heightPx) -
+            maxOf(short.topPx, long.topPx)
+        assertTrue("两条相邻批注不该叠在一起（重叠 ${overlapX}×${overlapY}）", overlapX <= 0f || overlapY <= 0f)
+    }
+}

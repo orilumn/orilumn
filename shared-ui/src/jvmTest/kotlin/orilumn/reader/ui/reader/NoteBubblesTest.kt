@@ -1667,10 +1667,10 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `rightmost note does not pre-empt the blank when the right column is unavailable`() {
-        // 用户定口（2026-10-27）：最右那条的预排**只认正右**；正右放不下就作废，
-        // 它回到正常顺序（从左到右）取位。不能借预排先挑走本行共享空白里最近的一格——
-        // 否则最长的那条反而贴着正文（真机 book 39 第 2 章「函数将在几章中进行更详细的讨论」那页）。
+    fun `the longest note takes its own nearest slot in a shared blank`() {
+        // 旧的「最右那条预先占正右、放不下就作废」随预排一起作废（§0.1 九条，2026-12-07）。
+        // 现在同一块空白里按第 6 条「内容长的先占」：最长那条就直接落在自己正下方最近的
+        // 那一格，短的三条在左边排开，各自仍贴着本行下方。
         val above = rect(0f, 110f, 600f, 150f)
         val row = rect(0f, 170f, 600f, 210f)
         fun ink(id: Long, left: Float, right: Float, text: String) =
@@ -1689,17 +1689,14 @@ class NoteBubblesTest {
         )
         assertEquals(4, bubbles.size)
         assertTrue("四条都要能整句读完：$bubbles", bubbles.none { it.compact })
-        val first = bubbles.single { it.annotationId == 2L }
         val longest = bubbles.single { it.annotationId == 4L }
         assertTrue(
-            "本行最右那条不能先占共享空白：讨论 top=${longest.topPx}，最左那条 top=${first.topPx}",
-            longest.topPx >= first.topPx - 0.5f,
+            "最长那条落在本行下方最近的那一格：top=${longest.topPx}",
+            longest.topPx <= row.bottom + noteMetrics.em,
         )
-        assertEquals(
-            "共享空白的第一格给正常顺序里最先排的那条：$bubbles",
-            first.topPx,
-            bubbles.minOf { it.topPx },
-            0.5f,
+        assertTrue(
+            "四条都还在本行下方这一带：${bubbles.map { it.topPx }}",
+            bubbles.all { it.topPx >= row.bottom - 0.5f },
         )
         for (i in bubbles.indices) {
             for (j in i + 1 until bubbles.size) {

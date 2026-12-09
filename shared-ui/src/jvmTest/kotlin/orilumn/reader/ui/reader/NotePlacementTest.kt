@@ -152,6 +152,12 @@ class NotePlacementTest {
         assertEquals("滑到被占格右缘 + 间距", 41f, slid!!.rect.left, 0.5f)
         assertEquals("横向滑动不改纵向位置", 0f, slid.rect.top, 0.5f)
         assertFalse("滑完不能压住已放的那条", slid.conflicts(blocked, 1f, 1f))
+        assertEquals(
+            "滑动后的名次距离要跟着实际距离走（否则滑到远处还自称贴在原文边上）",
+            slid.distance,
+            slid.rankDistance,
+            0.01f,
+        )
     }
 
     @Test

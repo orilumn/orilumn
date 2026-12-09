@@ -1035,6 +1035,60 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `interline note beside the text walks along its bubble then drops vertically`() {
+        // 真机「就像」（2026-12-09 用户定口）：框在原文右上方、隔了一行，且与原文在 x 轴上
+        // 完全错开。旧画法从框底竖着下去，只能贴着原文旁边那条字缝落下，末段只剩十几像素，
+        // 圆角一吃箭头就成了斜的（读者看到的不是「垂直指向原文」）。新规则：横段贴着框边
+        // 走，竖段再折下来落进原文，末段有一整行高，箭头才真的垂着指过去。
+        val lines = listOf(
+            rect(110f, 1285f, 1730f, 1354f),
+            rect(110f, 1354f, 1730f, 1423f),
+            rect(110f, 1423f, 1730f, 1492f),
+        )
+        val glyphs = listOf(
+            // 第一行：框所在的那一行（「去」在竖段上方，够不着）。
+            rect(358f, 1290f, 400f, 1352f),
+            rect(404f, 1290f, 446f, 1352f),
+            // 第二行：竖段要从「正」「如」「小」之间的字缝里穿下去。
+            rect(360f, 1364f, 402f, 1421f),
+            rect(407f, 1364f, 448f, 1421f),
+            rect(454f, 1364f, 478f, 1421f),
+            // 第三行：要指的原文（「就像」）。
+            rect(360f, 1425f, 403f, 1490f),
+            rect(407f, 1425f, 450f, 1490f),
+        )
+        val anchor = listOf(
+            rect(358.9f, 1437.5f, 404.5f, 1482.5f),
+            rect(405.5f, 1437.5f, 451.7f, 1482.5f),
+        )
+        val bubble = rect(601f, 1304.4f, 1280.5f, 1363f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = anchor,
+            glyphs = glyphs,
+            lineH = 58.65f,
+            side = NoteSide.ABOVE_RIGHT,
+            lineBoxes = lines,
+            targetInk = glyphs.filter { it.top >= 1425f },
+            cornerInk = listOf(rect(358.9f, 1423f, 451.7f, 1492f)),
+        )
+        assertTrue("隔行错开的批注要画出引线，实际=$arrow", arrow != null)
+        assertTrue("隔行的 L 保留直角折线，不收成单段弧，实际=$arrow", arrow is NoteArrow.Elbow)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("先横着走，实际=$pts", 0f, startDir(arrow).y, 0.5f)
+        assertEquals("横段贴着框朝原文那条边，实际=$pts", bubble.bottom, pts.first().y, 0.5f)
+        assertEquals("再竖直落向原文，实际=$pts", 0f, endDir(arrow).x, 0.5f)
+        assertTrue(
+            "末段竖线要够长（旧画法只剩十几像素），实际=${abs(endDir(arrow).y)}",
+            abs(endDir(arrow).y) >= noteLine,
+        )
+        assertTrue(
+            "竖段落在原文的收角带里（0.5em 内缩），实际=${pts.last().x}",
+            pts.last().x in 381.4f..429.2f,
+        )
+    }
+
+    @Test
     fun `an adjacent corner leader is still a single arc`() {
         // 同一个形状，中间没有别的正文行（框就贴在那一行的上方）：照旧收成单段弧线。
         val row = rect(300f, 200f, 500f, 240f)

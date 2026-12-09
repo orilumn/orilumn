@@ -2825,6 +2825,37 @@ private fun noteBaseRow(rects: List<Rect>, lines: List<NoteTextLine>): Int? =
     rects.mapNotNull { nearestLineIndex(it, lines) }.maxOrNull()
 
 /**
+ * 「与原文横向完全错开」的**隔行**批注：引线的横段该贴着**框边**走，再折成竖线落到原文上。
+ *
+ * 引线规则第 6 条（2026-12-09 用户定口，真机「就像」）：框与原文在 x 轴上没有重叠时，
+ * 横段若留在原文那一侧，剩下的那截竖段只有十几像素，圆角一吃就成了 45° 的斜箭头——
+ * 读者看到的是「箭头没有垂着指向原文」。把横段抬到框边那一行（整条线仍在框外），
+ * 竖段就有一整行高，末端才真的垂直。
+ *
+ * 返回框朝原文那条边的 y（框在上方给下边，在下方给上边）；不是隔行或横向有重叠时给 null。
+ */
+private fun interlineLeaderY(
+    bubble: Rect,
+    box: Rect,
+    lineBoxes: List<Rect>,
+    anchor: Rect,
+): Float? {
+    if (lineBoxes.size < 3) return null
+    val above = bubble.bottom <= anchor.top + NOTE_GEOM_EPS
+    val below = bubble.top >= anchor.bottom - NOTE_GEOM_EPS
+    if (!above && !below) return null
+    // 横向必须完全错开：有重叠时「正上 / 正下」竖着进本来就成立。
+    val disjoint = bubble.right <= anchor.left + NOTE_GEOM_EPS ||
+        bubble.left >= anchor.right - NOTE_GEOM_EPS
+    if (!disjoint) return null
+    fun rowOf(y: Float): Int = lineBoxes.indexOfFirst { it.top <= y && it.bottom >= y }
+    val bubbleRow = rowOf(bubble.center.y)
+    val targetRow = rowOf(box.center.y)
+    if (bubbleRow < 0 || targetRow < 0 || abs(bubbleRow - targetRow) < 2) return null
+    return if (above) bubble.bottom else bubble.top
+}
+
+/**
  * 引线该指哪一行（引线规则第 6 条，2026-10-25 用户定口）。
  *
  * 框的位置定下来以后，比一比框离**选区开头**（首字左上角）近、还是离**选区末尾**
@@ -3808,7 +3839,10 @@ internal fun routeNoteArrow(
                 glyph = glyph,
                 obstacles = nearObstacles,
                 // 有真中线时不再留「框边让出 liftPad」那一条：它离行盒太近，横线会贴着字头走。
-                gapYs = liftYs + sideMidYs +
+                gapYs = listOfNotNull(
+                    // 隔行、且与原文横向完全错开的批注：横段贴着框边走，竖段才够长（见函数说明）。
+                    interlineLeaderY(bubble, box, lineBoxes, anchor),
+                ) + liftYs + sideMidYs +
                     arrowGapMidYs(nearObstacles).sortedBy { abs(it - midY) } + tailYs,
                 box = entryBox,
                 // 指到哪个字，就从那个字的边上进：它自己不算「穿字」。整行字高不齐时
@@ -4097,6 +4131,76 @@ internal fun routeNoteArrow(
     }
 
     /**
+     * 「隔行 + 与原文横向完全错开」的批注：**横段贴着框边走，再竖着落到原文上**。
+     *
+     * 2026-12-09 用户定口（真机「就像」：批注在原文右上方隔了一行，「×轴要加权重…」）。
+     * 这种几何下从框的侧边横出去要横穿大半行（侧边外侧就是相邻正文，根本出不去），
+     * 从框底竖着下去又只能落在原文旁边那条字缝上——剩下的竖段只有十几像素，圆角一吃，
+     * 箭头就成了 45° 的斜头，读者看到的是「没有垂着指向原文」。
+     *
+     * 改法：横段抬到**框朝原文那条边**（框在上方就是下边，在下方就是上边），从那一头
+     * 离框角 0.5em 的地方横出去，走到本文一条**字缝**的正上方再竖着落下去（字缝要落在
+     * 收角带里、且从框边到原文一路不碰字），末段有一整行高，箭头才是垂直的。
+     *
+     * 只在这条路通畅、且不与已画引线交叉时才认（判据同 [ArrowPath.betterThan]）；
+     * 画不出来返回 `null`，调用方照旧走四角走廊 / 竖着进。
+     */
+    fun interlineL(): ArrowPath? {
+        if (lineBoxes.size < 3) return null
+        var bestInBand: ArrowPath? = null
+        var bestOutside: ArrowPath? = null
+        val pad = max(bubbleEm * 0.5f, NOTE_GEOM_EPS)
+        for (t in targets) {
+            val nearY = interlineLeaderY(bubble, t.box, lineBoxes, anchor) ?: continue
+            val above = bubble.bottom <= anchor.top + NOTE_GEOM_EPS
+            val yEntry = verticalEntryEdge(t.box, above = above, noTouch = t.noTouch)
+            // 横段从**朝原文那一侧**的框角内缩 0.5em 处出去：另一边是页边距 / 更远的字。
+            val exitX = if (anchor.center.x < bubble.center.x) {
+                bubble.left + pad
+            } else {
+                bubble.right - pad
+            }
+            if (exitX < bubble.left - NOTE_GEOM_EPS || exitX > bubble.right + NOTE_GEOM_EPS) continue
+            // 竖段只能落在选区上，且优先落在「离选区角 0.5em」那条带里（规则第 4 条）：
+            // 带里找不到干净的字缝时才退到带外（选区里其它字缝——箭头指着选区边框的观感
+            // 是用户在「尝试」那条里指出的问题）。
+            val em = cornerRowEm(anchor, t.glyph)
+            val bandLo = cornerAnchor.left + em * 0.5f
+            val bandHi = cornerAnchor.right - em * 0.5f
+            val gaps = verticalGapCentres(anchor.left, anchor.right, nearY, yEntry, t.obstacleRects)
+            val inBand = LinkedHashSet<Float>()
+            inBand += clampInset(bandLo, bandHi, anchor.center.x)
+            inBand += gaps.filter { it >= bandLo && it <= bandHi }
+            val outside = gaps.filter { (it < bandLo || it > bandHi) && it in anchor.left..anchor.right }
+            // 规则第 4 条：收角带里有干净的字缝就用它，带外只当兜底——带外那一条虽然近一点，
+            // 箭头就指到选区边上了（读者看到的是「引线在指边框」）。
+            for ((i, x) in (inBand + outside).withIndex()) {
+                rawX[0] = exitX
+                rawY[0] = nearY
+                rawX[1] = x
+                rawY[1] = nearY
+                rawX[2] = x
+                rawY[2] = yEntry
+                val m = simplifyInto(rawX, rawY, 3, ptsX, ptsY)
+                if (m < 3) continue
+                // 第一段横、末段竖：横段贴在框边，竖段落进原文。
+                if (!orthogonalShaped(ptsX, ptsY, m, true, false)) continue
+                val route = measureArrowRoute(
+                    ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, hugDistance,
+                    side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.box,
+                ) ?: continue
+                if (!route.clear || route.crosses > 0) continue
+                if (i < inBand.size) {
+                    if (route.betterThan(bestInBand)) bestInBand = route
+                } else if (route.betterThan(bestOutside)) {
+                    bestOutside = route
+                }
+            }
+        }
+        return bestInBand ?: bestOutside
+    }
+
+    /**
      * 四角走廊（规则第 2 条：**四角一律 L 形两段折线**）：从**框的侧边**横着出去，
      * 沿「错开的那一个字」让出来的空隙走到选区那一角的外侧，再竖着进字下 / 字上，
      * 箭头落在竖段末端。斜向的框本来就挨着那一行（近侧只留 2px），竖着直出只剩几像素；
@@ -4340,11 +4444,21 @@ internal fun routeNoteArrow(
         val targetRow = target?.box ?: lineBoxes.firstOrNull {
             it.top <= aim.center.y && it.bottom >= aim.center.y
         } ?: aim
-        val rowsBetween = lineBoxes.count { b ->
-            (b.top >= targetRow.bottom - NOTE_GEOM_EPS &&
-                b.bottom <= bubble.top + NOTE_GEOM_EPS) ||
-                (b.bottom <= targetRow.top + NOTE_GEOM_EPS &&
-                    b.top >= bubble.bottom - NOTE_GEOM_EPS)
+        // 按「框与目标行之间还夹着几行」数：框边本身可能压在那一行的行盒上
+        // （真机「就像」：框底 1363 落在第二行 1354..1423 里，按框边直接数会漏掉这一行，
+        //  于是隔行的 L 被当成相邻的 L、收成一根从半空斜扫过去的弧）。
+        val rowsBetween = if (targetRow.center.y >= bubble.center.y) {
+            val lo = bubble.bottom
+            val hi = targetRow.top
+            if (hi <= lo) 0 else lineBoxes.count {
+                it.center.y > lo + NOTE_GEOM_EPS && it.center.y < hi - NOTE_GEOM_EPS
+            }
+        } else {
+            val lo = targetRow.bottom
+            val hi = bubble.top
+            if (hi <= lo) 0 else lineBoxes.count {
+                it.center.y > lo + NOTE_GEOM_EPS && it.center.y < hi - NOTE_GEOM_EPS
+            }
         }
         if (chosen.clear && clipped.points.size == 3 && rowsBetween == 0) {
             arrowArcFromElbow(
@@ -4593,6 +4707,10 @@ internal fun routeNoteArrow(
                 }
             }
         } else if (sideAware) {
+            // 隔行、且与原文横向完全错开：横段贴着框边走，再竖着落到原文上（2026-12-09 用户定口）。
+            interlineL()?.let { line ->
+                if (line.clear && line.crosses == 0) return finish(line, null)
+            }
             // 四角**先按 §6.1 的出边画 L**：左下 / 左上从框的**右边**横出去，再拐 90° 竖着
             // 扎进字里（2026-11-24 用户定口，真机「使用 val」：左上角的框要先向右画横线，
             // 再向下画箭头）。「页边距里的 L」（先竖后横、箭头从字侧面扎进去）形状是反的，

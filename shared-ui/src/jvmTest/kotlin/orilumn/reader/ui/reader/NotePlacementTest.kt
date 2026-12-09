@@ -325,6 +325,55 @@ class NotePlacementTest {
         assertEquals("短批注退到自己的下一个位置", 90f, byId.getValue(1L).candidate.distance, 0.01f)
     }
 
+    /**
+     * 真机「不足以引发质的形变。／变化呢？」（2026-12-09）：两条**都放得进**这块空白，
+     * 只是各自最近的那一格重叠 —— 长的先占，短的退到自己下一个位置。
+     *
+     * 以前这里走「全体最远那条尽量近」的排列：短批注的近格 6px、长批注被挤到同块空白里
+     * 更远的一格（还要多折一行），最远那条只有 40px，比「长的占近格、短的退到 90px」
+     * （最远 90px）更「均衡」——于是短批注赢。规则 6 不这么算：争同一处时只看内容长度。
+     */
+    @Test
+    fun `longest note keeps the shared spot when both fit in the blank`() {
+        val blank = rect(0f, 0f, 300f, 60f)
+        val shortElsewhere = rect(380f, 200f, 500f, 280f)
+        val short = NoteInk(1, "变化呢", 0, listOf(rect(60f, 80f, 140f, 100f)))
+        val long = NoteInk(2, "相邻批注左右留引线空间。", 0, listOf(rect(0f, 60f, 60f, 80f)))
+        val candidates = mapOf(
+            1L to listOf(
+                // 短批注最近的一格：整个落在长批注那一格里面（75% 面积）。
+                cand(1, rect(60f, 10f, 140f, 50f), free = blank, side = NoteSide.ABOVE, distance = 6f),
+                cand(1, rect(380f, 200f, 460f, 240f), free = shortElsewhere, distance = 90f),
+            ),
+            2L to listOf(
+                cand(2, rect(0f, 0f, 180f, 40f), free = blank, side = NoteSide.BELOW, distance = 11f),
+                // 同一块空白里更远的一格：和短批注近格横向错开，两条能并排放得下。
+                cand(2, rect(150f, 0f, 290f, 40f), free = blank, distance = 40f),
+            ),
+        )
+        val choices = listOf(
+            NoteChoice(long, candidates.getValue(2L)[0]),
+            NoteChoice(short, candidates.getValue(1L)[1]),
+        )
+        val result = shareBlankNotes(
+            listOf(short, long),
+            choices,
+            candidates,
+            marginX = 0f,
+            marginY = 0f,
+            em = 10f,
+        )
+        val byId = result.associateBy { it.note.annotationId }
+        assertEquals(
+            "长批注保住自己最近的那格（不该为了让短批注贴近而被推到同块空白更远处）",
+            11f,
+            byId.getValue(2L).candidate.distance,
+            0.01f,
+        )
+        assertEquals(1, byId.getValue(2L).candidate.lines)
+        assertEquals("短批注退到自己下一个位置", 90f, byId.getValue(1L).candidate.distance, 0.01f)
+    }
+
     /** 没有净代价预算（2026-12-08 用户定口）：短批注让位要走多远都不参与，长的照样先占。 */
     @Test
     fun `long note takes the blank even when the short one has to move far`() {

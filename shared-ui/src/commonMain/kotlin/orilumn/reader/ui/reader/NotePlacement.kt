@@ -96,6 +96,22 @@ internal fun sameBlank(a: Rect, b: Rect): Boolean =
         min(a.bottom, b.bottom) - max(a.top, b.top) > 1f
 
 /**
+ * 两块框是不是**争同一处**（规则 6「两条想的落点重叠时，长的先占」的判定）。
+ *
+ * 只认实打实干到一块去：交叠面积达到较小那块的**一半**。差十几像素的贴边不算争抢——
+ * 那一类交给排列互相错开一点就行，谁都不必跳到隔行去（2026-11-03「只压住十几像素」
+ * 的定口）。量的是 [NoteCandidate.solid]（真正落墨的那一块），不是带行距的整框。
+ */
+internal fun mostlyOverlapping(a: Rect, b: Rect): Boolean {
+    val w = min(a.right, b.right) - max(a.left, b.left)
+    val h = min(a.bottom, b.bottom) - max(a.top, b.top)
+    if (w <= NOTE_PLACE_EPS || h <= NOTE_PLACE_EPS) return false
+    val smaller = min(a.width * a.height, b.width * b.height)
+    if (smaller <= NOTE_PLACE_EPS) return false
+    return w * h >= smaller * 0.5f
+}
+
+/**
  * 两条批注「各自当前最好的位置」谁先落位（规则 6/7 与 1 的先后）。
  *
  * 1. **同一块空白里争位置：只按内容长度，长的先占**（2026-12-08 用户定口）——
@@ -461,10 +477,12 @@ private fun noteVerticalNeckOk(
  * 用「最远那条的距离」优先比较（先让最委屈的那条靠近，再比次远的），取最好的那种。
  * 组员里包括**还没放下**的批注：它若能与别人共用这块空白，就不用塌缩成图标。
  *
- * 这块空白**装不下所有组员**时，按**内容长的先占**（2026-12-08 用户定口）：最长的那条
- * 重新在这块空白里取位，其余组员已在别处放好、又不挡新安排的保持原位，只把被挤到的
- * 那条退到它自己下一个最近位置（候选被挡就沿那块空白滑）。**不再用距离否决这条规则**：
+ * 这块空白里**两条想的落点重叠**时，按**内容长的先占**（规则 6，2026-12-08 用户定口）：
+ * 最长的那条在这块空白里取自己最近的格子，其余组员已在别处放好、又不挡它的保持原位，
+ * 只把被挤到的那条退到它自己下一个最近位置（候选被挡就沿那块空白滑）。**不用距离否决这条规则**：
  * 长的换到这块空白是不是更近、短的让位多走多远都不参与——那只是「用不用这块空白」的事。
+ * 两条**都放得下**、只是各自动的那一格挨得紧（贴边十几像素）不算争抢，仍按「全体最远那条
+ * 尽量近」的排列互相错开一点，谁都不用跳到隔行去。
  * 只有被挤的那条在别处一条都落不下时，才放弃换位（宁可维持现状也不把它挤成图标）。
  *
  * 组外的批注框始终是障碍，组内移动绝不挤走别人的位置。
@@ -701,20 +719,39 @@ internal fun shareBlankNotes(
         val outside = chosen.values
             .filter { it.note.annotationId !in contenders }
             .map { it.candidate }
-        var best: List<NoteChoice>? = null
-        for (o in orders(contenders)) {
-            val arrangement = arrange(o, blank, outside) ?: continue
-            if (best == null || better(arrangement, best!!)) best = arrangement
-        }
         val current = contenders.mapNotNull { chosen[it] }
-        // 这块空白装不下全部组员：**内容长的先占，短的让到自己的下一个位置**（规则 6/7，
-        // 2026-12-08 用户定口）。这里不再用距离否决——距离只决定「用不用这块空白」，
-        // 以及几条都放得下时区内的相对位置。长的换到这块空白是不是更近、短的让位多走多远，
-        // 都不参与：长批注换个地方往往整块空白都没了，短批注退一步常常只差几像素。
-        val swap = if (best == null) arrangeLongestFirst(blank, contenders, outside) ?: return else null
-        val win = best ?: swap!!
+        // 规则 6（2026-12-08 用户定口）：**两条想的落点重叠时，内容长的先占**。
+        // 「落点重叠」按两块候选框的实际重叠量判：像「不足以…／变化呢？」那样短的那条几乎
+        // 整个落在长的那条框里，才算争同一格——这时长的先取自己最近的格子，短的再取自己
+        // 的下一个位置。只差几像素的贴边（短批注的缝正好压住长框一点点）不算争抢，
+        // 仍按「全体最远那条尽量近」的排列互相错开一点，谁都不用跳到隔行去。
+        val nearestInBlank = contenders.associateWith { id ->
+            candidatesByNote[id].orEmpty()
+                .filter { sameBlank(it.freeRect, blank) }
+                .minWithOrNull(order)
+        }
+        fun contested(): Boolean = contenders.any { i ->
+            val a = nearestInBlank[i] ?: return@any false
+            contenders.any { j ->
+                j > i && nearestInBlank[j]?.let { mostlyOverlapping(a.solid, it.solid) } == true
+            }
+        }
+        val longestFirst = if (contested()) arrangeLongestFirst(blank, contenders, outside) else null
+        val best: List<NoteChoice>? = if (longestFirst != null) {
+            longestFirst
+        } else {
+            var b: List<NoteChoice>? = null
+            for (o in orders(contenders)) {
+                val arrangement = arrange(o, blank, outside) ?: continue
+                if (b == null || better(arrangement, b!!)) b = arrangement
+            }
+            b
+        }
+        if (best == null) return
+        val win = best
         // 全部放得下时仍与现状比（互换了区内格子才替换）；「长的先占」方案直接生效。
-        val improves = swap != null || win.any { w -> chosen[w.note.annotationId] == null } ||
+        val improves = longestFirst != null ||
+            win.any { w -> chosen[w.note.annotationId] == null } ||
             current.isEmpty() || better(win, current)
         if (!improves) return
         for (c in win) chosen[c.note.annotationId] = c

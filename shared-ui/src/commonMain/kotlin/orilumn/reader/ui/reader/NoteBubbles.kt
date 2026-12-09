@@ -2790,6 +2790,7 @@ internal fun noteBubblePlacements(
             pageLines = obstacles.arrowLines,
             cornerInk = cornerInk,
             marginSide = marginSide,
+            bubbleSolid = noteFramed,
         )
         if (arrow != null) drawn += arrow
         arrowById[b.annotationId] = arrow
@@ -3640,6 +3641,14 @@ internal fun routeNoteArrow(
      * 跨度限制——布点会把框靠页边距那一头伸出去一个 [noteMarginLegPx]。
      */
     marginSide: Int = 0,
+    /**
+     * 批注框有没有看得见的底 / 边框（[noteBubblePlacements] 的 `noteFramed`）。
+     *
+     * 有底 / 边框时引线不许进框：进框的那一截会被框盖住（引线画在框下面）。
+     * 都没有时框只是「文字的排版盒」，底部那一截行距是空的，横段可以借它走——隔行、
+     * 与原文横向错开的引线因此能真正落在两行正中间（规则第 10 条），而不是被框底顶上去。
+     */
+    bubbleSolid: Boolean = true,
 ): NoteArrow? {
     if (inkRects.isEmpty() || bubble.width <= 0f || bubble.height <= 0f) return null
     val anchor = rectUnion(inkRects)
@@ -4155,13 +4164,23 @@ internal fun routeNoteArrow(
             val edgeY = interlineLeaderY(bubble, t.box, lineBoxes, anchor) ?: continue
             val above = bubble.bottom <= anchor.top + NOTE_GEOM_EPS
             // 规则第 10 条：在行间穿行的横段走**两行正中间**（见 [arrowGapMidYs]）。
-            // 中线被框自己占住时（真机「就像」：框底已经压到那一行墨迹上沿附近）无处可让，
-            // 贴着框边就是唯一放得下的位置。
-            val gapMid = arrowGapMidYs(t.obstacles).minByOrNull { abs(it - edgeY) }
+            // 框有底 / 边框时中线进不了框（那一截会被框盖住），贴框边是唯一放得下的位置；
+            // 框是透明的，中线就算落在框底那一截行距里也看得见，按中线走。
+            val gapMid = arrowGapMidYs(t.obstacles)
+                .filter { abs(it - edgeY) <= lineH }
+                .minByOrNull { abs(it - edgeY) }
             val nearY = when {
                 gapMid == null -> edgeY
+                !bubbleSolid -> gapMid
                 above -> max(gapMid, edgeY)
                 else -> min(gapMid, edgeY)
+            }
+            // 透明框借了框底那一截行距时，量通畅性要把框截到横段所在的那条线上：
+            // 横段贴着框边走，不算「进了框」。
+            val measureBubble = when {
+                nearY < bubble.bottom - NOTE_GEOM_EPS && above -> bubble.copy(bottom = nearY)
+                nearY > bubble.top + NOTE_GEOM_EPS && !above -> bubble.copy(top = nearY)
+                else -> bubble
             }
             val yEntry = verticalEntryEdge(t.box, above = above, noTouch = t.noTouch)
             // 横段从**朝原文那一侧**的框角内缩 0.5em 处出去：另一边是页边距 / 更远的字。
@@ -4196,7 +4215,7 @@ internal fun routeNoteArrow(
                 // 第一段横、末段竖：横段贴在框边，竖段落进原文。
                 if (!orthogonalShaped(ptsX, ptsY, m, true, false)) continue
                 val route = measureArrowRoute(
-                    ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, hugDistance,
+                    ptsX, ptsY, m, order++, t.index, measureBubble, drawnIndex, hugDistance,
                     side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.box,
                 ) ?: continue
                 if (!route.clear || route.crosses > 0) continue

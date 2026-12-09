@@ -1061,7 +1061,7 @@ class NoteBubblesTest {
             rect(358.9f, 1437.5f, 404.5f, 1482.5f),
             rect(405.5f, 1437.5f, 451.7f, 1482.5f),
         )
-        val bubble = rect(601f, 1304.4f, 1280.5f, 1363f)
+        val bubble = rect(601f, 1285f, 1280.5f, 1350f)
         val arrow = routeNoteArrow(
             bubble = bubble,
             inkRects = anchor,
@@ -1076,7 +1076,9 @@ class NoteBubblesTest {
         assertTrue("隔行的 L 保留直角折线，不收成单段弧，实际=$arrow", arrow is NoteArrow.Elbow)
         val pts = arrowPoints(arrow!!)
         assertEquals("先横着走，实际=$pts", 0f, startDir(arrow).y, 0.5f)
-        assertEquals("横段贴着框朝原文那条边，实际=$pts", bubble.bottom, pts.first().y, 0.5f)
+        // 规则第 10 条：行间穿行的横段走两行正中间（上一行墨迹下缘 1352、下一行墨迹上缘 1364）。
+        assertEquals("横段走在两行正中间，实际=$pts", 1358f, pts.first().y, 0.5f)
+        assertTrue("横段要落在框外，实际=$pts", pts.first().y >= bubble.bottom - 0.5f)
         assertEquals("再竖直落向原文，实际=$pts", 0f, endDir(arrow).x, 0.5f)
         assertTrue(
             "末段竖线要够长（旧画法只剩十几像素），实际=${abs(endDir(arrow).y)}",

@@ -4138,9 +4138,10 @@ internal fun routeNoteArrow(
      * 从框底竖着下去又只能落在原文旁边那条字缝上——剩下的竖段只有十几像素，圆角一吃，
      * 箭头就成了 45° 的斜头，读者看到的是「没有垂着指向原文」。
      *
-     * 改法：横段抬到**框朝原文那条边**（框在上方就是下边，在下方就是上边），从那一头
-     * 离框角 0.5em 的地方横出去，走到本文一条**字缝**的正上方再竖着落下去（字缝要落在
-     * 收角带里、且从框边到原文一路不碰字），末段有一整行高，箭头才是垂直的。
+     * 改法：横段抬到**框朝原文那条边所在的行间空隙**里，按第 10 条走两行正中间（中线被框
+     * 自己占住时贴框边），从那一头离框角 0.5em 的地方横出去，走到本文一条**字缝**的正上方
+     * 再竖着落下去（字缝要落在收角带里、且从框边到原文一路不碰字），末段有一整行高，
+     * 箭头才是垂直的。
      *
      * 只在这条路通畅、且不与已画引线交叉时才认（判据同 [ArrowPath.betterThan]）；
      * 画不出来返回 `null`，调用方照旧走四角走廊 / 竖着进。
@@ -4151,8 +4152,17 @@ internal fun routeNoteArrow(
         var bestOutside: ArrowPath? = null
         val pad = max(bubbleEm * 0.5f, NOTE_GEOM_EPS)
         for (t in targets) {
-            val nearY = interlineLeaderY(bubble, t.box, lineBoxes, anchor) ?: continue
+            val edgeY = interlineLeaderY(bubble, t.box, lineBoxes, anchor) ?: continue
             val above = bubble.bottom <= anchor.top + NOTE_GEOM_EPS
+            // 规则第 10 条：在行间穿行的横段走**两行正中间**（见 [arrowGapMidYs]）。
+            // 中线被框自己占住时（真机「就像」：框底已经压到那一行墨迹上沿附近）无处可让，
+            // 贴着框边就是唯一放得下的位置。
+            val gapMid = arrowGapMidYs(t.obstacles).minByOrNull { abs(it - edgeY) }
+            val nearY = when {
+                gapMid == null -> edgeY
+                above -> max(gapMid, edgeY)
+                else -> min(gapMid, edgeY)
+            }
             val yEntry = verticalEntryEdge(t.box, above = above, noTouch = t.noTouch)
             // 横段从**朝原文那一侧**的框角内缩 0.5em 处出去：另一边是页边距 / 更远的字。
             val exitX = if (anchor.center.x < bubble.center.x) {

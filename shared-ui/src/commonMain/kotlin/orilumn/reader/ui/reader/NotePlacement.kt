@@ -42,6 +42,21 @@ internal fun noteDirectionRank(side: NoteSide): Int = when (side) {
     NoteSide.OTHER -> 4
 }
 
+/**
+ * 同距、同方向、同折行数时，**框横向压住锚点那一带**的排在前面（2026-12-09 用户定口）。
+ *
+ * 「距离绝对第一」决定用哪块空白、离原文多远；这一条只在全都打平时才轮得到，用来说明
+ * 「为什么框横着对准了所选的字，而不是错开一个字、或者干脆落在左侧页边距里」。
+ * 段间距 / 宽行距把整条空白让出来以后，框本可以整条摆在锚点正上 / 正下方——这时候
+ * 再拿错开一个字的斜角落点（甚至页边距那一列）当最近的格子，读者就看不出它指哪一句。
+ *
+ * 值取框与锚点横向的重叠长度（像素，0 = 完全没压住）；手搓候选没有锚点几何时按 0。
+ */
+private fun noteAnchorCover(c: NoteCandidate): Float {
+    val a = c.anchor ?: return 0f
+    return max(0f, min(c.rect.right, a.lastGlyphRight) - max(c.rect.left, a.firstGlyphLeft))
+}
+
 /** 距离分桶：半像素以内的差视觉上分不出来，交给后面的判据决胜（规则 2「距离相同」）。 */
 internal fun noteDistanceBucket(distancePx: Float): Int =
     (max(0f, distancePx) / 0.5f).roundToInt()
@@ -57,10 +72,11 @@ internal fun noteDistanceBucket(distancePx: Float): Int =
  * 坐标只作确定性兜底：同样的输入必须给出同样的结果（同一页翻来翻去不能跳）。
  */
 internal fun notePlacementOrder(): Comparator<NoteCandidate> =
-    compareBy<NoteCandidate> { noteDistanceBucket(it.distance) }
+    compareBy<NoteCandidate> { noteDistanceBucket(it.rankDistance) }
         .thenBy { noteDirectionRank(it.side) }
         .thenBy { if (it.corridorEnough) 0 else 1 }
         .thenBy { it.lines }
+        .thenByDescending { noteAnchorCover(it) }
         .thenBy { it.rect.top }
         .thenBy { it.rect.left }
         .thenBy { it.annotationId }
@@ -105,7 +121,7 @@ private fun betterPlacement(
         val longer = noteContentLength(note) - noteContentLength(thanNote)
         if (longer != 0) return longer > 0
     }
-    val bucket = noteDistanceBucket(cand.distance) - noteDistanceBucket(thanCand.distance)
+    val bucket = noteDistanceBucket(cand.rankDistance) - noteDistanceBucket(thanCand.rankDistance)
     if (bucket != 0) return bucket < 0
     val cmp = order.compare(cand, thanCand)
     if (cmp != 0) return cmp < 0
@@ -475,7 +491,7 @@ internal fun shareBlankNotes(
     /** 组员按「内容长 → 自己最近候选近 → id」排：长批注先占，长度相同者先照顾更委屈的。 */
     fun byLength(ids: List<Long>): List<Long> = ids.sortedWith(
         compareByDescending<Long> { id -> byId[id]?.let { noteContentLength(it) } ?: 0 }
-            .thenBy { id -> candidatesByNote[id]?.minOfOrNull { it.distance } ?: Float.MAX_VALUE }
+            .thenBy { id -> candidatesByNote[id]?.minOfOrNull { it.rankDistance } ?: Float.MAX_VALUE }
             .thenBy { it },
     )
 
@@ -487,7 +503,7 @@ internal fun shareBlankNotes(
      */
     fun score(group: List<NoteChoice>): List<Int> =
         group.map {
-            noteDistanceBucket(it.candidate.distance) to noteDirectionRank(it.candidate.side)
+            noteDistanceBucket(it.candidate.rankDistance) to noteDirectionRank(it.candidate.side)
         }
             .sortedWith(
                 compareByDescending<Pair<Int, Int>> { it.first }
@@ -640,8 +656,8 @@ internal fun shareBlankNotes(
         if (ids.size > MAX_SHARE_GROUP) {
             return listOf(
                 ids,
-                ids.sortedBy { id -> chosen[id]?.candidate?.distance ?: Float.MAX_VALUE },
-                ids.sortedByDescending { id -> candidatesByNote[id]?.minOfOrNull { it.distance } ?: Float.MAX_VALUE },
+                ids.sortedBy { id -> chosen[id]?.candidate?.rankDistance ?: Float.MAX_VALUE },
+                ids.sortedByDescending { id -> candidatesByNote[id]?.minOfOrNull { it.rankDistance } ?: Float.MAX_VALUE },
             ).distinct()
         }
         val out = ArrayList<List<Long>>()
@@ -675,8 +691,8 @@ internal fun shareBlankNotes(
             val cur = chosen[id]
             if (cur != null && sameBlank(cur.candidate.freeRect, blank)) return@filter true
             val list = candidatesByNote[id].orEmpty()
-            val nearest = list.minOfOrNull { noteDistanceBucket(it.distance) } ?: return@filter false
-            list.any { sameBlank(it.freeRect, blank) && noteDistanceBucket(it.distance) == nearest }
+            val nearest = list.minOfOrNull { noteDistanceBucket(it.rankDistance) } ?: return@filter false
+            list.any { sameBlank(it.freeRect, blank) && noteDistanceBucket(it.rankDistance) == nearest }
         }
         if (contenders.size < 2) return
         val outside = chosen.values

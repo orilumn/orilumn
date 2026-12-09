@@ -502,107 +502,39 @@ internal class CachingNoteTextSizer(
     }
 }
 
-/** 候选框相对锚点的方向（环内的先后由 [noteSideRank] 给出，枚举声明顺序不参与排序）。 */
+/**
+ * 候选框相对锚点的方向（2026-12-08 用户定口：**方向是结果，不是标签**）。
+ *
+ * 只有上、右、下、左四个方向参与排序；枚举里的四个斜向只是「框落在原文斜上方 / 斜下方」
+ * 的**几何描述**，不再是候选方向，也不带任何名次（2026-12-07 定稿后它们只用于分类）。
+ */
 internal enum class NoteSide {
-    /** 所选行右侧（锚点末行右侧还剩 1em 以上空白；满行也可以用它自己的页边距那一列）。 */
+    /** 框落在锚点末行右侧（横向完全在原文右边）。 */
     RIGHT,
 
-    /** 右下方（相对末行第一个字右移一个汉字之后的正下）。 */
+    /** 框落在末行首字右移一个汉字之后的右下方（几何描述）。 */
     BELOW_RIGHT,
 
-    /** 右上方（同一个横向基准的上方）。 */
+    /** 框落在同一个横向基准的右上方（几何描述）。 */
     ABOVE_RIGHT,
 
-    /** 左下方（相对末行末字符左移一个汉字之后的正下）。 */
+    /** 框落在末行末字左移一个汉字之后的左下方（几何描述）。 */
     BELOW_LEFT,
 
-    /** 左上方（同一个横向基准的上方）。 */
+    /** 框落在同一个横向基准的左上方（几何描述）。 */
     ABOVE_LEFT,
 
-    /** 正下方（右侧不可用时）。 */
+    /** 正下方（横向压住锚点）。 */
     BELOW,
 
-    /** 正上方。 */
+    /** 正上方（横向压住锚点）。 */
     ABOVE,
 
-    /** 左侧（环内排在最后；本行缩进时只有最左那条可以提前）。 */
+    /** 框落在锚点末行左侧（横向完全在原文左边）。 */
     LEFT,
 
-    /** 归不进以上方向（兜底，排在最后）。 */
+    /** 归不进以上方向（兜底）。 */
     OTHER,
-}
-
-/**
- * 环内的方向名次（2026-10-27 用户定口）：
- * **右上 → 右下 → 左上 → 左下 → 正右 → 正左 → 正上 → 正下**。
- *
- * 上 / 下被压到最后（本次定口）：它们要占掉 1em 的竖线空档，一压就贴着原文、
- * 引线看不见；四个角错开一个字反而能折出 L 形引线。上下只有在四个角、右、左
- * 都放不下时才用，而且推不出 1em 引线空档时**宁可不用**。
- *
- * 这一段只在**折行数、环都相同**时才轮到（§1.1「顺序怎么比」）。左右平时排在四角之后，
- * 但规则第 3 / 4 条给了**提前**的例外，由候选自带的 [NoteCandidate.sideRank] 落实
- * （2026-10-25 用户定口，左右都可能首选）：
- *
- * - 只有右侧离版心还有 1em 以上空白 ⇒ 正右提到最前（短行）；
- * - 只有这一行左侧有明显缩进 ⇒ 正左提到最前；
- * - 两边都空着 ⇒ 看选区在这一行里偏左还是偏右（哪边空档小），偏哪边就把哪边提到最前。
- *
- * 右侧已经被别的批注占住时，被提前的正右让到**其他所有方向之后**
- * （见 [NOTE_SIDE_RANK_TAKEN_RIGHT]）：它本来就不该凭「更靠右」抢先。
- */
-internal fun noteSideRank(side: NoteSide): Int = when (side) {
-    NoteSide.ABOVE_RIGHT -> 0
-    NoteSide.BELOW_RIGHT -> 1
-    NoteSide.ABOVE_LEFT -> 2
-    NoteSide.BELOW_LEFT -> 3
-    NoteSide.RIGHT -> 10
-    NoteSide.LEFT -> 20
-    NoteSide.ABOVE -> 30
-    NoteSide.BELOW -> 40
-    NoteSide.OTHER -> 50
-}
-
-/** 规则 3 / 4 命中时「首选那一侧」的名次：排到八个方向之前（2026-10-25：左右都可能首选）。 */
-internal const val NOTE_SIDE_RANK_SIDE_FIRST: Int = -2
-
-/**
- * 另一侧也空着、但不是首选时的名次：排在首选侧之后、四角之前。
- *
- * 首选那一列太窄（缩进只让出几像素）放不下整句时，退回另一侧的正左 / 正右，
- * 而不是直接掉到四角或页边距那条窄缝里。
- */
-private const val NOTE_SIDE_RANK_SIDE_SECOND: Int = -1
-
-/** 右侧已被占时，正右的名次：给一个比正左更大的值，候选链本身仍自洽（实际排序另有硬降位）。 */
-private const val NOTE_SIDE_RANK_TAKEN_RIGHT: Int = 25
-
-/**
- * 四个斜向的名次上界（[noteSideRank] 里右上 = 0 … 左下 = 3）。
- *
- * 满行页边距那一列的候选会被改写成正右 / 正左的名次（10 / 20），它们几何上是「右上 / 右下」
- * 却不是真斜向——凡是要按「真斜向」判断的地方都用这个上界把它们排除掉。
- */
-private const val NOTE_SIDE_RANK_LAST_CORNER: Int = 3
-
-/**
- * 「这一条贴着自己那一行摆，会横着盖住右侧那条的选区」时的方向名次
- * （规则第 8 条，2026-10-25 用户定口）：**左上 → 左下 → 右上 → 右下**，其余照旧。
- *
- * 右侧已经有批注、而本条的框横向会把它那段文字整个罩住时，右侧那片空白是**右边那条的**
- * ——本条的框摆过去，两条的引线要在同一片空白里交叉，读者也分不清哪条批注在说哪段字。
- * 所以先走左侧；左侧实在放不下才回到右上 / 右下，并且**按距离就近取**，不再往页面另一头跑。
- */
-private fun coveringSideRank(side: NoteSide): Int = when (side) {
-    NoteSide.ABOVE_LEFT -> 0
-    NoteSide.BELOW_LEFT -> 1
-    NoteSide.ABOVE_RIGHT -> 2
-    NoteSide.BELOW_RIGHT -> 3
-    NoteSide.ABOVE -> 4
-    NoteSide.BELOW -> 5
-    NoteSide.RIGHT -> 6
-    NoteSide.LEFT -> 7
-    NoteSide.OTHER -> 8
 }
 
 /** 让位／自行挪开时最多试几步（每步让到最近的挡路框之外，再判一次）。 */
@@ -719,6 +651,14 @@ internal data class NoteCandidate(
     /** 框到锚点墨迹的边到边最短距离。 */
     val distance: Float,
     /**
+     * 排序用的距离（缺省 = [distance]）。
+     *
+     * 竖直相邻、近侧不足 1em 的「贴着字放」在空白里其实推得出 1em 时按 1em 计
+     * （2026-12-09 用户定口）：段间距 / 宽行距让出来的空白，不该永远输给离字 3px 的斜角。
+     * 框本身不动，只有名次按这个值比。
+     */
+    val rankDistance: Float = distance,
+    /**
      * 超出这个方向「自然留白」的距离（2026-10-27 用户定口：位置选择改为就近）。
      *
      * 正右 / 正左的自然留白是 [NoteMetrics.sideGap]；正上 / 正下是 1em（竖线引线空档）；
@@ -756,25 +696,11 @@ internal data class NoteCandidate(
      */
     val marginTier: Int = NOTE_MARGIN_TIER_PREFERRED,
     /**
-     * 这个候选的方向名次（规则第 3 / 4 / 5 条一起决定）：默认取 [noteSideRank]，
-     * 命中「右侧还有 1em 以上空白」或「左侧有缩进」时由生成端提前。
-     * 存在候选上而不是排序时现算：它取决于**这一行**的几何，不是方向的固定属性。
-     */
-    val sideRank: Int = noteSideRank(NoteSide.OTHER),
-    /**
      * 规则第 10 条「跨越其他标注视同跨行」：这个框与锚点之间**隔着几行别的批注墨迹**。
      *
      * 排序时按 `ring + crossed` 比远近：同一圈里，要越过别人那条的路子排到没越过的后面去。
      */
     val crossed: Int = 0,
-    /**
-     * 这个框是不是落在批注**自己那一侧**（2026-11-02 用户定口）。
-     *
-     * 同一行有多条批注时，左边那几条用左边的位置（左上 / 左下 / 正左），右边的反过来：
-     * 摆到对面去，引线只能贴着正文横穿回来，一定与同排别的引线交叉。
-     * 左右按这一行所有批注的整体跨度分，这一行只有本条批注时不判（`true`）。
-     */
-    val nativeHalf: Boolean = true,
     /**
      * 这个候选是不是来自**基准行**（多行选区取末行）。只作同距、同向时的最后决胜：
      * 首行 / 末行都够近时仍贴末行，保持「基准行」口径稳定；首行更近或更合适时照常赢。
@@ -875,6 +801,7 @@ internal fun NoteCandidate.movedTo(
     return copy(
         rect = rect,
         distance = d,
+        rankDistance = d,
         excessDistance = if (excess <= NOTE_GEOM_EPS) {
             0f
         } else {
@@ -1223,18 +1150,15 @@ internal enum class NoteCandidateScope {
  * - 留白分两档（[NOTE_MARGIN_TIER_PREFERRED] / [NOTE_MARGIN_TIER_FAR_MIN]）：空间够时四周 1em；
  *   不够只把**远离正文那一侧**收到 0.1em。**正上 / 正下**近侧的 1em 是竖线引线空档，
  *   一律保留，推不出就不给这个方向；**四个斜向**近侧固定 2px——横向错开的那一个字才是
- *   L 形引线的走廊（2026-10-27 用户定口）。
+ *   L 形引线的走廊（2026-10-27 用户定口）。那块空白放得下 1em 竖直引线时，贴着字的斜角
+ *   只是「行距太窄画不出箭头」的退路：它照原位生成，但**名次按 1em 计**（2026-12-09 用户定口），
+ *   不再凭离字那几像素抢在正上 / 正下前面。
  *
  * 可用宽高从「包含该点的极大空闲矩形」里扣：空白已按**最小**留白（0.1em）切好，
  * 候选再按档位把首选留白补回去。
  *
  * @param otherRowLeft 同一页上**其他批注**在每一行的最左墨迹（行序 → x）。同一行有多条批注时，
  *   落在该行上方 / 下方的框要给左侧那条留出引线空档（见下方 `leftReserve`）。
- * @param rightInk 同一行上**在本条右边**那些批注的墨迹矩形：本条的整句宽在右侧会把它们整个罩住时，
- *   这一条判为「会遮挡右侧文字区域」——方向改成左上 → 左下 → 右上 → 右下，同排也要让右边那条先取位
- *   （规则第 8 条，2026-10-25 用户定口）。默认空 = 不判。
- * @param covering 这一条是不是「会遮挡右侧文字区域」。`null` 按 [rightInk] 现算；
- *   布点时由调用方一次算好传进来，避免每批候选都重算。
  * @param contentRight **版心右缘**（页坐标）：锚点末行在这条线左边还留着 1em 以上空白时，
  *   正右提到最前（规则第 3 条）。默认无上限 = 不做这个提前（单测与直接调用）。
  * @param contentLeft **版心左缘**（页坐标）：右侧没余地、但这一行左侧有明显缩进时，
@@ -1250,18 +1174,8 @@ internal fun noteCandidates(
     maxCandidates: Int = MAX_CANDIDATES_PER_NOTE,
     sizer: NoteTextSizer = EstimatedNoteTextSizer,
     charWidthPx: Float = metrics.em / NOTE_BUBBLE_FONT_RATIO,
-    /**
-     * 同一行上**这一行所有批注**墨迹的并集（含本条，按行号索引）。
-     *
-     * 2026-11-02 用户定口：同一行有多条批注时，左边的用左边的位置、右边的用右边的位置。
-     * 「左 / 右」按**这一行几条批注的整体跨度**分，不按版心中线——一行短句可能整条都落在
-     * 版心左半边，按版心分会让整行批注全被判成「左边」。
-     */
-    rowSpan: Map<Int, Rect> = emptyMap(),
     /** 同一行上其他批注在这一行的最左墨迹（按行号）：本行不是最左那条时，左上 / 左下要让过首字。 */
     otherRowLeft: Map<Int, Float> = emptyMap(),
-    rightInk: List<Rect> = emptyList(),
-    covering: Boolean? = null,
     contentRight: Float = Float.MAX_VALUE,
     contentLeft: Float? = null,
     scope: NoteCandidateScope = NoteCandidateScope.ALL,
@@ -1370,64 +1284,6 @@ internal fun noteCandidates(
     val cornerRightX = firstInk.left + charW
     val cornerLeftX = lastInk.right - charW
 
-    // 规则 3 / 4（2026-10-25 用户定口）：
-    // - 只有右侧离版心还有 1em 以上空档 ⇒ 正右首选；
-    // - 只有这一行左侧有明显缩进 ⇒ 正左首选；
-    // - 两边都空着（左缩进 + 右非满行）⇒ 看选区在这一行里**偏左还是偏右**：
-    //   哪边空档小（离得近）就走哪边。偏左 = 左侧空档比右侧小。
-    // contentRight 缺省时退回「本页空白能到的最右缘」：直接调用（单测）没有版心边界，
-    // 但空白本身仍有右缘，照样能判断「这一行右边还有没有 1em」。
-    val rightEdge = if (contentRight < Float.MAX_VALUE / 2f) {
-        contentRight
-    } else {
-        freeRects.maxOfOrNull { it.right } ?: contentRight
-    }
-    val leftGap = contentLeft?.let { baseRow.rect.left - it }
-    val rightGap = rightEdge - baseRow.rect.right
-    val leftRoom = leftGap != null && leftGap > preferred
-    val rightRoom = rightGap > preferred
-    // 2026-10-26 用户定口：左侧有缩进时，**只有本行最左侧那条**可以优先考虑左侧；
-    // 同一行其余批注仍按「右上/右下 → 左上/左下 → 正右 → 正左 → 正上 → 正下」的通常名次。
-    // `otherRowLeft` 里存的是其他批注在这一行的最左墨迹，比本条更左就说明本条不是最左。
-    val leftmostOnRow = otherRowLeft[base]?.let { it >= firstGlyph.left - NOTE_GEOM_EPS } ?: true
-    val leftFirst = leftmostOnRow && when {
-        leftRoom && rightRoom -> leftGap!! < rightGap
-        leftRoom -> true
-        else -> false
-    }
-    val rightFirst = rightRoom && !leftFirst
-
-    // 同侧（2026-11-02 用户定口）：同一行有多条批注时，左边的用左边的位置（左上 / 左下 / 正左），
-    // 右边的用右边的位置。**按这一行几条批注的整体跨度分左右**，不按版心中线：一行短句可能
-    // 整条都落在版心左半边，按版心分会把整行批注都判成「左边」。这一行只有本条批注时不判
-    // （没有左右的分别，规则不适用）。
-    val anchorMidX = (anchor.left + anchor.right) / 2f
-    val rowInk = rowSpan[base]
-    val groupLeft = min(anchor.left, rowInk?.left ?: anchor.left)
-    val groupRight = max(anchor.right, rowInk?.right ?: anchor.right)
-    val groupMidX = (groupLeft + groupRight) / 2f
-    val aloneOnRow = groupRight - groupLeft <= anchor.right - anchor.left + NOTE_GEOM_EPS
-
-    // 规则第 8 条（2026-10-25 用户定口）：整句宽会罩住右侧那条的选区 ⇒ 本条先走左侧。
-    // 只在**这一条自己的基准行**上判；判据用整句一行的自然宽，不看某个候选碰巧折成多宽。
-    val coversRightText = covering
-        ?: noteCoversRightText(note, lines, rightInk, metrics, charWidthPx, sizer)
-    // 规则第 8 条的让位只给**文字靠左的那条**（2026-11-24 用户定口，真机「详细 / 讨论」）：
-    // 本条锚点自己在这一段批注里就靠右时，右下那片空白本来就是它的。整句自然宽会横跨右侧
-    // 那条，不该因此把这条整个改到左边去——左下被先放的那条挡住，再横着滑回选区正下方
-    // 两像素处，读者看到的就是「右下明明空着，批注却贴在自己正下方」。
-    val coveringLeftOnly = coversRightText && anchorMidX <= groupMidX
-
-    fun sideRankOf(side: NoteSide, coveringNow: Boolean = coveringLeftOnly): Int = when {
-        // 会遮住右侧文字的，先左侧、再右侧，规则 3 / 4 的「首选一侧」也让位给它。
-        coveringNow -> coveringSideRank(side)
-        leftFirst && side == NoteSide.LEFT -> NOTE_SIDE_RANK_SIDE_FIRST
-        rightFirst && side == NoteSide.RIGHT -> NOTE_SIDE_RANK_SIDE_FIRST
-        // 首选那一列放不下（缩进只让出几像素）时，退回另一侧的正左 / 正右，再轮到四角。
-        leftFirst && rightRoom && side == NoteSide.RIGHT -> NOTE_SIDE_RANK_SIDE_SECOND
-        rightFirst && leftRoom && side == NoteSide.LEFT -> NOTE_SIDE_RANK_SIDE_SECOND
-        else -> noteSideRank(side)
-    }
     val out = ArrayList<NoteCandidate>()
     val seen = HashSet<Long>()
 
@@ -1685,20 +1541,37 @@ internal fun noteCandidates(
         // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。凸出 ≥1em 才算错开。
         val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
         val staggered = protrusion + NOTE_GEOM_EPS >= metrics.em
-        if (vertical && verticalGap + NOTE_GEOM_EPS < metrics.em) {
-            if (!staggered) {
-                val mSide = marginSideOf(rowIndex)
-                val glyphs = if (mSide == 0) emptyList() else marginGlyphs(rowIndex)
-                val leg = if (glyphs.isEmpty()) 0f else noteMarginLegPx(metrics.lineH)
-                // 贴着放的唯一例外：原文贴行首 / 行末，且框靠页边距那一头真的伸出了一个走廊
-                // （引线在那一侧竖下去、再横着扎进字的侧面）。伸不出去就没有地方画箭头。
-                snugMargin = when {
-                    glyphs.isEmpty() -> false
-                    mSide > 0 -> rect.right + NOTE_GEOM_EPS >= glyphs.maxOf { it.right } + leg
-                    else -> rect.left <= glyphs.minOf { it.left } - leg + NOTE_GEOM_EPS
-                } && marginCorridor(f, rowIndex, mSide, farExtraX(tier))
-                if (!snugMargin) return
+        // 规则 4 的「贴着放」例外：原文贴行首 / 行末，引线改走页边距那条走廊。
+        // 先判它，下面「把框推出 1em」就不该抢这种候选的落点（规则 13，2026-11-23 用户定口）。
+        if (vertical && verticalGap + NOTE_GEOM_EPS < metrics.em && !staggered) {
+            val mSide = marginSideOf(rowIndex)
+            val glyphs = if (mSide == 0) emptyList() else marginGlyphs(rowIndex)
+            val leg = if (glyphs.isEmpty()) 0f else noteMarginLegPx(metrics.lineH)
+            snugMargin = when {
+                glyphs.isEmpty() -> false
+                mSide > 0 -> rect.right + NOTE_GEOM_EPS >= glyphs.maxOf { it.right } + leg
+                else -> rect.left <= glyphs.minOf { it.left } - leg + NOTE_GEOM_EPS
+            } && marginCorridor(f, rowIndex, mSide, farExtraX(tier))
+        }
+        // 段间距 / 宽行距（2026-12-09 用户定口）：这块空白**放得下 1em 的竖直引线**时，
+        // 贴着字放就不再是「最近」——四个斜角贴着字只是行距那条窄缝里画不出箭头时的退路。
+        // 框停在原地，但**排名按 1em 算**（[rankDistance]）：不这样的话，离字 3px 的斜角永远
+        // 比空白里的 1em 候选「更近」，段间距调多大都轮不到那条空白，x 也就一直停在
+        // 上一行文字末缘。书里行与行之间本来就不一定挨着，那一段空白不该被这一格吃掉。
+        // 空白里推不出 1em（行距本来就窄、这块空白就到这儿为止）时照旧：错开的可以贴着放，
+        // 不错开的这个方向不要。
+        val hugging = vertical && !snugMargin && verticalGap + NOTE_GEOM_EPS < metrics.em
+        var roomToFullGap = false
+        if (hugging) {
+            val away = metrics.preferredMargin - verticalGap
+            val below = solid.top >= inkUnion.bottom - NOTE_GEOM_EPS
+            roomToFullGap = if (below) {
+                solid.bottom + away <= f.bottom + NOTE_GEOM_EPS
+            } else {
+                solid.top - away >= f.top - NOTE_GEOM_EPS
             }
+            // 空白顶到头、推不出 1em：这一格画不出箭头，不错开就不要。
+            if (!roomToFullGap && !staggered) return
         }
         // 规则 4 的横向走廊（2026-12-08 用户定口）：判的是**这块空白放不放得下「框宽 + 1em」**；
         // 放得下就算错开得成，并把框朝远离原文凸出侧平移，**真让出 1em** —— 不是先贴到空白边、
@@ -1782,19 +1655,6 @@ internal fun noteCandidates(
         }
         // 走廊平移只改了 x；竖直位置在推缝之后才算定，落墨区到这里再取一次。
         solid = metrics.solidRect(rect, size.lines)
-        // 规则第 6 条（2026-10-27 用户定口）：满行的左右页边距可以用，但名次排在四个角
-        // 之后。满行在相邻一圈时，几何上会被判成右上 / 右下，这里按「页边距那一列」改用
-        // 正右 / 正左的名次（10 / 20），不会被当成斜向抢在四个角前面。
-        val rowFull = spansContent(lines.getOrNull(rowIndex) ?: baseRow)
-        val inRightMargin = contentRight < Float.MAX_VALUE / 2f &&
-            rect.left >= contentRight - NOTE_GEOM_EPS
-        val inLeftMargin = contentLeft != null &&
-            rect.right <= contentLeft + NOTE_GEOM_EPS
-        val marginRank = when {
-            rowFull && inRightMargin -> noteSideRank(NoteSide.RIGHT)
-            rowFull && inLeftMargin -> noteSideRank(NoteSide.LEFT)
-            else -> null
-        }
         // 规则第 10 条：框与锚点之间隔了几行**别的批注**，就当多跨了几行。
         // `otherRowLeft` 的键就是「这一行有别的批注墨迹」，直接数它们有几行落在这段空档里。
         val crossed = if (otherRowLeft.isEmpty()) {
@@ -1827,13 +1687,20 @@ internal fun noteCandidates(
         // 上边多出十来像素；按它量时框贴到字上反而算「已经压住选区」（距离 0），
         // 在距离排序里白占便宜，同距的「长批注优先」根本轮不到比。
         val distance = note.arrowInk.ifEmpty { note.rects }.minOf { rectDistance(solid, it) }
+        // 排序用的距离：贴着字放（近侧不到 1em）而这块空白里明明放得下 1em 时，按 1em 计。
+        // 框的位置不动（读者看到的还是那条缝），只是不再凭那几像素抢先（2026-12-09 用户定口）。
+        val rankDistance = if (hugging && roomToFullGap) {
+            max(distance, metrics.preferredMargin)
+        } else {
+            distance
+        }
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
         // 排序先比**超出自然留白的那一段**，避免把 1em 的侧边箭头空档误当成「远」。
         val natural = noteNaturalDistance(side, metrics)
         // 亚像素差不算「更远」：浮点误差会让同距的正右输给右上 / 右下。
         // 按 0.5px 分桶，半像素以内的差视觉上分不出来，交给方向名次决胜。
-        val excess = distance - natural
+        val excess = rankDistance - natural
         // 斜向离角落基准的横向偏移（见 [NoteCandidate.cornerOffset]）：排序时先比它再比框顶。
         val cornerOffset = when (side) {
             NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT -> max(0f, rect.left - cornerRightX)
@@ -1853,6 +1720,7 @@ internal fun noteCandidates(
             fixedSide = side,
             ring = ring,
             distance = distance,
+            rankDistance = rankDistance,
             excessDistance = if (excess <= NOTE_GEOM_EPS) {
                 0f
             } else {
@@ -1861,14 +1729,11 @@ internal fun noteCandidates(
             cornerOffset = cornerOffset,
             distanceBand = if (excess <= NOTE_GEOM_EPS) 0 else (excess / metrics.lineH).toInt(),
             marginTier = tier,
-            sideRank = marginRank ?: sideRankOf(side),
             crossed = crossed,
             onBaseRow = rowIndex == base,
             corridorPx = corridorPx,
             corridorEnough = corridorEnough,
             snugMargin = snugMargin,
-            nativeHalf = aloneOnRow || coversRightText ||
-                ((rect.left + rect.right) / 2f <= groupMidX) == (anchorMidX <= groupMidX),
             anchorRow = rowIndex,
             anchor = anchorGeometry,
         )
@@ -2776,53 +2641,6 @@ internal fun noteBubblePlacements(
         }
         n.annotationId to merged
     }
-    // 这一行**所有**批注墨迹的并集：判「本条在这行里偏左还是偏右」（2026-11-02 用户定口）。
-    val rowSpans = HashMap<Int, Rect>()
-    for (n in ordered) {
-        for (r in n.rects) {
-            val row = nearestLineIndex(r, lines) ?: continue
-            rowSpans[row] = rowSpans[row]?.let { rectUnion(listOf(it, r)) } ?: r
-        }
-    }
-    // 同一行上**在本条右边**那些批注的墨迹（2026-10-25 用户定口，规则第 8 条）：
-    // 本条的框横向把这几个字整个罩住时，右上 / 右下就要让给左侧——否则两条批注的引线
-    // 要在同一片空白里交叉，读者分不清哪条批注在说哪段字。
-    val inkRows = ordered.associate { n ->
-        n.annotationId to n.rects.mapNotNull { ink -> nearestLineIndex(ink, lines)?.let { ink to it } }
-    }
-    val rightInks = ordered.associate { n ->
-        // 「本行」用布点的基准行（多行选区取末行）——和 [noteCoversRightText] 以及取位用的是同一行。
-        val base = noteBaseRow(n.rects, lines) ?: inkRows.getValue(n.annotationId).minByOrNull { it.second }?.second
-        val out = ArrayList<Rect>()
-        if (base != null) {
-            val myLeft = inkRows.getValue(n.annotationId)
-                .filter { it.second == base }
-                .minOfOrNull { it.first.left } ?: n.rects.minOf { it.left }
-            for (m in ordered) {
-                if (m.annotationId == n.annotationId) continue
-                for ((ink, row) in inkRows.getValue(m.annotationId)) {
-                    if (row == base && ink.left > myLeft + NOTE_GEOM_EPS) out += ink
-                }
-            }
-        }
-        n.annotationId to out
-    }
-
-    // 规则第 8 条（2026-10-25 用户定口）：这一条贴着自己那一行摆会罩住右侧那条的选区吗？
-    // 每条只算一次（整句自然宽 + 基准行），候选分批发的时候直接复用这个结论。
-    val coveringIds = ordered
-        .filter { n ->
-            noteCoversRightText(
-                note = n,
-                lines = lines,
-                rightInk = rightInks.getValue(n.annotationId),
-                metrics = metrics,
-                charWidthPx = body,
-                sizer = noteTextSizer,
-            )
-        }
-        .mapTo(HashSet(ordered.size)) { it.annotationId }
-
     // 候选：整页每块空白都算（规则 1 只比距离，不再按圈分批要空白），
     // 而且只要**整句放得下**的候选项——规则 8 取消了截断：折行都放不下就直接塌成小图标。
     fun generate(note: NoteInk): List<NoteCandidate> = noteCandidates(
@@ -2834,14 +2652,7 @@ internal fun noteBubblePlacements(
         // 「一个汉字」按正文字号算：斜向摆法要据此把框挪开首 / 末字符。
         charWidthPx = body,
         otherRowLeft = otherRowLefts.getValue(note.annotationId),
-        // 同一行几条批注的墨迹并集：本条偏左就用左边的位置，偏右反过来（2026-11-02 用户定口）。
-        rowSpan = rowSpans,
-        // 同一行右侧那几条的墨迹：本条整句宽会罩住它们时，先走左侧（规则 8）。
-        rightInk = rightInks.getValue(note.annotationId),
-        covering = note.annotationId in coveringIds,
-        // 版心右缘：判断「这一行右侧还有没有 1em 以上空白」，决定正右是否提到最前（规则 3）。
         contentRight = contentRight,
-        // 版心左缘：右侧没余地时，看这一行左侧有没有明显缩进，决定正左是否提到最前（规则 4）。
         contentLeft = contentLeft,
         scope = NoteCandidateScope.ALL,
         completeOnly = true,
@@ -3063,38 +2874,6 @@ private fun noteRightOnRow(rects: List<Rect>, lines: List<NoteTextLine>, rowInde
     return (onRow.ifEmpty { rects }).maxOf { it.right }
 }
 
-/**
- * 规则第 8 条（2026-10-25 用户定口）：**这一条贴着自己那一行摆时，会不会横着罩住右侧那条的选区**。
- *
- * 判据：整句一行的自然宽（含两侧内缩）从右上 / 右下基准（基准行首字左缘 + 一个字）往右量，
- * 只要把右侧任一选区的墨迹**整个**罩进去，就算会遮挡。
- *
- * 用「整句一行的自然宽」而不是某个候选的实际框宽：候选折行后会变窄，用它判会让同一条批注
- * 在折行与不折行之间来回改变方向；用户定的是「这条批注会不会挡住右边」，与摆法无关。
- */
-internal fun noteCoversRightText(
-    note: NoteInk,
-    lines: List<NoteTextLine>,
-    rightInk: List<Rect>,
-    metrics: NoteMetrics,
-    charWidthPx: Float,
-    sizer: NoteTextSizer = EstimatedNoteTextSizer,
-): Boolean {
-    if (rightInk.isEmpty() || lines.isEmpty()) return false
-    val base = noteBaseRow(note.rects, lines) ?: return false
-    val baseGlyphs = note.rects
-        .filter { nearestLineIndex(it, lines) == base }
-        .sortedBy { it.left }
-    val firstGlyph = baseGlyphs.firstOrNull() ?: note.rects.minByOrNull { it.left } ?: return false
-    val width = sizer.naturalWidth(note.text.trim(), metrics.em) +
-        metrics.padX + metrics.rightPadFor(note.text)
-    if (width <= 0f) return false
-    val left = firstGlyph.left + max(charWidthPx, 1f)
-    val right = left + width
-    return rightInk.any { ink ->
-        left <= ink.left + NOTE_GEOM_EPS && right >= ink.right - NOTE_GEOM_EPS
-    }
-}
 
 
 /**
@@ -4550,7 +4329,24 @@ internal fun routeNoteArrow(
         // 一折的 L 型引线**一律**收成起点到终点的单段弧线（2026-12-09 用户定口：所有 L 型
         // 引线都直接画弧，不分长短、不分哪一侧）：两端点不动，两端的切线分别顺着原来的两条腿，
         // 中间不再有直角。弧压到字 / 框 / 别的引线时，才退回原来的直角折线。
-        if (chosen.clear && clipped.points.size == 3) {
+        //
+        // **隔行的 L 不画弧**（2026-12-09 用户补充）：框与要指的那一行之间还隔着别的正文行
+        // （批注得从别的行中间穿过去）时，单根弧从那些行上扫过去，读者看不出它要穿到哪儿；
+        // 这时保留直角折线——先沿着行间空白横着让开，再竖直落到目标行。相邻（框就贴在那一行
+        // 的上 / 下 / 左 / 右，中间没有别的行）才按上面的口径把 L 收成弧。
+        // 角部 L 走的是 `finish(corner, null)`，没有 [ArrowTarget]：这时按「要指那一行的墨迹」
+        // 反找它的行盒，判定同样成立。
+        val aim = rectUnion(if (targetInk.isEmpty()) inkRects else targetInk)
+        val targetRow = target?.box ?: lineBoxes.firstOrNull {
+            it.top <= aim.center.y && it.bottom >= aim.center.y
+        } ?: aim
+        val rowsBetween = lineBoxes.count { b ->
+            (b.top >= targetRow.bottom - NOTE_GEOM_EPS &&
+                b.bottom <= bubble.top + NOTE_GEOM_EPS) ||
+                (b.bottom <= targetRow.top + NOTE_GEOM_EPS &&
+                    b.top >= bubble.bottom - NOTE_GEOM_EPS)
+        }
+        if (chosen.clear && clipped.points.size == 3 && rowsBetween == 0) {
             arrowArcFromElbow(
                 clipped.points,
                 bubbleEm,

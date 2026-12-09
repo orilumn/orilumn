@@ -231,7 +231,7 @@ class NoteBubblesTest {
         assertEquals(1, bubbles.size)
         val b = bubbles.single()
         val m = NoteMetrics.forBody(20f)
-        assertEquals("行尾摆法应留出箭头空档", 200f + m.sideGap, b.leftPx, 0.5f)
+        assertEquals("行尾摆法应留出箭头空档（1em 按墨迹到墨迹算）", 200f + m.nearGapX, b.leftPx, 0.5f)
         assertTrue("应与自己那一行横向对齐，实际 top=${b.topPx}", b.topPx < 40f)
         assertEquals(1, b.maxLines)
         assertTrue(b.widthPx > 0f)
@@ -249,7 +249,7 @@ class NoteBubblesTest {
             listOf(NoteTextLine(rect = line, index = 0, inkRight = 180f)),
         )
         val right = list.first { it.side == NoteSide.RIGHT }
-        assertEquals("留白应从末字墨迹右缘量起", 180f + noteMetrics.sideGap, right.rect.left, 0.5f)
+        assertEquals("留白应从末字墨迹右缘量起", 180f + noteMetrics.nearGapX, right.rect.left, 0.5f)
     }
 
     /** 左侧同理：行首缩进 / 引号的 advance 空白不算，从首字墨迹左缘往左留 1em。 */
@@ -262,7 +262,7 @@ class NoteBubblesTest {
             listOf(rect(0f, 0f, 128f, 800f)),
             listOf(NoteTextLine(rect = line, index = 0, inkLeft = 130f)),
         ).first { it.side == NoteSide.LEFT }
-        assertEquals("留白应从首字墨迹左缘量起", 130f - noteMetrics.sideGap, left.rect.right, 0.5f)
+        assertEquals("留白应从首字墨迹左缘量起", 130f - noteMetrics.nearGapX, left.rect.right, 0.5f)
     }
 
     /** 只收行两端的 advance 空白；行内词缝仍被障碍整段盖住，不算能放批注的空白。 */
@@ -1355,9 +1355,10 @@ class NoteBubblesTest {
         val b = bubbles.single()
         val bottom = b.topPx + b.maxLines * noteLine
         assertTrue("应落在锚点上方：bottom=$bottom", bottom <= 100f + 0.5f)
+        // 1em 从**墨迹到墨迹**算（A 口径）：框边只让出 1em − 内缩。
         assertEquals(
             "框左缘越过选区左缘 1em：left=${b.leftPx}",
-            anchor.left - noteMetrics.em,
+            anchor.left - noteMetrics.nearGapX,
             b.leftPx,
             0.5f,
         )
@@ -3844,8 +3845,8 @@ class NoteBubblesTest {
             0.5f,
         )
         assertEquals(
-            "框右缘要越过选区右缘 1em：right=${belowRight.rect.right}",
-            row.right + noteMetrics.em,
+            "框右缘要越过选区右缘 1em（墨迹到墨迹）：right=${belowRight.rect.right}",
+            row.right + noteMetrics.nearGapX,
             belowRight.rect.right,
             0.5f,
         )
@@ -4900,7 +4901,7 @@ class NoteBubblesTest {
         )
         assertTrue(
             "313 的框要给原文右侧让出 1em 真空白（不能压在 956 那一段正文上）：left=${long.leftPx}",
-            long.leftPx >= 956f + long.fontPx - 1f,
+            long.leftPx + long.fontPx * NOTE_BUBBLE_PAD_RATIO >= 956f + long.fontPx - 1f,
         )
         // 引线：高亮标注一律停在行盒 / 高亮底色的外侧（规则第 9 条，没有例外），
         // 不退回字墨迹；竖缝不够时靠「先横后竖」的 L 把它画出来。

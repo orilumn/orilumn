@@ -1995,6 +1995,46 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `note above the line start does not squeeze through the gap beside the punctuation`() {
+        // 真机「尝试」（2026-12-09）：选区贴在行首，中间那一行的「么」与「，」之间只有 2px
+        // 字缝，缝的中点离选区左缘才 4.5px——旧实现把它当正常入口，竖线正好落在高亮框的
+        // 左边框上，读者看成「这条批注指着那个框」。0.5em 收角之后应该改走「，」与「对」
+        // 之间那条缝（在收角区间里），箭头落进「尝」字。
+        val ink = listOf(
+            rect(311.5f, 1299.5f, 354.5f, 1343.5f),
+            rect(356.5f, 1300.5f, 401.5f, 1343.5f),
+        )
+        val box = rect(0f, 1285f, 1920f, 1354f)
+        val selection = rect(309.5f, 1285f, 401.5f, 1354f)
+        val middle = listOf(
+            rect(150f, 1240f, 230f, 1284f),
+            rect(232f, 1240f, 313f, 1284f),
+            rect(315f, 1266f, 336f, 1284f),
+            rect(347f, 1240f, 411f, 1284f),
+            rect(413f, 1240f, 495f, 1284f),
+        )
+        val arrow = routeNoteArrow(
+            bubble = rect(228.5f, 1166.4f, 511.3f, 1225f),
+            inkRects = ink,
+            glyphs = middle,
+            lineH = 43f,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(box),
+            targetInk = ink,
+            cornerInk = listOf(selection),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条竖线直落：$pts", 2, pts.size)
+        assertEquals("箭头停在行盒上边", box.top, pts.last().y, 0.01f)
+        // 0.5em = 半个字高（22px）：落点得在选区左缘 22px 之外，不能贴着高亮框的左边框。
+        assertTrue(
+            "落点要收进 0.5em：pts=$pts，选区左缘=${selection.left}",
+            pts.last().x >= selection.left + 22f - 0.5f,
+        )
+        assertTrue("还得落在字身上：$pts", pts.last().x in ink[0].left..ink[1].right)
+    }
+
+    @Test
     fun `note beside its word crosses the gap between lines instead of the line box`() {
         // 真机「变化」（2026-12-07）：框落在同一行的右侧、与原文几乎同一水平线。引线本该
         // 「竖出 → 行间横穿 → 竖进」，实际却贴着行盒顶边横着抹过去（y 只差 1px 就压到字），

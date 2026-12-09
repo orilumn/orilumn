@@ -5403,9 +5403,17 @@ private fun arrowBelowEntries(
     // 字距只有一两个像素时两边各退 2px 都**跨进隔壁字里**，这条缝就一个候选也没有——缝明明
     // 空着，引线却只能从几十像素外那条宽缝绕过去。缝本身是干净的（两侧各留半个像素，引擎
     // 就判「不穿字」，见 [ARROW_GLYPH_TOL_PX]），所以直接把中点当正常入口，不占突破名额。
+    // 0.5em 收角同样管字缝的中点（规则第 4 条）：缝得落在「框 ∩ 选区各收 0.5em」那条带里。
+    // 不然选区边上那道标点缝（中点离选区左缘只有四五像素）会被当成入口，箭头看着就是
+    // 指着高亮框的边框（2026-12-09 真机「尝试」：竖线落在高亮框的左边框上，而不是
+    // 「尝」字中间）。区间外的缝按「突破」处理：第一遍不用，第一遍一条路都没走通时
+    // （[breakoutAllowed]）再放进来，跟 [edgePoints] 的 `put` 一个口径。
+    val bandLo = min(bandA, bandB) - NOTE_GEOM_EPS
+    val bandHi = max(bandA, bandB) + NOTE_GEOM_EPS
     val gaps = verticalGapCentres(anchor.left, anchor.right, y, nearBubble, obstacles)
+        .filter { g -> breakoutAllowed || (g >= bandLo && g <= bandHi) }
         .filter { g -> picked.none { abs(it.at - g) < 0.5f } }
-        .map { g -> ArrowEdgePoint(g, breakout = false) }
+        .map { g -> ArrowEdgePoint(g, breakout = g < bandLo || g > bandHi) }
     return (gaps + picked).map { p ->
         ArrowEntry(
             Offset(p.at, y), horizontal = false,

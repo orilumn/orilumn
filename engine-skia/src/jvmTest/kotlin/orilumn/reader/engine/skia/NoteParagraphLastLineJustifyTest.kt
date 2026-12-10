@@ -8,15 +8,15 @@ import org.junit.Test
 import kotlin.math.abs
 
 /**
- * **段落末行与强制换行行都不拉伸**（真机：批注正文第一段第二行明明是段落末行，只因为
- * 下面又写了一段，就被两端对齐莫名拉开字距）。
+ * **批注文字一律左对齐、任何行都不拉伸**（2026-12-10 用户定口）。
  *
- * 根因：末行判据只看 `range.last` 是否到**整个叶文本末尾**。批注多段正文用 `\n` 拼接在一份
- * 文本里 ⇒ 除最后一段外，每段末行都被当作「段中行」；正文里 `<br>` / `white-space: pre`
- * 分行的段落（版权页那种一行一条）同理。
+ * 批注以前跟着正文走两端对齐：窄框里行尾的 slack 摊进十来条 CJK 字缝，字距被明显撑开，
+ * 多段批注的段末行也被拉（2026-12-07 先修过段末行，2026-12-10 干脆整体改左对齐）。
+ * 断行器收 `alignment` 但不参与断点（断点纯按宽度算），所以断行结果与改对齐前完全一致，
+ * 只有落墨的 x 位变回自然字距。
  *
- * 判据现在是全仓唯一实现 [isLastLineOf]，落墨、点按命中、簇位轨补右缘三处同源。
- * 这条锁同时管住两半：段落末行**不**拉伸，段中行**仍**拉伸（别把两端对齐整体关掉）。
+ * 第二条锁的是全仓唯一的末行判据 [isLastLineOf]——正文的两端对齐还靠它
+ * （段落末行、以强制换行结束的行不拉伸），批注虽不再拉伸，判据本身仍须成立。
  */
 class NoteParagraphLastLineJustifyTest {
 
@@ -33,8 +33,8 @@ class NoteParagraphLastLineJustifyTest {
     }
 
     @Test
-    fun `批注多段文字里，前面各段的末行不拉伸，段中行仍两端对齐`() {
-        // 两段，段间 `\n`。第一段折成三行（第二、三行是段中行与段末行），第二段一行。
+    fun `批注多段文字一律左对齐，任何一行都不被拉伸`() {
+        // 两段，段间 `\n`。第一段折成多行（含段中行与段末行），第二段一行。
         val text = "第一段第一行写得比较长一些让它折成两行第二行的字不多但是也不少\n第二段只有几个字"
         val draw = NoteTextLayout.drawLines(
             spec, text, fontPx = 40f, lineHeightRatio = 1.5f, widthPx = 460, maxLines = 10,
@@ -50,15 +50,9 @@ class NoteParagraphLastLineJustifyTest {
         }
         assertEquals("两段 ⇒ 两个段落末行", 2, paragraphLast.count { it })
 
-        var sawStretchedInnerLine = false
         draw.lines.forEachIndexed { idx, line ->
-            if (paragraphLast[idx]) {
-                assertTrue("段落末行不得拉伸：${line.range}", gapIsNatural(line))
-            } else if (!gapIsNatural(line)) {
-                sawStretchedInnerLine = true
-            }
+            assertTrue("批注任何一行都不得拉伸（左对齐）：第 ${idx + 1} 行 ${line.range}", gapIsNatural(line))
         }
-        assertTrue("段中行必须仍被两端对齐拉开（锁住修复没有把对齐关掉）", sawStretchedInnerLine)
     }
 
     @Test

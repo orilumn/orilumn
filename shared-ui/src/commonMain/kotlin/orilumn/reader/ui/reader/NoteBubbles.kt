@@ -974,6 +974,15 @@ internal data class NoteMetrics(
         }
 
     /**
+     * 透明框**底边**到末行字墨迹底边的那段看不见的行距（有底色 / 边框时为 0）。
+     *
+     * 框贴在空白下沿、又落在原文上方时，读者看到的字比框边多让出这一段；下方候选是框顶贴边，
+     * 只让出 [inkTopInset]。只用于**名次**把这段看不见的空白扣掉，不改框高与落位。
+     */
+    val verticalBottomLead: Float
+        get() = if (framed) 0f else max(0f, lineH - inkTopInset - inkH)
+
+    /**
      * 可用高 [maxHeight] 最多能放几行（0 = 一行都放不下）。
      *
      * 带底色 / 边框：可见的框铺满整行行盒，一行要占 [lineH]；不带：框是透明的，
@@ -1852,7 +1861,13 @@ internal fun noteCandidates(
         // 那种情况不会被打扰——那一行右边只剩几十像素，一行放不下，[sideOneLine] 为 false。
         val retreat = if (above && sideOneLine) 1 else 0
         val retreatLines = extraLines + retreat
-        val rankDistance = distance + retreatLines * metrics.lineH
+        // 框在原文**上方**、且本行没有「一行放得下」的侧边空档时，框底那段看不见的行距
+        // 会替读者把字推远：框底贴着空白下沿，可见字墨迹还要再上移一整段
+        // （[NoteMetrics.verticalBottomLead]）；下方候选是框顶贴边，只让出一小截起笔内缩。
+        // 同一段空白因此总被判给下方（真机「弹簧」）。名次把这段看不见的空白扣掉——
+        // 框本身不动，只让上下按同一段**真实留白**比距离。
+        val bottomLead = if (above && !sideOneLine) metrics.verticalBottomLead else 0f
+        val rankDistance = max(0f, distance - bottomLead) + retreatLines * metrics.lineH
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
         // 排序先比**超出自然留白的那一段**，避免把 1em 的侧边箭头空档误当成「远」。

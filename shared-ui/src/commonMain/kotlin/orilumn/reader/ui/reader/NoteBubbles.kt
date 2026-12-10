@@ -4507,10 +4507,25 @@ internal fun routeNoteArrow(
             val edgeInset = min(bubbleEm * 0.5f, bubble.height * 0.5f)
             val loY = bubble.top + edgeInset
             val hiY = bubble.bottom - edgeInset
-            val ys = if (below) {
-                floatArrayOf(hiY, bubble.center.y, loY)
+            // 框顶 / 框底几乎贴着行盒时，半个 em 的内缩根本放不进去：出口会被推到框的另一头，
+            // 正好落在下面那条批注的框 / 引线上（真机「不足以引发质的形变。」：近端三个出口全撞
+            // 橙色「弹性形变」的框，于是横穿 505px 去指选区开头）。这时补一个**朝正文那一侧**
+            // 的出口：竖段只留够画箭头的一小截，横段就能走在框与邻框之间的空档里。
+            val nearEdgeY = if (below) {
+                bubble.top + min(shortTail + 1f, bubble.height * 0.5f)
             } else {
-                floatArrayOf(loY, bubble.center.y, hiY)
+                bubble.bottom - min(shortTail + 1f, bubble.height * 0.5f)
+            }
+            val tight = if (below) {
+                bubble.top - yEntry < edgeInset && nearEdgeY > yEntry + NOTE_GEOM_EPS
+            } else {
+                yEntry - bubble.bottom < edgeInset && nearEdgeY < yEntry - NOTE_GEOM_EPS
+            }
+            val ys = when {
+                below && tight -> floatArrayOf(nearEdgeY, hiY, bubble.center.y, loY)
+                below -> floatArrayOf(hiY, bubble.center.y, loY)
+                tight -> floatArrayOf(nearEdgeY, loY, bubble.center.y, hiY)
+                else -> floatArrayOf(loY, bubble.center.y, hiY)
             }
 
             /**
@@ -4532,8 +4547,10 @@ internal fun routeNoteArrow(
                 val edgeX = if (exitRight) bubble.right else bubble.left
                 if (abs(xEntry - edgeX) < minCorridor) return null
                 var out: ArrowPath? = null
+                val yMin = if (tight) min(min(loY, hiY), nearEdgeY) else min(loY, hiY)
+                val yMax = if (tight) max(max(loY, hiY), nearEdgeY) else max(loY, hiY)
                 for (y in ys) {
-                    val y0 = clampInset(min(loY, hiY), max(loY, hiY), y)
+                    val y0 = clampInset(yMin, yMax, y)
                     rawX[0] = edgeX
                     rawY[0] = y0
                     rawX[1] = xEntry

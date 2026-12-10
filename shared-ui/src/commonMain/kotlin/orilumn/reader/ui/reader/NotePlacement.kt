@@ -738,6 +738,55 @@ internal fun shareBlankNotes(
                 .filter { sameBlank(it.freeRect, blank) }
                 .minWithOrNull(order)
         }
+        /**
+         * 这条批注**最近的候选就在本空白里**（距离决定「用不用这块空白」，不是先到先得）。
+         *
+         * 只把这块空白当退路、当前恰好落在这里的批注（最近候选在别的空白）不算它的主人：
+         * 整组排不下时先请它们出去，别让它们占住主人自己的近位（规则 1 / 7）。
+         */
+        fun nearestIsHere(id: Long): Boolean {
+            val list = candidatesByNote[id].orEmpty()
+            val nearest = list.minOfOrNull { noteDistanceBucket(it.rankDistance) } ?: return false
+            return list.any { sameBlank(it.freeRect, blank) && noteDistanceBucket(it.rankDistance) == nearest }
+        }
+        /**
+         * 整组排不下、或排下来把主人挤出近位时的退路方案：**只排「最近候选在此」的批注**，
+         * 把「当前落在此、最近候选在别处」的批注请到它自己下一个最近的可行位置
+         * （不得因此多折一行）。
+         *
+         * 真机 313 / 318：318 被更长的 317 从脚下那块空白挤出来后，临时落在 313 的空白里；
+         * 两条一行框上下错开十几像素，`mostlyOverlapping` 判不成争抢，穷举两种顺序又都排不下，
+         * 结果 318 继续占着这块空白，313 被迫折成两行。请 318 回到它自己的最近空白后，
+         * 313 就能保住一行。
+         */
+        fun arrangeEvictingFallbacks(anchored: List<Long>, fallbacks: List<Long>): List<NoteChoice>? {
+            if (anchored.isEmpty() || fallbacks.isEmpty()) return null
+            var anchorPlan: List<NoteChoice>? = null
+            for (o in orders(anchored)) {
+                val arrangement = arrange(o, blank, outside) ?: continue
+                if (anchorPlan == null || better(arrangement, anchorPlan!!)) anchorPlan = arrangement
+            }
+            val kept = anchorPlan ?: return null
+            val used = kept.mapTo(ArrayList()) { it.candidate }
+            val moved = ArrayList<NoteChoice>(fallbacks.size)
+            for (id in fallbacks) {
+                val note = byId[id] ?: return null
+                val cur = chosen[id]
+                val spot = bestElsewhere(id, outside + used + moved.map { it.candidate }) ?: return null
+                if (cur != null && spot.lines > cur.candidate.lines) return null
+                moved += NoteChoice(note, spot)
+                used += spot
+            }
+            return kept + moved
+        }
+        val anchored = contenders.filter(::nearestIsHere)
+        val fallbacks = contenders.filterNot(::nearestIsHere)
+        /** 方案有没有让「最近候选就在这块空白」的批注离开本空白、或被挤出更多折行。 */
+        fun keepsAnchored(plan: List<NoteChoice>): Boolean = anchored.all { id ->
+            val spot = plan.firstOrNull { it.note.annotationId == id }?.candidate ?: return false
+            val nearest = nearestInBlank[id]
+            sameBlank(spot.freeRect, blank) && spot.lines <= (nearest?.lines ?: Int.MAX_VALUE)
+        }
         fun contested(): Boolean = contenders.any { i ->
             val a = nearestInBlank[i] ?: return@any false
             contenders.any { j ->
@@ -745,20 +794,28 @@ internal fun shareBlankNotes(
             }
         }
         val longestFirst = if (contested()) arrangeLongestFirst(blank, contenders, outside) else null
-        val best: List<NoteChoice>? = if (longestFirst != null) {
-            longestFirst
-        } else {
-            var b: List<NoteChoice>? = null
-            for (o in orders(contenders)) {
-                val arrangement = arrange(o, blank, outside) ?: continue
-                if (b == null || better(arrangement, b!!)) b = arrangement
+        val normal: List<NoteChoice>? = when {
+            longestFirst != null -> longestFirst
+            else -> {
+                var b: List<NoteChoice>? = null
+                for (o in orders(contenders)) {
+                    val arrangement = arrange(o, blank, outside) ?: continue
+                    if (b == null || better(arrangement, b!!)) b = arrangement
+                }
+                b
             }
-            b
         }
+        // 正常排法把主人挤出了这块空白 / 挤成更多行时，才请退路批注让位。
+        val evicted = if (normal == null || !keepsAnchored(normal)) {
+            arrangeEvictingFallbacks(anchored, fallbacks)
+        } else {
+            null
+        }
+        val best: List<NoteChoice>? = evicted ?: normal
         if (best == null) return
         val win = best
-        // 全部放得下时仍与现状比（互换了区内格子才替换）；「长的先占」方案直接生效。
-        val improves = longestFirst != null ||
+        // 全部放得下时仍与现状比（互换了区内格子才替换）；「长的先占」与「退回最近空白」方案直接生效。
+        val improves = evicted != null || longestFirst != null ||
             win.any { w -> chosen[w.note.annotationId] == null } ||
             current.isEmpty() || better(win, current)
         if (!improves) return

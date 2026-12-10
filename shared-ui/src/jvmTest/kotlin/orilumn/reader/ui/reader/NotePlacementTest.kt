@@ -432,6 +432,60 @@ class NotePlacementTest {
     }
 
     /**
+     * 真机 313 / 318（2026-12-11）：短批注被更长的 317 从自己的空白挤出来后，临时落进
+     * 313 这块空白；两条一行框只上下错开十几像素，`mostlyOverlapping` 判不成争抢，
+     * 穷举两种顺序又都排不下，结果它继续占着这块空白，313 被迫折两行。
+     *
+     * 修法：整组排不下时，只把「最近的候选就在这块空白里」的批注当主人先排；
+     * 「当前落在此、最近候选在别处」的退路批注请回它自己下一个位置（不得多折一行）。
+     */
+    @Test
+    fun `fallback note is evicted from the blank whose owner it blocks`() {
+        val blank = rect(0f, 0f, 400f, 70f)
+        val shortHome = rect(0f, 200f, 80f, 240f)
+        val shortAlt = rect(500f, 0f, 700f, 100f)
+        // 短批注最近的家（被另一条更长、也是这块空白主人的 317 占着）
+        val occupied = NoteInk(3, "占位", 0, listOf(rect(0f, 320f, 40f, 340f)))
+        val occupiedCand = cand(3, rect(0f, 200f, 80f, 240f), free = shortHome, distance = 5f)
+        val long = NoteInk(1, "相邻批注左右留引线空间。", 0, listOf(rect(0f, 120f, 60f, 140f)))
+        val short = NoteInk(2, "弹性形变", 0, listOf(rect(300f, 140f, 340f, 160f)))
+        val longOwn = cand(1, rect(0f, 0f, 380f, 40f), free = blank, side = NoteSide.BELOW, distance = 10f)
+        // 和短批注那一格只压住 10px：按 50% 面积门槛判不成争抢。
+        val shortInBlank = cand(2, rect(190f, 30f, 270f, 70f), free = blank, side = NoteSide.ABOVE, distance = 30f)
+        // 短批注的最近家：另一块空白（被占位批注占着）。
+        val shortOwn = cand(2, rect(0f, 200f, 80f, 240f), free = shortHome, distance = 5f)
+        // 请出这块空白后可去的位置：右侧那块空白，仍是一行。
+        val shortNext = cand(2, rect(500f, 0f, 580f, 40f), free = shortAlt, side = NoteSide.RIGHT, distance = 60f)
+        // 长批注被短批注挤走后目前只能折两行的格子（仍在同一块空白里）。
+        val longTwoLines = cand(1, rect(0f, 0f, 180f, 70f), free = blank, side = NoteSide.BELOW, distance = 40f, lines = 2)
+        val candidates = mapOf(
+            1L to listOf(longOwn, longTwoLines),
+            2L to listOf(shortOwn, shortInBlank, shortNext),
+            3L to listOf(occupiedCand),
+        )
+        // 当前状态 = 真机：短批注占着长批注的空白，长批注被挤到同块空白里折两行。
+        val choices = listOf(
+            NoteChoice(long, longTwoLines),
+            NoteChoice(short, shortInBlank),
+            NoteChoice(occupied, occupiedCand),
+        )
+        val result = shareBlankNotes(
+            notes = listOf(long, short, occupied),
+            choices = choices,
+            candidatesByNote = candidates,
+            marginX = 0f,
+            marginY = 0f,
+            em = 10f,
+        )
+        val byId = result.associateBy { it.note.annotationId }
+        assertEquals("长批注拿回自己最近的一行格子", 10f, byId.getValue(1L).candidate.distance, 0.01f)
+        assertEquals(1, byId.getValue(1L).candidate.lines)
+        assertEquals("退路批注请到自己的下一个位置", 60f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals(1, byId.getValue(2L).candidate.lines)
+        assertEquals("占位批注不动", 5f, byId.getValue(3L).candidate.distance, 0.01f)
+    }
+
+    /**
      * C 案（规则 7）：一次让位只挪被这块空白挤到的批注。两条短批注本来放在别处、
      * 长批注去拿这块空白时，它们不该被顺手挪远。
      */

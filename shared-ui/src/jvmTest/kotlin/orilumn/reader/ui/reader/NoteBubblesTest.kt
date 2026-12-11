@@ -2246,6 +2246,62 @@ class NoteBubblesTest {
         )
     }
 
+    /**
+     * 真机 2026-12-11「拉动弹簧」：贴着原文的窄缝（一行只放得下 4 个字）离原文 8.5px，
+     * 七字批注只能折两行；正上方那块宽空白离原文 11px，整句一行放得下。
+     * 旧排序只比距离（0.5px 一桶），2.5px 的差就让两行位赢了，读者看到的是「明明有地方却折行」。
+     * 折行现在按半个行高计入名次距离：真实距离仍是窄缝更近，但名次上一行位必须赢。
+     */
+    @Test
+    fun `a folded slot loses to a one line slot a hair farther away`() {
+        val m = NoteMetrics.forBody(59f)
+        val row = NoteTextLine(
+            rect = rect(217.5f, 1768f, 1715f, 1837f),
+            blockId = 0,
+            index = 22,
+            inkTop = 1782.5f,
+            inkBottom = 1827.5f,
+            inkLeft = 217.5f,
+            inkRight = 1715f,
+        )
+        val sentence = rect(217.5f, 1782.5f, 1715f, 1827.5f)
+        val note = NoteInk(
+            annotationId = 328,
+            text = "这是排比句吧？",
+            argb = 0,
+            rects = listOf(sentence),
+        )
+        val narrow = rect(372f, 1613f, 591f, 1774f)
+        val wide = rect(513f, 1400f, 1818.8f, 1771.5f)
+        val list = noteCandidates(
+            note = note,
+            lines = listOf(row),
+            freeRects = listOf(narrow, wide),
+            metrics = m,
+            contentRight = 1818.8f,
+            contentLeft = 217.5f,
+        )
+        val folded = list.filter { it.freeRect == narrow && it.lines == 2 }
+            .minByOrNull { it.distance }
+        val single = list.filter { it.freeRect == wide && it.lines == 1 }
+            .minByOrNull { it.distance }
+        assertTrue("一行位与两行位都要生成：$list", folded != null && single != null)
+        assertTrue(
+            "真实距离仍是窄缝更近：两行 ${folded!!.distance} / 一行 ${single!!.distance}",
+            folded.distance < single.distance,
+        )
+        assertTrue(
+            "多折一行要按半个行高计入名次：两行 ${folded.rankDistance} / 一行 ${single.rankDistance}" +
+                "（真实距离 ${folded.distance} / ${single.distance}）",
+            folded.rankDistance - single.rankDistance >=
+                folded.distance - single.distance + 0.5f * m.lineH - 0.5f,
+        )
+        assertTrue(
+            "一行位必须排在两行位前面：$list",
+            list.indexOf(single) < list.indexOf(folded),
+        )
+    }
+
     @Test
     fun `note beside its word crosses the gap between lines instead of the line box`() {
         // 真机「变化」（2026-12-07）：框落在同一行的右侧、与原文几乎同一水平线。引线本该

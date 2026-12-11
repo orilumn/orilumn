@@ -130,6 +130,16 @@ private const val NOTE_ARROW_MIN_GAP_PX: Float = 0.5f
 private const val NOTE_GEOM_EPS: Float = 0.5f
 
 /**
+ * 折行权重：同一块空白里每多折一行，名次距离按几个行高计入。
+ *
+ * 距离与折行不能靠「谁先比」决出胜负（2026-12-11 用户定口：一条规则解决不了，改用权重）：
+ * 只差两三像素的窄缝折两行，会赢过远一行就能一行放下的位置——读者看到的是明明有地方
+ * 却不放。多折一行按半个行高计入名次距离：恰好贴着原文的窄缝（差两三像素）会输给一行位，
+ * 但真正远出一大截的位置仍然输——权重不能大到把「最近」整条规则顶掉。
+ */
+private const val NOTE_FOLD_WEIGHT: Float = 0.5f
+
+/**
  * 最少可读的字数（规则第 11 / 12 条）：折叠最多折到**一个字 + 省略号**，
  * 所以只要能显示一个字就还画框；一个字都放不下才退成小图标。
  */
@@ -2385,6 +2395,24 @@ internal fun noteCandidates(
         }
     }
 
+    // 折行加权（2026-12-11 用户定口：距离与折行靠权重合成，不再让距离一票否决）：
+    // 同一条批注在整页范围内**最少能折几行**就是它的基准，每多一行按 [NOTE_FOLD_WEIGHT] 个行高
+    // 计入名次距离。窄缝里贴着原文 2px 的两行位，因此不再赢过远一行的一行位。
+    // 权重只在**本条的候选之间**生效，不改 `distance`（引线、让位仍按真实距离量）。
+    val minLines = HashMap<Long, Int>()
+    for (c in out) {
+        val base = minLines[c.annotationId]
+        if (base == null || c.lines < base) minLines[c.annotationId] = c.lines
+    }
+    for (i in out.indices) {
+        val c = out[i]
+        val base = minLines[c.annotationId] ?: continue
+        if (c.lines <= base) continue
+        out[i] = c.copy(
+            rankDistance = c.rankDistance +
+                (c.lines - base) * metrics.lineH * NOTE_FOLD_WEIGHT,
+        )
+    }
     return out.sortedWith(notePlacementOrder()).take(maxCandidates)
 }
 

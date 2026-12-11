@@ -1674,7 +1674,8 @@ internal fun noteCandidates(
         }
         var snugMargin = false
         // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。凸出 ≥1em 才算错开。
-        val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
+        // 框整个落在原文里（包含关系）不算错开：那两段线是「框离原文两端的距离」，不是走廊。
+        val protrusion = noteSourceProtrusion(rect, srcUnion)
         val staggered = protrusion + NOTE_GEOM_EPS >= metrics.em
         // 规则 4 的「贴着放」例外：原文贴行首 / 行末，引线改走页边距那条走廊。
         // 先判它，下面「把框推出 1em」就不该抢这种候选的落点（规则 13，2026-11-23 用户定口）。
@@ -2686,7 +2687,8 @@ internal sealed interface NoteArrow {
  *
  * 不重叠是硬约束；折行都放不下的批注退成原文右下角的小图标（[NoteBubble.compact]，规则 8），
  * 不再整条消失，也不再截断文字。空白的判据仍然只认四类障碍（D-28 第 3 部分）：文字、图形、
- * 表格、线条；块底色 / `margin` / `padding` / 页边距都算空白。
+ * 表格、线条；块底色 / `margin` / `padding` / 页边距都算空白。**读者高亮标注的底色带例外**
+ * （[highlightBands]）：它铺满整行行盒，按实体障碍布点。
  *
  * @param noteInk 本页上有墨迹的批注（`note` 非空；[NoteInk.rects] 为本页墨迹矩形）。
  * @param obstacles 本页四类障碍（文字 / 图形 / 表格 / 线条）。
@@ -2724,6 +2726,14 @@ internal fun noteBubblePlacements(
      * 也就是读者看到的默认间距，不缩。
      */
     noteFramed: Boolean = true,
+    /**
+     * 本页**高亮标注的底色带**（页坐标，一行一个矩形）。
+     *
+     * 高亮把整行行盒都铺上颜色，那一截不再是「行距空白」：批注压上去就会坐在读者的
+     * 高亮色里（2026-12-11 真机「拉动弹簧」）。布点把它们当障碍，且不限于「有批注的高亮」。
+     * 划线标注不传：它只画一条线，行盒其余部分仍是空白。
+     */
+    highlightBands: List<Rect> = emptyList(),
 ): List<NoteBubble> {
     if (noteInk.isEmpty()) return emptyList()
     // 分阶段计时：真机上「一页十条批注」慢的时候，要知道是切空白、量候选、还是排位置慢。
@@ -2819,7 +2829,10 @@ internal fun noteBubblePlacements(
     // 那一段本来就是空白，批注贴着字墨迹留 0.1em 就能放进去；行盒只有**带边框时**才算实心
     // （边框在 strokes 里，仍是硬障碍）。
     val textObstacles = tightTextInk(obstacles.textInk, obstacles.arrowInk)
-    val baseObstacles = textObstacles + obstacles.figures + obstacles.tables + obstacles.strokes
+    // 高亮底色带也是实体：文字障碍被收紧到字墨迹后，行盒上下那半段行距本来算空白，
+    // 可高亮把整条行盒都涂上了颜色，批注压上去就是坐在底色里（2026-12-11 真机「拉动弹簧」）。
+    val baseObstacles = textObstacles + obstacles.figures + obstacles.tables +
+        obstacles.strokes + highlightBands
     // 障碍按横向 / 纵向最小留白外扩后再切空白：横向只留 2px（2026-11-02 用户定口：
     // 非出线侧空间不足时可压到 2px），纵向仍按 0.1em。近侧 1em / 0.5em 由候选生成再补。
     val inflatedObstacles = baseObstacles.map { inflateRect(it, NOTE_MIN_MARGIN_PX, marginY) }
@@ -4166,13 +4179,24 @@ internal fun routeNoteArrow(
             } else {
                 listOf(bubble.top - liftPad, bubble.bottom + liftPad)
             }
-            // 框与原文在**同一行**、横向错开：把上面那几条「行间墨迹中线」也开成侧边的出线高度。
+            // 框与原文在**同一行**时，把上面那几条「行间墨迹中线」也开成侧边的出线高度。
             // 正右 / 正左的直线被中间的字（真机「变化」的「】」）挡住时，从这里横出去、再竖着
             // 落到原文上 / 下边，才是规则第 3 条要的「上横下 / 下横上」；只在框边中点的 0.5em
             // 区间里取点，候选里永远只有「贴字头的一条横线 + 一个钩」。
+            //
+            // 横向「错开」按整条行盒量太严：多行批注落在行首左侧时，框本来就和整行行盒相交
+            // （行盒从版心左缘起算），可它离锚点字明明在左边。多行批注的左右出线也要能走
+            // 这条行间走廊（2026-12-11 真机「尝试」：框从左列出线，先横一小段再向下折 12px
+            // 才绕进走廊，读者看到的是「先平着走、忽然掉下去」）。
             val sideDisjoint = bubble.right <= box.left + NOTE_GEOM_EPS ||
                 bubble.left >= box.right - NOTE_GEOM_EPS
-            val besideSideYs = if (besideRow && sideDisjoint) sideMidYs else emptyList()
+            val multiLineSide = noteLines > 1 &&
+                (arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT || cornerFamily)
+            val besideSideYs = if (besideRow && (sideDisjoint || multiLineSide)) {
+                sideMidYs
+            } else {
+                emptyList()
+            }
             // 高亮标注的箭头**一律停在行盒边框上**（规则第 9 条，2026-11-01 用户定口「没有例外」）：
             // 框与行盒搭在一起时也不许退回字墨迹，箭头尖宁可被框盖住，也不能扎进高亮底色。
             // 高亮底色与行框并不逐像素对齐（真机 313：底色下边 1202、行框下边 1199.2），
@@ -5195,9 +5219,13 @@ internal fun routeNoteArrow(
     // 取点——上下出线的落点保持原样（2026-12-11 用户定口：这个高度是默认，不是硬性唯一解）。
     if (preferSideY != null) {
         val sideY = preferSideY
+        // 侧边出线的合法高度：指定高度本身，以及这条目标那一行的**行间墨迹中线**。
+        // 后者是真正的走廊：指定高度若正好落在高亮带 / 字墨迹里，横段走不过去，
+        // 从走廊平着出去再竖着落到字边，只折一次（2026-12-11 真机「尝试」）。
+        val extraSideYs = targets.flatMap { it.sideYs }
         fun isSideAt(p: Offset): Boolean =
-            abs(p.y - sideY) <= 0.5f &&
-                (abs(p.x - bubble.left) <= 0.5f || abs(p.x - bubble.right) <= 0.5f)
+            (abs(p.x - bubble.left) <= 0.5f || abs(p.x - bubble.right) <= 0.5f) &&
+                (abs(p.y - sideY) <= 0.5f || extraSideYs.any { abs(p.y - it) <= 0.5f })
         val centerBest = best
         val midOk = when {
             done != null -> isSideAt(done.start)
@@ -6241,36 +6269,40 @@ private fun arrowSideExits(
     val wantX = floatArrayOf(entry.point.x)
     fun edgeY(x: Float) {
         if (sideMidY != null) {
-            // 单行 / 多行批注：左右两侧只从指定高度横着出去，不再沿边找「离入口近」的落点。
+            // 单行 / 多行批注：左右两侧默认只从指定高度横着出去，不再沿边找「离入口近」的落点。
             val y = sideMidY
             out += ArrowExit(
                 Offset(x, y), horizontal = true, lo = y, hi = y,
                 edgeLo = bubble.top, edgeHi = bubble.bottom,
                 edge = if (x <= bubble.center.x) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT,
             )
-            return
-        }
-        for (p in edgePoints(
-            bubble.top, bubble.bottom, loY, hiY, wantY, obstacles, vertical = false,
-            breakoutAllowed = breakoutAllowed,
-            solids = solids,
-            clearPx = clearPx,
-            edgeAt = x,
-            outward = if (x <= bubble.center.x) -1 else 1,
-        )) {
-            out += ArrowExit(
-                Offset(x, p.at), horizontal = true,
-                lo = bandLow(p, loY, hiY), hi = bandHigh(p, loY, hiY),
-                edgeLo = bubble.top, edgeHi = bubble.bottom,
-                edge = if (x <= bubble.center.x) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT,
-                breakout = p.breakout,
-                corner = p.corner,
-            )
+        } else {
+            for (p in edgePoints(
+                bubble.top, bubble.bottom, loY, hiY, wantY, obstacles, vertical = false,
+                breakoutAllowed = breakoutAllowed,
+                solids = solids,
+                clearPx = clearPx,
+                edgeAt = x,
+                outward = if (x <= bubble.center.x) -1 else 1,
+            )) {
+                out += ArrowExit(
+                    Offset(x, p.at), horizontal = true,
+                    lo = bandLow(p, loY, hiY), hi = bandHigh(p, loY, hiY),
+                    edgeLo = bubble.top, edgeHi = bubble.bottom,
+                    edge = if (x <= bubble.center.x) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT,
+                    breakout = p.breakout,
+                    corner = p.corner,
+                )
+            }
         }
         // 行间墨迹中线：框边中点那一小段被中间的字挡住时，从这里横出去才画得出「上横下」。
         // 单行框的整条竖边只有中点落在 0.5em 区间里（框高就是一行），要满足规则第 3 条
         // 就只能取这条走廊——它是**行间空白**，不是随便挑一个贴角的位置，所以按正常候选
         // 参与第一遍，不与「怼在边两头」的突破同档。
+        //
+        // 指定高度（`sideMidY`）也在时同样要发：多行批注的「最近一行中线」可能正好落在
+        // 高亮带里（横段走不过去），真正的走廊在旁边那条行间墨迹中线上。选哪条交给
+        // [ArrowPath.betterThan]（都是侧边出线，一折的 L 赢过先横后竖再横的之字形）。
         for (y in extraSideYs) {
             if (y < bubble.top + eps || y > bubble.bottom - eps) continue
             out += ArrowExit(

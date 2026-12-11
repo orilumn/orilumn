@@ -365,6 +365,22 @@ internal fun slideWithinBlank(
     }
 }
 
+/**
+ * 规则 4 的「原文在框外凸出多少」：只有**原文伸出框外**的那一侧才算走廊。
+ *
+ * 框横向整个落在原文里（包含关系）时，`rect.left - src.left` / `src.right - rect.right`
+ * 量到的是框离原文两端的距离，不是原文字凸出框外的长度。旧实现取两者的最大值，
+ * 于是一条窄框只要离原文某一端超过 1em，就被当成「横向错开」，贴着原文上下放进去——
+ * 真机「拉动弹簧」：高亮带 654px 宽、批注 312px 宽，批注整个坐在带子里，引线也跟着没了。
+ * 包含关系一律不算错开；错不开就只能走「近侧留 1em」那条路。
+ */
+internal fun noteSourceProtrusion(rect: Rect, src: Rect): Float {
+    val contained = rect.left >= src.left - NOTE_PLACE_EPS &&
+        rect.right <= src.right + NOTE_PLACE_EPS
+    if (contained) return 0f
+    return max(rect.left - src.left, src.right - rect.right)
+}
+
 /** 两个矩形之间的最短距离（相交为 0）：规则 1 的「任意点最短距离」。 */
 private fun noteRectDistance(a: Rect, b: Rect): Float {
     val dx = max(0f, max(a.left - b.right, b.left - a.right))
@@ -399,7 +415,7 @@ internal fun noteRule4Ok(
     }
     if (gap + NOTE_PLACE_EPS >= em) return true
     if (snugMargin) return true
-    val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
+    val protrusion = noteSourceProtrusion(rect, srcUnion)
     return protrusion + NOTE_PLACE_EPS >= em
 }
 
@@ -467,7 +483,7 @@ private fun noteVerticalNeckOk(
     if (!lateral) return true
     // 错开的框（原文在两侧凸出 ≥ 1em）画的是 L 形引线：先横出去、再在框外的走廊里竖着
     // 落到字边，不需要近侧那段 15px 的缝（2026-12-08 用户定口）。这道门槛只管**单直线**。
-    val protrusion = max(rect.left - srcUnion.left, srcUnion.right - rect.right)
+    val protrusion = noteSourceProtrusion(rect, srcUnion)
     if (protrusion + NOTE_PLACE_EPS >= em) return true
     val gap = if (side == NoteSide.BELOW) rect.top - union.bottom else union.top - rect.bottom
     return gap + NOTE_PLACE_EPS >= neck

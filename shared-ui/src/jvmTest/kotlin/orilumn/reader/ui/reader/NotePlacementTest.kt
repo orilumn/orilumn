@@ -200,6 +200,26 @@ class NotePlacementTest {
         )
     }
 
+    /**
+     * 真机 2026-12-11「拉动弹簧」：高亮带 654px 宽，批注 312px 宽，批注整个落在带子里。
+     * 旧实现把「框离原文左端 171px」当成「原文在左边凸出 171px」，规则 4 直接放行，
+     * 批注就贴着高亮带坐了进去。包含关系不是错开：两侧都没有原文凸出框外。
+     */
+    @Test
+    fun `rule 4 does not treat a box contained in a wide source as staggered`() {
+        val ink = rect(686f, 1782.5f, 1340f, 1827.5f)
+        val band = rect(686f, 1768f, 1340f, 1836f)
+        val box = rect(857f, 1737.6f, 1169f, 1778f)
+        assertFalse(
+            "框整个在原文里、竖直只差 4.5px：必须按「近侧留 1em」处理",
+            noteRule4Ok(box, ink, 44.1f, srcUnion = band),
+        )
+        assertTrue(
+            "原文右边凸出框外 1em 以上才是真的错开",
+            noteRule4Ok(rect(900f, 1737.6f, 1400f, 1778f), ink, 44.1f, srcUnion = band),
+        )
+    }
+
     @Test
     fun `share blank moves a note into the free slot beside the placed one`() {
         val free = rect(0f, 0f, 200f, 20f)

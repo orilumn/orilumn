@@ -7,6 +7,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import orilumn.reader.engine.skia.DrawLine
@@ -2143,6 +2144,106 @@ class NoteBubblesTest {
             pts.last().x >= selection.left + 22f - 0.5f,
         )
         assertTrue("还得落在字身上：$pts", pts.last().x in ink[0].left..ink[1].right)
+    }
+
+    /**
+     * 真机 2026-12-11「尝试」：多行批注落在行首左边的页边距里，左侧出线取的是最近一行的
+     * 中线（1344），可那条高度正好在高亮带里，横段走不过去——旧实现先横 26px、向下折 12px
+     * 绕到行间走廊（1356）、再横回来、最后只剩 2px 竖着扎进去，读者看到「先平着走、
+     * 忽然掉下去又爬回来」。
+     *
+     * 行间墨迹中线本来就是一条合法的侧边出线高度：从框右边平着出去，再竖着落到高亮带
+     * 下边，只折一次。
+     */
+    @Test
+    fun `a multi line note on the left exits through the interline corridor`() {
+        val ink = listOf(
+            rect(311.5f, 1299.5f, 354.5f, 1343.5f),
+            rect(356.5f, 1300.5f, 401.5f, 1343.5f),
+        )
+        // 上一行墨迹下缘 1284、下一行墨迹上缘 1368.5：两条行间中线分别是 1291.75 / 1356。
+        val above = listOf(rect(150f, 1240f, 192f, 1284f))
+        val below = listOf(rect(150f, 1368.5f, 192f, 1412f))
+        val boxes = listOf(
+            rect(0f, 1216f, 1920f, 1285f),
+            rect(0f, 1285f, 1920f, 1354f),
+            rect(0f, 1354f, 1920f, 1423f),
+        )
+        val arrow = routeNoteArrow(
+            bubble = rect(21.3f, 1314.7f, 190.9f, 1432.0f),
+            inkRects = ink,
+            glyphs = ink + above + below,
+            lineH = 58.65f,
+            noteLines = 2,
+            side = NoteSide.LEFT,
+            lineBoxes = boxes,
+            targetInk = ink,
+            cornerInk = listOf(rect(309.5f, 1285f, 401.5f, 1354f)),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertTrue("从框右边平着出去，不再先横后竖再横：$pts", pts.size <= 3)
+        assertTrue("出口在框右边：$pts", abs(pts[0].x - 190.9f) <= 0.5f)
+        assertTrue("出口高度走行间走廊（≈1356），不从 1344 掉下去：$pts", pts[0].y >= 1354f)
+        // 整条线都贴在走廊上：旧实现先停在 1344，再向下折 12px 才回到走廊。
+        assertTrue("横段不能先停在 1344：$pts", pts.all { it.y >= 1353.9f })
+        assertTrue("横段沿 x 直走：$pts", abs(pts.last().x - 333.5f) <= 0.5f)
+    }
+
+    /**
+     * 真机 2026-12-11「拉动弹簧」：高亮带铺满整行行盒（1768..1836），批注的字墨迹却停在
+     * 1782 附近——正好压进带子里 10px，引线也因此画不出来。高亮带必须和文字一样当障碍。
+     */
+    @Test
+    fun `a note never sits on a painted highlight band`() {
+        val band = rect(686f, 1768f, 1340f, 1836f)
+        val above = NoteTextLine(
+            rect = rect(217.5f, 1699f, 1715f, 1768f),
+            blockId = 0,
+            index = 21,
+            inkTop = 1713.5f,
+            inkBottom = 1758.5f,
+            inkLeft = 218.5f,
+            inkRight = 462.5f,
+        )
+        val anchor = NoteTextLine(
+            rect = rect(217.5f, 1768f, 1715f, 1837f),
+            blockId = 0,
+            index = 22,
+            inkTop = 1782.5f,
+            inkBottom = 1832.5f,
+            inkLeft = 218.5f,
+            inkRight = 1715f,
+        )
+        val textInk = listOf(
+            rect(218.5f, 1713.5f, 462.5f, 1758.5f),
+            rect(218.5f, 1782.5f, 1715f, 1827.5f),
+        )
+        val glyphInk = listOf(rect(686.7f, 1782.5f, 1340.4f, 1827.5f))
+        val bubbles = noteBubblePlacements(
+            noteInk = listOf(NoteInk(328, "这是排比句吧？", 0, listOf(band), arrowRects = glyphInk)),
+            obstacles = NoteObstacles(
+                textInk = textInk,
+                textLines = listOf(above, anchor),
+                arrowInk = glyphInk,
+            ),
+            contentLeft = 217.5f,
+            contentRight = 1715f,
+            contentBottom = 2675f,
+            pageRight = 1840f,
+            fontPx = 61.4f,
+            pageBottom = 2800f,
+            noteFramed = false,
+            highlightBands = listOf(band),
+        )
+        val b = bubbles.single()
+        assertFalse("批注不该退成图标：$b", b.compact)
+        val m = NoteMetrics(NoteStyle.forBody(61.4f), framed = false)
+        val inkTop = b.topPx + m.inkTopInset
+        val inkBottom = inkTop + m.inkHeight(b.maxLines)
+        assertTrue(
+            "批注的字墨迹压在底色里：${inkTop}..${inkBottom}，高亮带 $band",
+            inkBottom <= band.top + 0.5f || inkTop >= band.bottom - 0.5f,
+        )
     }
 
     @Test

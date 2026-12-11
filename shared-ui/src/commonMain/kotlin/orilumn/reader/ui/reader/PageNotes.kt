@@ -463,6 +463,29 @@ private fun computePageNotes(
             arrowLines = annotationLines,
         )
     }
+    // 高亮底色铺满整行行盒：布点把本页所有高亮带都当障碍（不只是有批注文字的那些），
+    // 批注的字墨迹才不会落在读者的高亮色里（2026-12-11 真机「拉动弹簧」）。
+    // 划线标注不算：它只画一条线，行盒其余部分仍是空白。
+    val highlightBands = if (collapseAll) {
+        emptyList()
+    } else {
+        annotations
+            .filter { it.chapter == chapter && it.kind == AnnotationKind.Highlight }
+            .flatMap { a ->
+                pageInkRects(
+                    drawer = drawer,
+                    lines = lines,
+                    chapter = chapter,
+                    charStart = a.charStart,
+                    charEnd = a.charEnd,
+                    pageImages = content.pageImages,
+                    pageBackgrounds = content.pageBackgrounds,
+                    frameLead = content.pageFrameLead,
+                    contentLeft = contentLeft,
+                    contentTop = contentTop,
+                )
+            }
+    }
     val noteLayoutMark = TimeSource.Monotonic.markNow()
     val noteInkList = notes.mapNotNull { a ->
             val rects = pageInkRects(
@@ -540,6 +563,7 @@ private fun computePageNotes(
         // 小图标是固定大小的记号（约 16.5 号）：批注字号、正文字号怎么调都不变。
         iconEmPx = iconEmPx,
         noteFramed = noteFramed,
+        highlightBands = highlightBands,
     )
     // 真机计时留档（P5）：只在按页缓存失效时打一行，翻页 / 改批注才出现。
     // geo = 本页整页几何（行 / 逐字墨迹 / 圆点），ink = 各条批注自己的墨迹，

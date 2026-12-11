@@ -1637,7 +1637,9 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val tip = arrowPoints(arrow!!).last()
-        assertEquals("引线指向末行末端", 500f, tip.x, 0.5f)
+        // 2026-12-12 起正右同行走竖横竖：末端竖着落进末行下边，x 落在末行收角带里
+        // （离右端 0.5em 之内），不再钉在行盒右边上。
+        assertEquals("引线指向末行末端", 500f, tip.x, 2.5f)
         assertTrue("端点落在末行内：$tip", tip.y in lastRow.top - 0.5f..lastRow.bottom + 0.5f)
     }
 
@@ -1985,21 +1987,29 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `right side note draws a horizontal straight line`() {
+    fun `right side note draws a vertical-horizontal-vertical leader`() {
+        // 2026-12-12 用户定口：正右 / 正左、与原文同行的批注，标准画法只有**竖横竖**
+        // （从框的上 / 下边竖着出、走廊横穿、再竖着落进目标字的上 / 下边），不再横着出。
         val bubble = rect(300f, 0f, 400f, 40f)
         val ink = rect(0f, 0f, 100f, 40f)
-        val straight = routeNoteArrow(bubble, listOf(ink)) as NoteArrow.Straight
-        // 两端必须接住：起点在框左边中点，终点在文字右边中点（gap = 0）。
-        assertEquals(Offset(300f, 20f), straight.start)
-        assertEquals(Offset(100f, 20f), straight.end)
+        val arrow = routeNoteArrow(bubble, listOf(ink))
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖横竖四个点：$pts", 4, pts.size)
+        // 出口竖着离开框的上边：起点在框上边、第一段只走竖的。
+        assertEquals("起点落在框的上边：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("起点在框边横向范围内：$pts", pts[0].x in bubble.left..bubble.right)
+        assertEquals("第一段是竖的：$pts", pts[0].x, pts[1].x, 0.01f)
+        // 横段从字的上方走廊过去，末段竖着落进字的上边。
+        assertTrue("横段在字上方：$pts", pts[1].y < ink.top && pts[2].y < ink.top)
+        assertEquals("终点落在字的上边：$pts", ink.top, pts[3].y, 0.01f)
+        assertTrue("终点在字的横向范围内：$pts", pts[3].x in ink.left..ink.right)
     }
 
     @Test
-    fun `right side note slips over the word in one segment`() {
-        // 正右方向的一条横线被行间那个字挡住时，最近的路是从那个字**上方的行间空隙**穿过去
-        // （规则第 10 条），而不是绕到它外面再折回来。旧口径为了守住「离四角半个字」的
-        // 内缩，绕到 y=-7、来回四折；规则第 4 条的 0.5em 本来只是「尽量」，第 1 / 6 条
-        // 要的是一条直线、段越少越好 ⇒ 端点突破这半行，走一条直线（2026-10-30）。
+    fun `right side note slips over the word with a vertical-horizontal-vertical leader`() {
+        // 正右方向被行间那个字挡住时：竖横竖从那个字**上方的行间空隙**跨过去
+        // （2026-12-12 用户定口，竖横竖是标准画法；旧口径为躲字走一条突破内缩的直线）。
         val bubble = rect(300f, 0f, 400f, 40f)
         val ink = rect(0f, 0f, 100f, 40f)
         val blocker = rect(150f, 10f, 250f, 60f)
@@ -2011,24 +2021,35 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("一条直线就够，不该为躲那个字折成四段：$pts", 2, pts.size)
-        assertEquals("起点仍落在框左边上", bubble.left, pts.first().x, 0.01f)
-        assertEquals("终点仍落在文字右边上", ink.right, pts.last().x, 0.01f)
+        assertEquals("竖横竖四个点：$pts", 4, pts.size)
+        assertEquals("起点落在框的上边：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("起点在框边横向范围内：$pts", pts[0].x in bubble.left..bubble.right)
+        assertEquals("第一段是竖的：$pts", pts[0].x, pts[1].x, 0.01f)
         assertTrue("整条线走那个字上方的缝里：$pts", pts.all { it.y <= blocker.top - 0.5f })
+        assertEquals("终点落在字的上边：$pts", ink.top, pts[3].y, 0.01f)
+        assertTrue("终点在字的横向范围内：$pts", pts[3].x in ink.left..ink.right)
     }
 
     @Test
-    fun `left side note draws a horizontal straight line`() {
+    fun `left side note draws a vertical-horizontal-vertical leader`() {
+        // 与正右对称（2026-12-12 用户定口）：正左同行批注也是竖横竖。
         val bubble = rect(0f, 0f, 100f, 40f)
         val ink = rect(300f, 0f, 400f, 40f)
-        val straight = routeNoteArrow(bubble, listOf(ink)) as NoteArrow.Straight
-        assertEquals(Offset(100f, 20f), straight.start)
-        assertEquals(Offset(300f, 20f), straight.end)
+        val arrow = routeNoteArrow(bubble, listOf(ink))
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖横竖四个点：$pts", 4, pts.size)
+        assertEquals("起点落在框的上边：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("起点在框边横向范围内：$pts", pts[0].x in bubble.left..bubble.right)
+        assertEquals("第一段是竖的：$pts", pts[0].x, pts[1].x, 0.01f)
+        assertTrue("横段在字上方：$pts", pts[1].y < ink.top && pts[2].y < ink.top)
+        assertEquals("终点落在字的上边：$pts", ink.top, pts[3].y, 0.01f)
+        assertTrue("终点在字的横向范围内：$pts", pts[3].x in ink.left..ink.right)
     }
 
     @Test
-    fun `left side note slips under the word in one segment`() {
-        // 与上一条对称（2026-10-30）：正左的横线被行间的字挡住时，从字上方那条缝一条直线穿过去。
+    fun `left side note slips over the word with a vertical-horizontal-vertical leader`() {
+        // 与上一条对称（2026-10-30 / 2026-12-12 改竖横竖）：正左被字挡住时，竖横竖从字上方跨过去。
         val bubble = rect(0f, 0f, 100f, 40f)
         val ink = rect(300f, 0f, 400f, 40f)
         val blocker = rect(150f, 10f, 250f, 60f)
@@ -2040,10 +2061,13 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("一条直线就够，不该为躲那个字折成四段：$pts", 2, pts.size)
-        assertEquals("起点仍落在框右边上", bubble.right, pts.first().x, 0.01f)
-        assertEquals("终点仍落在文字左边上", ink.left, pts.last().x, 0.01f)
+        assertEquals("竖横竖四个点：$pts", 4, pts.size)
+        assertEquals("起点落在框的上边：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("起点在框边横向范围内：$pts", pts[0].x in bubble.left..bubble.right)
+        assertEquals("第一段是竖的：$pts", pts[0].x, pts[1].x, 0.01f)
         assertTrue("整条线走那个字上方的缝里：$pts", pts.all { it.y <= blocker.top - 0.5f })
+        assertEquals("终点落在字的上边：$pts", ink.top, pts[3].y, 0.01f)
+        assertTrue("终点在字的横向范围内：$pts", pts[3].x in ink.left..ink.right)
     }
 
     @Test
@@ -2492,30 +2516,51 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `right side note stays a single segment when the box is a few pixels off`() {
-        // 真机第 7 条：正右没阻挡，只因为框边按 0.5em 内缩后与字墨迹中心差几像素，
-        // 就折成了三段。差得不多时按规则第 7 条后半句「距离不允许时取消内缩」，照样一条直线。
+    fun `right side note stays a clean leader when the box is a few pixels off`() {
+        // 真机第 7 条的遗留场景（2026-12-12 改竖横竖）：正右没阻挡、框边与字墨迹中心
+        // 只差几像素时，旧口径取消内缩走一条直线；现在标准画法是竖横竖，但**不许**再
+        // 为凑 0.5em 折出 Z 形——四个点、首末两段竖的、横段一次跨过。
         val ink = rect(100f, 100f, 300f, 140f)
         for (dy in listOf(0f, 2f, 5f)) {
             val bubble = rect(340f, 100f + dy, 440f, 140f + dy)
             val arrow = routeNoteArrow(bubble, listOf(ink), lineH = 32f, side = NoteSide.RIGHT)
-            val straight = arrow as? NoteArrow.Straight
-            assertTrue("正右无阻挡必须是单段直线（dy=$dy）：$arrow", straight != null)
-            assertEquals("横线两端要同高", straight!!.start.y, straight.end.y, 0.01f)
-            assertEquals("起点落在框左边上", bubble.left, straight.start.x, 0.01f)
-            assertEquals("终点落在文字右边上", ink.right, straight.end.x, 0.01f)
+            assertTrue("应画得出箭头（dy=$dy）：$arrow", arrow != null)
+            val pts = arrowPoints(arrow!!)
+            assertEquals("竖横竖四个点（dy=$dy）：$pts", 4, pts.size)
+            assertEquals("第一段是竖的（dy=$dy）：$pts", pts[0].x, pts[1].x, 0.01f)
+            assertEquals("末段是竖的（dy=$dy）：$pts", pts[2].x, pts[3].x, 0.01f)
+            assertTrue(
+                "出口在框的上 / 下边上（dy=$dy）：$pts",
+                abs(pts[0].y - bubble.top) < 0.01f || abs(pts[0].y - bubble.bottom) < 0.01f,
+            )
+            assertTrue(
+                "终点在字的上 / 下边上（dy=$dy）：$pts",
+                abs(pts[3].y - ink.top) < 0.01f || abs(pts[3].y - ink.bottom) < 0.01f,
+            )
         }
     }
 
     @Test
-    fun `one line high box still gets a single segment`() {
-        // 框只有一行高时，「离角 0.5em」的可用带塌成一个点；字墨迹中心再差一两像素，
-        // 两段区间就永远对不上。正确做法是取消内缩，而不是把直线折成三段。
+    fun `one line high box still gets a vertical-horizontal-vertical leader`() {
+        // 框只有一行高时旧口径靠取消内缩走直线；2026-12-12 起标准画法是竖横竖：
+        // 从框的上 / 下边竖着出、走廊横穿、竖着落进字的上 / 下边。
         val ink = rect(100f, 100f, 300f, 140f)
         for (dy in listOf(0f, 2f, 4f)) {
             val bubble = rect(340f, 104f + dy, 430f, 130f + dy)
             val arrow = routeNoteArrow(bubble, listOf(ink), lineH = 34f, side = NoteSide.RIGHT)
-            assertTrue("一行高的框也要一条直线（dy=$dy）：$arrow", arrow is NoteArrow.Straight)
+            assertTrue("应画得出箭头（dy=$dy）：$arrow", arrow != null)
+            val pts = arrowPoints(arrow!!)
+            assertEquals("竖横竖四个点（dy=$dy）：$pts", 4, pts.size)
+            assertEquals("第一段是竖的（dy=$dy）：$pts", pts[0].x, pts[1].x, 0.01f)
+            assertEquals("末段是竖的（dy=$dy）：$pts", pts[2].x, pts[3].x, 0.01f)
+            assertTrue(
+                "出口在框的上 / 下边上（dy=$dy）：$pts",
+                abs(pts[0].y - bubble.top) < 0.01f || abs(pts[0].y - bubble.bottom) < 0.01f,
+            )
+            assertTrue(
+                "终点在字的上 / 下边上（dy=$dy）：$pts",
+                abs(pts[3].y - ink.top) < 0.01f || abs(pts[3].y - ink.bottom) < 0.01f,
+            )
         }
     }
 
@@ -3018,7 +3063,10 @@ class NoteBubblesTest {
         val arrow = routeNoteArrow(bubble, listOf(start, end), side = NoteSide.RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val tip = arrowPoints(arrow!!).last()
-        assertEquals("终点落在文字边上", 300f, tip.x, 0.5f)
+        // 2026-12-12 起竖横竖：末端竖着落进末字的收角带（离右缘 0.5em 之内），
+        // 仍然落在末字身上、而不是起点那头。
+        assertTrue("终点落在末字上：$tip", tip.x in end.left..end.right && tip.y in end.top..end.bottom)
+        assertTrue("指向的是末端不是起点：$tip", tip.x > start.right)
     }
 
     @Test
@@ -3241,8 +3289,8 @@ class NoteBubblesTest {
 
     @Test
     fun `underline note entering from the side still stops at the ink edge`() {
-        // 横着进的 y 被夹在字身中部，下划线在字下方、够不着：x 仍停在字墨迹的边上，
-        // 不必为了那条线再往外让（那样只会把箭头推远）。
+        // 下划线在字下方、够不着：引线不必为了那条线再往外让（那样只会把箭头推远）。
+        // 2026-12-12 起竖横竖：从框的上边竖着出、走廊横穿、竖着落进字的上边收角带。
         val bubble = rect(340f, 100f, 620f, 140f)
         val glyph = rect(260f, 100f, 300f, 140f)
         val lineBox = rect(0f, 90f, 600f, 170f)
@@ -3256,7 +3304,8 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val tip = arrowPoints(arrow!!).last()
-        assertEquals("箭头停在字墨迹右缘", 300f, tip.x, 0.01f)
+        assertTrue("箭头停在字墨迹边上（收角带内）：$tip", tip.x in glyph.left..glyph.right)
+        assertTrue("箭头停在字的上边、没为下划线让位：$tip", tip.y <= glyph.top + 0.01f)
     }
 
     @Test
@@ -3404,7 +3453,7 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `a diagonal note gets an L shaped leader and a side note a single segment`() {
+    fun `a diagonal note gets an L shaped leader and a side note a vertical-horizontal-vertical one`() {
         // 引线规则第 1 / 2 条：上下左右摆法优先单线段，斜向摆法优先 L 形两段折线。
         val glyph = rect(200f, 140f, 240f, 180f)
         val diagonal = routeNoteArrow(
@@ -3422,7 +3471,12 @@ class NoteBubblesTest {
             inkRects = listOf(glyph),
             side = NoteSide.RIGHT,
         )
-        assertTrue("正右摆法应是单线段：$straight", straight is NoteArrow.Straight)
+        // 2026-12-12 用户定口：正右同行批注的标准画法是竖横竖（不再是单段直线）。
+        assertTrue("正右摆法应是竖横竖：$straight", straight is NoteArrow.Rounded)
+        val spts = arrowPoints(straight!!)
+        assertEquals("竖横竖四个点：$spts", 4, spts.size)
+        assertEquals("第一段是竖的：$spts", spts[0].x, spts[1].x, 0.01f)
+        assertEquals("末段是竖的：$spts", spts[2].x, spts[3].x, 0.01f)
     }
 
     @Test
@@ -3462,8 +3516,12 @@ class NoteBubblesTest {
         val pts = arrowPoints(arrow!!)
         val start = pts.first()
         val end = pts.last()
-        assertEquals("起点落在框的左边", bubble.left, start.x, 0.01f)
-        assertEquals("末端落在选区的右边", glyph.right, end.x, 0.01f)
+        // 2026-12-12 起正右走竖横竖：两端落在框 / 选区的**上边**收角带上（离角 0.5em），
+        // 不再落在侧边中点。
+        assertEquals("起点落在框的上边、离角 0.5em", bubble.left + em * 0.5f, start.x, 0.01f)
+        assertEquals("起点在框的上边上", bubble.top, start.y, 0.01f)
+        assertEquals("末端落在选区的上边、离角 0.5em", glyph.right - em * 0.5f, end.x, 0.01f)
+        assertEquals("末端在选区的上边上", glyph.top, end.y, 0.01f)
         assertTrue("起点不该贴着框的角：$start", !hugsCorner(start, bubble, em))
         assertTrue("末端不该贴着选区的角：$end", !hugsCorner(end, glyph, em))
     }
@@ -3519,7 +3577,10 @@ class NoteBubblesTest {
             inkRects = listOf(ink),
             glyphs = listOf(ink),
         )
-        assertTrue(arrow is NoteArrow.Straight)
+        assertTrue("应画得出箭头", arrow != null)
+        // 2026-12-12 起正左走竖横竖；自己的墨迹不算障碍 ⇒ 箭头照样落到字的上边。
+        val tip = arrowPoints(arrow!!).last()
+        assertTrue("箭头落在自己的墨迹上：$tip", tip.x in ink.left..ink.right && tip.y in ink.top..ink.bottom)
     }
 
     @Test

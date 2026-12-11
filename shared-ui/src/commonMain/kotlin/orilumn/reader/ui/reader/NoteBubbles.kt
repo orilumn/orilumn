@@ -4362,8 +4362,22 @@ internal fun routeNoteArrow(
         }
     }
 
+    // 正左 / 正右、且框与原文同一行（2026-12-12 用户定口）：标准画法只有**竖横竖**
+    // （从框的上 / 下边竖着出、行间走廊横穿、再竖着落进目标字上 / 下边，两直角改弧线）。
+    // 「贴着字头横着出」那种横出不算一种可选形状，直接不进候选——否则它凭折数少赢下
+    // 走廊（真机「变化呢？」：横线停在字顶上方、箭头朝左）。
+    // 个别几何画不出竖横竖（多行框正落在行间走廊里、框的上下都没有可用走廊）时
+    // [select] 会放开这把锁重测一遍：箭头必画，不能因为锁形状就一条都不出。
+    var vhvOnly = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
+    // 重测时要恢复的侧边出线高度（[select] 里可能把它清掉，见那段注释）。
+    val sideY0 = preferSideY
+
     /** 一组「出口 × 入口」：直线能走就直线，走不通再按折数由少到多试正交折线。 */
     fun tryRoute(exit: ArrowExit, entry: ArrowEntry, target: ArrowTarget) {
+        val pureSide = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
+        val sameRow = bubble.top < target.box.bottom - NOTE_GEOM_EPS &&
+            bubble.bottom > target.box.top + NOTE_GEOM_EPS
+        if (vhvOnly && pureSide && sameRow && (exit.horizontal || entry.horizontal)) return
         // 这一组端点开始时的候选序号：判断「best 是不是这一组刚找到的」，
         // 免得把上一组端点找到的折线当成「本组已达标」而过早收手。
         val orderBefore = order
@@ -5260,67 +5274,82 @@ internal fun routeNoteArrow(
     // 一条直线掰成三段（真机「讨论」：竖线在另一条批注框边上错 7px，来回折了两下），
     // 明显是本末倒置。择优顺序里「突破」本来就排在折数、穿字、长度之后，所以放开这一遍
     // 只会把「为凑 0.5em 多折出来的 Z」换回直线，不会把已经够好的一条折线换成突破的。
-    var done = enumerate(breakoutAllowed = false)
-    // 左右两侧先按指定高度试一遍：只有真的**从框的左边 / 右边那个高度出线**才算数。
-    // 这一遍被邻框或正文挡住、结果改从框的上 / 下边出去时，丢掉这一遍，退回原来的沿边
-    // 取点——上下出线的落点保持原样（2026-12-11 用户定口：这个高度是默认，不是硬性唯一解）。
-    if (preferSideY != null) {
+    fun select(): NoteArrow? {
+        var done = enumerate(breakoutAllowed = false)
+        // 左右两侧先按指定高度试一遍：只有真的**从框的左边 / 右边那个高度出线**才算数。
+        // 这一遍被邻框或正文挡住、结果改从框的上 / 下边出去时，丢掉这一遍，退回原来的沿边
+        // 取点——上下出线的落点保持原样（2026-12-11 用户定口：这个高度是默认，不是硬性唯一解）。
         val sideY = preferSideY
-        // 侧边出线的合法高度：指定高度本身，以及这条目标那一行的**行间墨迹中线**。
-        // 后者是真正的走廊：指定高度若正好落在高亮带 / 字墨迹里，横段走不过去，
-        // 从走廊平着出去再竖着落到字边，只折一次（2026-12-11 真机「尝试」）。
-        val extraSideYs = targets.flatMap { it.sideYs }
-        fun isSideAt(p: Offset): Boolean =
-            (abs(p.x - bubble.left) <= 0.5f || abs(p.x - bubble.right) <= 0.5f) &&
-                (abs(p.y - sideY) <= 0.5f || extraSideYs.any { abs(p.y - it) <= 0.5f })
-        val centerBest = best
-        val midOk = when {
-            done != null -> isSideAt(done.start)
-            centerBest != null && centerBest.clear -> isSideAt(centerBest.points.first())
-            else -> false
-        }
-        if (!midOk) {
-            best = null
-            bestTarget = null
-            fallback = null
-            preferSideY = null
-            done = enumerate(breakoutAllowed = false)
-        } else if (done == null && centerBest != null) {
-            return finish(centerBest, bestTarget)
-        }
-    }
-    if (done == null) {
-        val before = best
-        val beforeTarget = bestTarget
-        if (before == null || !before.clear || before.bends > 0) {
-            done = enumerate(breakoutAllowed = true)
-            val after = best
-            // 第二遍的结论只在真的更好时才认：
-            // 1. 通畅（第 8 条：突破 0.5em 换一条穿字的直线，不算改善）；
-            // 2. 确实比第一遍的好（形状 / 折数 / 长度逐项比，见 [ArrowPath.betterThan]）。
-            // 「怼到边的两头」的突破点不在这里判：它在 [consider] 里就已经只能当最后手段，
-            // 好让同一遍里不怼角的其它候选照样顶上来（整遍否决会连它们一起扔掉）。
-            val worse = after != null && before != null && after !== before &&
-                (!after.clear || !after.betterThan(before))
-            if (worse) {
-                best = before
-                bestTarget = beforeTarget
-                done = null
+        if (sideY != null) {
+            // 侧边出线的合法高度：指定高度本身，以及这条目标那一行的**行间墨迹中线**。
+            // 后者是真正的走廊：指定高度若正好落在高亮带 / 字墨迹里，横段走不过去，
+            // 从走廊平着出去再竖着落到字边，只折一次（2026-12-11 真机「尝试」）。
+            val extraSideYs = targets.flatMap { it.sideYs }
+            fun isSideAt(p: Offset): Boolean =
+                (abs(p.x - bubble.left) <= 0.5f || abs(p.x - bubble.right) <= 0.5f) &&
+                    (abs(p.y - sideY) <= 0.5f || extraSideYs.any { abs(p.y - it) <= 0.5f })
+            val centerBest = best
+            val midOk = when {
+                done != null -> isSideAt(done.start)
+                centerBest != null && centerBest.clear -> isSideAt(centerBest.points.first())
+                else -> false
+            }
+            if (!midOk) {
+                best = null
+                bestTarget = null
+                fallback = null
+                preferSideY = null
+                done = enumerate(breakoutAllowed = false)
+            } else if (done == null && centerBest != null) {
+                return finish(centerBest, bestTarget)
             }
         }
+        if (done == null) {
+            val before = best
+            val beforeTarget = bestTarget
+            if (before == null || !before.clear || before.bends > 0) {
+                done = enumerate(breakoutAllowed = true)
+                val after = best
+                // 第二遍的结论只在真的更好时才认：
+                // 1. 通畅（第 8 条：突破 0.5em 换一条穿字的直线，不算改善）；
+                // 2. 确实比第一遍的好（形状 / 折数 / 长度逐项比，见 [ArrowPath.betterThan]）。
+                // 「怼到边的两头」的突破点不在这里判：它在 [consider] 里就已经只能当最后手段，
+                // 好让同一遍里不怼角的其它候选照样顶上来（整遍否决会连它们一起扔掉）。
+                val worse = after != null && before != null && after !== before &&
+                    (!after.clear || !after.betterThan(before))
+                if (worse) {
+                    best = before
+                    bestTarget = beforeTarget
+                    done = null
+                }
+            }
+        }
+        if (done != null) return done
+        val chosen = best ?: fallback ?: return null
+        if (best == null) {
+            // 兜底：一条通畅的路都没找到，只能画穿字 / 穿引线的那条（规则第 8 条：
+            // 实在找不到合适位置时宁愿穿越文字，但穿越的文字越少越好）。留给真机排查。
+            Logger.d(
+                "Orilumn.NOTE",
+                "NOTE-ARROW fallback side=$side crosses=${chosen.crosses} " +
+                    "hits=${chosen.hits.toInt()} pts=${chosen.points.size}",
+            )
+        }
+        return finish(chosen, bestTarget)
     }
-    if (done != null) return done
-    val chosen = best ?: fallback ?: return null
-    if (best == null) {
-        // 兜底：一条通畅的路都没找到，只能画穿字 / 穿引线的那条（规则第 8 条：
-        // 实在找不到合适位置时宁愿穿越文字，但穿越的文字越少越好）。留给真机排查。
-        Logger.d(
-            "Orilumn.NOTE",
-            "NOTE-ARROW fallback side=$side crosses=${chosen.crosses} " +
-                "hits=${chosen.hits.toInt()} pts=${chosen.points.size}",
-        )
+
+    var arrow = select()
+    if (arrow == null && vhvOnly) {
+        // 竖横竖的锁把候选全锁死了：这个几何里一条竖横竖都排不出来（例如多行框正落在
+        // 行间走廊里、框的上下没有可用走廊）。箭头必画，放开锁按旧候选池重测一遍。
+        vhvOnly = false
+        best = null
+        bestTarget = null
+        fallback = null
+        preferSideY = sideY0
+        arrow = select()
     }
-    return finish(chosen, bestTarget)
+    return arrow
 }
 
 /**

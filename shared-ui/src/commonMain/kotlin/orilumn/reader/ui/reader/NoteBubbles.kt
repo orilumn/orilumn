@@ -582,21 +582,11 @@ private val NoteSide?.isAboveFamily: Boolean
  * 透明框「框边贴正文」那一侧的不可见内缩：只有四个斜角 + 正右 + 正左有；
  * 正上 / 正下的近侧是竖直引线空档，不是内缩。
  *
- * 候选生成（[noteCandidates] 的 `add`）与挪动后重算（[NoteCandidate.movedTo]）共用这一个口径。
+ * 候选生成（[noteCandidates] 的 `add`）按它量可见空档：透明框里那层看不见的内缩
+ * 不算距离（见 [visibleGap]）。
  */
 private fun noteNearPad(side: NoteSide?, metrics: NoteMetrics): Float =
     if (side.isCornerFamily || side.isRightFamily || side.isLeftFamily) metrics.nearInset else 0f
-
-/** 让位／自行挪开时最多试几步（每步让到最近的挡路框之外，再判一次）。 */
-private const val NOTE_SLIDE_STEPS: Int = 4
-
-/**
- * 让位最多问到第几环（2026-10-29 用户定口）。
- *
- * 让位仍然排在「隔行」之前，但也不必只认本行：隔一行那块空白里如果能靠别人让一让就放下，
- * 比「自己滑到隔两行」更近。再往外就让不起了——离得越远，挪别人的批注越像在拆东墙补西墙。
- */
-private const val NOTE_ROOM_MAX_RING: Int = 1
 
 /**
  * 布点用的**锚点几何**：判断「框落在原文的哪一侧」只需要这几个数。
@@ -604,7 +594,7 @@ private const val NOTE_ROOM_MAX_RING: Int = 1
  * 方向的定义（2026-12-08 用户定口）：
  *
  * - **每次尝试摆放时现算**，不由「生成它的是哪一族」指定；
- * - 框因为竞争失败被让位、滑动、居中之后，**按新位置重新算**——
+ * - 框滑动到新位置之后，**按新位置重新算**——
  *   名字、坐标、引线三者同源，不会再出现「画在右上、却按正右取值」。
  *
  * [glyphs] 是选区的逐字墨迹：上下摆法要把框的横向中心对准**离框最近的那个字**。
@@ -716,7 +706,7 @@ internal data class NoteCandidate(
     val rankDistance: Float = distance,
     /**
      * 名次里**按行计的退路**（贴着字、只能画最小箭头，或上方被挤多折一行；见 `noteCandidates`
-     * 的 `rankDistance`）。生成、沿空白滑动、让位三处都要带上它——否则被挪远的「退路」会凭
+     * 的 `rankDistance`）。生成与沿空白滑动两处都要带上它——否则被挪远的「退路」会凭
      * 原始距离重新抢先（真机「变化呢？」：滑到左上角后自称 33px，把本行右侧 77px 的一行位挤掉）。
      */
     val retreatLines: Int = 0,
@@ -843,7 +833,7 @@ internal data class NoteCandidate(
  * 这个方向「贴着选区」时的自然距离：正侧是 1em（引线要从这段空档出去），
  * 正上 / 正下同样是 1em（竖直引线的空档），四个斜向是「横向一个字走廊 + 2px 近侧」的合成。
  *
- * 生成候选（[noteCandidates] 的 `add`）与挪动之后重算名次（[NoteCandidate.movedTo]）共用这一个口径。
+ * 候选生成（[noteCandidates] 的 `add`）用它算「超出自然留白的那一段」（[NoteCandidate.excessDistance]）。
  */
 internal fun noteNaturalDistance(side: NoteSide, metrics: NoteMetrics): Float = when (side) {
     // 近侧 1em：透明框也算到批注的字（[visibleGap] 已把看不见的内边距补回去），
@@ -854,35 +844,6 @@ internal fun noteNaturalDistance(side: NoteSide, metrics: NoteMetrics): Float = 
     NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
         sqrt(metrics.sideGap * metrics.sideGap + NOTE_MIN_MARGIN_PX * NOTE_MIN_MARGIN_PX)
     NoteSide.OTHER -> 0f
-}
-
-/**
- * 框被挪到 [rect] 之后，把「就近」三项（距离 / 额外引线 / 就近档）一起重算。
- *
- * 让位与自行挪开只改坐标；不同步这三个字段，排序就会拿**挪之前**的名次去比，
- * 于是「被挤下去两行」的框仍然自称贴着正文，比真正贴着选区的候选先赢（2026-10-29 用户指出）。
- */
-internal fun NoteCandidate.movedTo(
-    rect: Rect,
-    anchors: List<Rect>,
-    metrics: NoteMetrics,
-): NoteCandidate {
-    if (rect == this.rect) return this
-    // 与生成端同一把尺子：透明框把看不见的内缩补回来（见 [visibleGap] / [noteNearPad]）。
-    val nearPad = noteNearPad(side, metrics)
-    val d = anchors.minOf { visibleGap(rect, it, nearPad) }
-    val excess = d - noteNaturalDistance(side, metrics)
-    return copy(
-        rect = rect,
-        distance = d,
-        rankDistance = d,
-        excessDistance = if (excess <= NOTE_GEOM_EPS) {
-            0f
-        } else {
-            (excess / NOTE_GEOM_EPS).roundToInt() * NOTE_GEOM_EPS
-        },
-        distanceBand = if (excess <= NOTE_GEOM_EPS) 0 else (excess / metrics.lineH).toInt(),
-    )
 }
 
 /**

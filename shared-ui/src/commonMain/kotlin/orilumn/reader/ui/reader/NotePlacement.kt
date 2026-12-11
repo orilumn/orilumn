@@ -398,7 +398,7 @@ internal fun slideWithinBlank(
                         rect = r,
                         solid = solid,
                         distance = d,
-                        // 滑动之后的实际距离才是它的名次（和 [NoteCandidate.movedTo] 同一口径）：
+                        // 滑动之后的实际距离才是它的名次：
                         // 不跟着改，滑到远处的那一格仍自称 1em，会把真正更近的候选挤掉。
                         rankDistance = ranked,
                     )

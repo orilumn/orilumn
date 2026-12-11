@@ -167,6 +167,72 @@ private fun betterPlacement(
 }
 
 /**
+ * 一条批注在「候选表里最近的不冲突格子，或最近的那几格被占、沿同一块空白滑到最近的空格」
+ * 里的最好位置（规则 1 / 6）。
+ *
+ * [placeNotesByDistance] 的 `bestFor` 与 [shareBlankNotes] 的 `bestElsewhere` 共用——
+ * 此前是两份逐行相同的拷贝，口径与平距决胜（距离桶 → 方向 → 走廊 → 折行数 → 坐标，
+ * 同距不用滑动优先）完全一致。候选表里的空格与沿空白滑出来的空格**一起按距离比**，
+ * 最近的那个胜：滑出来的格子常常比候选表里更远的那块空白近，不能先到先得地退到远处空白
+ * （真机样例页：13 号脚边那块空白滑一格 14px 就够，候选表里却先够到右边 78px 的空格，
+ * 于是被推到一整个字以外）。
+ *
+ * @param sortedCandidates 这条批注的候选，已按 [order] 排好
+ * @param blocked 已放下的框（冲突集）；滑动也受它约束
+ * @return （最好的候选，是否滑出来的）；null = 一格都放不下
+ */
+private fun bestFeasibleCandidate(
+    note: NoteInk,
+    sortedCandidates: List<NoteCandidate>,
+    order: Comparator<NoteCandidate>,
+    blocked: List<NoteCandidate>,
+    marginX: Float,
+    marginY: Float,
+    em: Float,
+    neck: Float,
+    metrics: NoteMetrics?,
+): Pair<NoteCandidate, Boolean>? {
+    fun free(c: NoteCandidate): Boolean = blocked.none { c.conflicts(it, marginX, marginY) }
+    var best: NoteCandidate? = null
+    var bestSlid = false
+    var tries = 0
+    for (c in sortedCandidates) {
+        var found: NoteCandidate? = null
+        var slid = false
+        if (free(c)) {
+            found = c
+        } else if (tries < NOTE_SLIDE_TRIES) {
+            // 只给最近的几格试滑动：再远的位置滑出来也不会比已经拿到的更近。
+            tries++
+            val s = slideWithinBlank(
+                c,
+                note.arrowInk.ifEmpty { note.rects },
+                blocked,
+                marginX,
+                marginY,
+                em,
+                neck,
+                srcRects = note.rects,
+                metrics = metrics,
+            )
+            if (s != null && free(s)) {
+                found = s
+                slid = true
+            }
+        }
+        if (found == null) continue
+        val b = best
+        val cmp = if (b == null) -1 else order.compare(found, b)
+        if (b == null || cmp < 0 || (cmp == 0 && !slid && bestSlid)) {
+            best = found
+            bestSlid = slid
+        }
+    }
+    val b = best ?: return null
+    return b to bestSlid
+}
+
+/**
  * 全页分配（规则 1）：**不同空白之间，谁离自己的原文最近，谁先拿那块空白**。
  *
  * 每一步在所有还没放下的批注里挑「它当前最好、且不与已放框冲突的候选」距离最小的那条落位；
@@ -202,52 +268,12 @@ internal fun placeNotesByDistance(
     val placed = ArrayList<NoteChoice>(remaining.size)
     val placedCands = ArrayList<NoteCandidate>(remaining.size)
 
-    fun fits(c: NoteCandidate): Boolean =
-        placedCands.none { c.conflicts(it, marginX, marginY) }
-
-    // 一条批注当前能拿到的最好位置：候选表里最近的不冲突格子，或者「最近的那几格被占了，
-    // 沿同一块空白滑到最近的空格」（规则 6）。两者一起比距离——滑出来的格子常常比候选表里
-    // 更远的那块空白近，不能先到先得地退到远处空白。
-    fun bestFor(note: NoteInk): Pair<NoteCandidate, Boolean>? {
-        val list = sorted.getValue(note.annotationId)
-        var best: NoteCandidate? = null
-        var bestSlid = false
-        var tries = 0
-        for (c in list) {
-            var found: NoteCandidate? = null
-            var slid = false
-            if (fits(c)) {
-                found = c
-            } else if (tries < NOTE_SLIDE_TRIES) {
-                // 只给最近的几格试滑动：再远的位置滑出来也不会比已经拿到的更近。
-                tries++
-                val s = slideWithinBlank(
-                    c,
-                    note.arrowInk.ifEmpty { note.rects },
-                    placedCands,
-                    marginX,
-                    marginY,
-                    em,
-                    neck,
-                    srcRects = note.rects,
-                    metrics = metrics,
-                )
-                if (s != null && fits(s)) {
-                    found = s
-                    slid = true
-                }
-            }
-            if (found == null) continue
-            val b = best
-            val cmp = if (b == null) -1 else order.compare(found, b)
-            if (b == null || cmp < 0 || (cmp == 0 && !slid && bestSlid)) {
-                best = found
-                bestSlid = slid
-            }
-        }
-        val b = best ?: return null
-        return b to bestSlid
-    }
+    // 一条批注当前能拿到的最好位置：见 [bestFeasibleCandidate]（与 shareBlankNotes 共用）。
+    fun bestFor(note: NoteInk): Pair<NoteCandidate, Boolean>? =
+        bestFeasibleCandidate(
+            note, sorted.getValue(note.annotationId), order, placedCands,
+            marginX, marginY, em, neck, metrics,
+        )
 
     while (remaining.isNotEmpty()) {
         var bestNote: NoteInk? = null
@@ -396,15 +422,21 @@ internal fun slideWithinBlank(
 }
 
 /**
+ * 两个矩形的边到边最短距离（相交为 0）。[xWeight] < 1 时横向差先折半
+ * （名次距离用 [NOTE_RANK_X_WEIGHT]，见下）。
+ */
+private fun noteRectGap(a: Rect, b: Rect, xWeight: Float): Float {
+    val dx = max(0f, max(a.left - b.right, b.left - a.right)) * xWeight
+    val dy = max(0f, max(a.top - b.bottom, b.top - a.bottom))
+    return if (dx == 0f && dy == 0f) 0f else sqrt(dx * dx + dy * dy)
+}
+
+/**
  * 名次用的两点距离：**横向差先折半**（[NOTE_RANK_X_WEIGHT]）。
  *
  * 与 `noteCandidates` 生成候选时同一口径，滑动后的格子才和候选表里的格子可比。
  */
-private fun noteRankRectDistance(a: Rect, b: Rect): Float {
-    val dx = max(0f, max(a.left - b.right, b.left - a.right)) * NOTE_RANK_X_WEIGHT
-    val dy = max(0f, max(a.top - b.bottom, b.top - a.bottom))
-    return if (dx == 0f && dy == 0f) 0f else sqrt(dx * dx + dy * dy)
-}
+private fun noteRankRectDistance(a: Rect, b: Rect): Float = noteRectGap(a, b, NOTE_RANK_X_WEIGHT)
 
 /**
  * 规则 4 的「原文在框外凸出多少」：只有**原文伸出框外**的那一侧才算走廊。
@@ -423,11 +455,7 @@ internal fun noteSourceProtrusion(rect: Rect, src: Rect): Float {
 }
 
 /** 两个矩形之间的最短距离（相交为 0）：规则 1 的「任意点最短距离」。 */
-private fun noteRectDistance(a: Rect, b: Rect): Float {
-    val dx = max(0f, max(a.left - b.right, b.left - a.right))
-    val dy = max(0f, max(a.top - b.bottom, b.top - a.bottom))
-    return if (dx == 0f && dy == 0f) 0f else sqrt(dx * dx + dy * dy)
-}
+private fun noteRectDistance(a: Rect, b: Rect): Float = noteRectGap(a, b, 1f)
 
 /**
  * 规则 4（2026-12-07 用户定口）：框与原文上下相邻、**横向没错开**时不许贴着放——
@@ -654,50 +682,14 @@ internal fun shareBlankNotes(
     /**
      * 让出这块空白的批注去哪儿：它自己按距离排好序的候选里，第一个既不撞 [blocked]
      * （组外的框 + 组员的新框）又放得下的位置；候选表里没有就沿候选自己那块空白滑一格。
+     * 与 [placeNotesByDistance] 的 `bestFor` 同一口径（共用 [bestFeasibleCandidate]）。
      */
     fun bestElsewhere(id: Long, blocked: List<NoteCandidate>): NoteCandidate? {
         val note = byId[id] ?: return null
-        val list = candidatesByNote[id].orEmpty().sortedWith(order)
-        fun free(c: NoteCandidate) = blocked.none { c.conflicts(it, marginX, marginY) }
-        // 与 [placeNotesByDistance] 的 `bestFor` 同一口径：候选表里的空格与沿空白滑出来的
-        // 空格**一起按距离比**，最近的那个胜。只挑「表里第一个不冲突的」会把近处滑得出来的
-        // 格子漏掉——真机样例页：13 号脚边那块空白滑一格 14px 就够，候选表里却先够到
-        // 右边 78px 的空格，于是被推到一整个字以外。
-        var best: NoteCandidate? = null
-        var bestSlid = false
-        var tries = 0
-        for (c in list) {
-            var found: NoteCandidate? = null
-            var slid = false
-            if (free(c)) {
-                found = c
-            } else if (tries < NOTE_SLIDE_TRIES) {
-                tries++
-                val s = slideWithinBlank(
-                    c,
-                    note.arrowInk.ifEmpty { note.rects },
-                    blocked,
-                    marginX,
-                    marginY,
-                    em,
-                    neck,
-                    srcRects = note.rects,
-                    metrics = metrics,
-                )
-                if (s != null && free(s)) {
-                    found = s
-                    slid = true
-                }
-            }
-            if (found == null) continue
-            val b = best
-            val cmp = if (b == null) -1 else order.compare(found, b)
-            if (b == null || cmp < 0 || (cmp == 0 && !slid && bestSlid)) {
-                best = found
-                bestSlid = slid
-            }
-        }
-        return best
+        return bestFeasibleCandidate(
+            note, candidatesByNote[id].orEmpty().sortedWith(order), order, blocked,
+            marginX, marginY, em, neck, metrics,
+        )?.first
     }
 
     /**

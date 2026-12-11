@@ -557,6 +557,36 @@ internal enum class NoteSide {
     OTHER,
 }
 
+/**
+ * 家族判定：「这个 side 属不属于右 / 左 / 角 / 上家族」的问题在候选生成、名次、引线布线
+ * 十几处都在问，过去每处各自手写一串 `side == A || side == B || …`，改一处口径容易漏掉
+ * 其他处。收拢成一份定义，接收者允许 null（布线侧的退化调用）。
+ */
+private val NoteSide?.isCornerFamily: Boolean
+    get() = this == NoteSide.ABOVE_RIGHT || this == NoteSide.BELOW_RIGHT ||
+        this == NoteSide.ABOVE_LEFT || this == NoteSide.BELOW_LEFT
+
+/** 右家族：正右、右下、右上。 */
+private val NoteSide?.isRightFamily: Boolean
+    get() = this == NoteSide.RIGHT || this == NoteSide.BELOW_RIGHT || this == NoteSide.ABOVE_RIGHT
+
+/** 左家族：正左、左下、左上。 */
+private val NoteSide?.isLeftFamily: Boolean
+    get() = this == NoteSide.LEFT || this == NoteSide.BELOW_LEFT || this == NoteSide.ABOVE_LEFT
+
+/** 上家族：正上、左上、右上（布线顺序里「上方的框先画」按它）。 */
+private val NoteSide?.isAboveFamily: Boolean
+    get() = this == NoteSide.ABOVE || this == NoteSide.ABOVE_LEFT || this == NoteSide.ABOVE_RIGHT
+
+/**
+ * 透明框「框边贴正文」那一侧的不可见内缩：只有四个斜角 + 正右 + 正左有；
+ * 正上 / 正下的近侧是竖直引线空档，不是内缩。
+ *
+ * 候选生成（[noteCandidates] 的 `add`）与挪动后重算（[NoteCandidate.movedTo]）共用这一个口径。
+ */
+private fun noteNearPad(side: NoteSide?, metrics: NoteMetrics): Float =
+    if (side.isCornerFamily || side.isRightFamily || side.isLeftFamily) metrics.nearInset else 0f
+
 /** 让位／自行挪开时最多试几步（每步让到最近的挡路框之外，再判一次）。 */
 private const val NOTE_SLIDE_STEPS: Int = 4
 
@@ -794,8 +824,7 @@ internal data class NoteCandidate(
      * 正上 / 正下 / 正左 / 正右 那一侧的 1em 是给引线与箭头的空档，仍然优先保住。
      */
     val corner: Boolean
-        get() = side == NoteSide.ABOVE_RIGHT || side == NoteSide.BELOW_RIGHT ||
-            side == NoteSide.ABOVE_LEFT || side == NoteSide.BELOW_LEFT
+        get() = side.isCornerFamily
 
     /**
      * 两个候选框是否冲突：**落墨区**相交，或间距（横向 [marginX]、纵向 [marginY]）不足。
@@ -839,13 +868,8 @@ internal fun NoteCandidate.movedTo(
     metrics: NoteMetrics,
 ): NoteCandidate {
     if (rect == this.rect) return this
-    // 与生成端同一把尺子：透明框把看不见的内缩补回来（见 [visibleGap] / [NoteMetrics.nearInset]）。
-    val nearPad = when (side) {
-        NoteSide.RIGHT, NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT,
-        NoteSide.LEFT, NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT,
-        -> metrics.nearInset
-        else -> 0f
-    }
+    // 与生成端同一把尺子：透明框把看不见的内缩补回来（见 [visibleGap] / [noteNearPad]）。
+    val nearPad = noteNearPad(side, metrics)
     val d = anchors.minOf { visibleGap(rect, it, nearPad) }
     val excess = d - noteNaturalDistance(side, metrics)
     return copy(
@@ -1489,7 +1513,7 @@ internal fun noteCandidates(
      * 挪完仍要**横向压住这一行选区的边**（框左缘在选区右缘左边 / 框右缘在选区左缘右边）：
      * 整块落到选区外侧就是「正右 / 正左」，不该借这条例外。
      *
-     * @param lo / @param hi 框左缘的可用区间（与 [emitBelow] / [emitAbove] 同一把尺子）。
+     * @param lo / @param hi 框左缘的可用区间（与 [emitUpDown] 同一把尺子）。
      * @return 框左缘；`null` = 这块空白里挪不过去（这条例外用不了，调用方放弃这个候选）。
      */
     fun corridorLeft(
@@ -1851,14 +1875,9 @@ internal fun noteCandidates(
         // 距离也按**字墨迹**量（与落位、引线同一把尺子）：选区矩形就是行盒，上下各带半段行距，
         // 上边多出十来像素；按它量时框贴到字上反而算「已经压住选区」（距离 0），
         // 在距离排序里白占便宜，同距的「长批注优先」根本轮不到比。
-        // 横向还要按**可见空档**量（见 [visibleGap]）：透明框里那层看不见的内缩不算距离，
+        // 横向还要按**可见空档**量（见 [visibleGap] / [noteNearPad]）：透明框里那层看不见的内缩不算距离，
         // 否则「框边 0.65em」会被当成比「正下 1em」更近，正下方那段空档反被页边距抢走。
-        val nearPad = when (side) {
-            NoteSide.RIGHT, NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT,
-            NoteSide.LEFT, NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT,
-            -> metrics.nearInset
-            else -> 0f
-        }
+        val nearPad = noteNearPad(side, metrics)
         val inks = note.arrowInk.ifEmpty { note.rects }
         val distance = inks.minOf { visibleGap(solid, it, nearPad) }
         // 名次用**横向折半**的距离（见 [NOTE_RANK_X_WEIGHT]）：同一行右侧的空白比隔行的上方更近。
@@ -1872,8 +1891,7 @@ internal fun noteCandidates(
         // 真机「变化呢？」的四字批注为了贴到锚点上方，被上一行的末字卡成「弹性形／变」两行；
         // 而正下 / 右下角贴着字（2026-11-24 用户定口）要保留：那一行右边往往已排到版心右缘，
         // [sideOneLine] 为 false，不会走到这里。
-        val above = side == NoteSide.ABOVE || side == NoteSide.ABOVE_LEFT ||
-            side == NoteSide.ABOVE_RIGHT
+        val above = side.isAboveFamily
         val bestLines = bestLinesIn(f)
         val extraLines = if (huggingNow && above && bestLines > 0) {
             max(0, size.lines - bestLines)
@@ -2070,24 +2088,38 @@ internal fun noteCandidates(
         return left
     }
 
-    /** 正下：近侧 1em（竖直引线要从这段空档出去），下方按档位。 */
-    fun emitBelow(f: Rect, rowIndex: Int, row: NoteTextLine, ring: Int, tier: Int, reserveX: Float?) {
-        // 近侧从**字墨迹下缘**算起（不是行盒下缘）：行盒底下那半段行距也是空白（§2.1）。
-        // 正下只认**横向压住锚点**的空白带：右边那一列是「右」，不是「下」
-        // （否则右侧列空白一高，就会冒出「横向在页边距、却叫正下」的候选，把让位挤掉）。
+    /**
+     * 正下 / 正上（原 emitBelow / emitAbove 逐行镜像，2026-12-12 合并，只有「近侧那条边」随上下翻转）：
+     * 近侧从**锚点那一侧的字墨迹缘**量起 1em（行盒的半段行距也算空白，§2.1），远侧按档位。
+     * 只认**横向压住锚点**的空白带：右边那一列是「右」，不是「下」
+     * （否则右侧列空白一高，就会冒出「横向在页边距、却叫正下」的候选，把让位挤掉）。
+     *
+     * 选区贴在这行的**行首 / 行末**、且这块空白伸得到那一侧的页边距走廊时，补一个「贴到最小缝、
+     * 把框伸进页边空白」的候选：引线改走页边空白画 L（规则第 13 条，2026-11-23 用户定口）。
+     * 常规候选仍然保留：规则 4 要求错不开 x 时往外推 1em，两条都参与比距离。
+     */
+    fun emitUpDown(
+        f: Rect,
+        rowIndex: Int,
+        row: NoteTextLine,
+        ring: Int,
+        tier: Int,
+        reserveX: Float?,
+        above: Boolean,
+    ) {
         if (f.right <= anchor.left + NOTE_GEOM_EPS || f.left >= anchor.right - NOTE_GEOM_EPS) return
         val farX = farExtraX(tier)
-        // 选区贴在这行的行首 / 行末、且这块空白伸得到那一侧的页边距走廊时，补一个「贴到最小缝、
-        // 把框伸进页边空白」的候选：引线改走页边空白画 L（规则第 13 条，2026-11-23 用户定口）。
-        // 常规候选仍然保留：规则 4 要求错不开 x 时往外推 1em，两条都参与比距离。
         val marginSide = marginSideOf(rowIndex)
         val exception = marginCorridor(f, rowIndex, marginSide, farX)
         val near = if (exception) NOTE_MIN_MARGIN_PX else preferred
-        val y = selectionInkBottomOf(row) + near
+        // 近侧贴的锚点字墨迹缘：正下看下缘（+near），正上看上缘（−near）。
+        val inkEdge = if (above) selectionInkTopOf(row) else selectionInkBottomOf(row)
+        val y = if (above) inkEdge - near else inkEdge + near
         val farY = farExtraY(marginY, tier)
         // 正上 / 正下的左右两侧不画横线，按非出线侧取 0.5em（不足压到 2px）。
-        val top = max(y, f.top)
-        val maxH = f.bottom - farY - top
+        // 框的近侧边：正下是顶边贴 y，正上是底边贴 y（行盒那一头夹回空白里）。
+        val nearEdge = if (above) min(y, f.bottom) else max(y, f.top)
+        val maxH = if (above) nearEdge - f.top - farY else f.bottom - farY - nearEdge
         val lo = max(f.left + farX, reserveX ?: f.left)
         val hiLimit = f.right - farX
         val maxW = hiLimit - lo
@@ -2102,46 +2134,18 @@ internal fun noteCandidates(
         } else {
             aligned
         }
-        add(rowIndex, ring, tier, f, left, top, size)
+        add(rowIndex, ring, tier, f, left, if (above) nearEdge - size.height else nearEdge, size)
         if (exception) {
             // 常规的 1em 候选也发一份：被规则 4 判成「包含且贴太近」时还有它兜底。
-            val normalTop = selectionInkBottomOf(row) + preferred
-            if (normalTop + size.height <= f.bottom - farY + NOTE_GEOM_EPS) {
-                add(rowIndex, ring, tier, f, aligned, max(normalTop, f.top), size)
+            val normalEdge = if (above) inkEdge - preferred else inkEdge + preferred
+            val clamped = if (above) min(normalEdge, f.bottom) else max(normalEdge, f.top)
+            val fitsFar = if (above) {
+                normalEdge - size.height >= f.top + farY - NOTE_GEOM_EPS
+            } else {
+                normalEdge + size.height <= f.bottom - farY + NOTE_GEOM_EPS
             }
-        }
-    }
-
-    /** 正上：与正下对称。 */
-    fun emitAbove(f: Rect, rowIndex: Int, row: NoteTextLine, ring: Int, tier: Int, reserveX: Float?) {
-        // 近侧 1em 从字墨迹上缘算起（行盒顶上那半段行距也算空白）；横向与正下同理，要压住锚点。
-        if (f.right <= anchor.left + NOTE_GEOM_EPS || f.left >= anchor.right - NOTE_GEOM_EPS) return
-        val farX = farExtraX(tier)
-        val marginSide = marginSideOf(rowIndex)
-        val exception = marginCorridor(f, rowIndex, marginSide, farX)
-        val y = selectionInkTopOf(row) - if (exception) NOTE_MIN_MARGIN_PX else preferred
-        val farY = farExtraY(marginY, tier)
-        val bottom = min(y, f.bottom)
-        val maxH = bottom - f.top - farY
-        val lo = max(f.left + farX, reserveX ?: f.left)
-        val hiLimit = f.right - farX
-        val maxW = hiLimit - lo
-        if (maxW <= 1f || maxH <= 1f) return
-        val size = noteBoxFit(text, metrics, maxW, maxH, sizer, completeOnly, metrics.rightPadFor(text))
-        if (!size.readable) return
-        val hi = hiLimit - size.width
-        if (hi < lo - NOTE_GEOM_EPS) return
-        val aligned = alignedLeft(lo, hi, size.width)
-        val left = if (exception) {
-            corridorLeft(marginSide, size.width, lo, hi, rowIndex, aligned) ?: aligned
-        } else {
-            aligned
-        }
-        add(rowIndex, ring, tier, f, left, bottom - size.height, size)
-        if (exception) {
-            val normalBottom = selectionInkTopOf(row) - preferred
-            if (normalBottom - size.height >= f.top + farY - NOTE_GEOM_EPS) {
-                add(rowIndex, ring, tier, f, aligned, min(normalBottom, f.bottom) - size.height, size)
+            if (fitsFar) {
+                add(rowIndex, ring, tier, f, aligned, if (above) clamped - size.height else clamped, size)
             }
         }
     }
@@ -2270,54 +2274,38 @@ internal fun noteCandidates(
         add(rowIndex, ring, tier, f, tight.first.left, tight.first.top, tight.second)
     }
 
-    fun emitBelowFamily(rowIndex: Int, ring: Int) {
-        val row = lines.getOrNull(rowIndex) ?: return
-        // 同一行左侧还有批注时，框左缘要让过它首字那一格（给它留引线空档）。
-        val reserveX = leftReserve(rowIndex)
-        // 正下（2026-10-27 用户定口）：近侧固定 1em、只压远侧——那 1em 是竖线引线的空档，
-        // 收掉它箭头就只剩几像素。真推不出这段空档时这个方向宁可不用，改由下一环 / 页边距承接。
-        // **例外**（规则第 13 条，2026-11-23 用户定口）：选区贴在这行的行首 / 行末时，
-        // 引线改走那一侧的页边空白（L 形），这段竖直空档不再需要，近侧只留 [NOTE_MIN_MARGIN_PX]。
-        val near = if (marginSideOf(rowIndex) == 0) preferred else NOTE_MIN_MARGIN_PX
-        for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
-            for (f in bandRects(row.inkBottom + near, anchor.left, below = true)) {
-                emitBelow(f, rowIndex, row, ring, tier, reserveX)
-            }
-        }
-        // 上下相邻、横向错开（规则 4）：纵向近侧只留 2px、不推远——横向让出的那一段
-        // 就是 L 形引线的走廊（先横后竖），推远反而看不出这条批注在说哪段字。
-        val nearCorner = NOTE_MIN_MARGIN_PX
-        for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
-            val y = row.rect.bottom + nearCorner
-            for (f in bandRects(y, cornerRightX, below = true)) {
-                emitCorner(f, rowIndex, row, ring, tier, rightSide = true, above = false, reserveX)
-            }
-            for (f in bandRects(y, cornerLeftX, below = true)) {
-                emitCorner(f, rowIndex, row, ring, tier, rightSide = false, above = false, reserveX)
-            }
-        }
-    }
-
-    fun emitAboveFamily(rowIndex: Int, ring: Int) {
+    /**
+     * 正上 / 正下整族（原 emitBelowFamily / emitAboveFamily 逐行镜像，2026-12-12 合并）：
+     * 正上 / 正下的空白带 + 上下相邻、横向错开的四个斜向。
+     *
+     * 同一行左侧还有批注时，框左缘要让过它首字那一格（给它留引线空档）。
+     * 正下（2026-10-27 用户定口）：近侧固定 1em、只压远侧——那 1em 是竖线引线的空档，
+     * 收掉它箭头就只剩几像素。真推不出这段空档时这个方向宁可不用，改由下一环 / 页边距承接。
+     * **例外**（规则第 13 条，2026-11-23 用户定口）：选区贴在这行的行首 / 行末时，
+     * 引线改走那一侧的页边空白（L 形），这段竖直空档不再需要，近侧只留 [NOTE_MIN_MARGIN_PX]。
+     * 正上同理。四个斜向（规则 4）：纵向近侧只留 2px、不推远——横向让出的那一段
+     * 就是 L 形引线的走廊（先横后竖），推远反而看不出这条批注在说哪段字。
+     */
+    fun emitUpDownFamily(rowIndex: Int, ring: Int, above: Boolean) {
         val row = lines.getOrNull(rowIndex) ?: return
         val reserveX = leftReserve(rowIndex)
-        // 正上：同正下，近侧 1em 是引线空档，推不出就不用这个方向；选区贴行首 / 行末时，
-        // 引线走页边空白（L 形），近侧同样只留 2px（规则第 13 条例外）。
         val near = if (marginSideOf(rowIndex) == 0) preferred else NOTE_MIN_MARGIN_PX
+        // 空白带探针：正下贴本行字墨迹下缘、正上贴上缘（行盒的半段行距也算空白）。
+        val bandHint = if (above) row.inkTop - near else row.inkBottom + near
+        val below = !above
         for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
-            for (f in bandRects(row.inkTop - near, anchor.left, below = false)) {
-                emitAbove(f, rowIndex, row, ring, tier, reserveX)
+            for (f in bandRects(bandHint, anchor.left, below = below)) {
+                emitUpDown(f, rowIndex, row, ring, tier, reserveX, above)
             }
         }
-        // 上下相邻、横向错开同 emitBelowFamily：纵向近侧贴着行放，横向按规则 4 让出 L 形走廊。
         val nearCorner = NOTE_MIN_MARGIN_PX
+        val cornerY = if (above) row.rect.top - nearCorner else row.rect.bottom + nearCorner
         for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
-            val y = row.rect.top - nearCorner
-            for (f in bandRects(y, cornerRightX, below = false)) {
-                emitCorner(f, rowIndex, row, ring, tier, rightSide = true, above = true, reserveX)
+            for (f in bandRects(cornerY, cornerRightX, below = below)) {
+                emitCorner(f, rowIndex, row, ring, tier, rightSide = true, above = above, reserveX)
             }
-            for (f in bandRects(y, cornerLeftX, below = false)) {
-                emitCorner(f, rowIndex, row, ring, tier, rightSide = false, above = true, reserveX)
+            for (f in bandRects(cornerY, cornerLeftX, below = below)) {
+                emitCorner(f, rowIndex, row, ring, tier, rightSide = false, above = above, reserveX)
             }
         }
     }
@@ -2363,8 +2351,8 @@ internal fun noteCandidates(
         // 规则第 4 条（2026-10-25 用户定口）：左侧就是首选时，它和正右一样进**本行这一批**。
         // 2026-10-27 用户定口：左侧不再只在收尾档生成——它按**环**参与排序，本行左侧是环 0。
         emitLeftFamily(base, 0)
-        emitBelowFamily(base, 0)
-        emitAboveFamily(first, 0)
+        emitUpDownFamily(base, 0, above = false)
+        emitUpDownFamily(first, 0, above = true)
         // 规则第 5 条：**上一行和下一行的左右两侧属于本行相邻空间，不算隔行**。
         if (first != base) {
             emitRightFamily(first, 0)
@@ -2392,13 +2380,13 @@ internal fun noteCandidates(
             val down = base + k + 1
             val up = first - k - 1
             if (down <= runEnd) {
-                emitBelowFamily(down, k)
+                emitUpDownFamily(down, k, above = false)
                 emitRightFamily(down, k)
                 emitLeftFamily(down, k)
                 any = true
             }
             if (up >= runStart) {
-                emitAboveFamily(up, k)
+                emitUpDownFamily(up, k, above = true)
                 emitRightFamily(up, k)
                 emitLeftFamily(up, k)
                 any = true
@@ -2997,10 +2985,7 @@ internal fun noteBubblePlacements(
     // 下方的框上下都能绕；先画下方的，就会把上面的那条挤到与它叠在一起。
     // 先把上方的路线留给上方的框，后画的看得见它，自然会往另一侧让。
     val routeOrder = out.sortedBy { b ->
-        when (chosen[b.annotationId]?.candidate?.side) {
-            NoteSide.ABOVE, NoteSide.ABOVE_LEFT, NoteSide.ABOVE_RIGHT -> 0
-            else -> 1
-        }
+        if (chosen[b.annotationId]?.candidate?.side.isAboveFamily) 0 else 1
     }
     val drawn = ArrayList<NoteArrow>(out.size)
     val arrowById = HashMap<Long, NoteArrow?>(out.size)
@@ -4011,8 +3996,7 @@ internal fun routeNoteArrow(
         NoteArrowRelation.LEFT -> NoteSide.LEFT
         NoteArrowRelation.SIDE -> null
     }
-    val cornerSide = side == NoteSide.BELOW_RIGHT || side == NoteSide.ABOVE_RIGHT ||
-        side == NoteSide.BELOW_LEFT || side == NoteSide.ABOVE_LEFT
+    val cornerSide = side.isCornerFamily
     // 方向按**框与要指那一行**的真实关系走（2026-12-08）：框在那一行上方 / 下方就是正上 / 正下，
     // 哪怕它在斜角（几何上算「右下」）——角部的 L 只在框确实在字的一侧时才用。
     // 真机 313：框被推到字下沿 15px（右下角），角部 L 的竖段太短被省掉，读者只看到一根横线。
@@ -4108,8 +4092,7 @@ internal fun routeNoteArrow(
     // 末折短到画不下箭头时按第 11 条省掉（四个角也一样，2026-10-31 用户定口：末折不得省略
     // 那条硬规定撤销——竖段只剩一两像素时箭头被按比例缩到零点几像素，等于没画）；
     // 择优时也要按「画出来」的段数算（见 [ArrowPath.rawBends]）。
-    val cornerFamily = side == NoteSide.BELOW_RIGHT || side == NoteSide.ABOVE_RIGHT ||
-        side == NoteSide.BELOW_LEFT || side == NoteSide.ABOVE_LEFT
+    val cornerFamily = side.isCornerFamily
     val shortTail = noteArrowNeckPx(lineH)
     // 目标：右侧摆法指向**要指那一行**的终点（最右那个字），左侧摆法指向起点；
     // 正下 / 正上 / 退化调用才回到「最近的几个字」。
@@ -5371,8 +5354,8 @@ private fun arrowTargetGlyphs(
     targetInk: List<Rect> = emptyList(),
 ): List<Rect> {
     val pool = targetInk.ifEmpty { inkRects }
-    val rightFamily = side == NoteSide.RIGHT || side == NoteSide.BELOW_RIGHT || side == NoteSide.ABOVE_RIGHT
-    val leftFamily = side == NoteSide.LEFT || side == NoteSide.BELOW_LEFT || side == NoteSide.ABOVE_LEFT
+    val rightFamily = side.isRightFamily
+    val leftFamily = side.isLeftFamily
     if (!rightFamily && !leftFamily) {
         return pool.sortedBy { rectDistance(bubble, it) }.take(ARROW_TARGET_LIMIT)
     }
@@ -5903,7 +5886,7 @@ private fun arrowSideEntries(
 ): List<ArrowEntry> {
     val out = LinkedHashSet<ArrowEntry>()
     val h = glyph.height
-    val rightFamily = side == NoteSide.RIGHT || side == NoteSide.BELOW_RIGHT || side == NoteSide.ABOVE_RIGHT
+    val rightFamily = side.isRightFamily
     val overlapY = bubble.top < glyph.bottom - NOTE_GEOM_EPS && bubble.bottom > glyph.top + NOTE_GEOM_EPS
     // 端点离**选区的四个角**至少 0.5em（引线规则第 4 条）：沿边取点的可用区间。
     val alongLo = max(glyph.left, anchor.left + h * 0.5f)
@@ -6407,7 +6390,7 @@ private fun arrowSideExits(
             )
         }
     }
-    val rightFamily = side == NoteSide.RIGHT || side == NoteSide.BELOW_RIGHT || side == NoteSide.ABOVE_RIGHT
+    val rightFamily = side.isRightFamily
     // 朝正文的那条竖边：右侧摆法从左边出去，左侧摆法从右边出去。
     if (rightFamily) edgeY(bubble.left) else edgeY(bubble.right)
     // 文字在框上方 / 下方时，也可以直接从框的上边 / 下边竖着出去（对齐就是一条直线）。
@@ -7005,9 +6988,7 @@ private fun arrowForm(
 ): Int {
     // 左右两侧；四个角也算「在字的左右」——只有判断「横线是不是贴着字头走」时用得上。
     val beside = side == NoteSide.RIGHT || side == NoteSide.LEFT
-    val besideOrCorner = beside ||
-        side == NoteSide.ABOVE_RIGHT || side == NoteSide.BELOW_RIGHT ||
-        side == NoteSide.ABOVE_LEFT || side == NoteSide.BELOW_LEFT
+    val besideOrCorner = beside || side.isCornerFamily
     // 一条**横着贴字头**的直线不算首选：它停在字的上边，指不出上下关系
     // （真机「变化」：框在行末右边，直线正好压在「呢？】」字头上）。
     if (count <= 2) {

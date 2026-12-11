@@ -574,18 +574,21 @@ private val NoteSide?.isRightFamily: Boolean
 private val NoteSide?.isLeftFamily: Boolean
     get() = this == NoteSide.LEFT || this == NoteSide.BELOW_LEFT || this == NoteSide.ABOVE_LEFT
 
-/** 上家族：正上、左上、右上（布线顺序里「上方的框先画」按它）。 */
-private val NoteSide?.isAboveFamily: Boolean
+/**
+ * 上家族：正上、左上、右上（布线顺序里「上方的框先画」按它）。
+ * 滑动端的名次重算（[slideWithinBlank]）也共用：只有落在原文上方的框才扣框底那段看不见的行距。
+ */
+internal val NoteSide?.isAboveFamily: Boolean
     get() = this == NoteSide.ABOVE || this == NoteSide.ABOVE_LEFT || this == NoteSide.ABOVE_RIGHT
 
 /**
  * 透明框「框边贴正文」那一侧的不可见内缩：只有四个斜角 + 正右 + 正左有；
  * 正上 / 正下的近侧是竖直引线空档，不是内缩。
  *
- * 候选生成（[noteCandidates] 的 `add`）按它量可见空档：透明框里那层看不见的内缩
- * 不算距离（见 [visibleGap]）。
+ * 候选生成（[noteCandidates] 的 `add`）与滑动端的名次重算（[slideWithinBlank]）
+ * 共用这一个口径：透明框里那层看不见的内缩不算距离（见 [visibleGap]）。
  */
-private fun noteNearPad(side: NoteSide?, metrics: NoteMetrics): Float =
+internal fun noteNearPad(side: NoteSide?, metrics: NoteMetrics): Float =
     if (side.isCornerFamily || side.isRightFamily || side.isLeftFamily) metrics.nearInset else 0f
 
 /**
@@ -710,6 +713,13 @@ internal data class NoteCandidate(
      * 原始距离重新抢先（真机「变化呢？」：滑到左上角后自称 33px，把本行右侧 77px 的一行位挤掉）。
      */
     val retreatLines: Int = 0,
+    /**
+     * 锚点自己那一行有没有**一行放下这条批注**的侧边空档（生成期事实，见 `noteCandidates`
+     * 的 `sideOneLine`）：上方位置有它就算「退路」（按多一行计），没有它则扣掉框底那段
+     * 看不见的行距（[NoteMetrics.verticalBottomLead]）。滑动端的名次重算（[slideWithinBlank]）
+     * 同一口径，所以要随候选带上。
+     */
+    val sideOneLine: Boolean = false,
     /**
      * 超出这个方向「自然留白」的距离（2026-10-27 用户定口：位置选择改为就近）。
      *
@@ -1914,6 +1924,7 @@ internal fun noteCandidates(
             distance = distance,
             rankDistance = rankDistance,
             retreatLines = retreatLines,
+            sideOneLine = sideOneLine,
             excessDistance = if (excess <= NOTE_GEOM_EPS) {
                 0f
             } else {
@@ -2273,9 +2284,10 @@ internal fun noteCandidates(
 
     fun emitLeftFamily(rowIndex: Int, ring: Int) {
         val row = lines.getOrNull(rowIndex) ?: return
-        // 探针用**字的左缘**（与 [emitLeft] 自己取位同一把尺子），不用行盒左缘：行盒是满版心的，
-        // 短行的行盒左缘落在页边距那一列，把这一行左侧真正的大块空白漏掉。
-        val probe = row.inkLeft - metrics.sideGap
+        // 探针用**字的左缘**、且与 [emitLeft] 自己取位一样量到**看得见的边**（2026-12-09 定口的
+        // [NoteMetrics.nearGapX]：透明框只让出 0.65em，批注的字才离正文正好 1em）；不用行盒左缘：
+        // 行盒是满版心的，短行的行盒左缘落在页边距那一列，把这一行左侧真正的大块空白漏掉。
+        val probe = row.inkLeft - metrics.nearGapX
         for (tier in NOTE_MARGIN_TIER_PREFERRED..NOTE_MARGIN_TIER_FAR_MIN) {
             for (f in columnRects(probe, row.rect, toRight = false)) {
                 emitLeft(f, rowIndex, row, ring, tier)
@@ -3325,9 +3337,10 @@ private fun rectDistance(a: Rect, b: Rect): Float {
  * 框横向压着墨迹（`dx = 0`）时只有竖直缝，那一层内缩不参与。
  *
  * 距离排序必须用它：不补的话透明框的「框边 0.65em」会被算得比「正下 1em」更近，
- * 正下方那段空档就会输给页边距（2026-12-09）。
+ * 正下方那段空档就会输给页边距（2026-12-09）。候选生成与滑动端的名次重算
+ * （[slideWithinBlank]）共用它。
  */
-private fun visibleGap(
+internal fun visibleGap(
     rect: Rect,
     ink: Rect,
     padX: Float,

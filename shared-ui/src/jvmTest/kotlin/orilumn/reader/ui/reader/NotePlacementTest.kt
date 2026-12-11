@@ -2,8 +2,10 @@ package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Rect
 import kotlin.math.abs
+import kotlin.math.max
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -173,6 +175,65 @@ class NotePlacementTest {
             em = 10f,
         )
         assertEquals("空白比框窄时滑不动", null, slid)
+    }
+
+    /**
+     * 滑动的横向走廊门槛量到**看得见的边**，与生成端同一把尺子（2026-12-12 统一）：
+     * 透明框只让出 0.65em（1em − 0.35em 内缩）；旧滑动端按框边多要 0.35em（1em），
+     * 同一条几何生成端活着、滑动端却判死。
+     *
+     * 几何：横带宽 45（按 2px 外扩后 49，放不下「框 40 + 1em = 50」、刚好放得下
+     * 「框 40 + 0.65em = 46.5」），走廊实量 7px（≥ 0.65em、< 1em）。
+     * 旧尺所有格子都死（返回 null）；新尺 x=105 那格活。
+     */
+    @Test
+    fun `slide corridor is measured to the visible edge like generation`() {
+        val metrics = NoteMetrics(NoteStyle(fontPx = 10f), framed = false)
+        val src = rect(90f, 100f, 140f, 130f)
+        val free = rect(100f, 84f, 145f, 96f)
+        val c = cand(1, rect(102f, 84f, 142f, 104f), free = free)
+        val slid = slideWithinBlank(
+            c = c,
+            anchors = listOf(src),
+            placed = emptyList(),
+            marginX = 1f,
+            marginY = 1f,
+            em = 10f,
+            metrics = metrics,
+        )
+        assertNotNull("可见边走廊口径下应有可放的格子", slid)
+        assertEquals("滑到走廊 7px 的那一格", 105f, slid!!.rect.left, 0.5f)
+    }
+
+    /**
+     * 滑动后的名次与生成端**同一套公式**（2026-12-12 统一）：上方位置扣掉框底那段
+     * 看不见的行距（[NoteMetrics.verticalBottomLead]，2026-12-09「弹簧」定口）；
+     * 旧滑动端不扣，同一格贴字位置在滑动端被排远一截。
+     *
+     * 几何：框在原文上方（无锚点、方向固定 ABOVE），竖直只有两格可放——
+     * y=82.1（离字墨迹 8px，靠可见边走廊 7px ≥ 0.65em 才进得来）与 y=77.6（12.5px）。
+     * 新口径下前者名次 = 8 − 3.9 = 4.1 获胜；旧口径它进不来、只能拿到 12.5 的那格。
+     */
+    @Test
+    fun `slid rank subtracts the invisible bottom lead like generation`() {
+        val metrics = NoteMetrics(NoteStyle(fontPx = 10f), framed = false)
+        val src = rect(80f, 100f, 140f, 130f)
+        val free = rect(100f, 78f, 146f, 92f)
+        val c = cand(1, rect(105f, 82.1f, 145f, 102.1f), free = free, side = NoteSide.ABOVE)
+        val slid = slideWithinBlank(
+            c = c,
+            anchors = listOf(src),
+            placed = emptyList(),
+            marginX = 1f,
+            marginY = 1f,
+            em = 10f,
+            metrics = metrics,
+        )
+        assertNotNull(slid)
+        assertEquals("过得了可见边走廊的贴字格应获胜", 82.1f, slid!!.rect.top, 0.5f)
+        val solidBottom = 82.1f + metrics.inkTopInset + metrics.inkHeight(1)
+        val expected = max(0f, (100f - solidBottom) - metrics.verticalBottomLead)
+        assertEquals("名次 = 可见空档 − 框底看不见行距（与生成端同公式）", expected, slid.rankDistance, 0.01f)
     }
 
     @Test

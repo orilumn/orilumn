@@ -4,7 +4,6 @@ import androidx.compose.ui.geometry.Rect
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * **距离优先布点**（2026-12-07 用户定稿，取代 §0.1「整句 + 环 + 折行 + 就近 + 方向」的阶梯）。
@@ -329,6 +328,9 @@ internal fun slideWithinBlank(
     val solidH = if (inkOnly) metrics.inkHeight(c.lines) else h
     if (w <= 0f || solidH <= 0f) return null
     if (w > f.width + NOTE_PLACE_EPS || solidH > f.height + NOTE_PLACE_EPS) return null
+    // 横向走廊门槛量到**看得见的边**（与生成端 `noteCandidates` 的 `add` 同口径）：
+    // 透明框只让出 0.65em，批注的字离正文墨迹正好 1em；有底色 / 边框时框边就是那条边（1em）。
+    val corridorGap = metrics?.nearGapX ?: em
     val xs = LinkedHashSet<Float>(placed.size * 2 + 3)
     val ys = LinkedHashSet<Float>(placed.size * 2 + 3)
     xs += c.rect.left
@@ -382,16 +384,25 @@ internal fun slideWithinBlank(
                     continue
                 }
                 if (!noteRule4Ok(solid, union, em, c.snugMargin, srcUnion)) continue
-                if (!noteCorridorOk(solid, union, em, f, srcUnion)) continue
+                if (!noteCorridorOk(solid, union, em, corridorGap, f, srcUnion)) continue
                 if (!noteVerticalNeckOk(solid, union, neck, c.snugMargin, c.anchor, em, srcUnion)) continue
-                val d = anchors.minOf { noteRectDistance(solid, it) }
-                // 名次和生成端同一口径（见 `noteCandidates` 的 `rankDistance`）：横向差折半
-                // （2026-12-11 用户定口），再按退路档加行高——滑动只改坐标，不该让一个更远的
-                // 「退路」凭原始距离翻盘（真机「变化呢？」：滑到左上角后自称 33px，
-                // 把本行右侧 77px 的一行位置挤掉）。
-                val rankedGap = anchors.minOf { noteRankRectDistance(solid, it) }
+                // 距离与名次和生成端（`noteCandidates` 的 `add`）**同一套公式**：按字墨迹量、
+                // 透明框横向把看不见的内缩补回来（[noteNearPad] / [visibleGap]）；名次再横向折半
+                // （[NOTE_RANK_X_WEIGHT]，2026-12-11 用户定口）、上方位置扣掉框底那段看不见的
+                // 行距（[NoteMetrics.verticalBottomLead]，2026-12-09「弹簧」）、按退路档加行高
+                // （退路口径见 [NoteCandidate.retreatLines]）。滑出来的格子才和候选表里的格子
+                // 用同一把尺子比。方向按**滑后的新位置**现算（与 [NoteCandidate.side] 同一原则）。
+                val sideNow = c.anchor?.let { it.sideOf(r) } ?: c.side
+                val nearPad = if (metrics != null) noteNearPad(sideNow, metrics) else 0f
+                val d = anchors.minOf { visibleGap(solid, it, nearPad) }
+                val rankedGap = anchors.minOf { visibleGap(solid, it, nearPad, NOTE_RANK_X_WEIGHT) }
                 val lineH = metrics?.lineH ?: em
-                val ranked = rankedGap + c.retreatLines * lineH
+                val lead = if (metrics != null && sideNow.isAboveFamily && !c.sideOneLine) {
+                    metrics.verticalBottomLead
+                } else {
+                    0f
+                }
+                val ranked = max(0f, rankedGap - lead) + c.retreatLines * lineH
                 if (ranked < bestRanked) {
                     bestRanked = ranked
                     best = c.copy(
@@ -422,23 +433,6 @@ internal fun slideWithinBlank(
 }
 
 /**
- * 两个矩形的边到边最短距离（相交为 0）。[xWeight] < 1 时横向差先折半
- * （名次距离用 [NOTE_RANK_X_WEIGHT]，见下）。
- */
-private fun noteRectGap(a: Rect, b: Rect, xWeight: Float): Float {
-    val dx = max(0f, max(a.left - b.right, b.left - a.right)) * xWeight
-    val dy = max(0f, max(a.top - b.bottom, b.top - a.bottom))
-    return if (dx == 0f && dy == 0f) 0f else sqrt(dx * dx + dy * dy)
-}
-
-/**
- * 名次用的两点距离：**横向差先折半**（[NOTE_RANK_X_WEIGHT]）。
- *
- * 与 `noteCandidates` 生成候选时同一口径，滑动后的格子才和候选表里的格子可比。
- */
-private fun noteRankRectDistance(a: Rect, b: Rect): Float = noteRectGap(a, b, NOTE_RANK_X_WEIGHT)
-
-/**
  * 规则 4 的「原文在框外凸出多少」：只有**原文伸出框外**的那一侧才算走廊。
  *
  * 框横向整个落在原文里（包含关系）时，`rect.left - src.left` / `src.right - rect.right`
@@ -453,9 +447,6 @@ internal fun noteSourceProtrusion(rect: Rect, src: Rect): Float {
     if (contained) return 0f
     return max(rect.left - src.left, src.right - rect.right)
 }
-
-/** 两个矩形之间的最短距离（相交为 0）：规则 1 的「任意点最短距离」。 */
-private fun noteRectDistance(a: Rect, b: Rect): Float = noteRectGap(a, b, 1f)
 
 /**
  * 规则 4（2026-12-07 用户定口）：框与原文上下相邻、**横向没错开**时不许贴着放——
@@ -490,14 +481,19 @@ internal fun noteRule4Ok(
 
 /**
  * 规则 4 的横向走廊要量**真空白**（2026-12-08 用户定口）：判据是「这块空白放不放得下
- * 框宽 + 1em」，成立时框要让出那一段，而不是贴到空白边再量剩下的几像素。
+ * 框宽 + 走廊」，成立时框要让出那一段，而不是贴到空白边再量剩下的几像素。
  *
  * 滑动出来的格子同样要过这一关：滑动把框贴回空白边上以后，L 的竖段又没地方画了。
+ *
+ * 走廊门槛量到**看得见的边**（[corridor]，与生成端 [NoteMetrics.nearGapX] 同口径：透明框
+ * 只让出 0.65em，批注的字离正文正好 1em）；竖直缝仍按字墨迹 1em（[em]）——两道门槛各管各的。
  */
 private fun noteCorridorOk(
     rect: Rect,
     union: Rect,
     em: Float,
+    /** 横向走廊门槛（可见边口径）；缺省 = [em]（老调用与纯几何测试不带度量）。 */
+    corridor: Float = em,
     freeRect: Rect,
     /** 原文选区矩形：横向凸出按它量（缺省 = [union]）。 */
     srcUnion: Rect = union,
@@ -517,13 +513,13 @@ private fun noteCorridorOk(
     }
     val blankLo = freeRect.left - NOTE_MIN_MARGIN_PX
     val blankHi = freeRect.right + NOTE_MIN_MARGIN_PX
-    if (blankHi - blankLo + NOTE_PLACE_EPS < rect.width + em) return false
+    if (blankHi - blankLo + NOTE_PLACE_EPS < rect.width + corridor) return false
     val leftOut = srcUnion.left < rect.left - NOTE_PLACE_EPS
     val rightOut = srcUnion.right > rect.right + NOTE_PLACE_EPS
     if (!leftOut && !rightOut) return false
     val leftRun = if (leftOut) rect.left - max(blankLo, srcUnion.left) else 0f
     val rightRun = if (rightOut) min(blankHi, srcUnion.right) - rect.right else 0f
-    return max(leftRun, rightRun) + NOTE_PLACE_EPS >= em
+    return max(leftRun, rightRun) + NOTE_PLACE_EPS >= corridor
 }
 
 /**

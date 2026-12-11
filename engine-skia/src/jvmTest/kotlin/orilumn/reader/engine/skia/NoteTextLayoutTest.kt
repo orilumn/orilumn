@@ -79,6 +79,12 @@ class NoteTextLayoutTest {
         val last = draw.lines.last()
         assertEquals(width, last.lineWidthPx)
         assertEquals(broken.text.length - 1, last.range.last)
+        // 末行不能只剩一个省略号：`maxLines - 1` 行之外的字要先画出来，再收尾补省略号。
+        assertTrue("末行应当至少保留一个字 + …：${broken.lines.map { it.range }}", last.range.count() > 1)
+        assertTrue(
+            "末行的渲染文本里应当有省略号之前的内容",
+            broken.text.substring(last.range.first, last.range.last).isNotBlank(),
+        )
         assertTrue("Y 从 0 起、逐行堆叠", draw.lines.first().yTop == 0)
         assertEquals(draw.lines.size * draw.lineHeightPx, draw.heightPx)
     }

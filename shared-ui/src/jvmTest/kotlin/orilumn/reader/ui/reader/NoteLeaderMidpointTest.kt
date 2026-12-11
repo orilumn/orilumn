@@ -40,6 +40,34 @@ class NoteLeaderMidpointTest {
     }
 
     @Test
+    fun `multi line corner note leaves the side at the row nearest the text`() {
+        // 框有两行高（80px），原文在框的左下方：离原文最近的是第 2 行，不是整个框的中点。
+        val lineH = 40f
+        val ink = Rect(100f, 300f, 260f, 340f)
+        val bubble = Rect(280f, 200f, 380f, 280f)
+        val arrow = routeNoteArrow(
+            bubble, listOf(ink), lineH = lineH, side = NoteSide.BELOW_RIGHT, noteLines = 2,
+        )
+        assertNotNull("应画得出箭头", arrow)
+        assertEquals("起点落在框左边", bubble.left, arrow!!.start.x, 0.5f)
+        assertEquals("从最近那一行的中线出线", bubble.top + lineH * 1.5f, arrow.start.y, 0.5f)
+    }
+
+    @Test
+    fun `multi line right note leaves the side at the row nearest the text`() {
+        // 正右同样适用：原文在框的左上方，最近的是第 1 行。
+        val lineH = 40f
+        val ink = Rect(100f, 100f, 260f, 140f)
+        val bubble = Rect(280f, 200f, 380f, 280f)
+        val arrow = routeNoteArrow(
+            bubble, listOf(ink), lineH = lineH, side = NoteSide.RIGHT, noteLines = 2,
+        )
+        assertNotNull("应画得出箭头", arrow)
+        assertEquals("起点落在框左边", bubble.left, arrow!!.start.x, 0.5f)
+        assertEquals("从最近那一行的中线出线", bubble.top + lineH * 0.5f, arrow.start.y, 0.5f)
+    }
+
+    @Test
     fun `single line note above still leaves from the bottom edge`() {
         // 上下出线不动：框在原文上方时仍从框底竖着出去，不因为「左右中点」改到侧边。
         val ink = Rect(100f, 180f, 300f, 220f)

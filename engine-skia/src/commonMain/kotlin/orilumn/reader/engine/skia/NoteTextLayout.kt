@@ -168,7 +168,10 @@ object NoteTextLayout {
         }
         val rendered = text.substring(0, cut) + ELLIPSIS
         // 渲染文本 = 原文前缀 + 省略号 ⇒ 省略号的坐标就是 cut（也是渲染文本的末字）。
-        kept.add(BrokenLine(cut..cut, last.heightPx))
+        // 末行保留的是原文 `lineStart..cut-1` 这一段**再加上**末尾的省略号；区间必须从
+        // lineStart 起，只写 `cut..cut` 会把这一行原有的字全丢掉、只剩一个省略号
+        // （2026-12-11 真机：两行批注第二行只显示「…」）。
+        kept.add(BrokenLine(lineStart..cut, last.heightPx))
         val shown = totalChars - text.substring(cut).count { it != '\n' }
         return NoteTextBreak(rendered, kept, natural.size, shown, totalChars)
     }

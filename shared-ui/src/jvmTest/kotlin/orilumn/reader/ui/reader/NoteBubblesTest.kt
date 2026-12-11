@@ -2153,7 +2153,7 @@ class NoteBubblesTest {
         val box = rect(125f, 1270f, 1715f, 1338f)
         val ink = rect(1115f, 1284.5f, 1205f, 1328.5f)
         val bubble = rect(1320f, 1270.1f, 1522.8f, 1328.8f)
-        // 上一行正文：横穿只能从这两行之间过，中线 = (1192.5 + 1270) / 2 = 1231.25。
+        // 上一行正文：横穿只能从这两行之间过，按两行**墨迹**取中线 = (1192.5 + 1284.5) / 2 = 1238.5。
         val above = (0 until 34).map { i ->
             rect(180f + i * 45f, 1147.5f, 220f + i * 45f, 1192.5f)
         }
@@ -2176,7 +2176,7 @@ class NoteBubblesTest {
         assertTrue("最后一段竖着进字：$pts", abs(pts[2].x - pts[3].x) < 0.01f)
         assertEquals("横穿是一段水平线：$pts", pts[1].y, pts[2].y, 0.01f)
         assertTrue("横线不许落在行盒里（不贴字头）：$pts", pts[1].y < box.top - 0.5f)
-        assertEquals("横线走在两行中间：$pts", (1192.5f + box.top) * 0.5f, pts[1].y, 0.5f)
+        assertEquals("横线走在两行墨迹中间：$pts", (1192.5f + ink.top) * 0.5f, pts[1].y, 0.5f)
 
         // 两截竖线都只有一个行距上下：两个直角必须换成圆弧（2026-12-08 用户定口），
         // 否则就是这样一根「两头各长了一个钩子」的横线。

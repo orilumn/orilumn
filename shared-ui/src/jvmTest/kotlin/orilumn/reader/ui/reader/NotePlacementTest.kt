@@ -526,4 +526,40 @@ class NotePlacementTest {
         assertEquals("短甲被挤到下一个位置", 20f, byId.getValue(2L).candidate.distance, 0.01f)
         assertEquals("短乙本来就在别处，不顺手挪", 80f, byId.getValue(3L).candidate.distance, 0.01f)
     }
+
+    /**
+     * 有序竞争（2026-12-11）：「拉动弹簧」、「变化呢？」与「修复」争同一块空白，
+     * 最长的「修复」赢走以后，让位的两条各自按**全部候选**的距离找次优——
+     * 不能只在「与这块空白相交」的候选里挑，否则下方（或右侧）另一块空白里更近的位置会被漏掉，
+     * 批注被迫退到同一块空白边缘的远处（真机：「拉动弹簧…」下方 11px 的位置被漏，
+     * 退到 162px 外，还挤掉了「变化呢？」右侧的行）。
+     */
+    @Test
+    fun `pushed note takes its own next best spot outside the blank`() {
+        val blank = rect(0f, 0f, 400f, 40f)
+        val below = rect(0f, 200f, 200f, 300f)
+        val short = NoteInk(1, "短", 0, listOf(rect(60f, 60f, 100f, 80f)))
+        val long = NoteInk(2, "长".repeat(8), 0, listOf(rect(0f, 40f, 60f, 60f)))
+        val candidates = mapOf(
+            1L to listOf(
+                // 最近一格整个落在长批注那一格里：两条争的是同一处。
+                cand(1, rect(10f, 5f, 50f, 38f), free = blank, side = NoteSide.ABOVE, distance = 2f),
+                // 下方另一块空白里的次优位置：比同块空白里剩下的那一格近得多。
+                cand(1, rect(0f, 200f, 40f, 238f), free = below, distance = 10f),
+                // 同一块空白里还空着、但离原文很远的边缘格。
+                cand(1, rect(200f, 0f, 240f, 33f), free = blank, side = NoteSide.ABOVE, distance = 40f),
+            ),
+            2L to listOf(
+                cand(2, rect(0f, 4f, 190f, 39f), free = blank, side = NoteSide.BELOW, distance = 4f),
+                cand(2, rect(0f, 200f, 190f, 239f), free = below, distance = 300f),
+            ),
+        )
+        val notes = listOf(short, long)
+        val greedy = placeNotesByDistance(notes, candidates, marginX = 0f, marginY = 0f, em = 10f)
+        val result = shareBlankNotes(notes, greedy, candidates, marginX = 0f, marginY = 0f, em = 10f)
+        val byId = result.associateBy { it.note.annotationId }
+        assertEquals("长批注赢走这块空白", 4f, byId.getValue(2L).candidate.distance, 0.01f)
+        assertEquals("让位的那条去自己全部候选里的次优（下方 10px）", 10f, byId.getValue(1L).candidate.distance, 0.01f)
+        assertEquals(below, byId.getValue(1L).candidate.freeRect)
+    }
 }

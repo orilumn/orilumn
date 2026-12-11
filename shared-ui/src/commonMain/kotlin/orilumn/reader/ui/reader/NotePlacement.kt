@@ -646,8 +646,12 @@ internal fun shareBlankNotes(
             val inBlank = candidatesByNote[id].orEmpty()
                 .filter { sameBlank(it.freeRect, blank) }
                 .sortedWith(order)
-            var pick = inBlank.firstOrNull { !blocked(it) }
-            if (pick == null) {
+            // 让位的成员在**自己全部候选**里按距离取次优（「有序竞争」，2026-12-11）：
+            // 只在「与这块空白相交」的候选里挑，会把下方 / 上方另一块空白里、离原文更近的
+            // 位置整个漏掉（真机「拉动弹簧…」：撞不过「修复」，下方 rk=11 被漏，退到 rk=162）。
+            // 最长的那条仍只在这块空白里取位——「长的先占」占的就是这块空白。
+            var pick = if (index == 0) inBlank.firstOrNull { !blocked(it) } else bestElsewhere(id, outside + used)
+            if (pick == null && index == 0) {
                 pick = inBlank.firstNotNullOfOrNull { c ->
                     slideWithinBlank(
                         c,

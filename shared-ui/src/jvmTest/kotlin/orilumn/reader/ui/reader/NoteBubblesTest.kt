@@ -5098,26 +5098,33 @@ class NoteBubblesTest {
      * 「变化」正上方那段 46px 的段间空白，一行框 60.3px 放不下、字墨迹 41.5px 放得下：
      * 318 于是能落回「变化」正上方（横向错开 1em 走 L 形引线），不再被挤到 110px 外；
      * 带底色 / 边框时框是实心的，仍按整行行盒判，挤不进这条缝。
+     *
+     * 2026-12-11 用户定口（名次横向差折半）之后，这条缝只在**右侧确实没有一行位**时才用：
+     * 本行右边还有一行放得下的空档时，318 落在「变化」右侧同一行——横向差再大也是同一行，
+     * 比挤进上方的段间缝更容易看出它指哪句。两种版面都在这里锁住。
      */
     @Test
     fun `an unframed note may sit in the paragraph gap above its line`() {
-        fun glyphRow(y0: Float, y1: Float, right: Float) = buildList {
-            var x = 125f
+        fun glyphs(left: Float, y0: Float, y1: Float, right: Float) = buildList {
+            var x = left
             while (x < right) {
                 add(rect(x, y0, min(x + 41.27f, right), y1))
                 x += 41.27f
             }
         }
+        fun glyphRow(y0: Float, y1: Float, right: Float) = glyphs(125f, y0, y1, right)
         val text = glyphRow(1279f, 1322f, 1715f) +
             glyphRow(1344f, 1387f, 1715f) +
             glyphRow(1455f, 1498f, 1210f) +
             // 真机这一页「变化」下方紧贴着另一条长批注（蓝字），下方没有空白可用。
             // 这里用一行满宽墨迹占住，等价于「下方放不下」，把 318 逼回上方的段间空白。
             glyphRow(1513f, 1551f, 1715f)
+        // 另一种版面：本行右侧也排满了正文，一行位不存在，318 只能进上方的段间缝。
+        val textRightFilled = text + glyphs(1210f, 1455f, 1498f, 1715f)
         fun inkOnRow(y0: Float, y1: Float, left: Float, right: Float) = text.filter {
             it.top >= y0 && it.bottom <= y1 && it.right > left && it.left < right
         }
-        fun placeFor(framed: Boolean) = place(
+        fun placeFor(framed: Boolean, rightFilled: Boolean = false) = place(
             notes = listOf(
                 noteInk(
                     313,
@@ -5132,8 +5139,8 @@ class NoteBubblesTest {
                     ink = inkOnRow(1455f, 1498f, 1049f, 1155f),
                 ),
             ),
-            textInk = text,
-            arrowInk = text,
+            textInk = if (rightFilled) textRightFilled else text,
+            arrowInk = if (rightFilled) textRightFilled else text,
             textLines = listOf(
                 NoteTextLine(rect(125f, 1268f, 1715f, 1333f), 0, 0),
                 NoteTextLine(rect(125f, 1333f, 1715f, 1398f), 0, 1),
@@ -5151,18 +5158,34 @@ class NoteBubblesTest {
         val inkTop = NoteMetrics(NoteStyle.forBody(60.7f), framed = false).inkTopInset
         val unframed = placeFor(false).getValue(318)
         assertTrue("318 不该退成小图标：$unframed", !unframed.compact)
+        // 本行右侧还有一行位：横向差折半后它比上方的段间缝更近，318 落在同一行右边。
         assertTrue(
-            "318 的字墨迹要落在「变化」上方（行盒顶 1444 之上）：top=${unframed.topPx}",
-            unframed.topPx + inkTop < 1444f,
+            "318 该落在「变化」右侧同一行（右侧还有一行位）：left=${unframed.leftPx} top=${unframed.topPx}",
+            unframed.leftPx > 1155f,
         )
         assertTrue(
-            "318 的字墨迹底也要在「变化」的字墨迹顶（1455）之上：top=${unframed.topPx}",
-            unframed.topPx + inkTop + NoteMetrics(NoteStyle.forBody(60.7f), framed = false)
-                .inkHeight(unframed.maxLines) <= 1455f + 1f,
+            "318 不跳到隔行：top=${unframed.topPx}",
+            unframed.topPx + inkTop < 1509f,
         )
-        // 正上：引线末段竖着收尾，落在行盒边（1444）到字墨迹顶（1455）之间。
-        val pts = arrowPoints(unframed.arrow!!)
-        assertEquals("末段要竖着：${unframed.arrow}", 0f, endDir(unframed.arrow!!).x, 0.5f)
+        assertTrue(
+            "318 的引线指向「变化」：${arrowPoints(unframed.arrow!!)}",
+            arrowPoints(unframed.arrow!!).last().x in 1049f..1155f,
+        )
+        // 本行右侧排满正文（没有一行位）：退回上方的段间缝，引线末段竖着收尾，
+        // 落在行盒边（1444）到字墨迹顶（1455）之间。
+        val gap = placeFor(false, rightFilled = true).getValue(318)
+        assertTrue("318 不该退成小图标：$gap", !gap.compact)
+        assertTrue(
+            "318 的字墨迹要落在「变化」上方（行盒顶 1444 之上）：top=${gap.topPx}",
+            gap.topPx + inkTop < 1444f,
+        )
+        assertTrue(
+            "318 的字墨迹底也要在「变化」的字墨迹顶（1455）之上：top=${gap.topPx}",
+            gap.topPx + inkTop + NoteMetrics(NoteStyle.forBody(60.7f), framed = false)
+                .inkHeight(gap.maxLines) <= 1455f + 1f,
+        )
+        val pts = arrowPoints(gap.arrow!!)
+        assertEquals("末段要竖着：${gap.arrow}", 0f, endDir(gap.arrow!!).x, 0.5f)
         assertTrue("箭头要停在行盒边与字墨迹之间：$pts", pts.last().y in 1444f..1455f)
         assertTrue(
             "箭头要落在「变化」的横向范围里：$pts",

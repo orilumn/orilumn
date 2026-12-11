@@ -140,6 +140,16 @@ private const val NOTE_GEOM_EPS: Float = 0.5f
 private const val NOTE_FOLD_WEIGHT: Float = 0.5f
 
 /**
+ * 名次距离里**横向差先折半**（2026-12-11 用户定口：让距离更倾向右侧，不轻易隔行）。
+ *
+ * 距离不是各向同性的：同一行右边的空白只要错开几十像素，读者一眼就看得出批注说的是哪句；
+ * 隔一行就得多画一截引线、还要读者自己顺着找。所以比远近时横向差按半个算、纵向差按整算——
+ * 右上方 100px 与正上方 50px 视为同样远（100 / 2 = 50），右侧不再被隔行的位置反超。
+ * 只改**名次**：框的落位、让位、引线与「距离」字段仍按真实的两点距离量。
+ */
+internal const val NOTE_RANK_X_WEIGHT: Float = 0.5f
+
+/**
  * 最少可读的字数（规则第 11 / 12 条）：折叠最多折到**一个字 + 省略号**，
  * 所以只要能显示一个字就还画框；一个字都放不下才退成小图标。
  */
@@ -1849,7 +1859,10 @@ internal fun noteCandidates(
             -> metrics.nearInset
             else -> 0f
         }
-        val distance = note.arrowInk.ifEmpty { note.rects }.minOf { visibleGap(solid, it, nearPad) }
+        val inks = note.arrowInk.ifEmpty { note.rects }
+        val distance = inks.minOf { visibleGap(solid, it, nearPad) }
+        // 名次用**横向折半**的距离（见 [NOTE_RANK_X_WEIGHT]）：同一行右侧的空白比隔行的上方更近。
+        val rankedGap = inks.minOf { visibleGap(solid, it, nearPad, NOTE_RANK_X_WEIGHT) }
         // 名次先按**真距离**（2026-12-09 用户定口）：贴着字的斜角离原文那几像素是真的，
         // 不能因为「正上 / 正下要外推 1em」就把它按 1em 计——那样更远的正上方反而赢，
         // 同一个词在两个主题里一会儿斜前方、一会儿正上方（真机「小幅度」）。
@@ -1878,7 +1891,7 @@ internal fun noteCandidates(
         // 同一段空白因此总被判给下方（真机「弹簧」）。名次把这段看不见的空白扣掉——
         // 框本身不动，只让上下按同一段**真实留白**比距离。
         val bottomLead = if (above && !sideOneLine) metrics.verticalBottomLead else 0f
-        val rankDistance = max(0f, distance - bottomLead) + retreatLines * metrics.lineH
+        val rankDistance = max(0f, rankedGap - bottomLead) + retreatLines * metrics.lineH
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
         // 排序先比**超出自然留白的那一段**，避免把 1em 的侧边箭头空档误当成「远」。
@@ -3368,10 +3381,16 @@ private fun rectDistance(a: Rect, b: Rect): Float {
  * 距离排序必须用它：不补的话透明框的「框边 0.65em」会被算得比「正下 1em」更近，
  * 正下方那段空档就会输给页边距（2026-12-09）。
  */
-private fun visibleGap(rect: Rect, ink: Rect, padX: Float): Float {
+private fun visibleGap(
+    rect: Rect,
+    ink: Rect,
+    padX: Float,
+    /** 横向差的权重：1 = 真实距离，[NOTE_RANK_X_WEIGHT] = 名次距离（见该常量）。 */
+    xWeight: Float = 1f,
+): Float {
     val dx = max(0f, max(rect.left - ink.right, ink.left - rect.right))
     val dy = max(0f, max(rect.top - ink.bottom, ink.top - rect.bottom))
-    val gx = if (dx > 0f) dx + padX else 0f
+    val gx = if (dx > 0f) (dx + padX) * xWeight else 0f
     return sqrt(gx * gx + dy * dy)
 }
 

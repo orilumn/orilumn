@@ -96,6 +96,27 @@ internal fun sameBlank(a: Rect, b: Rect): Boolean =
         min(a.bottom, b.bottom) - max(a.top, b.top) > 1f
 
 /**
+ * 两块空白是不是**同一块**（判「谁把这块空白当自己的近位」时用）。
+ *
+ * [sameBlank] 只要相交就算，用来收组——同一块空白经不同路径算出来会差零点几像素，
+ * 但要放得下多条批注的两块「空白矩形」也可能**部分重叠**（样例页右侧那一列与正文上方
+ * 那条横带就交叠一大块），相交就收进来会把别的空白的批注也当成这块的主人。
+ * 这里要求交叠面积占较小那块九成以上，只放过「同一块空白」的浮点误差。
+ */
+private fun sameBlankExactly(a: Rect, b: Rect): Boolean {
+    val w = min(a.right, b.right) - max(a.left, b.left)
+    val h = min(a.bottom, b.bottom) - max(a.top, b.top)
+    if (w <= 1f || h <= 1f) return false
+    val smaller = min(a.width * a.height, b.width * b.height)
+    return smaller > 0f && w * h >= smaller * 0.9f
+}
+
+/** 两个矩形有没有实质交叠（用于「这条框此刻就摆在这块空白里」）。 */
+private fun overlapsRect(a: Rect, b: Rect): Boolean =
+    a.left < b.right - NOTE_PLACE_EPS && b.left < a.right - NOTE_PLACE_EPS &&
+        a.top < b.bottom - NOTE_PLACE_EPS && b.top < a.bottom - NOTE_PLACE_EPS
+
+/**
  * 两块框是不是**争同一处**（规则 6「两条想的落点重叠时，长的先占」的判定）。
  *
  * 只认实打实干到一块去：交叠面积达到较小那块的**一半**。差十几像素的贴边不算争抢——
@@ -338,11 +359,13 @@ internal fun slideWithinBlank(
                 if (!noteCorridorOk(solid, union, em, f, srcUnion)) continue
                 if (!noteVerticalNeckOk(solid, union, neck, c.snugMargin, c.anchor, em, srcUnion)) continue
                 val d = anchors.minOf { noteRectDistance(solid, it) }
-                // 名次和生成端同一口径（见 `noteCandidates` 的 `rankDistance`）：距离就是距离，
-                // 再按退路档加行高——滑动只改坐标，不该让一个更远的「退路」凭原始距离翻盘
-                // （真机「变化呢？」：滑到左上角后自称 33px，把本行右侧 77px 的一行位置挤掉）。
+                // 名次和生成端同一口径（见 `noteCandidates` 的 `rankDistance`）：横向差折半
+                // （2026-12-11 用户定口），再按退路档加行高——滑动只改坐标，不该让一个更远的
+                // 「退路」凭原始距离翻盘（真机「变化呢？」：滑到左上角后自称 33px，
+                // 把本行右侧 77px 的一行位置挤掉）。
+                val rankedGap = anchors.minOf { noteRankRectDistance(solid, it) }
                 val lineH = metrics?.lineH ?: em
-                val ranked = d + c.retreatLines * lineH
+                val ranked = rankedGap + c.retreatLines * lineH
                 if (ranked < bestRanked) {
                     bestRanked = ranked
                     best = c.copy(
@@ -358,11 +381,29 @@ internal fun slideWithinBlank(
         }
         return best
     }
-    return if (alongX) {
-        search(slideX = true, slideY = false) ?: search(slideX = true, slideY = true)
-    } else {
-        search(slideX = false, slideY = true) ?: search(slideX = true, slideY = true)
+    fun betterOf(along: NoteCandidate?, cross: NoteCandidate?): NoteCandidate? {
+        if (along == null) return cross
+        if (cross == null) return along
+        // 跨带滑出来的位置要**明显**更近（差 1em 以上）才用：横带里左右对齐是默认，
+        // 别为了几像素就上下错开。长边那边滑不出位置时自然直接用它。
+        return if (cross.rankDistance + em < along.rankDistance) cross else along
     }
+    return if (alongX) {
+        betterOf(search(slideX = true, slideY = false), search(slideX = true, slideY = true))
+    } else {
+        betterOf(search(slideX = false, slideY = true), search(slideX = true, slideY = true))
+    }
+}
+
+/**
+ * 名次用的两点距离：**横向差先折半**（[NOTE_RANK_X_WEIGHT]）。
+ *
+ * 与 `noteCandidates` 生成候选时同一口径，滑动后的格子才和候选表里的格子可比。
+ */
+private fun noteRankRectDistance(a: Rect, b: Rect): Float {
+    val dx = max(0f, max(a.left - b.right, b.left - a.right)) * NOTE_RANK_X_WEIGHT
+    val dy = max(0f, max(a.top - b.bottom, b.top - a.bottom))
+    return if (dx == 0f && dy == 0f) 0f else sqrt(dx * dx + dy * dy)
 }
 
 /**
@@ -618,22 +659,45 @@ internal fun shareBlankNotes(
         val note = byId[id] ?: return null
         val list = candidatesByNote[id].orEmpty().sortedWith(order)
         fun free(c: NoteCandidate) = blocked.none { c.conflicts(it, marginX, marginY) }
-        list.firstOrNull(::free)?.let { return it }
-        for ((i, c) in list.withIndex()) {
-            if (i >= NOTE_SLIDE_TRIES) break
-            slideWithinBlank(
-                c,
-                note.arrowInk.ifEmpty { note.rects },
-                blocked,
-                marginX,
-                marginY,
-                em,
-                neck,
-                srcRects = note.rects,
-                metrics = metrics,
-            )?.let { return it }
+        // 与 [placeNotesByDistance] 的 `bestFor` 同一口径：候选表里的空格与沿空白滑出来的
+        // 空格**一起按距离比**，最近的那个胜。只挑「表里第一个不冲突的」会把近处滑得出来的
+        // 格子漏掉——真机样例页：13 号脚边那块空白滑一格 14px 就够，候选表里却先够到
+        // 右边 78px 的空格，于是被推到一整个字以外。
+        var best: NoteCandidate? = null
+        var bestSlid = false
+        var tries = 0
+        for (c in list) {
+            var found: NoteCandidate? = null
+            var slid = false
+            if (free(c)) {
+                found = c
+            } else if (tries < NOTE_SLIDE_TRIES) {
+                tries++
+                val s = slideWithinBlank(
+                    c,
+                    note.arrowInk.ifEmpty { note.rects },
+                    blocked,
+                    marginX,
+                    marginY,
+                    em,
+                    neck,
+                    srcRects = note.rects,
+                    metrics = metrics,
+                )
+                if (s != null && free(s)) {
+                    found = s
+                    slid = true
+                }
+            }
+            if (found == null) continue
+            val b = best
+            val cmp = if (b == null) -1 else order.compare(found, b)
+            if (b == null || cmp < 0 || (cmp == 0 && !slid && bestSlid)) {
+                best = found
+                bestSlid = slid
+            }
         }
-        return null
+        return best
     }
 
     /**
@@ -734,14 +798,20 @@ internal fun shareBlankNotes(
      * 距离只决定「用不用这块空白」。别的空白的批注不该被「长的先占」从自己的近位拖过来——
      * 真机 317（45 字）最近位置 116px 在另一块空白，却被拉进 572px 外这块，把 313 挤到 219px。
      * 其余组员原地当障碍，不参与这次重排。
+     *
+     * 「在这块空白里」按两条认（见 [sameBlankExactly] / [overlapsRect]）：候选自己的空白矩形
+     * 与这块几乎重合，或者框**此刻就压在这块空白上**。只按 [sameBlank] 的「相交」认，右侧
+     * 那一列与正文上方横带大面积交叠时，同一条批注会同时当几块空白的主人（样例页 13 号）。
      */
     fun solveBlank(blank: Rect, members: List<Long>) {
+        fun inBlank(c: NoteCandidate) =
+            sameBlankExactly(c.freeRect, blank) || overlapsRect(c.rect, blank)
         val contenders = members.filter { id ->
             val cur = chosen[id]
-            if (cur != null && sameBlank(cur.candidate.freeRect, blank)) return@filter true
+            if (cur != null && inBlank(cur.candidate)) return@filter true
             val list = candidatesByNote[id].orEmpty()
             val nearest = list.minOfOrNull { noteDistanceBucket(it.rankDistance) } ?: return@filter false
-            list.any { sameBlank(it.freeRect, blank) && noteDistanceBucket(it.rankDistance) == nearest }
+            list.any { inBlank(it) && noteDistanceBucket(it.rankDistance) == nearest }
         }
         if (contenders.size < 2) return
         val outside = chosen.values
@@ -767,7 +837,7 @@ internal fun shareBlankNotes(
         fun nearestIsHere(id: Long): Boolean {
             val list = candidatesByNote[id].orEmpty()
             val nearest = list.minOfOrNull { noteDistanceBucket(it.rankDistance) } ?: return false
-            return list.any { sameBlank(it.freeRect, blank) && noteDistanceBucket(it.rankDistance) == nearest }
+            return list.any { sameBlankExactly(it.freeRect, blank) && noteDistanceBucket(it.rankDistance) == nearest }
         }
         /**
          * 整组排不下、或排下来把主人挤出近位时的退路方案：**只排「最近候选在此」的批注**，

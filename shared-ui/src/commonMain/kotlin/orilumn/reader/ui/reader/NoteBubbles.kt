@@ -3885,6 +3885,27 @@ internal fun routeNoteArrow(
 ): NoteArrow? {
     if (inkRects.isEmpty() || bubble.width <= 0f || bubble.height <= 0f) return null
     val anchor = rectUnion(inkRects)
+    // 单行标注（所选文字只落在同一行里）：左右两侧出线**默认从框的竖直中点起笔**
+    // （2026-12-11 用户定口）。批注框可能比一行高得多，按「离入口最近」挑出口会让引线从
+    // 框的上半 / 下半偏出去；单行没有「对准哪一行」的问题，从框中点横出去最自然。
+    // **上下出线不动**：正上 / 正下仍沿框的上 / 下边取「对准目标字」的横向落点。
+    // 中点这一遍走不通（被邻框 / 正文挡住）时再退回原来的沿边取点。
+    val singleRowSelection = if (lineBoxes.isNotEmpty()) {
+        val rows = inkRects.mapNotNull { ink ->
+            lineBoxes.indexOfFirst { box ->
+                box.top <= ink.center.y && box.bottom >= ink.center.y &&
+                    box.left <= ink.center.x && box.right >= ink.center.x
+            }.takeIf { it >= 0 }
+        }.toSet()
+        if (rows.isNotEmpty()) {
+            rows.size == 1
+        } else {
+            inkRects.maxOf { it.top } < inkRects.minOf { it.bottom }
+        }
+    } else {
+        // 没有行盒（纯几何调用）：所有墨迹纵向互相重叠 ⇒ 同一行。
+        inkRects.maxOf { it.top } < inkRects.minOf { it.bottom }
+    }
     // 引线的 0.5em 收角用选区矩形量（引线规则第 4 条）；布点的一个字已改按逐字墨迹量。
     val cornerAnchor = if (cornerInk.isEmpty()) anchor else rectUnion(cornerInk)
     // 框已经贴住原文：连一根线的位置都没有，画出来只会压在字上。
@@ -3908,6 +3929,10 @@ internal fun routeNoteArrow(
     }
     val cornerSide = side == NoteSide.BELOW_RIGHT || side == NoteSide.ABOVE_RIGHT ||
         side == NoteSide.BELOW_LEFT || side == NoteSide.ABOVE_LEFT
+    // 这一轮枚举「左右两侧只从中点出」的开关：第一遍先按中点，走不通再退回沿边取点。
+    // 只作用于四个斜角摆法：它们的 L / 弧线是从框的侧边横出去，单行标注从框中点起笔最自然；
+    // 正右 / 正左本来就从侧边直着出去，按目标那一行对齐才是最短的横线，不在这里改。
+    var preferSideMidY = singleRowSelection && cornerSide
     // 方向按**框与要指那一行**的真实关系走（2026-12-08）：框在那一行上方 / 下方就是正上 / 正下，
     // 哪怕它在斜角（几何上算「右下」）——角部的 L 只在框确实在字的一侧时才用。
     // 真机 313：框被推到字下沿 15px（右下角），角部 L 的竖段太短被省掉，读者只看到一根横线。
@@ -4494,7 +4519,7 @@ internal fun routeNoteArrow(
      * 盖住、一个字也扫不出干净 L 时才返回 null，让调用方退回通畅路径（2026-10-28 真机：
      * 四角「很多个不是 L」）。
      */
-    fun cornerRoute(): ArrowPath? {
+    fun cornerRoute(preferSideMidY: Boolean = false): ArrowPath? {
         var nearBest: ArrowPath? = null
         // 横段是「错开的那一个字」那段空隙：短到看不出来就不改道。
         val minCorridor = max(4f, bubbleEm * 0.2f)
@@ -4536,11 +4561,16 @@ internal fun routeNoteArrow(
             } else {
                 yEntry - bubble.bottom < edgeInset && nearEdgeY < yEntry - NOTE_GEOM_EPS
             }
-            val ys = when {
-                below && tight -> floatArrayOf(nearEdgeY, hiY, bubble.center.y, loY)
-                below -> floatArrayOf(hiY, bubble.center.y, loY)
-                tight -> floatArrayOf(nearEdgeY, loY, bubble.center.y, hiY)
-                else -> floatArrayOf(loY, bubble.center.y, hiY)
+            val ys = if (preferSideMidY) {
+                // 单行标注：左右两侧出线一律先试框中点（2026-12-11 用户定口）。
+                floatArrayOf(bubble.center.y)
+            } else {
+                when {
+                    below && tight -> floatArrayOf(nearEdgeY, hiY, bubble.center.y, loY)
+                    below -> floatArrayOf(hiY, bubble.center.y, loY)
+                    tight -> floatArrayOf(nearEdgeY, loY, bubble.center.y, hiY)
+                    else -> floatArrayOf(loY, bubble.center.y, hiY)
+                }
             }
 
             /**
@@ -4709,7 +4739,7 @@ internal fun routeNoteArrow(
         // 「页边距里的 L」（规则第 13 条例外）不能被四角走廊换掉：它就是为了避开
         // cornerRoute 那条「从字缝里竖下去」的落点才生成的（见 [marginLegRoute]）。
         val chosen = if (path.clear && cornerFamily && !straightDown && !path.marginLeg) {
-            cornerRoute() ?: path
+            cornerRoute(preferSideMidY) ?: path
         } else {
             path
         }
@@ -5014,7 +5044,7 @@ internal fun routeNoteArrow(
             // 再向下画箭头）。「页边距里的 L」（先竖后横、箭头从字侧面扎进去）形状是反的，
             // 只在四角走廊画不出来时接手。
             if (cornerFamily) {
-                cornerRoute()?.let { corner ->
+                cornerRoute(preferSideMidY)?.let { corner ->
                     if (corner.clear && corner.crosses == 0) return finish(corner, null)
                 }
             }
@@ -5028,7 +5058,7 @@ internal fun routeNoteArrow(
                 )) {
                     for (exit in arrowSideExits(
                         entry, arrowSide, bubble, t.glyph, bubbleEm, t.obstacleRects, breakoutAllowed,
-                        t.bendRects,
+                        t.bendRects, sideMidY = preferSideMidY,
                     )) {
                         tryRoute(exit, entry, t)
                     }
@@ -5061,6 +5091,29 @@ internal fun routeNoteArrow(
     // 明显是本末倒置。择优顺序里「突破」本来就排在折数、穿字、长度之后，所以放开这一遍
     // 只会把「为凑 0.5em 多折出来的 Z」换回直线，不会把已经够好的一条折线换成突破的。
     var done = enumerate(breakoutAllowed = false)
+    // 单行标注先按「左右两侧从框中点出」试一遍：只有真的**从框的左边 / 右边中点出线**才算数。
+    // 中点这一遍被邻框或正文挡住、结果改从框的上 / 下边出去时，丢掉这一遍，退回原来的沿边
+    // 取点——上下出线的落点保持原样（2026-12-11 用户定口：中点是默认，不是硬性唯一解）。
+    if (preferSideMidY) {
+        fun isSideCenter(p: Offset): Boolean =
+            abs(p.y - bubble.center.y) <= 0.5f &&
+                (abs(p.x - bubble.left) <= 0.5f || abs(p.x - bubble.right) <= 0.5f)
+        val centerBest = best
+        val midOk = when {
+            done != null -> isSideCenter(done.start)
+            centerBest != null && centerBest.clear -> isSideCenter(centerBest.points.first())
+            else -> false
+        }
+        if (!midOk) {
+            best = null
+            bestTarget = null
+            fallback = null
+            preferSideMidY = false
+            done = enumerate(breakoutAllowed = false)
+        } else if (done == null && centerBest != null) {
+            return finish(centerBest, bestTarget)
+        }
+    }
     if (done == null) {
         val before = best
         val beforeTarget = bestTarget
@@ -6060,6 +6113,11 @@ private fun arrowSideExits(
     breakoutAllowed: Boolean = false,
     /** 图形 / 表格 / 别的批注框：沿它们的边取点时退开一点（见 [ARROW_SOLID_CLEAR_EM]）。 */
     solids: List<Rect> = emptyList(),
+    /**
+     * 左右两侧的出口**只取框的竖直中点**（单行标注的默认口径，2026-12-11 用户定口）。
+     * 上下两条边（文字在框上方 / 下方时的竖出）不受影响。
+     */
+    sideMidY: Boolean = false,
 ): List<ArrowExit> {
     val out = LinkedHashSet<ArrowExit>()
     val clearPx = arrowSolidClearPx(em, solids)
@@ -6077,6 +6135,16 @@ private fun arrowSideExits(
     val wantY = floatArrayOf(entry.point.y)
     val wantX = floatArrayOf(entry.point.x)
     fun edgeY(x: Float) {
+        if (sideMidY) {
+            // 单行标注：左右两侧只从中点横着出去，不再沿边找「离入口近」的落点。
+            val y = bubble.center.y
+            out += ArrowExit(
+                Offset(x, y), horizontal = true, lo = y, hi = y,
+                edgeLo = bubble.top, edgeHi = bubble.bottom,
+                edge = if (x <= bubble.center.x) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT,
+            )
+            return
+        }
         for (p in edgePoints(
             bubble.top, bubble.bottom, loY, hiY, wantY, obstacles, vertical = false,
             breakoutAllowed = breakoutAllowed,

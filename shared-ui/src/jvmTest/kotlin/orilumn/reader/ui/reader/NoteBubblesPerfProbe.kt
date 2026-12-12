@@ -3,6 +3,12 @@ package orilumn.reader.ui.reader
 import androidx.compose.ui.geometry.Rect
 import com.sun.management.ThreadMXBean
 import java.lang.management.ManagementFactory
+import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.AnnotationKind
+import orilumn.reader.data.annotation.AnnotationLineStyle
+import orilumn.reader.engine.css.TextAlign
+import orilumn.reader.engine.skia.DrawLine
+import orilumn.reader.engine.skia.LineWindowDrawer
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import kotlin.system.measureNanoTime
@@ -15,6 +21,11 @@ import kotlin.system.measureNanoTime
  *
  * 基线（2026-10-24，10 条批注 / 30 行 / 723 个逐字墨迹）：单页 3886 次文字测量；
  * 目标见 `docs/新版批注规则-改造方案.md` §4.7（≤ 40 次、JVM ≤ 10ms）。
+ *
+ * `probe()` 只量布点本身（候选 / 摆位 / 引线，矩形页面模型）；
+ * `fullPage()` 量**整页批注处理的总时间**——直接调生产的 [computePageNotes]
+ * （后台车道跑的就是它），页面几何换成真 `LineWindowDrawer` 整形的 DrawLine，
+ * 几何 / 逐字墨迹 / 障碍 / 高亮带 / 布点 / 引线全链都在内。
  */
 class NoteBubblesPerfProbe {
 
@@ -271,6 +282,171 @@ class NoteBubblesPerfProbe {
             for (short in listOf(false, true)) {
                 run(n, fakeMeasureNanos = 0L, short = short)
                 run(n, fakeMeasureNanos = 300_000L, short = short)
+            }
+        }
+    }
+
+    // ---- 整页总时间：生产同一份 computePageNotes + 真 LineWindowDrawer 几何 ----
+
+    /**
+     * 一页真实的 DrawLine：30 行密排正文（与 [page] 同一套疏密：每段 3~7 行、段后空 22px），
+     * 字号 40、行盒 69，字符坐标连续（`charBase` 累加），批注区间按它落位。
+     *
+     * 与 [page] 的矩形模型不同，这里行框 / 逐字墨迹 / 划线带都由 [LineWindowDrawer]
+     * 真整形量出——整页总时间的「几何」一段必须走生产同一条路才有数。
+     */
+    private fun drawLinePage(rows: Int = 30): List<DrawLine> {
+        val pool = "床前明月光疑是地上霜举头望明月低头思故乡此曲只应天上有"
+        val fontSize = 40f
+        val lineH = 69f
+        val lines = ArrayList<DrawLine>(rows)
+        var y = 60f
+        var charBase = 0
+        var block = 0
+        var inBlock = 0
+        for (row in 0 until rows) {
+            val n = when (row % 9) {
+                8 -> 14
+                5 -> 19
+                else -> 26
+            }
+            val text = buildString(n) {
+                for (c in 0 until n) append(pool[(row * 7 + c) % pool.length])
+            }
+            lines += DrawLine(
+                text = text,
+                range = 0 until n,
+                yTop = y.toInt(),
+                yBottom = (y + lineH).toInt(),
+                alignment = TextAlign.LEFT,
+                fontSizePx = fontSize,
+                lineHeightRatio = lineH / fontSize,
+                tag = "p",
+                families = emptyList(),
+                weight = 400,
+                italic = false,
+                monospace = false,
+                letterSpacingEm = 0f,
+                lineWidthPx = (n * fontSize).toInt(),
+                charBase = charBase,
+                blockId = block,
+            )
+            charBase += n
+            inBlock++
+            if (inBlock >= 3 + (row % 5)) {
+                block++
+                inBlock = 0
+                y += lineH + 22f
+            } else {
+                y += lineH
+            }
+        }
+        return lines
+    }
+
+    /** [noteCount] 条带批注文字的标注：高亮 / 划线各半，单行 / 跨两行各半，文字逐条不同。 */
+    private fun annotatedPage(lines: List<DrawLine>, noteCount: Int, short: Boolean): List<Annotation> {
+        val starts = ArrayList<Int>(lines.size + 1)
+        var acc = 0
+        for (l in lines) {
+            starts += acc
+            acc += l.text.length
+        }
+        starts += acc
+        val base = if (short) "短批注第" else "这一段批注要读完才看得明白，不能只剩几个字。第"
+        return (0 until noteCount).map { i ->
+            val row = (i * 3 + 2) % lines.size
+            val span = if (i % 2 == 0) 1 else 2
+            val kind = if (i % 2 == 0) AnnotationKind.Highlight else AnnotationKind.Underline
+            Annotation(
+                id = i + 1L,
+                bookId = 0,
+                chapter = 0,
+                charStart = starts[row],
+                charEnd = starts[minOf(row + span, lines.size)],
+                kind = kind,
+                color = null,
+                lineStyle = if (i % 4 == 1) AnnotationLineStyle.Wavy else AnnotationLineStyle.Straight,
+                note = "$base${i + 1}条",
+                quote = null,
+            )
+        }
+    }
+
+    /**
+     * 整页批注处理的**总时间**：生产 [computePageNotes] 一次跑完几何、墨迹、障碍、
+     * 高亮带、布点与引线的全部开销（= 后台车道 [PageNoteLane.compute] 的实体）。
+     *
+     * 热身一轮（JIT 与抽屉内部缓存），再取 3 轮里最快的一轮；`fake` 给每次真实文字
+     * 测量补一份耗时，模拟真机实测尺子的成本。
+     */
+    private fun runFullPage(noteCount: Int, fakeMeasureNanos: Long, short: Boolean) {
+        val lines = drawLinePage()
+        val annotations = annotatedPage(lines, noteCount, short)
+        val content = PageContent(
+            lines = lines,
+            pageImages = null,
+            imageBitmaps = emptyMap(),
+            pageBackgrounds = null,
+            bgImages = emptyMap(),
+            rasterKey = null,
+            pageFrameLead = 0,
+        )
+        val drawer = LineWindowDrawer()
+        var out: List<NoteBubble> = emptyList()
+        var best = Long.MAX_VALUE
+        var bestAlloc = 0L
+        var bestReal = 0
+        // 每轮换新尺子：录取的必须是**冷页**（这一页第一次算）的成本——生产车道虽共用
+        // 尺子，但每页批注文字都不同，跨页基本全 miss，等价于冷缓存。
+        for (round in 0 until 4) {
+            val counter = CountingSizer(fakeCostNanos = fakeMeasureNanos)
+            val sizer = CachingNoteTextSizer(counter)
+            val allocBefore = allocatedBytes()
+            val start = System.nanoTime()
+            out = computePageNotes(
+                content = content,
+                chapter = 0,
+                charStart = 0,
+                charEnd = lines.sumOf { it.text.length },
+                annotations = annotations,
+                drawer = drawer,
+                contentLeft = 72f,
+                contentTop = 60f,
+                contentRight = 1128f,
+                contentBottom = 1700f,
+                pageWidth = 1200f,
+                pageHeight = 1800f,
+                textSizer = sizer,
+                bodyFontPx = 40f,
+                fontScale = 1f,
+                collapseAll = false,
+                iconEmPx = 45f,
+                noteFramed = false,
+            )
+            val spent = System.nanoTime() - start
+            if (round > 0 && spent < best) {
+                best = spent
+                bestAlloc = allocatedBytes() - allocBefore
+                bestReal = counter.calls
+            }
+        }
+        val placed = out.count { !it.compact }
+        println(
+            "FULL notes=$noteCount kind=${if (short) "短" else "长"} fake=${fakeMeasureNanos / 1000}us " +
+                "total=${best / 1_000_000}ms alloc=${bestAlloc / 1024}KB " +
+                "realMeasures=$bestReal place=${placed} compact=${out.size - placed} " +
+                "glyphs=${lines.sumOf { it.text.length }}",
+        )
+    }
+
+    @Test
+    fun fullPage() {
+        assumeTrue("性能探针默认不跑：设 ORILUMN_PERF=1", System.getenv("ORILUMN_PERF") != null)
+        for (n in listOf(1, 10)) {
+            for (short in listOf(false, true)) {
+                runFullPage(n, fakeMeasureNanos = 0L, short = short)
+                runFullPage(n, fakeMeasureNanos = 300_000L, short = short)
             }
         }
     }

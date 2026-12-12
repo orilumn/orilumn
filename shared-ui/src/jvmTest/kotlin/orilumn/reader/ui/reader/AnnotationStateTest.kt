@@ -224,31 +224,31 @@ class AnnotationStateTest {
     }
 
     @Test
-    fun `entering a prefetched chapter keeps its note generation`() = runBlocking {
+    fun `entering a prefetched chapter serves the very list it was prefetched with`() = runBlocking {
         val host = FakeHost()
         host.stored += annotation(id = 2, chapter = 3, start = 0, end = 4)
         val state = AnnotationState(host)
         state.load(2)
         state.prefetch(3)
-        val before = state.generationOf(3)
+        val before = state.annotationsFor(3)
 
         state.load(3)
-        // 预读摆上去是同一份内容：代数不动，按代数存下的布点结果继续有效（否则预热白做）。
-        assertEquals(before, state.generationOf(3))
+        // 预读摆上去是同一份内容：页指纹不动，预热好的布点结果继续有效（否则预热白做）。
+        assertEquals(before, state.annotationsFor(3))
 
         state.load(2)
         state.prefetch(3)
         state.load(3)
-        assertEquals(before, state.generationOf(3))
+        assertEquals(before, state.annotationsFor(3))
     }
 
     @Test
-    fun `prefetch after an external delete bumps the generation`() = runBlocking {
+    fun `external delete changes what a prefetched chapter serves`() = runBlocking {
         val host = FakeHost()
         host.stored += annotation(id = 2, chapter = 3, start = 0, end = 4)
         val state = AnnotationState(host)
         state.load(3)
-        val before = state.generationOf(3)
+        val before = state.annotationsFor(3)
         state.load(2)
 
         // 笔记清单里删掉那条 ⇒ 外部改动走 reload（预读快照同时作废），随后重备邻居。
@@ -256,8 +256,8 @@ class AnnotationStateTest {
         state.reload()
         state.prefetch(3)
 
-        // 内容真的变了：旧布点结果必须作废，翻过去按新内容重算。
-        assertTrue(state.generationOf(3) > before)
+        // 内容真的变了：原来有、现在空，页指纹必对不上 ⇒ 旧布点结果作废，翻过去按新内容重算。
+        assertEquals(listOf(2L), before?.map { it.id })
         assertTrue(state.annotationsFor(3).isNullOrEmpty())
     }
 

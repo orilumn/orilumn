@@ -4131,6 +4131,156 @@ private class DrawnSegmentIndex(
     }
 }
 
+/**
+ * 一段线的障碍扫描（[measureArrowRoute] 与 [arcClear] 共用**同一段内核**）。
+ *
+ * 旧实现里「弧线压没压到东西」另走一套线性全表扫：容差、贴字 / 贴框的归属、交叉计费各写一份，
+ * 给障碍加一类新东西时只能想起改一处。现在两处都调 [run]，只是要的量不同：
+ * 折线读 [hits] / [hug] / [grip] / [crosses]，弧线只读 [blocked]。
+ *
+ * 实例由调用方持有并复用（[measureArrowRoute] 每页每批注只建一个，候选之间共用）：
+ * 一页几千条候选，逐条 new 一个对象正是这层躲不掉的那笔 GC。
+ */
+private class ArrowSegmentScan {
+    /** 穿字量：各段落在障碍内部的比例 × 段长，累加。 */
+    var hits = 0f
+
+    /** 平行段离字墨迹太近的累计量（见 [ArrowPath.hug]）。 */
+    var hug = 0f
+
+    /** 平行段贴着别人的框走的累计量（见 [ArrowPath.grip]）。 */
+    var grip = 0f
+
+    /** 与已画引线交叉的次数。 */
+    var crosses = 0
+
+    /** 进了自己的框 / 横穿了自己锚点那一行（兜底判据的前两项）。 */
+    var entersBubble = false
+    var entersInk = false
+
+    /** 这一段**压到东西**（穿字或交叉）：[arcClear] 只看这一项。 */
+    var blocked = false
+
+    /** 清空上一次的结果（[measureArrowRoute] 与 [arcClear] 各自在开头调一次）。 */
+    fun reset() {
+        hits = 0f
+        hug = 0f
+        grip = 0f
+        crosses = 0
+        entersBubble = false
+        entersInk = false
+        blocked = false
+    }
+
+    /**
+     * 扫一段。调用方负责跳过零长段（折线按 [len] 判，弧线按逐轴位移判，见各自调用点）。
+     *
+     * @param obstacles 障碍的空间索引：只扫「纵向可能碰到这段」的那几行。
+     * @param drawn 已画引线索引：横段只查可能穿它的竖段，斜段退回逐条比。
+     * @param hugDistance / gripDistance 大于 0 才量「贴着走」（弧线验算传 0）。
+     * @param nearParallelCrossings 同向平行且贴得太近（`DrawnSegmentIndex` 的 `clear`）也算一次交叉：
+     *   折线量测要这个次级判据（贴着别人的引线走难看）；弧线验算只需精确相交，与旧口径一致。
+     */
+    fun run(
+        ax: Float,
+        ay: Float,
+        bx: Float,
+        by: Float,
+        len: Float,
+        obstacles: ArrowObstacleIndex,
+        drawn: DrawnSegmentIndex,
+        /** 自己的框：null = 不判「进了自己的框」（弧线验算只问压没压到）。 */
+        bubble: Rect?,
+        /** 自己锚点那一行：null = 不判「横穿本行」。 */
+        own: Rect?,
+        hugDistance: Float,
+        gripDistance: Float,
+        nearParallelCrossings: Boolean,
+    ) {
+        if (bubble != null &&
+            insideSpan(ax, ay, bx - ax, by - ay, bubble, ARROW_OWN_BUBBLE_TOL_PX) > 1e-6f
+        ) {
+            entersBubble = true
+        }
+        if (own != null && insideSpan(ax, ay, bx - ax, by - ay, own, 0f) > 1e-6f) entersInk = true
+        // 先用线段的包围盒粗筛：绝大多数字形连边都碰不到，省掉逐块的裁剪计算。
+        val segLeft = min(ax, bx)
+        val segRight = max(ax, bx)
+        val segTop = min(ay, by)
+        val segBottom = max(ay, by)
+        val horizontal = abs(ay - by) < 0.01f
+        val vertical = abs(ax - bx) < 0.01f
+        // 只扫「纵向可能碰到这段」的那几行：按上缘排好序，起点上移一个最高障碍、
+        // 扫到下缘超过线段就收手。结果与全量扫一致，但不白看上下的几十个字。
+        val nearby = obstacles.sorted
+        var oi = obstacles.firstFrom(segTop - hugDistance - obstacles.slack)
+        while (oi < nearby.size) {
+            val o = nearby[oi]
+            oi++
+            if (o.rect.top > segBottom + hugDistance) break
+            // 粗筛要把「贴字」的门槛算进去：刚好在门槛以内的字形不能因为包围盒不相交被跳过。
+            if (o.rect.right < segLeft - hugDistance || o.rect.left > segRight + hugDistance ||
+                o.rect.bottom < segTop - hugDistance || o.rect.top > segBottom + hugDistance
+            ) {
+                continue
+            }
+            val span = insideSpan(ax, ay, bx - ax, by - ay, o.rect, o.tol)
+            if (span > 1e-6f) {
+                hits += span * len
+                blocked = true
+            }
+            // 「贴字」只量平行段：横线看它离上下字墨迹的垂直距离，竖线看左右距离。
+            // 斜着接近字边（入口那一段）不算——箭头本来就要接住字。
+            val crossesInterior = when {
+                horizontal -> o.rect.left < segRight - 1f && o.rect.right > segLeft + 1f
+                vertical -> o.rect.top < segBottom - 1f && o.rect.bottom > segTop + 1f
+                else -> false
+            }
+            if ((hugDistance > 0f || gripDistance > 0f) && crossesInterior && span <= 1e-6f) {
+                val d = when {
+                    horizontal -> when {
+                        ay <= o.rect.top -> o.rect.top - ay
+                        ay >= o.rect.bottom -> ay - o.rect.bottom
+                        else -> 0f
+                    }
+                    vertical -> when {
+                        ax <= o.rect.left -> o.rect.left - ax
+                        ax >= o.rect.right -> ax - o.rect.right
+                        else -> 0f
+                    }
+                    else -> Float.MAX_VALUE
+                }
+                if (hugDistance > 0f && d < hugDistance &&
+                    (o.tol <= ARROW_GLYPH_TOL_PX + 1e-4f || o.band)
+                ) {
+                    // 划线带与字墨迹同一档：横着贴波浪线抹过去，和贴着字边一样难看
+                    // （2026-10-31 真机「函数体」）。
+                    hug += hugDistance - d
+                }
+                // 贴别人的框：不分文字 / 图形，只看它是不是「一块框」（见 [ArrowObstacle.box]）。
+                if (gripDistance > 0f && d < gripDistance && o.box) {
+                    grip += gripDistance - d
+                }
+            }
+        }
+        // 已画引线走索引：横段只比「x 落在这段里」的竖段与同 y 的横段，竖段对称。
+        val n = when {
+            !nearParallelCrossings -> drawn.crossingsAll(ax, ay, bx, by)
+            horizontal -> drawn.crossings(true, ax, ay, bx, by, segLeft, segRight)
+            vertical -> drawn.crossings(false, ax, ay, bx, by, segTop, segBottom)
+            // 斜段（正常不会出现）：退回逐条比，宁可多查也不漏判。
+            else -> drawn.crossingsAll(ax, ay, bx, by)
+        }
+        if (n > 0) {
+            crosses += n
+            blocked = true
+        }
+    }
+}
+
+/** 没有障碍（`target == null` 的四角 L）时共用一份空索引：查询永远返回空，建一次就够。 */
+private val EMPTY_ARROW_OBSTACLE_INDEX: ArrowObstacleIndex = ArrowObstacleIndex(emptyList())
+
 /** 标注框与锚点墨迹的关系（§6.1）：四类互斥，判定顺序固定。 */
 internal enum class NoteArrowRelation { RIGHT, LEFT, ABOVE, BELOW, SIDE }
 
@@ -4585,6 +4735,8 @@ internal fun routeNoteArrow(
     val ptsY = FloatArray(ARROW_ROUTE_MAX_POINTS)
     // 折点坐标池：一条批注只建一次（旧实现每生成一次就新开两个数组，见 [ArrowElbowScratch]）。
     val elbowScratch = ArrowElbowScratch(obstacles.size)
+    // 段扫描累加器：同样一条批注只建一次，几千条候选共用（见 [ArrowSegmentScan]）。
+    val scan = ArrowSegmentScan()
 
     fun consider(
         xs: FloatArray,
@@ -4617,7 +4769,7 @@ internal fun routeNoteArrow(
             return
         }
         val measured = measureArrowRoute(
-            xs, ys, count, seq, target.index, bubble, drawnIndex, hugDistance,
+            xs, ys, count, seq, target.index, bubble, drawnIndex, scan, hugDistance,
             gripDistance = gripDistance,
             limitClear = best, limitFallback = fallback, side = arrowSide, own = target.own,
             breakout = breakout, corner = corner,
@@ -5004,7 +5156,7 @@ internal fun routeNoteArrow(
             val m = simplifyInto(rawX, rawY, 3, ptsX, ptsY)
             if (m < 3) continue
             val route = measureArrowRoute(
-                ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, hugDistance,
+                ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, scan, hugDistance,
                 side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.headBand,
             ) ?: continue
             if (!route.clear || route.crosses > 0) continue
@@ -5109,7 +5261,7 @@ internal fun routeNoteArrow(
                 // 首段垂直于框边（横段在行距里是横着出、在框外是竖着出），末段竖着落进原文。
                 if (!orthogonalShaped(ptsX, ptsY, m, exitHorizontal = inPadding || !stub, false)) continue
                 val route = measureArrowRoute(
-                    ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, hugDistance,
+                    ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, scan, hugDistance,
                     side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.headBand,
                 ) ?: continue
                 if (!route.clear || route.crosses > 0) continue
@@ -5223,7 +5375,7 @@ internal fun routeNoteArrow(
                     val m = simplifyInto(rawX, rawY, 3, ptsX, ptsY)
                     if (m < 2 || !orthogonalShaped(ptsX, ptsY, m, true, false)) continue
                     val route = measureArrowRoute(
-                        ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, hugDistance,
+                        ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, scan, hugDistance,
                         side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.headBand,
                     ) ?: continue
                     if (route.clear && route.betterThan(out)) out = route
@@ -5363,7 +5515,7 @@ internal fun routeNoteArrow(
         }
         // 其他短腿折线（竖—横—竖等）把短腿那一折换成顺滑圆弧，连接直线段并弯向目标。
         if (target != null && chosen.clear) {
-            roundedFromElbow(chosen.points, bubbleEm, target, bubble, drawnIndex, order)?.let { return it }
+            roundedFromElbow(chosen.points, bubbleEm, target, bubble, drawnIndex, scan, order)?.let { return it }
         }
         // 正上 / 正下保留竖着收尾的末折：省掉它，线就横着戳在字边上了（2026-12-07 用户定口）。
         // 左右两侧同理：末折一省，箭头就悬在两行之间的空白里，哪儿也不指（真机「变化」）。
@@ -5410,7 +5562,7 @@ internal fun routeNoteArrow(
             arrowArcFromElbow(
                 clipped.points,
                 bubbleEm,
-                target?.obstacles ?: emptyList(),
+                target?.index ?: EMPTY_ARROW_OBSTACLE_INDEX,
                 drawnIndex,
                 allowShort = true,
             )?.let { return it }
@@ -5473,7 +5625,7 @@ internal fun routeNoteArrow(
             // 指到哪个字，就从它的边上进：它自己不算「穿字」（整行字高不齐时同理）。
             val own = rectUnion(inkRects.filter { it != g }.ifEmpty { listOf(g) })
             val route = measureArrowRoute(
-                ptsX, ptsY, m, order++, first.index, bubble, drawnIndex, hugDistance,
+                ptsX, ptsY, m, order++, first.index, bubble, drawnIndex, scan, hugDistance,
                 side = arrowSide, own = own, shortTail = shortTail, lineBand = first.headBand,
             ) ?: return
             // 高亮标注的引线不得画进选区内部（规则第 9 条）：不通畅的候选一概不用。
@@ -7745,6 +7897,8 @@ private fun measureArrowRoute(
     obstacles: ArrowObstacleIndex,
     bubble: Rect,
     drawn: DrawnSegmentIndex,
+    /** 段扫描的累加器：由调用方建一份、候选之间复用（见 [ArrowSegmentScan]）。 */
+    scan: ArrowSegmentScan,
     hugDistance: Float = 0f,
     /** 离别人的框（图形 / 表格 / 别的批注框）多远以内算「贴着走」（见 [ArrowPath.grip]）。 */
     gripDistance: Float = 0f,
@@ -7788,12 +7942,7 @@ private fun measureArrowRoute(
     val tailDy = ys[count - 1] - ys[count - 2]
     val tailLen = sqrt(tailDx * tailDx + tailDy * tailDy)
     var length = 0f
-    var hits = 0f
-    var crosses = 0
-    var hug = 0f
-    var grip = 0f
-    var enters = false
-    var entersInk = false
+    scan.reset()
     for (i in 1 until count) {
         val ax = xs[i - 1]
         val ay = ys[i - 1]
@@ -7804,91 +7953,30 @@ private fun measureArrowRoute(
         val len = sqrt(dx * dx + dy * dy)
         if (len < 0.01f) continue
         length += len
-        if (insideSpan(ax, ay, dx, dy, bubble, ARROW_OWN_BUBBLE_TOL_PX) > 1e-6f) enters = true
-        if (own != null && insideSpan(ax, ay, dx, dy, own, 0f) > 1e-6f) entersInk = true
-        // 先用线段的包围盒粗筛：绝大多数字形连边都碰不到，省掉逐块的裁剪计算。
-        val segLeft = min(ax, bx)
-        val segRight = max(ax, bx)
-        val segTop = min(ay, by)
-        val segBottom = max(ay, by)
-        val horizontal = abs(ay - by) < 0.01f
-        val vertical = abs(ax - bx) < 0.01f
-        // 只扫「纵向可能碰到这段」的那几行：按上缘排好序，起点上移一个最高障碍、
-        // 扫到下缘超过线段就收手。结果与全量扫一致，但不白看上下的几十个字。
-        val nearby = obstacles.sorted
-        var oi = obstacles.firstFrom(segTop - hugDistance - obstacles.slack)
-        while (oi < nearby.size) {
-            val o = nearby[oi]
-            oi++
-            if (o.rect.top > segBottom + hugDistance) break
-            // 粗筛要把「贴字」的门槛算进去：刚好在门槛以内的字形不能因为包围盒不相交被跳过。
-            if (o.rect.right < segLeft - hugDistance || o.rect.left > segRight + hugDistance ||
-                o.rect.bottom < segTop - hugDistance || o.rect.top > segBottom + hugDistance
-            ) {
-                continue
-            }
-            val span = insideSpan(ax, ay, dx, dy, o.rect, o.tol)
-            if (span > 1e-6f) hits += span * len
-            // 「贴字」只量平行段：横线看它离上下字墨迹的垂直距离，竖线看左右距离。
-            // 斜着接近字边（入口那一段）不算——箭头本来就要接住字。
-            val crossesInterior = when {
-                horizontal -> o.rect.left < segRight - 1f && o.rect.right > segLeft + 1f
-                vertical -> o.rect.top < segBottom - 1f && o.rect.bottom > segTop + 1f
-                else -> false
-            }
-            if ((hugDistance > 0f || gripDistance > 0f) && crossesInterior && span <= 1e-6f) {
-                val d = when {
-                    horizontal -> when {
-                        ay <= o.rect.top -> o.rect.top - ay
-                        ay >= o.rect.bottom -> ay - o.rect.bottom
-                        else -> 0f
-                    }
-                    vertical -> when {
-                        ax <= o.rect.left -> o.rect.left - ax
-                        ax >= o.rect.right -> ax - o.rect.right
-                        else -> 0f
-                    }
-                    else -> Float.MAX_VALUE
-                }
-                if (hugDistance > 0f && d < hugDistance &&
-                    (o.tol <= ARROW_GLYPH_TOL_PX + 1e-4f || o.band)
-                ) {
-                    // 划线带与字墨迹同一档：横着贴波浪线抹过去，和贴着字边一样难看
-                    // （2026-10-31 真机「函数体」）。
-                    hug += hugDistance - d
-                }
-                // 贴别人的框：不分文字 / 图形，只看它是不是「一块框」（见 [ArrowObstacle.box]）。
-                if (gripDistance > 0f && d < gripDistance && o.box) {
-                    grip += gripDistance - d
-                }
-            }
-        }
-        // 已画引线走索引：横段只比「x 落在这段里」的竖段与同 y 的横段，竖段对称。
-        crosses += if (horizontal) {
-            drawn.crossings(true, ax, ay, bx, by, segLeft, segRight)
-        } else if (vertical) {
-            drawn.crossings(false, ax, ay, bx, by, segTop, segBottom)
-        } else {
-            // 斜段（正常不会出现）：退回逐条比，宁可多查也不漏判。
-            drawn.crossingsAll(ax, ay, bx, by)
-        }
+        // 障碍 / 已画引线 / 自己的框 / 本行墨迹全在 [ArrowSegmentScan] 里量（弧线验算同一段内核）。
+        scan.run(
+            ax, ay, bx, by, len, obstacles, drawn, bubble, own, hugDistance, gripDistance,
+            nearParallelCrossings = true,
+        )
         // 已量到的部分就赢不了了：后面的段只会让交叉 / 穿字 / 长度继续变大。
         // 判据与最终择优是**同一个函数**（[arrowClearBeats]）：两处各写一份时，eps 或次序的
         // 一点差别就会让最好的那条被静默掐掉（见 docs/批注定位与引线-重复实现收敛方案.md 第 1 步）。
         if (limitClear != null &&
             !arrowClearBeats(
-                crosses, drawable, form, bends, hits, grip, length, hug, breakout, order, limitClear,
+                scan.crosses, drawable, form, bends, scan.hits, scan.grip, length, scan.hug,
+                breakout, order, limitClear,
             )
         ) {
             return null
         }
         if (limitFallback != null) {
             val worse = !arrowFallbackBeats(
-                enters, entersInk, drawable, crosses, form, hits, length, order, limitFallback,
+                scan.entersBubble, scan.entersInk, drawable, scan.crosses, form, scan.hits,
+                length, order, limitFallback,
             )
             // 只有**已经确定要穿东西**的候选才归兜底那一档；通畅的候选走 best 那一档，
             // 拿兜底的形状名次去掐它会误杀（4 折但通畅的路，名次不如一条穿字的直线）。
-            if (worse && (enters || hits > 1e-4f)) return null
+            if (worse && (scan.entersBubble || scan.hits > 1e-4f)) return null
         }
     }
     if (length < 0.01f) return null
@@ -7896,12 +7984,12 @@ private fun measureArrowRoute(
         points = List(count) { Offset(xs[it], ys[it]) },
         bends = bends,
         length = length,
-        crosses = crosses,
-        hits = hits,
-        hug = hug,
-        grip = grip,
-        entersBubble = enters,
-        entersInk = entersInk,
+        crosses = scan.crosses,
+        hits = scan.hits,
+        hug = scan.hug,
+        grip = scan.grip,
+        entersBubble = scan.entersBubble,
+        entersInk = scan.entersInk,
         order = order,
         form = form,
         flatOverHead = insideLine,
@@ -8227,6 +8315,8 @@ private fun roundedFromElbow(
     target: ArrowTarget,
     bubble: Rect,
     drawn: DrawnSegmentIndex,
+    /** 段扫描累加器（与折线量测共用一份，见 [ArrowSegmentScan]）。 */
+    scan: ArrowSegmentScan,
     order: Int,
 ): NoteArrow.Rounded? {
     val short = if (em > 0f) em else 0f
@@ -8260,7 +8350,7 @@ private fun roundedFromElbow(
     val xs = FloatArray(pts.size) { pts[it].x }
     val ys = FloatArray(pts.size) { pts[it].y }
     val route = measureArrowRoute(
-        xs, ys, pts.size, order, target.index, bubble, drawn,
+        xs, ys, pts.size, order, target.index, bubble, drawn, scan,
         own = target.own, lineBand = target.headBand,
     ) ?: return null
     return if (route.clear) rounded else null
@@ -8279,7 +8369,7 @@ private fun roundedFromElbow(
 private fun arrowArcFromElbow(
     points: List<Offset>,
     em: Float,
-    obstacles: List<ArrowObstacle>,
+    obstacles: ArrowObstacleIndex,
     drawn: DrawnSegmentIndex,
     allowShort: Boolean = false,
 ): NoteArrow.Curve? {
@@ -8307,23 +8397,33 @@ private fun arrowArcFromElbow(
     return null
 }
 
-/** 弧线采样成短弦后逐段验：既不穿字 / 框，也不和已画的引线交叉。 */
+/**
+ * 弧线采样成短弦后逐段验：既不穿字 / 框，也不和已画的引线交叉。
+ *
+ * 与折线量测共用 [ArrowSegmentScan] 这一份扫描内核（旧实现另走一套全表线性扫）：
+ * 容差、障碍查询、交叉计费都只有一处定义，给障碍加一类新东西不会再漏掉弧线这一边。
+ * 「贴字 / 贴框」不量（门槛传 0）：这里只问压没压到。
+ */
 private fun arcClear(
     curve: NoteArrow.Curve,
-    obstacles: List<ArrowObstacle>,
+    obstacles: ArrowObstacleIndex,
     drawn: DrawnSegmentIndex,
 ): Boolean {
     val pts = curvePoints(curve)
+    val scan = ArrowSegmentScan()
     for (i in 1 until pts.size) {
         val p = pts[i - 1]
         val q = pts[i]
         val dx = q.x - p.x
         val dy = q.y - p.y
+        // 与旧实现同一个「零长段」口径（这里是逐轴判，折线量测那边按段长判）。
         if (abs(dx) < 0.01f && abs(dy) < 0.01f) continue
-        if (drawn.crossingsAll(p.x, p.y, q.x, q.y) > 0) return false
-        for (o in obstacles) {
-            if (insideSpan(p.x, p.y, dx, dy, o.rect, o.tol) > 1e-6f) return false
-        }
+        val len = sqrt(dx * dx + dy * dy)
+        scan.run(
+            p.x, p.y, q.x, q.y, len, obstacles, drawn, bubble = null, own = null,
+            hugDistance = 0f, gripDistance = 0f, nearParallelCrossings = false,
+        )
+        if (scan.blocked) return false
     }
     return true
 }

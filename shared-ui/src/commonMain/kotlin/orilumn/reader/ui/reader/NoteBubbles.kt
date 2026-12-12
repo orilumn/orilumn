@@ -1211,6 +1211,19 @@ internal enum class NoteCandidateScope {
 }
 
 /**
+ * 候选去重键（方向 + 留白档 + 取整坐标，各 13 位；页坐标 < 8192）。
+ *
+ * [noteCandidates] 的 `add` 用它把「同一块空白被不同极大矩形重复切出」产生的同落位候选
+ * 只留一个。键只依赖候选自身存下的 fixedSide / marginTier / rect。
+ */
+internal fun noteCandidateDedupeKey(side: NoteSide, tier: Int, rect: Rect): Long {
+    fun axis(v: Float): Long = v.roundToInt().toLong() and 0x1FFF
+    return (side.ordinal.toLong() shl 55) or (tier.toLong() shl 52) or
+        (axis(rect.left) shl 39) or (axis(rect.top) shl 26) or
+        (axis(rect.right) shl 13) or axis(rect.bottom)
+}
+
+/**
  * 一条批注的候选框，按**环优先**逐格生成（方案 §0.1 / §1.1）。
  *
  * 顺序 = 环（0 = 直接相邻，1 = 隔 1 行…）→ 整句 → 折行数
@@ -1262,11 +1275,20 @@ internal fun noteCandidates(
     ringTo: Int = Int.MAX_VALUE,
     /** 只生成「有可能整句放下」的候选（整句档用）；截断档要重跑一遍取剩下的。 */
     completeOnly: Boolean = false,
+    /**
+     * 每页共享的格子索引（见 [FreeRectIndex]）：布点时一页建一次、各批注的生成调用
+     * 共享只读，省掉逐次建格的 ~25ms/次（真机实测）。`null` = 当场自建（单测与直接调用）。
+     */
+    rectIndex: FreeRectIndex? = null,
 ): List<NoteCandidate> {
     val text = note.text.trim()
     if (text.isEmpty() || note.rects.isEmpty() || lines.isEmpty() || freeRects.isEmpty()) return emptyList()
     // 空白表切格：columnRects / bandRects 每次调用不再整表过滤（见 [FreeRectGrid]）。
-    val freeGrid = FreeRectGrid(freeRects)
+    val freeGrid = if (rectIndex != null) {
+        FreeRectGrid(rectIndex)
+    } else {
+        FreeRectGrid(FreeRectIndex(freeRects))
+    }
     val total = text.count { it != '\n' }
     if (total == 0) return emptyList()
     val anchor = rectUnion(note.rects)
@@ -1858,10 +1880,8 @@ internal fun noteCandidates(
         }
         // 同一块空白被不同极大矩形重复切出时，落位可能完全一样：只留一个。
         // 键打成整数（方向 + 留白档 + 四个坐标各 13 位）：页坐标 < 8192，拼字符串纯属浪费。
-        fun axis(v: Float): Long = v.roundToInt().toLong() and 0x1FFF
-        val key = (side.ordinal.toLong() shl 55) or (tier.toLong() shl 52) or
-            (axis(rect.left) shl 39) or (axis(rect.top) shl 26) or
-            (axis(rect.right) shl 13) or axis(rect.bottom)
+        // 键的算法抽到 [noteCandidateDedupeKey]。
+        val key = noteCandidateDedupeKey(side, tier, rect)
         if (!seen.add(key)) return
         // 距离也按**字墨迹**量（与落位、引线同一把尺子）：选区矩形就是行盒，上下各带半段行距，
         // 上边多出十来像素；按它量时框贴到字上反而算「已经压住选区」（距离 0），
@@ -2389,25 +2409,39 @@ internal fun noteCandidates(
         }
     }
 
-    // 折行加权（2026-12-11 用户定口：距离与折行靠权重合成，不再让距离一票否决）：
-    // 同一条批注在整页范围内**最少能折几行**就是它的基准，每多一行按 [NOTE_FOLD_WEIGHT] 个行高
-    // 计入名次距离。窄缝里贴着原文 2px 的两行位，因此不再赢过远一行的一行位。
-    // 权重只在**本条的候选之间**生效，不改 `distance`（引线、让位仍按真实距离量）。
+    return finishNoteCandidates(out, metrics, maxCandidates)
+}
+
+/**
+ * 候选收尾：折行加权 + 排序 + 截断（[noteCandidates] 的最后一段）。
+ *
+ * 折行加权（2026-12-11 用户定口：距离与折行靠权重合成，不再让距离一票否决）：同一条批注
+ * 在整页范围内**最少能折几行**就是它的基准，每多一行按 [NOTE_FOLD_WEIGHT] 个行高计入名次
+ * 距离。窄缝里贴着原文 2px 的两行位，因此不再赢过远一行的一行位。权重只在**本条的候选
+ * 之间**生效，不改 `distance`（引线、让位仍按真实距离量）。
+ */
+internal fun finishNoteCandidates(
+    candidates: List<NoteCandidate>,
+    metrics: NoteMetrics,
+    maxCandidates: Int,
+): List<NoteCandidate> {
     val minLines = HashMap<Long, Int>()
-    for (c in out) {
+    for (c in candidates) {
         val base = minLines[c.annotationId]
         if (base == null || c.lines < base) minLines[c.annotationId] = c.lines
     }
-    for (i in out.indices) {
-        val c = out[i]
-        val base = minLines[c.annotationId] ?: continue
-        if (c.lines <= base) continue
-        out[i] = c.copy(
-            rankDistance = c.rankDistance +
-                (c.lines - base) * metrics.lineH * NOTE_FOLD_WEIGHT,
-        )
+    val adjusted = candidates.map { c ->
+        val base = minLines[c.annotationId] ?: return@map c
+        if (c.lines <= base) {
+            c
+        } else {
+            c.copy(
+                rankDistance = c.rankDistance +
+                    (c.lines - base) * metrics.lineH * NOTE_FOLD_WEIGHT,
+            )
+        }
     }
-    return out.sortedWith(notePlacementOrder()).take(maxCandidates)
+    return adjusted.sortedWith(notePlacementOrder()).take(maxCandidates)
 }
 
 /** 本页上的批注行，自下而上（右侧那一步「末行放不下再逐行向上」）。 */
@@ -2872,6 +2906,10 @@ internal fun noteBubblePlacements(
         maximalFreeRects(blankBounds, inflatedObstacles, freeMinW, freeMinH)
     }
     val freeMs = placeMark.elapsedNow().inWholeMilliseconds
+    // 格子索引每页建一次、各条批注共享只读：建格真机实测 ~25ms/次（62 块空白，解释执行 +
+    // 装箱 HashMap），一页 9 条批注就是 9 次；索引只建这一次，每次调用的查询壳
+    // （查询缓存 / 去重戳）仍逐次自建（见 [FreeRectIndex]）。
+    val rectIndex = FreeRectIndex(freeRects)
 
     // 同一行有多条批注时，落在这一行上方 / 下方的框要让过**左侧那条**首字那一格
     // （2026-10-24 用户定口：第一个字的下方 / 上方要空着，好让它的引线接进去）。
@@ -2898,6 +2936,7 @@ internal fun noteBubblePlacements(
         note = note,
         lines = lines,
         freeRects = freeRects,
+        rectIndex = rectIndex,
         metrics = metrics,
         sizer = sizer,
         // 「一个汉字」按正文字号算：斜向摆法要据此把框挪开首 / 末字符。
@@ -2910,9 +2949,9 @@ internal fun noteBubblePlacements(
     )
 
     // 候选生成逐条独立：并行跑、按固定顺序合并，输出与串行逐字相同。共用的可变状态只有
-    // 尺子缓存与空白网格，各条改用独立实例（引擎尺子是纯函数 + 进程级缓存，线程口径见
-    // [orilumn.reader.engine.skia.NoteTextLayout]）；runBlocking 只阻塞布点车道自己，
-    // 工作线程在默认池上。
+    // 尺子缓存，各条改用独立实例（引擎尺子是纯函数 + 进程级缓存，线程口径见
+    // [orilumn.reader.engine.skia.NoteTextLayout]）；空白表的格子索引（[rectIndex]）
+    // 只读共享。runBlocking 只阻塞布点车道自己，工作线程在默认池上。
     val generated = runBlocking {
         ordered.map { note ->
             async(Dispatchers.Default) {
@@ -4464,6 +4503,158 @@ internal fun routeNoteArrow(
     // 重测时要恢复的侧边出线高度（[select] 里可能把它清掉，见那段注释）。
     val sideY0 = preferSideY
 
+    // ---- 快路径（2026-12-12 用户定口，方案见 docs/旁注布点-引线快路径方案.md）----
+    // 确定画法直接构造、走现有打分链量一次：拿到通畅结果就当场收尾；拿不到就把
+    // 痕迹清空（[select] 遍间重置同一把尺子），落回全量枚举——输出要么是确定形状的
+    // 通畅路径，要么与「没跑过快路径」逐字相同。
+
+    /**
+     * ② 解锁预检：[t] 画不画得出竖横竖。走廊（[ArrowTarget.gapYs] 里的任一 y）必须落在
+     * 框纵向跨度**之外**：竖着出（框上 / 下边）够不到跨度里的 y，一条竖横竖都排不出来
+     * （多行框正落在行间走廊里、框的上下都没有可用走廊的几何）。
+     */
+    fun vhvGeometryPossible(t: ArrowTarget): Boolean {
+        val sameRow = bubble.top < t.box.bottom - NOTE_GEOM_EPS &&
+            bubble.bottom > t.box.top + NOTE_GEOM_EPS
+        if (!sameRow) return false
+        if (t.gapYs.any {
+                it < bubble.top - NOTE_GEOM_EPS || it > bubble.bottom + NOTE_GEOM_EPS
+            }
+        ) {
+            return true
+        }
+        // 折点池的横段 y 还可能来自图形 / 表格 / 框的边：它们只要有一条整体落在框跨度外，
+        // 走廊就仍可能存在——不下断言（宁可多跑一遍锁定，不可漏跑）。
+        return t.bendRects.any {
+            it.bottom < bubble.top - NOTE_GEOM_EPS || it.top > bubble.bottom + NOTE_GEOM_EPS
+        }
+    }
+
+    /** 框边与 [other] 的行盒之间夹着几行正文（与 [finish] 的 `rowsBetween` 数同一把尺子）。 */
+    fun rowsBetweenLineBoxes(other: Rect): Int {
+        val lo: Float
+        val hi: Float
+        if (other.center.y >= bubble.center.y) {
+            lo = bubble.bottom
+            hi = other.top
+        } else {
+            lo = other.bottom
+            hi = bubble.top
+        }
+        if (hi <= lo) return 0
+        return lineBoxes.count {
+            it.center.y > lo + NOTE_GEOM_EPS && it.center.y < hi - NOTE_GEOM_EPS
+        }
+    }
+
+    /**
+     * ③ 的门槛（2026-12-12 用户定口）：选区 reaches 这一行的**行末 / 行首字**、且框整体在
+     * 那一侧——短行右侧的批注（原文含最右字）直接画横线，左侧镜像；折行选区（一半在上一行
+     * 行末、一半在下一行行首）批注在侧同样直接走两侧。「到行末字」按整页逐字墨迹量：
+     * 目标字就是这一行最靠边的那团墨，横线与行末之间没有正文。
+     */
+    fun reachesLineEdge(t: ArrowTarget): Boolean {
+        // 「到行末字」必须有**整页字形**作证：没有字形列表（纯几何调用）就无从证明目标字
+        // 外面没有正文，③ 一律不发、落回竖横竖——生产调用方恒传页面墨迹，不受影响。
+        if (glyphs.isEmpty()) return false
+        val right = arrowSide == NoteSide.RIGHT
+        val row = glyphs.filter {
+            abs(it.center.y - t.glyph.center.y) <= max(it.height, t.glyph.height) * 0.6f
+        }
+        return if (right) {
+            val rowRight = row.maxOfOrNull { it.right } ?: return false
+            t.glyph.right >= rowRight - NOTE_GEOM_EPS &&
+                bubble.left >= t.glyph.right + NOTE_GEOM_EPS
+        } else {
+            val rowLeft = row.minOfOrNull { it.left } ?: return false
+            t.glyph.left <= rowLeft + NOTE_GEOM_EPS &&
+                bubble.right <= t.glyph.left - NOTE_GEOM_EPS
+        }
+    }
+
+    /**
+     * ①③ 快路径：纯左 / 纯右 + 同一行，确定画法只有两种形状——
+     * 选区到行末 / 行首字且框整体在那一侧时画**横线**（③，新定口优先于旧锁；护栏：
+     * 落点在目标字墨迹竖带内，12-12「变化呢？」的「横线停在字顶上方」几何不会由此产生）；
+     * 否则唯一合法形状是**竖横竖**（①，12-12 上午的锁）：框上 / 下边竖着出、行间走廊
+     * 横穿、目标字上 / 下边竖着进。两者都直接构造、走现有 [consider] 链量一次。
+     *
+     * @return true = [best] 已是通畅、画得下、不交叉的确定形状，调用方可当场收尾。
+     */
+    fun sideDirect(): Boolean {
+        val right = arrowSide == NoteSide.RIGHT
+        val exitEdge = if (right) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT
+        val entryEdge = if (right) ARROW_EDGE_RIGHT else ARROW_EDGE_LEFT
+        val pad = max(bubbleEm * 0.5f, NOTE_GEOM_EPS)
+        for (t in targets) {
+            val sameRow = bubble.top < t.box.bottom - NOTE_GEOM_EPS &&
+                bubble.bottom > t.box.top + NOTE_GEOM_EPS
+            if (!sameRow) continue
+            // ③ 横线：落点 y = 与框中心对齐、离选区上下角 0.5em 的点（与入口生成同源），
+            // 必在字墨迹竖带内；横线得真的横得出去（首段出框边、末段从字边外进）。
+            if (reachesLineEdge(t)) {
+                val h = t.glyph.height
+                val bandA = max(t.glyph.top, anchor.top + h * 0.5f)
+                val bandB = min(t.glyph.bottom, anchor.bottom - h * 0.5f)
+                if (bandA <= bandB + 0.01f) {
+                    val y = clampInset(bandA, bandB, bubble.center.y)
+                    if (y >= bubble.top - 0.01f && y <= bubble.bottom + 0.01f) {
+                        rawX[0] = if (right) bubble.left else bubble.right
+                        rawY[0] = y
+                        rawX[1] = if (right) t.glyph.right else t.glyph.left
+                        rawY[1] = y
+                        if (endpointsOutward(rawX, rawY, 2, exitEdge, entryEdge)) {
+                            consider(rawX, rawY, 2, t, breakout = false)
+                        }
+                    }
+                }
+            }
+            val b = best
+            if (b != null && b.clear && b.drawable && b.crosses == 0 && !b.corner && b.bends == 0) {
+                return true // ③ 已拿到通畅直线，不必再试①
+            }
+            // ① 竖横竖：走廊取现行折点池（[ArrowTarget.gapYs]，按现行口径排好序）里落在
+            // 框纵向跨度外、且落在入口边外侧的那些 y；出 / 入的 x 取现行沿边取点的第一候选
+            // （对齐另一端、离角 0.5em）。逐条构造、逐条量，择优交给 [consider]。
+            val alongLo = max(t.glyph.left, anchor.left + t.glyph.height * 0.5f)
+            val alongHi = min(t.glyph.right, anchor.right - t.glyph.height * 0.5f)
+            // 0.5em 取点区间反向（这条边放不下 1em 内缩）时，枚举把整条边按突破候选处理
+            // （护栏夹到边端，见 [edgePoints] 的 hasBand）；这里若拿区间中点救出来，构造出
+            // 的是与枚举不同族的一条竖横竖，「零语义损失」就破了（真机旁注窄于一个字宽时
+            // 会撞上）。区间反向就放弃①、落回枚举，输出与没跑过快路径逐字相同。
+            val exitLo = bubble.left + pad
+            val exitHi = bubble.right - pad
+            if (exitHi < exitLo - 0.01f || alongHi < alongLo - 0.01f) continue
+            val entryX = clampInset(alongLo, alongHi, bubble.center.x)
+            val exitX = clampInset(exitLo, exitHi, entryX)
+            for (y in t.gapYs) {
+                val above = y < bubble.top - NOTE_GEOM_EPS
+                val down = y > bubble.bottom + NOTE_GEOM_EPS
+                if (above == down) continue // 走廊落在框的纵向跨度里：竖着出够不到
+                val entryY = verticalEntryEdge(t.box, above = above, noTouch = t.noTouch)
+                val ok = if (above) y < entryY - NOTE_GEOM_EPS else y > entryY + NOTE_GEOM_EPS
+                if (!ok) continue // 末段必须从入口边的外侧进
+                rawX[0] = exitX
+                rawY[0] = if (above) bubble.top else bubble.bottom
+                rawX[1] = exitX
+                rawY[1] = y
+                rawX[2] = entryX
+                rawY[2] = y
+                rawX[3] = entryX
+                rawY[3] = entryY
+                val m = simplifyInto(rawX, rawY, 4, ptsX, ptsY)
+                if (m < 2) continue
+                val edge = if (above) ARROW_EDGE_TOP else ARROW_EDGE_BOTTOM
+                if (!orthogonalShaped(ptsX, ptsY, m, false, false)) continue
+                if (!endpointsOutward(ptsX, ptsY, m, edge, edge)) continue
+                consider(ptsX, ptsY, m, t, breakout = false)
+            }
+        }
+        val b = best
+        return b != null && b.clear && b.drawable && b.crosses == 0 && !b.corner &&
+            (b.bends == 0 || b.rawBends == 2)
+    }
+
     /** 一组「出口 × 入口」：直线能走就直线，走不通再按折数由少到多试正交折线。 */
     fun tryRoute(exit: ArrowExit, entry: ArrowEntry, target: ArrowTarget) {
         val pureSide = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
@@ -5297,6 +5488,35 @@ internal fun routeNoteArrow(
             shortGapL()?.let { return finish(it, null) }
             // 正下 / 正上：竖着进出，横向优先落在「框与选区的重叠段」里（规则第 1 条）。
             val below = arrowSide == NoteSide.BELOW
+            // ④ 快路径（2026-12-12 用户定口）：框与目标行之间**没有别的行**时，在
+            // 「框 ∩ 原文横向重叠段」里取一个点（与框中心对齐、离角 0.5em——与下面入口
+            // 生成的第一候选同源）直接构造一条竖直直线，量一次；通畅就当场收尾，
+            // 被挡就清空痕迹落回下面的枚举（跨行 / 被挡的情形本来就要算）。
+            for (t in targets) {
+                if (rowsBetweenLineBoxes(t.box) > 0) continue
+                val overlap = overlapBand(
+                    bubble.left, bubble.right, anchor.left, anchor.right,
+                    max(t.glyph.height * 0.5f, 0.5f),
+                ) ?: continue
+                val x = clampInset(overlap.first, overlap.second, bubble.center.x)
+                val y0 = if (below) bubble.top else bubble.bottom
+                val y1 = verticalEntryEdge(t.box, above = !below, noTouch = t.noTouch)
+                rawX[0] = x
+                rawY[0] = y0
+                rawX[1] = x
+                rawY[1] = y1
+                // 出口在框朝目标那条边、入口在目标行盒朝框那条边（与下面枚举同一对常量）。
+                val exitEdge = if (below) ARROW_EDGE_TOP else ARROW_EDGE_BOTTOM
+                val entryEdge = if (below) ARROW_EDGE_BOTTOM else ARROW_EDGE_TOP
+                if (endpointsOutward(rawX, rawY, 2, exitEdge, entryEdge)) {
+                    consider(rawX, rawY, 2, t, breakout = false)
+                }
+                if (optimal()) return finish(best!!, bestTarget)
+            }
+            // 没拿到通畅直线：清空快路径痕迹（含兜底），下面的枚举与「没跑过④」逐字相同。
+            best = null
+            bestTarget = null
+            fallback = null
             for (t in targets) {
                 for (entry in arrowBelowEntries(
                     bubble, t.glyph, anchor, t.box, below,
@@ -5328,6 +5548,19 @@ internal fun routeNoteArrow(
             // 规则第 13 条例外的四角版：框整块在页边空白里、整体在字上方 / 下方、四角走廊
             // 又画不出干净的两段时，改走「页边距里的 L」。
             marginLegRoute()?.let { return finish(it, null) }
+            // ①③ 快路径（2026-12-12 用户定口）：纯左 / 纯右 + 同一行的确定画法
+            // （行末 / 行首字 → 横线；其余 → 竖横竖）直接构造量一次；画不出就清空
+            // 痕迹落回下面的全量枚举。
+            if (vhvOnly && (arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT)) {
+                // ② 解锁预检（2026-12-12 用户定口）：所有目标都画不出竖横竖（走廊全落在
+                // 框纵向跨度里，例如多行框正落在行间走廊）时，锁定枚举这遍注定白跑——
+                // 直接返回空，交给 [select] 的解锁重测接手（箭头必画，语义不变）。
+                if (targets.none { vhvGeometryPossible(it) }) return null
+                if (sideDirect()) return finish(best!!, bestTarget)
+                best = null
+                bestTarget = null
+                fallback = null
+            }
             for (t in targets) {
                 for (entry in arrowSideEntries(
                     arrowSide!!, bubble, t.glyph, anchor, t.box, cornerAnchor,
@@ -7214,19 +7447,53 @@ internal var noteArrowRouteTries: Int = 0
  * 建格时每个矩形进它碰到的**所有**格子；查询返回「与给定纵向带相交（且可选含给定横坐标）」的
  * 全部矩形下标——是精确判据答案的**超集**，调用方仍原样跑原判据，输出与整表扫描逐字相同。
  * 返回下标按原表序排好，让下游的稳定排序 / 取最值与旧顺序逐字一致。
+ *
+ * **索引与查询壳分离**（2026-12-12 真机实测）：62 块空白建格一次 ~25ms（解释执行 + 装箱
+ * HashMap），而布点逐条批注各调一次 [noteCandidates]——逐次建格会堆成墙钟里不可忽略
+ * 的一块（一页 9 条批注就是 9 次）。空白表一页内不变：本索引**每页建一次**、所有调用
+ * 共享只读；每次调用另建轻量的 [FreeRectGrid] 查询壳（只带查询缓存与去重戳）。
  */
-internal class FreeRectGrid(rects: List<Rect>, private val cellPx: Float = 256f) {
-    private val all: List<Rect> = rects
-    private val rowBands = HashMap<Int, ArrayList<Int>>()
-    private val bandCols = HashMap<Long, ArrayList<Int>>()
-    private val stamp = IntArray(rects.size)
+internal class FreeRectIndex(val rects: List<Rect>, val cellPx: Float = 256f) {
+    /** 纵行带 → 落进该带的矩形下标。 */
+    val rowBands = HashMap<Int, ArrayList<Int>>()
+
+    /** （行带, 列）→ 落进该格的矩形下标。 */
+    val bandCols = HashMap<Long, ArrayList<Int>>()
+
+    init {
+        for ((idx, f) in rects.withIndex()) {
+            val r0 = kotlin.math.floor(f.top / cellPx).toInt()
+            val r1 = kotlin.math.floor(f.bottom / cellPx).toInt()
+            val c0 = kotlin.math.floor(f.left / cellPx).toInt()
+            val c1 = kotlin.math.floor(f.right / cellPx).toInt()
+            for (r in r0..r1) {
+                (rowBands.getOrPut(r) { ArrayList(4) }).add(idx)
+                for (c in c0..c1) {
+                    (bandCols.getOrPut((r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)) {
+                        ArrayList(4)
+                    }).add(idx)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 逐次调用的查询壳：格子索引（[FreeRectIndex]）共享只读，查询缓存与去重戳每实例独立——
+ * 逐条并行生成时可变状态不跨条共享。构造成本只有一个 [IntArray]。
+ */
+internal class FreeRectGrid(index: FreeRectIndex) {
+    private val cellIndex = index
+    private val all: List<Rect> = index.rects
+    private val cellPx: Float = index.cellPx
+    private val stamp = IntArray(all.size)
     private var querySeq = 0
 
     /**
      * 带空白查询的缓存：键 = (below, y 位模式)。查询条件里没有 xHint（它只是取位提示），
      * 同一条带被三个 xHint 变体与同行不同环反复问 —— 只问第一次。
-     * [marginY] 在一页内恒定（度量随版面），不进键。网格逐条批注自建（并行生成不共可变状态），
-     * 缓存因此只在一条批注内共享。
+     * [marginY] 在一页内恒定（度量随版面），不进键。查询壳逐次调用自建（一条批注 = 一次调用），
+     * 缓存只在一次调用内共享。
      */
     private val bandPools = HashMap<Boolean, HashMap<Int, List<Rect>>>()
 
@@ -7262,23 +7529,6 @@ internal class FreeRectGrid(rects: List<Rect>, private val cellPx: Float = 256f)
         return out
     }
 
-    init {
-        for ((idx, f) in rects.withIndex()) {
-            val r0 = kotlin.math.floor(f.top / cellPx).toInt()
-            val r1 = kotlin.math.floor(f.bottom / cellPx).toInt()
-            val c0 = kotlin.math.floor(f.left / cellPx).toInt()
-            val c1 = kotlin.math.floor(f.right / cellPx).toInt()
-            for (r in r0..r1) {
-                (rowBands.getOrPut(r) { ArrayList(4) }).add(idx)
-                for (c in c0..c1) {
-                    (bandCols.getOrPut((r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)) {
-                        ArrayList(4)
-                    }).add(idx)
-                }
-            }
-        }
-    }
-
     /** 与纵向带 [top]..[bottom] 相交的矩形下标（[x] 非空时还要求含该横坐标）。 */
     fun query(top: Float, bottom: Float, x: Float? = null): List<Int> {
         val seq = ++querySeq
@@ -7289,7 +7539,7 @@ internal class FreeRectGrid(rects: List<Rect>, private val cellPx: Float = 256f)
         val c1 = if (x == null) null else kotlin.math.floor((x + NOTE_GEOM_EPS) / cellPx).toInt()
         for (r in r0..r1) {
             if (c0 == null || c1 == null) {
-                for (idx in rowBands[r] ?: continue) {
+                for (idx in cellIndex.rowBands[r] ?: continue) {
                     if (stamp[idx] != seq) {
                         stamp[idx] = seq
                         out.add(idx)
@@ -7297,7 +7547,7 @@ internal class FreeRectGrid(rects: List<Rect>, private val cellPx: Float = 256f)
                 }
             } else {
                 for (c in c0..c1) {
-                    for (idx in bandCols[(r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)] ?: continue) {
+                    for (idx in cellIndex.bandCols[(r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)] ?: continue) {
                         if (stamp[idx] != seq) {
                             stamp[idx] = seq
                             out.add(idx)

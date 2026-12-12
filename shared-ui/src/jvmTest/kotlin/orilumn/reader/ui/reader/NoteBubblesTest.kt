@@ -2072,6 +2072,70 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `side note pointing at the line-head character draws a straight horizontal leader`() {
+        // 2026-12-12 用户定口（快路径③）：批注在行左侧、选区含该行**最左字**时直接画横线，
+        // 不再做竖横竖 / 走廊计算；新定口优先于同日上午的竖横竖锁。护栏：落点在目标字
+        // 墨迹竖带内（「变化呢？」否掉的「横线停在字顶上方」几何不会由此产生）。
+        // 与 `a multi line note on the left exits through the interline corridor` 同一世界，
+        // 差别只在选区左边没有正文——目标字就是行首字。
+        val ink = listOf(
+            rect(311.5f, 1299.5f, 354.5f, 1343.5f),
+            rect(356.5f, 1300.5f, 401.5f, 1343.5f),
+        )
+        val above = listOf(rect(150f, 1240f, 192f, 1284f))
+        val below = listOf(rect(150f, 1368.5f, 192f, 1412f))
+        val arrow = routeNoteArrow(
+            bubble = rect(21.3f, 1314.7f, 190.9f, 1432.0f),
+            inkRects = ink,
+            glyphs = ink + above + below,
+            lineH = 58.65f,
+            noteLines = 2,
+            side = NoteSide.LEFT,
+            lineBoxes = listOf(
+                rect(0f, 1216f, 1920f, 1285f),
+                rect(0f, 1285f, 1920f, 1354f),
+                rect(0f, 1354f, 1920f, 1423f),
+            ),
+            targetInk = ink,
+            cornerInk = listOf(rect(309.5f, 1285f, 401.5f, 1354f)),
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条横线就到：$pts", 2, pts.size)
+        assertEquals("起点在框的右边：$pts", 190.9f, pts[0].x, 0.5f)
+        assertEquals("终点停在行首字的左边：$pts", 311.5f, pts[1].x, 0.5f)
+        assertEquals("横线水平：$pts", pts[0].y, pts[1].y, 0.01f)
+        assertTrue(
+            "落点在目标字墨迹竖带内：$pts",
+            pts[0].y in ink[0].top..ink[0].bottom,
+        )
+    }
+
+    @Test
+    fun `side note pointing at the line-tail character draws a straight horizontal leader`() {
+        // ③ 的右镜像：批注在行右侧、选区含该行**最右字**（整页字形作证目标字外面没有正文）
+        // → 横线从框的左边直达字的侧边，不做竖横竖。
+        val glyph = rect(200f, 140f, 240f, 180f)
+        val bubble = rect(320f, 140f, 420f, 180f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(glyph),
+            glyphs = listOf(glyph),
+            side = NoteSide.RIGHT,
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条横线就到：$pts", 2, pts.size)
+        assertEquals("起点在框的左边：$pts", bubble.left, pts[0].x, 0.01f)
+        assertEquals("终点停在行末字的右边：$pts", glyph.right, pts[1].x, 0.01f)
+        assertEquals("横线水平：$pts", pts[0].y, pts[1].y, 0.01f)
+        assertTrue(
+            "落点在目标字墨迹竖带内：$pts",
+            pts[0].y in glyph.top..glyph.bottom,
+        )
+    }
+
+    @Test
     fun `note above its text drops a vertical line from the bottom edge`() {
         val bubble = rect(0f, 0f, 100f, 40f)
         val ink = rect(0f, 100f, 100f, 140f)
@@ -2189,6 +2253,9 @@ class NoteBubblesTest {
         // 上一行墨迹下缘 1284、下一行墨迹上缘 1368.5：两条行间中线分别是 1291.75 / 1356。
         val above = listOf(rect(150f, 1240f, 192f, 1284f))
         val below = listOf(rect(150f, 1368.5f, 192f, 1412f))
+        // 选区左边、同一行还有正文（267.5..311.5）：目标字不是行首字，③ 的行线豁免
+        // （2026-12-12 定口：行首 / 行末字才直接横线）不适用，走廊出口照旧要算。
+        val preceding = listOf(rect(267.5f, 1299.5f, 311.5f, 1343.5f))
         val boxes = listOf(
             rect(0f, 1216f, 1920f, 1285f),
             rect(0f, 1285f, 1920f, 1354f),
@@ -2197,7 +2264,7 @@ class NoteBubblesTest {
         val arrow = routeNoteArrow(
             bubble = rect(21.3f, 1314.7f, 190.9f, 1432.0f),
             inkRects = ink,
-            glyphs = ink + above + below,
+            glyphs = ink + above + below + preceding,
             lineH = 58.65f,
             noteLines = 2,
             side = NoteSide.LEFT,

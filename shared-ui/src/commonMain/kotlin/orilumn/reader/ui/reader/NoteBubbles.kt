@@ -1722,21 +1722,18 @@ internal fun noteCandidates(
         val inkUnion = rectUnion(note.arrowInk.ifEmpty { note.rects })
         // 竖直方向按**字墨迹**（[solid]）量：框是透明的，它探进邻行行距的那一截不是实体，
         // 不能因为「框底越过了行盒上边」就绕过规则 4（2026-12-08 真机 318）。
-        val vertical = solid.bottom <= inkUnion.top + NOTE_GEOM_EPS ||
-            solid.top >= inkUnion.bottom - NOTE_GEOM_EPS
-        val verticalGap = if (solid.top >= inkUnion.bottom - NOTE_GEOM_EPS) {
-            solid.top - inkUnion.bottom
-        } else {
-            inkUnion.top - solid.bottom
-        }
+        //
+        // 规则 4 的几何事实（上下相邻 / 近侧缝 / 原文凸出 / 横向重叠 / 凸出在哪一侧）由
+        // [NoteRule4Probe] 统一回答：生成端与滑动端原来各写一遍，eps 与阈值只能靠两块代码
+        // 「记得一样」，改一处不报错，只会在真机上变成「候选照这个几何生成，滑过去又被判死」。
+        val rule4 = NoteRule4Probe.of(solid, inkUnion, srcUnion, metrics.em)
+        // 框挪过之后竖直缝那边的几何要按新位置重建（走廊自身的 leftOut / rightOut 不算，
+        // 它报的是原文凸出，不随框移动）；没挪过就直接共用上面这一份。
+        var neckProbe = rule4
         var snugMargin = false
-        // 原文在框左边 / 右边凸出去多少（框比原文宽时是负数）。凸出 ≥1em 才算错开。
-        // 框整个落在原文里（包含关系）不算错开：那两段线是「框离原文两端的距离」，不是走廊。
-        val protrusion = noteSourceProtrusion(rect, srcUnion)
-        val staggered = protrusion + NOTE_GEOM_EPS >= metrics.em
         // 规则 4 的「贴着放」例外：原文贴行首 / 行末，引线改走页边距那条走廊。
         // 先判它，下面「把框推出 1em」就不该抢这种候选的落点（规则 13，2026-11-23 用户定口）。
-        if (vertical && verticalGap + NOTE_GEOM_EPS < metrics.em && !staggered) {
+        if (rule4.covered && !rule4.staggered) {
             val mSide = marginSideOf(rowIndex)
             val glyphs = if (mSide == 0) emptyList() else marginGlyphs(rowIndex)
             val leg = if (glyphs.isEmpty()) 0f else noteMarginLegPx(metrics.lineH)
@@ -1761,54 +1758,49 @@ internal fun noteCandidates(
         // 只剩锚点自己那一行能用，长批注全被逼成小图标（真机整页排满时的老问题）。
         var needsCorridor = false
         var corridorPx = 0f
-        if (vertical && !snugMargin && verticalGap + NOTE_GEOM_EPS < metrics.em) {
-            val xOverlap = srcUnion.left < rect.right - NOTE_GEOM_EPS &&
-                rect.left < srcUnion.right - NOTE_GEOM_EPS
-            if (xOverlap) {
-                needsCorridor = true
-                val leftOut = srcUnion.left < rect.left - NOTE_GEOM_EPS
-                val rightOut = srcUnion.right > rect.right + NOTE_GEOM_EPS
-                // 横向互相包含：没有「原文凸出的那一侧」，L 的竖段落不进任何一块空白。
-                if (!leftOut && !rightOut) return
-                // 空白矩形是按 [NOTE_MIN_MARGIN_PX] 外扩障碍后切出来的：它的边界比**真空白**
-                // 内缩了那一圈，走廊量的是能画线的真空白，所以要把这 2px 补回去。
-                val blankLo = f.left - NOTE_MIN_MARGIN_PX
-                val blankHi = f.right + NOTE_MIN_MARGIN_PX
-                // 走廊也按**看得见的边**算 1em（[NoteMetrics.nearGapX]）：透明框的框边只让出 0.65em，
-                // 批注的字离原文墨迹才是 1em；有底色 / 边框时框边本身就是那条边。
-                val corridorGap = metrics.nearGapX
-                if (blankHi - blankLo + NOTE_GEOM_EPS < rect.width + corridorGap) return
-                // 两侧都凸出时选**让位最少**的那侧；只认平移后仍压着原文的那侧
-                // （整个落到原文外侧就成了正右 / 正左，那一类候选自有它的落点）。
-                val leftPlan = if (leftOut) max(rect.left, blankLo + corridorGap) else Float.NaN
-                val rightPlan = if (rightOut) {
-                    min(rect.left, blankHi - corridorGap - rect.width)
-                } else {
-                    Float.NaN
-                }
-                val okLeft = !leftPlan.isNaN() &&
-                    leftPlan + rect.width <= f.right + NOTE_GEOM_EPS &&
-                    leftPlan < srcUnion.right - NOTE_GEOM_EPS
-                val okRight = !rightPlan.isNaN() &&
-                    rightPlan >= f.left - NOTE_GEOM_EPS &&
-                    rightPlan + rect.width > srcUnion.left + NOTE_GEOM_EPS
-                val newLeft = when {
-                    okLeft && okRight ->
-                        if (abs(leftPlan - rect.left) <= abs(rightPlan - rect.left)) leftPlan else rightPlan
-                    okLeft -> leftPlan
-                    okRight -> rightPlan
-                    else -> return
-                }
-                if (newLeft != rect.left) {
-                    rect = Rect(newLeft, rect.top, newLeft + rect.width, rect.bottom)
-                }
-                corridorPx = max(
-                    if (leftOut) rect.left - max(blankLo, srcUnion.left) else 0f,
-                    if (rightOut) min(blankHi, srcUnion.right) - rect.right else 0f,
-                )
+        if (rule4.covered && !snugMargin && rule4.xOverlap) {
+            needsCorridor = true
+            // 横向互相包含：没有「原文凸出的那一侧」，L 的竖段落不进任何一块空白。
+            if (!rule4.leftOut && !rule4.rightOut) return
+            // 空白矩形是按 [NOTE_MIN_MARGIN_PX] 外扩障碍后切出来的：它的边界比**真空白**
+            // 内缩了那一圈，走廊量的是能画线的真空白，所以要把这 2px 补回去（见 [noteCorridorRuns]）。
+            // 走廊也按**看得见的边**算 1em（[NoteMetrics.nearGapX]）：透明框的框边只让出 0.65em，
+            // 批注的字离原文墨迹才是 1em；有底色 / 边框时框边本身就是那条边。
+            val corridorGap = metrics.nearGapX
+            val corridor = noteCorridorRuns(rule4, solid, srcUnion, f)
+            if (!corridor.fits(rect.width, corridorGap)) return
+            // 两侧都凸出时选**让位最少**的那侧；只认平移后仍压着原文的那侧
+            // （整个落到原文外侧就成了正右 / 正左，那一类候选自有它的落点）。
+            val leftPlan = if (rule4.leftOut) max(rect.left, corridor.blankLo + corridorGap) else Float.NaN
+            val rightPlan = if (rule4.rightOut) {
+                min(rect.left, corridor.blankHi - corridorGap - rect.width)
+            } else {
+                Float.NaN
             }
+            val okLeft = !leftPlan.isNaN() &&
+                leftPlan + rect.width <= f.right + NOTE_GEOM_EPS &&
+                leftPlan < srcUnion.right - NOTE_GEOM_EPS
+            val okRight = !rightPlan.isNaN() &&
+                rightPlan >= f.left - NOTE_GEOM_EPS &&
+                rightPlan + rect.width > srcUnion.left + NOTE_GEOM_EPS
+            val newLeft = when {
+                okLeft && okRight ->
+                    if (abs(leftPlan - rect.left) <= abs(rightPlan - rect.left)) leftPlan else rightPlan
+                okLeft -> leftPlan
+                okRight -> rightPlan
+                else -> return
+            }
+            if (newLeft != rect.left) {
+                rect = Rect(newLeft, rect.top, newLeft + rect.width, rect.bottom)
+                solid = metrics.solidRect(rect, size.lines)
+                neckProbe = NoteRule4Probe.of(solid, inkUnion, srcUnion, metrics.em)
+            }
+            // 报的是**真让出去**的那一段，按挪后的框边量。
+            corridorPx = noteCorridorRuns(rule4, solid, srcUnion, f).widest
         }
         var side = classify(rect)
+        // 推缝是否真的挪了框：挪过就要按最终位置重建规则 4 探针（见下面的 [huggingNow]）。
+        var pushed = false
         // 竖直引线走廊（2026-12-09 用户定口）：框横着压住所选字时，引线是一根竖线，
         // 近侧必须真让出 1em —— 只「横向错开」不能换掉纵向这条缝。真机「不足以引发质的形变。」
         // 的框被摆到字下沿 7px 处，竖段只有几像素，画出来是一个悬空的钩子，读者看不出指哪儿。
@@ -1816,10 +1808,7 @@ internal fun noteCandidates(
         // 放不下时退回「刚好画得下箭头」的那条最小缝（[noteArrowNeckPx]），错开的斜角再不行就不生成。
         if (!snugMargin && (side == NoteSide.ABOVE || side == NoteSide.BELOW)) {
             // 缝按**字墨迹**量：透明框底下那半段行距是空的，不算进「画不下箭头」的缝。
-            val gap = if (side == NoteSide.BELOW) solid.top - inkUnion.bottom else inkUnion.top - solid.bottom
-            val lateral = rect.left < inkUnion.right - NOTE_GEOM_EPS &&
-                rect.right > inkUnion.left + NOTE_GEOM_EPS
-            if (lateral && gap + NOTE_GEOM_EPS < metrics.preferredMargin) {
+            if (neckProbe.xOverlapInk && neckProbe.gap + NOTE_GEOM_EPS < metrics.preferredMargin) {
                 fun pushBy(px: Float): Boolean {
                     if (px <= NOTE_GEOM_EPS) return true
                     val moved = if (side == NoteSide.BELOW) {
@@ -1836,26 +1825,27 @@ internal fun noteCandidates(
                     rect = moved
                     solid = movedSolid
                     side = classify(rect)
+                    pushed = true
                     return true
                 }
                 // 先要整条 1em 走廊；空白到顶时退到「画得下箭头」的最小缝。
                 // 连最小缝都推不出来就留原位（空白就这么点，不把这条批注赶去远处的空白）：
                 // 名次会按「贴着字」计，让位给真能画出 1em 引线的候选。
-                if (!pushBy(metrics.preferredMargin - gap)) {
-                    pushBy(noteArrowNeckPx(metrics.lineH) - gap)
+                if (!pushBy(metrics.preferredMargin - neckProbe.gap)) {
+                    pushBy(noteArrowNeckPx(metrics.lineH) - neckProbe.gap)
                 }
             }
         }
         // 走廊平移只改了 x；竖直位置在推缝之后才算定，落墨区到这里再取一次。
         solid = metrics.solidRect(rect, size.lines)
         // 贴着字放的斜角不再另算名次（见下面的 [rankDistance]）。
-        val belowNow = solid.top >= inkUnion.bottom - NOTE_GEOM_EPS
-        val gapNow = when {
-            belowNow -> solid.top - inkUnion.bottom
-            solid.bottom <= inkUnion.top + NOTE_GEOM_EPS -> inkUnion.top - solid.bottom
-            else -> 0f
+        // 推过缝时竖直位置变了，探针要按最终位置重建；没推过就沿用走廊之后那份。
+        val rule4Now = if (pushed) {
+            NoteRule4Probe.of(solid, inkUnion, srcUnion, metrics.em)
+        } else {
+            neckProbe
         }
-        val huggingNow = vertical && !snugMargin && gapNow + NOTE_GEOM_EPS < metrics.em
+        val huggingNow = !snugMargin && rule4Now.covered
 
         // 规则第 10 条：框与锚点之间隔了几行**别的批注**，就当多跨了几行。
         // `otherRowLeft` 的键就是「这一行有别的批注墨迹」，直接数它们有几行落在这段空档里。

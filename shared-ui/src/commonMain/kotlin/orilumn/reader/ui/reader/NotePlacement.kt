@@ -449,6 +449,76 @@ internal fun noteSourceProtrusion(rect: Rect, src: Rect): Float {
 }
 
 /**
+ * 规则 4 的几何事实（生成端 `noteCandidates` 的 `add` 与滑动端三处判据共用）。
+ *
+ * 生成端与滑动端原来各写一遍「上下相邻 / 近侧缝 / 原文凸出 / 横向重叠 / 凸出在哪一侧」。
+ * 两处的 eps 与阈值来源靠调用方自觉对齐：一处改了另一处不会编译报错，只会变成
+ * 「候选是照这个几何生成的，滑过去又被另一套判据判死」。
+ *
+ * 这里只回答**事实**，不决定推不推框：推出 1em / 退回最小缝是生成端的落位动作。
+ */
+internal class NoteRule4Probe private constructor(
+    /** 框与原文上下相邻（规则 4 的前提）。 */
+    val vertical: Boolean,
+    /** 近侧竖直缝：框最近那条边到原文墨迹的距离。 */
+    val gap: Float,
+    /** 原文在框左 / 右凸出多少（框整个落在原文里按 0，见 [noteSourceProtrusion]）。 */
+    val protrusion: Float,
+    /** 原文凸出够 1em：算「横向错开」，L 的竖段有地方画。 */
+    val staggered: Boolean,
+    /** 框与原文**选区**横向有重叠（「贴着放」的走廊只管这一种，L 的竖段落进选区凸出的那一侧）。 */
+    val xOverlap: Boolean,
+    /**
+     * 框与原文**字墨迹**横向有重叠（竖直缝判据只管这一种）。
+     *
+     * 与 [xOverlap] 分开是必要的：选区矩形（行盒）比字墨迹宽，框贴到行末空白时，
+     * 两者一个相交、一个不相交。原来生成端与滑动端的竖直缝都用字墨迹量，走廊都用选区量，
+     * 这里把两个事实各留一份，而不是让其中一处静默改口径。
+     */
+    val xOverlapInk: Boolean,
+    /** 原文从框左边 / 右边伸出去。 */
+    val leftOut: Boolean,
+    val rightOut: Boolean,
+    /** 判「贴着放」用的那个 1em（生成端与滑动端各传自己的字号）。 */
+    private val em: Float,
+) {
+    /** 贴着放的前提：上下相邻、近侧缝不足 1em。 */
+    val covered: Boolean get() = vertical && gap + NOTE_PLACE_EPS < em
+
+    companion object {
+        /**
+         * @param solid 框的落墨区（透明框已收掉看不见的行距）：竖直缝与横向凸出都按它量。
+         * @param union 原文墨迹并集：竖直方向的基准。
+         * @param srcUnion 原文**选区**矩形：横向凸出按它量（L 的竖段落在凸出的那一侧）。
+         * @param em 旁注字号。
+         */
+        fun of(solid: Rect, union: Rect, srcUnion: Rect, em: Float): NoteRule4Probe {
+            val vertical = solid.bottom <= union.top + NOTE_PLACE_EPS ||
+                solid.top >= union.bottom - NOTE_PLACE_EPS
+            val gap = if (solid.top >= union.bottom - NOTE_PLACE_EPS) {
+                solid.top - union.bottom
+            } else {
+                union.top - solid.bottom
+            }
+            val protrusion = noteSourceProtrusion(solid, srcUnion)
+            return NoteRule4Probe(
+                vertical = vertical,
+                gap = gap,
+                protrusion = protrusion,
+                staggered = protrusion + NOTE_PLACE_EPS >= em,
+                xOverlap = srcUnion.left < solid.right - NOTE_PLACE_EPS &&
+                    solid.left < srcUnion.right - NOTE_PLACE_EPS,
+                xOverlapInk = union.left < solid.right - NOTE_PLACE_EPS &&
+                    solid.left < union.right - NOTE_PLACE_EPS,
+                leftOut = srcUnion.left < solid.left - NOTE_PLACE_EPS,
+                rightOut = srcUnion.right > solid.right + NOTE_PLACE_EPS,
+                em = em,
+            )
+        }
+    }
+}
+
+/**
  * 规则 4（2026-12-07 用户定口）：框与原文上下相邻、**横向没错开**时不许贴着放——
  * 贴近那几像素的缝里画不下箭头。
  *
@@ -464,19 +534,56 @@ internal fun noteRule4Ok(
     snugMargin: Boolean = false,
     /** 原文选区矩形：横向凸出按它量（缺省 = [union]，即按墨迹并集）。 */
     srcUnion: Rect = union,
-): Boolean {
-    val vertical = rect.bottom <= union.top + NOTE_PLACE_EPS ||
-        rect.top >= union.bottom - NOTE_PLACE_EPS
-    if (!vertical) return true
-    val gap = if (rect.top >= union.bottom - NOTE_PLACE_EPS) {
-        rect.top - union.bottom
-    } else {
-        union.top - rect.bottom
-    }
-    if (gap + NOTE_PLACE_EPS >= em) return true
-    if (snugMargin) return true
-    val protrusion = noteSourceProtrusion(rect, srcUnion)
-    return protrusion + NOTE_PLACE_EPS >= em
+): Boolean = noteRule4OkOf(NoteRule4Probe.of(rect, union, srcUnion, em), snugMargin)
+
+/**
+ * 规则 4 的本体（探针版，生成端直接调它，见 `add`）。
+ *
+ * 只有「贴着放」那三条例外会放行：近侧缝已够 1em（[NoteRule4Probe.covered] 为假）、
+ * 页边距例外（[snugMargin]）、原文凸出够 1em（[NoteRule4Probe.staggered]）。
+ */
+internal fun noteRule4OkOf(probe: NoteRule4Probe, snugMargin: Boolean): Boolean =
+    !probe.covered || snugMargin || probe.staggered
+
+/**
+ * 规则 4 的横向走廊（生成端与 [noteCorridorOk] 共用）：两侧各有多少**真空白**给 L 的竖段。
+ *
+ * 空白矩形是按 [NOTE_MIN_MARGIN_PX] 外扩障碍后切出来的：它的边界比**真空白**内缩了那一圈，
+ * 走廊量的是能画线的真空白，所以两个边界都要把这一圈补回去。
+ */
+internal class NoteCorridorRuns(
+    val blankLo: Float,
+    val blankHi: Float,
+    /** 原文没凸出的那一侧为 0。 */
+    val leftRun: Float,
+    val rightRun: Float,
+) {
+    /** 这块空白放不放得下「框宽 + 走廊」。 */
+    fun fits(width: Float, corridor: Float): Boolean =
+        blankHi - blankLo + NOTE_PLACE_EPS >= width + corridor
+
+    /** 两侧里更宽的那条走廊（规则 4 要的是「能画竖段」的那一侧）。 */
+    val widest: Float get() = max(leftRun, rightRun)
+}
+
+/**
+ * 量规则 4 的横向走廊：按 [solid] 当前的左右边算，所以框挪过之后要重算
+ * （`corridorPx` 报的是真让出去的那一段，见 `noteCandidates` 的 `add`）。
+ */
+internal fun noteCorridorRuns(
+    probe: NoteRule4Probe,
+    solid: Rect,
+    srcUnion: Rect,
+    freeRect: Rect,
+): NoteCorridorRuns {
+    val blankLo = freeRect.left - NOTE_MIN_MARGIN_PX
+    val blankHi = freeRect.right + NOTE_MIN_MARGIN_PX
+    return NoteCorridorRuns(
+        blankLo = blankLo,
+        blankHi = blankHi,
+        leftRun = if (probe.leftOut) solid.left - max(blankLo, srcUnion.left) else 0f,
+        rightRun = if (probe.rightOut) min(blankHi, srcUnion.right) - solid.right else 0f,
+    )
 }
 
 /**
@@ -498,28 +605,14 @@ private fun noteCorridorOk(
     /** 原文选区矩形：横向凸出按它量（缺省 = [union]）。 */
     srcUnion: Rect = union,
 ): Boolean {
-    val vertical = rect.bottom <= union.top + NOTE_PLACE_EPS ||
-        rect.top >= union.bottom - NOTE_PLACE_EPS
-    if (!vertical) return true
-    val gap = if (rect.top >= union.bottom - NOTE_PLACE_EPS) {
-        rect.top - union.bottom
-    } else {
-        union.top - rect.bottom
-    }
-    if (gap + NOTE_PLACE_EPS >= em) return true
+    val probe = NoteRule4Probe.of(rect, union, srcUnion, em)
+    if (!probe.covered) return true
     // 横向完全错开：本来就不是「贴着原文」，引线走另一道弯，不设这道门槛。
-    if (srcUnion.left >= rect.right - NOTE_PLACE_EPS || rect.left >= srcUnion.right - NOTE_PLACE_EPS) {
-        return true
-    }
-    val blankLo = freeRect.left - NOTE_MIN_MARGIN_PX
-    val blankHi = freeRect.right + NOTE_MIN_MARGIN_PX
-    if (blankHi - blankLo + NOTE_PLACE_EPS < rect.width + corridor) return false
-    val leftOut = srcUnion.left < rect.left - NOTE_PLACE_EPS
-    val rightOut = srcUnion.right > rect.right + NOTE_PLACE_EPS
-    if (!leftOut && !rightOut) return false
-    val leftRun = if (leftOut) rect.left - max(blankLo, srcUnion.left) else 0f
-    val rightRun = if (rightOut) min(blankHi, srcUnion.right) - rect.right else 0f
-    return max(leftRun, rightRun) + NOTE_PLACE_EPS >= corridor
+    if (!probe.xOverlap) return true
+    val runs = noteCorridorRuns(probe, rect, srcUnion, freeRect)
+    if (!runs.fits(rect.width, corridor)) return false
+    if (!probe.leftOut && !probe.rightOut) return false
+    return runs.widest + NOTE_PLACE_EPS >= corridor
 }
 
 /**
@@ -543,15 +636,14 @@ private fun noteVerticalNeckOk(
     if (neck <= 0f || snugMargin || anchor == null) return true
     val side = anchor.sideOf(rect)
     if (side != NoteSide.ABOVE && side != NoteSide.BELOW) return true
-    val lateral = rect.left < union.right - NOTE_PLACE_EPS &&
-        rect.right > union.left + NOTE_PLACE_EPS
-    if (!lateral) return true
+    val probe = NoteRule4Probe.of(rect, union, srcUnion, em)
+    // 竖直缝按**字墨迹**量（旧实现两侧都是这么写的）：选区块在行末宽出字墨迹的那一截
+    // 不是读者眼里的「字」，不能因为它而判成「横向压着原文」。
+    if (!probe.xOverlapInk) return true
     // 错开的框（原文在两侧凸出 ≥ 1em）画的是 L 形引线：先横出去、再在框外的走廊里竖着
     // 落到字边，不需要近侧那段 15px 的缝（2026-12-08 用户定口）。这道门槛只管**单直线**。
-    val protrusion = noteSourceProtrusion(rect, srcUnion)
-    if (protrusion + NOTE_PLACE_EPS >= em) return true
-    val gap = if (side == NoteSide.BELOW) rect.top - union.bottom else union.top - rect.bottom
-    return gap + NOTE_PLACE_EPS >= neck
+    if (probe.staggered) return true
+    return probe.gap + NOTE_PLACE_EPS >= neck
 }
 
 /**

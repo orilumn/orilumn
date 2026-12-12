@@ -130,8 +130,13 @@ internal const val NOTE_BUBBLE_BG_ALPHA: Float = 0.16f
 /** 框与原文近到这个距离以内（px）就没有可画的箭头：框已经贴住墨迹。 */
 private const val NOTE_ARROW_MIN_GAP_PX: Float = 0.5f
 
-/** 判断两个矩形/线段是否相碰时的容差（像素）：避免「刚好贴着」被判成压住。 */
-private const val NOTE_GEOM_EPS: Float = 0.5f
+/**
+ * 判断两个矩形 / 线段是否相碰时的容差（像素）：避免「刚好贴着」被判成压住。
+ *
+ * 布点几何的**唯一** eps，生成端、滑动端、候选相撞判据共用。旧实现另有 `NOTE_PLACE_EPS`，
+ * 数值一样，靠「碰巧相同」维持两处一致；已并入这一份。
+ */
+internal const val NOTE_GEOM_EPS: Float = 0.5f
 
 /**
  * 折行权重：同一块空白里每多折一行，名次距离按几个行高计入。
@@ -838,10 +843,7 @@ internal data class NoteCandidate(
      * （2026-12-08 用户定口「不能为不存在的框白占空间」）。
      */
     fun conflicts(other: NoteCandidate, marginX: Float = 0f, marginY: Float = marginX): Boolean =
-        solid.left < other.solid.right + marginX - NOTE_GEOM_EPS &&
-            other.solid.left < solid.right + marginX - NOTE_GEOM_EPS &&
-            solid.top < other.solid.bottom + marginY - NOTE_GEOM_EPS &&
-            other.solid.top < solid.bottom + marginY - NOTE_GEOM_EPS
+        noteRectsConflict(solid, other.solid, marginX, marginY)
 }
 
 /**
@@ -1882,7 +1884,6 @@ internal fun noteCandidates(
         val inks = note.arrowInk.ifEmpty { note.rects }
         val distance = inks.minOf { visibleGap(solid, it, nearPad) }
         // 名次用**横向折半**的距离（见 [NOTE_RANK_X_WEIGHT]）：同一行右侧的空白比隔行的上方更近。
-        val rankedGap = inks.minOf { visibleGap(solid, it, nearPad, NOTE_RANK_X_WEIGHT) }
         // 名次先按**真距离**（2026-12-09 用户定口）：贴着字的斜角离原文那几像素是真的，
         // 不能因为「正上 / 正下要外推 1em」就把它按 1em 计——那样更远的正上方反而赢，
         // 同一个词在两个主题里一会儿斜前方、一会儿正上方（真机「小幅度」）。
@@ -1909,8 +1910,16 @@ internal fun noteCandidates(
         // （[NoteMetrics.verticalBottomLead]）；下方候选是框顶贴边，只让出一小截起笔内缩。
         // 同一段空白因此总被判给下方（真机「弹簧」）。名次把这段看不见的空白扣掉——
         // 框本身不动，只让上下按同一段**真实留白**比距离。
-        val bottomLead = if (above && !sideOneLine) metrics.verticalBottomLead else 0f
-        val rankDistance = max(0f, rankedGap - bottomLead) + retreatLines * metrics.lineH
+        // 名次与滑动端共用 [noteRankDistance]：折半、扣底边空隙、退路加行高只有一处定义。
+        val rankDistance = noteRankDistance(
+            solid = solid,
+            inks = inks,
+            side = side,
+            metrics = metrics,
+            sideOneLine = sideOneLine,
+            retreatLines = retreatLines,
+            fallbackLineH = metrics.lineH,
+        )
         // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
         // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
         // 排序先比**超出自然留白的那一段**，避免把 1em 的侧边箭头空档误当成「远」。

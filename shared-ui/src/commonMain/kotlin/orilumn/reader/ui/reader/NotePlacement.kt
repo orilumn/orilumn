@@ -30,8 +30,6 @@ import kotlin.math.roundToInt
  * 8. 不再截断：整句折行都放不下就直接塌缩成小图标（调用方只传 `complete` 候选）。
  * 9. 引线末端尽量垂直于原文（由上 / 下 / 左 / 右四向垂直进入）——由引线布线侧落实。
  */
-internal const val NOTE_PLACE_EPS: Float = 0.5f
-
 /** 方向名次（规则 2）：上 → 右 → 下 → 左；上下两侧的斜向归入上下。 */
 internal fun noteDirectionRank(side: NoteSide): Int = when (side) {
     NoteSide.ABOVE, NoteSide.ABOVE_LEFT, NoteSide.ABOVE_RIGHT -> 0
@@ -112,8 +110,8 @@ private fun sameBlankExactly(a: Rect, b: Rect): Boolean {
 
 /** 两个矩形有没有实质交叠（用于「这条框此刻就摆在这块空白里」）。 */
 private fun overlapsRect(a: Rect, b: Rect): Boolean =
-    a.left < b.right - NOTE_PLACE_EPS && b.left < a.right - NOTE_PLACE_EPS &&
-        a.top < b.bottom - NOTE_PLACE_EPS && b.top < a.bottom - NOTE_PLACE_EPS
+    a.left < b.right - NOTE_GEOM_EPS && b.left < a.right - NOTE_GEOM_EPS &&
+        a.top < b.bottom - NOTE_GEOM_EPS && b.top < a.bottom - NOTE_GEOM_EPS
 
 /**
  * 两块框是不是**争同一处**（规则 6「两条想的落点重叠时，长的先占」的判定）。
@@ -125,9 +123,9 @@ private fun overlapsRect(a: Rect, b: Rect): Boolean =
 internal fun mostlyOverlapping(a: Rect, b: Rect): Boolean {
     val w = min(a.right, b.right) - max(a.left, b.left)
     val h = min(a.bottom, b.bottom) - max(a.top, b.top)
-    if (w <= NOTE_PLACE_EPS || h <= NOTE_PLACE_EPS) return false
+    if (w <= NOTE_GEOM_EPS || h <= NOTE_GEOM_EPS) return false
     val smaller = min(a.width * a.height, b.width * b.height)
-    if (smaller <= NOTE_PLACE_EPS) return false
+    if (smaller <= NOTE_GEOM_EPS) return false
     return w * h >= smaller * 0.5f
 }
 
@@ -297,6 +295,48 @@ internal fun placeNotesByDistance(
 }
 
 /**
+ * 两个落墨区是否相撞（各自外扩 [marginX] / [marginY] 间距，再各让 [NOTE_GEOM_EPS]）。
+ *
+ * `NoteCandidate.conflicts` 与 [slideWithinBlank] 的「这一格能不能用」原来是两份一样的四次比较。
+ */
+internal fun noteRectsConflict(a: Rect, b: Rect, marginX: Float, marginY: Float): Boolean =
+    a.left < b.right + marginX - NOTE_GEOM_EPS &&
+        b.left < a.right + marginX - NOTE_GEOM_EPS &&
+        a.top < b.bottom + marginY - NOTE_GEOM_EPS &&
+        b.top < a.bottom + marginY - NOTE_GEOM_EPS
+
+/**
+ * 候选的名次距离（生成端 `noteCandidates` 的 `add` 与 [slideWithinBlank] 共用）。
+ *
+ * 口径：先按**横向折半**的可见空档（[NOTE_RANK_X_WEIGHT]）量到原文最近的一处；
+ * 框在原文**上方**、本行又没有一行放得下的侧边空档时，再扣掉框底那段看不见的行距
+ * （[NoteMetrics.verticalBottomLead]，2026-12-09「弹簧」）；最后按退路档加行高
+ * （退路口径见 [NoteCandidate.retreatLines]）。滑出来的格子必须与候选表里的格子用同一把尺子比。
+ *
+ * @param sideOneLine 锚点自己那一行有没有「一行放下整条批注」的侧边空档（生成期事实）。
+ * @param retreatLines 这条候选要额外计的退路行数；滑动端沿用生成时算好的值。
+ * @param fallbackLineH `metrics == null` 时的行高（旧调用与纯几何测试）。
+ */
+internal fun noteRankDistance(
+    solid: Rect,
+    inks: List<Rect>,
+    side: NoteSide,
+    metrics: NoteMetrics?,
+    sideOneLine: Boolean,
+    retreatLines: Int,
+    fallbackLineH: Float,
+): Float {
+    val nearPad = if (metrics != null) noteNearPad(side, metrics) else 0f
+    val rankedGap = inks.minOf { visibleGap(solid, it, nearPad, NOTE_RANK_X_WEIGHT) }
+    val lead = if (metrics != null && side.isAboveFamily && !sideOneLine) {
+        metrics.verticalBottomLead
+    } else {
+        0f
+    }
+    return max(0f, rankedGap - lead) + retreatLines * (metrics?.lineH ?: fallbackLineH)
+}
+
+/**
  * 在候选自己的那块空白里把框滑到最近的空位（规则 6）。
  *
  * 只沿空白本身允许的方向平动：横带（上下相邻）左右滑，竖列（左右相邻）上下滑；
@@ -327,7 +367,7 @@ internal fun slideWithinBlank(
     val topPad = if (inkOnly) metrics.inkTopInset else 0f
     val solidH = if (inkOnly) metrics.inkHeight(c.lines) else h
     if (w <= 0f || solidH <= 0f) return null
-    if (w > f.width + NOTE_PLACE_EPS || solidH > f.height + NOTE_PLACE_EPS) return null
+    if (w > f.width + NOTE_GEOM_EPS || solidH > f.height + NOTE_GEOM_EPS) return null
     // 横向走廊门槛量到**看得见的边**（与生成端 `noteCandidates` 的 `add` 同口径）：
     // 透明框只让出 0.65em，批注的字离正文墨迹正好 1em；有底色 / 边框时框边就是那条边（1em）。
     val corridorGap = metrics?.nearGapX ?: em
@@ -361,28 +401,20 @@ internal fun slideWithinBlank(
         var bestRanked = Float.MAX_VALUE
         for (x in xs) {
             if (!slideX && x != c.rect.left) continue
-            if (x < f.left - NOTE_PLACE_EPS || x + w > f.right + NOTE_PLACE_EPS) continue
+            if (x < f.left - NOTE_GEOM_EPS || x + w > f.right + NOTE_GEOM_EPS) continue
             // 与基准行并排的框：近侧那 1em 是硬约束，就近滑动不许把它吃掉。
-            if (x < c.nearFloorX - NOTE_PLACE_EPS) continue
-            if (x + w > c.nearCeilX + NOTE_PLACE_EPS) continue
+            if (x < c.nearFloorX - NOTE_GEOM_EPS) continue
+            if (x + w > c.nearCeilX + NOTE_GEOM_EPS) continue
             for (y in ys) {
                 if (!slideY && y != c.rect.top) continue
-                if (y + topPad < f.top - NOTE_PLACE_EPS ||
-                    y + topPad + solidH > f.bottom + NOTE_PLACE_EPS
+                if (y + topPad < f.top - NOTE_GEOM_EPS ||
+                    y + topPad + solidH > f.bottom + NOTE_GEOM_EPS
                 ) {
                     continue
                 }
                 val r = Rect(x, y, x + w, y + h)
                 val solid = metrics?.solidRect(r, c.lines) ?: r
-                if (placed.any {
-                        solid.left < it.solid.right + marginX - NOTE_PLACE_EPS &&
-                            it.solid.left < solid.right + marginX - NOTE_PLACE_EPS &&
-                            solid.top < it.solid.bottom + marginY - NOTE_PLACE_EPS &&
-                            it.solid.top < solid.bottom + marginY - NOTE_PLACE_EPS
-                    }
-                ) {
-                    continue
-                }
+                if (placed.any { noteRectsConflict(solid, it.solid, marginX, marginY) }) continue
                 if (!noteRule4Ok(solid, union, em, c.snugMargin, srcUnion)) continue
                 if (!noteCorridorOk(solid, union, em, corridorGap, f, srcUnion)) continue
                 if (!noteVerticalNeckOk(solid, union, neck, c.snugMargin, c.anchor, em, srcUnion)) continue
@@ -395,14 +427,15 @@ internal fun slideWithinBlank(
                 val sideNow = c.anchor?.let { it.sideOf(r) } ?: c.side
                 val nearPad = if (metrics != null) noteNearPad(sideNow, metrics) else 0f
                 val d = anchors.minOf { visibleGap(solid, it, nearPad) }
-                val rankedGap = anchors.minOf { visibleGap(solid, it, nearPad, NOTE_RANK_X_WEIGHT) }
-                val lineH = metrics?.lineH ?: em
-                val lead = if (metrics != null && sideNow.isAboveFamily && !c.sideOneLine) {
-                    metrics.verticalBottomLead
-                } else {
-                    0f
-                }
-                val ranked = max(0f, rankedGap - lead) + c.retreatLines * lineH
+                val ranked = noteRankDistance(
+                    solid = solid,
+                    inks = anchors,
+                    side = sideNow,
+                    metrics = metrics,
+                    sideOneLine = c.sideOneLine,
+                    retreatLines = c.retreatLines,
+                    fallbackLineH = em,
+                )
                 if (ranked < bestRanked) {
                     bestRanked = ranked
                     best = c.copy(
@@ -442,8 +475,8 @@ internal fun slideWithinBlank(
  * 包含关系一律不算错开；错不开就只能走「近侧留 1em」那条路。
  */
 internal fun noteSourceProtrusion(rect: Rect, src: Rect): Float {
-    val contained = rect.left >= src.left - NOTE_PLACE_EPS &&
-        rect.right <= src.right + NOTE_PLACE_EPS
+    val contained = rect.left >= src.left - NOTE_GEOM_EPS &&
+        rect.right <= src.right + NOTE_GEOM_EPS
     if (contained) return 0f
     return max(rect.left - src.left, src.right - rect.right)
 }
@@ -483,7 +516,7 @@ internal class NoteRule4Probe private constructor(
     private val em: Float,
 ) {
     /** 贴着放的前提：上下相邻、近侧缝不足 1em。 */
-    val covered: Boolean get() = vertical && gap + NOTE_PLACE_EPS < em
+    val covered: Boolean get() = vertical && gap + NOTE_GEOM_EPS < em
 
     companion object {
         /**
@@ -493,9 +526,9 @@ internal class NoteRule4Probe private constructor(
          * @param em 旁注字号。
          */
         fun of(solid: Rect, union: Rect, srcUnion: Rect, em: Float): NoteRule4Probe {
-            val vertical = solid.bottom <= union.top + NOTE_PLACE_EPS ||
-                solid.top >= union.bottom - NOTE_PLACE_EPS
-            val gap = if (solid.top >= union.bottom - NOTE_PLACE_EPS) {
+            val vertical = solid.bottom <= union.top + NOTE_GEOM_EPS ||
+                solid.top >= union.bottom - NOTE_GEOM_EPS
+            val gap = if (solid.top >= union.bottom - NOTE_GEOM_EPS) {
                 solid.top - union.bottom
             } else {
                 union.top - solid.bottom
@@ -505,13 +538,13 @@ internal class NoteRule4Probe private constructor(
                 vertical = vertical,
                 gap = gap,
                 protrusion = protrusion,
-                staggered = protrusion + NOTE_PLACE_EPS >= em,
-                xOverlap = srcUnion.left < solid.right - NOTE_PLACE_EPS &&
-                    solid.left < srcUnion.right - NOTE_PLACE_EPS,
-                xOverlapInk = union.left < solid.right - NOTE_PLACE_EPS &&
-                    solid.left < union.right - NOTE_PLACE_EPS,
-                leftOut = srcUnion.left < solid.left - NOTE_PLACE_EPS,
-                rightOut = srcUnion.right > solid.right + NOTE_PLACE_EPS,
+                staggered = protrusion + NOTE_GEOM_EPS >= em,
+                xOverlap = srcUnion.left < solid.right - NOTE_GEOM_EPS &&
+                    solid.left < srcUnion.right - NOTE_GEOM_EPS,
+                xOverlapInk = union.left < solid.right - NOTE_GEOM_EPS &&
+                    solid.left < union.right - NOTE_GEOM_EPS,
+                leftOut = srcUnion.left < solid.left - NOTE_GEOM_EPS,
+                rightOut = srcUnion.right > solid.right + NOTE_GEOM_EPS,
                 em = em,
             )
         }
@@ -560,7 +593,7 @@ internal class NoteCorridorRuns(
 ) {
     /** 这块空白放不放得下「框宽 + 走廊」。 */
     fun fits(width: Float, corridor: Float): Boolean =
-        blankHi - blankLo + NOTE_PLACE_EPS >= width + corridor
+        blankHi - blankLo + NOTE_GEOM_EPS >= width + corridor
 
     /** 两侧里更宽的那条走廊（规则 4 要的是「能画竖段」的那一侧）。 */
     val widest: Float get() = max(leftRun, rightRun)
@@ -612,7 +645,7 @@ private fun noteCorridorOk(
     val runs = noteCorridorRuns(probe, rect, srcUnion, freeRect)
     if (!runs.fits(rect.width, corridor)) return false
     if (!probe.leftOut && !probe.rightOut) return false
-    return runs.widest + NOTE_PLACE_EPS >= corridor
+    return runs.widest + NOTE_GEOM_EPS >= corridor
 }
 
 /**
@@ -643,7 +676,7 @@ private fun noteVerticalNeckOk(
     // 错开的框（原文在两侧凸出 ≥ 1em）画的是 L 形引线：先横出去、再在框外的走廊里竖着
     // 落到字边，不需要近侧那段 15px 的缝（2026-12-08 用户定口）。这道门槛只管**单直线**。
     if (probe.staggered) return true
-    return probe.gap + NOTE_PLACE_EPS >= neck
+    return probe.gap + NOTE_GEOM_EPS >= neck
 }
 
 /**

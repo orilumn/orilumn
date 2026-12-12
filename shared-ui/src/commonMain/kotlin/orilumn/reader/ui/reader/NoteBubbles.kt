@@ -3660,6 +3660,56 @@ private data class ArrowPath(
 }
 
 /**
+ * 折点坐标的**基池**（不含端点）：x 取障碍边的外扩坐标、y 取折点矩形边的外扩坐标，
+ * 各自**只排序、不去重**。路由热路径对每对端点只把两个端点按序并入基池，再照旧
+ * [uniqueFloats]（真机上 route 的一半时间花在 ~6600 次重复重排上；
+ * 见 docs/旁注布点-性能优化方案.md §2.2）。
+ *
+ * 等价性：基池不去重是刻意的——0.5px 预去重会丢信息（端点插入后，被预去掉的坐标
+ * 可能反而成为新的去重锚点，改变后续坐标的取舍），只排序则合并结果与
+ * 「端点+障碍边全量排序」**逐值同序**（相等 float 的先后下游不辨），
+ * [uniqueFloats] 同序输入同果，候选序不变。
+ */
+private class ArrowBendPool(val xs: FloatArray, val xn: Int, val ys: FloatArray, val yn: Int)
+
+/** 按 [emitElbowRoutes] 的旧口径建基池：障碍边外扩 [ARROW_BEND_CLEARANCE_PX]、排序（不去重）。 */
+private fun bendCoordPool(xRects: List<Rect>, yRects: List<Rect>): ArrowBendPool {
+    val xs = FloatArray(xRects.size * 2)
+    var xn = 0
+    for (r in xRects) {
+        xs[xn++] = r.left - ARROW_BEND_CLEARANCE_PX
+        xs[xn++] = r.right + ARROW_BEND_CLEARANCE_PX
+    }
+    xs.sort()
+    val ys = FloatArray(yRects.size * 2)
+    var yn = 0
+    for (r in yRects) {
+        ys[yn++] = r.top - ARROW_BEND_CLEARANCE_PX
+        ys[yn++] = r.bottom + ARROW_BEND_CLEARANCE_PX
+    }
+    ys.sort()
+    return ArrowBendPool(xs, xn, ys, yn)
+}
+
+/** 把 [v] 插进升序数组的 [count] 个有效位里（lower_bound 定位 + 后移），返回新个数。 */
+private fun insertSortedFloat(values: FloatArray, count: Int, v: Float): Int {
+    var lo = 0
+    var hi = count
+    while (lo < hi) {
+        val m = (lo + hi) ushr 1
+        if (values[m] < v) lo = m + 1 else hi = m
+    }
+    // 手写后移：不赌 copyInto 在重叠区间上的行为（commonMain 多平台）。
+    var i = count
+    while (i > lo) {
+        values[i] = values[i - 1]
+        i--
+    }
+    values[lo] = v
+    return count + 1
+}
+
+/**
  * 一个目标字（锚点在本页的一个字）对应的搜索材料：它的图形、附近障碍、以及
  * **相邻两行墨迹之间的垂直中线**（横穿两行之间时从正中间过，2026-10-24 用户定口）。
  */
@@ -3708,6 +3758,9 @@ private class ArrowTarget(
      * 图形 / 表格绕不开，它们的边仍然是合法折点。
      */
     val bendRects: List<Rect> = obstacles.filter { !it.text && !it.band }.map { it.rect }
+
+    /** 折点坐标基池（不含端点）：一条目标建一次，热路径按对并入端点（见 [ArrowBendPool]）。 */
+    val bendPool: ArrowBendPool = bendCoordPool(obstacleRects, bendRects)
 
     /** 障碍的空间索引：量线段时只扫「纵向可能碰到」的那几行（见 [ArrowObstacleIndex]）。 */
     val index: ArrowObstacleIndex = ArrowObstacleIndex(obstacles)
@@ -4524,6 +4577,7 @@ internal fun routeNoteArrow(
                 bends = bends,
                 extraYs = target.gapYs,
                 bendRects = target.bendRects,
+                pool = target.bendPool,
                 px = rawX,
                 py = rawY,
                 firstNeed = firstNeed,
@@ -6736,42 +6790,64 @@ private inline fun emitElbowRoutes(
     /** 首 / 末段必须朝哪边（[arrowOutwardSign]）：与 [endpointsOutward] 同一条判据，提前剔掉反方向的折点。 */
     exitSign: Int = 0,
     entrySign: Int = 0,
+    /**
+     * 折点坐标基池（不含端点、只预排序）：给了就只把两个端点按序并入再线性去重，
+     * 不再全量重排（见 [ArrowBendPool]）；null = 按旧口径现场建池。
+     */
+    pool: ArrowBendPool? = null,
     /** 折点坐标池的暂存区：一条批注只建一次，热路径不再每次生成都新开两个数组。 */
     scratch: ArrowElbowScratch = ArrowElbowScratch(obstacleRects.size),
     emit: (FloatArray, FloatArray, Int) -> Unit,
 ) {
     if (bends !in 1..ARROW_MAX_BENDS) return
-    val xs = if (scratch.xs.size >= obstacleRects.size * 2 + 2) {
+    val needX = if (pool != null) pool.xn + 2 else obstacleRects.size * 2 + 2
+    val needY = if (pool != null) pool.yn + 2 else bendRects.size * 2 + 2
+    val xs = if (scratch.xs.size >= needX) {
         scratch.xs
     } else {
-        FloatArray(obstacleRects.size * 2 + 2)
+        FloatArray(needX)
     }
-    val ys = if (scratch.ys.size >= bendRects.size * 2 + 2) {
+    val ys = if (scratch.ys.size >= needY) {
         scratch.ys
     } else {
-        FloatArray(bendRects.size * 2 + 2)
+        FloatArray(needY)
     }
     var xn = 0
     var yn = 0
-    xs[xn++] = start.x
-    xs[xn++] = end.x
-    ys[yn++] = start.y
-    ys[yn++] = end.y
-    for (r in obstacleRects) {
-        xs[xn++] = r.left - ARROW_BEND_CLEARANCE_PX
-        xs[xn++] = r.right + ARROW_BEND_CLEARANCE_PX
+    if (pool != null) {
+        // 端点按序并入基池再线性去重：合并结果与旧口径「端点+障碍边全量排序」逐值同序
+        // （见 [ArrowBendPool] 的等价性），候选序不变。
+        for (i in 0 until pool.xn) xs[i] = pool.xs[i]
+        xn = pool.xn
+        xn = insertSortedFloat(xs, xn, start.x)
+        xn = insertSortedFloat(xs, xn, end.x)
+        for (i in 0 until pool.yn) ys[i] = pool.ys[i]
+        yn = pool.yn
+        yn = insertSortedFloat(ys, yn, start.y)
+        yn = insertSortedFloat(ys, yn, end.y)
+        xn = uniqueFloats(xs, xn)
+        yn = uniqueFloats(ys, yn)
+    } else {
+        xs[xn++] = start.x
+        xs[xn++] = end.x
+        ys[yn++] = start.y
+        ys[yn++] = end.y
+        for (r in obstacleRects) {
+            xs[xn++] = r.left - ARROW_BEND_CLEARANCE_PX
+            xs[xn++] = r.right + ARROW_BEND_CLEARANCE_PX
+        }
+        for (r in bendRects) {
+            ys[yn++] = r.top - ARROW_BEND_CLEARANCE_PX
+            ys[yn++] = r.bottom + ARROW_BEND_CLEARANCE_PX
+        }
+        // 折点坐标的候选池：横向（竖带用）与纵向（横带用）各一层。
+        // 先就地把坐标排好序、去掉 0.5px 以内的重号，之后每次「取离中点最近的几个」
+        // 只要二分定位 + 两头往外扩 —— 否则一页要在这几个小数组上比上千万次（真机上真能吃掉几十毫秒）。
+        xs.sort(0, xn)
+        ys.sort(0, yn)
+        xn = uniqueFloats(xs, xn)
+        yn = uniqueFloats(ys, yn)
     }
-    for (r in bendRects) {
-        ys[yn++] = r.top - ARROW_BEND_CLEARANCE_PX
-        ys[yn++] = r.bottom + ARROW_BEND_CLEARANCE_PX
-    }
-    // 折点坐标的候选池：横向（竖带用）与纵向（横带用）各一层。
-    // 先就地把坐标排好序、去掉 0.5px 以内的重号，之后每次「取离中点最近的几个」
-    // 只要二分定位 + 两头往外扩 —— 否则一页要在这几个小数组上比上千万次（真机上真能吃掉几十毫秒）。
-    xs.sort(0, xn)
-    ys.sort(0, yn)
-    xn = uniqueFloats(xs, xn)
-    yn = uniqueFloats(ys, yn)
     val bendXs = scratch.bendXs
     var bendXn = pickCoords(xs, xn, (start.x + end.x) * 0.5f, bendXs, ARROW_MAX_BEND_COORDS)
     // 纵向候选：行间中线排在前面（优先被取到），再补「离中点最近的坐标」，最后是两端中点。

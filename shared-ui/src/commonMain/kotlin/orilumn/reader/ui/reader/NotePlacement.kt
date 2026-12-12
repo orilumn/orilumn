@@ -385,13 +385,11 @@ internal fun slideWithinBlank(
         ys += p.rect.bottom + marginY - topPad
         ys += p.rect.top - marginY - solidH - topPad
     }
-    val union = anchors.reduceOrNull { a, b ->
-        Rect(min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom))
-    } ?: return null
+    // 并集与生成端共用 [rectUnion]；空表由这里自己回答（没有原文就没有候选）。
+    if (anchors.isEmpty()) return null
+    val union = rectUnion(anchors)
     // 规则 4 的横向凸出按**原文选区**量（与 `add()` 对齐）：引线竖段落在原文凸出的那一侧。
-    val srcUnion = srcRects.reduceOrNull { a, b ->
-        Rect(min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom))
-    } ?: union
+    val srcUnion = if (srcRects.isEmpty()) union else rectUnion(srcRects)
     // 规则 7：几条批注共用一块空白时排成整齐的一列 / 一行，不要为了少几个像素就横着错开
     // （同一列的框左右错半格，读者会以为是两条不同位置的批注）。所以先只沿空白的长边走
     // （横带左右滑、竖列上下滑），这样一条也找不到时才允许两轴一起动。

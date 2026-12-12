@@ -3319,7 +3319,13 @@ internal fun mergeTextLineRects(rects: List<Rect>, fontPx: Float): List<Rect> {
     return out
 }
 
-private fun rectUnion(rects: List<Rect>): Rect {
+/**
+ * 一组矩形的并集（包围盒）。
+ *
+ * 调用方保证 [rects] 非空：空表要报「没有这一组」由调用方自己处理（滑动端需要 null）。
+ * 以前 `NotePlacement` 用 `reduceOrNull` 另写一遍同样的并集，边界上一处改了另一处不会发现。
+ */
+internal fun rectUnion(rects: List<Rect>): Rect {
     var left = rects.first().left
     var top = rects.first().top
     var right = rects.first().right
@@ -3509,7 +3515,7 @@ private data class ArrowPath(
      */
     val flatOverHead: Boolean = false,
     /**
-     * 画出来的末段够不够画箭头（[noteArrowHead] 把臂长夹在末段的 90% 以内）。
+     * 画出来的末段够不够画箭头（[noteArrowHead] 把箭头长夹在末段的 [ARROW_HEAD_TAIL_RATIO] 以内）。
      *
      * 末段短于 `max(lineH × 0.25, 10px)` 时，箭头只剩零点几像素，读者看到的是一根没有箭头的线
      * ——比多折一次、换一条看得见箭头的路更糟。所以「画得出来」排在形状名次与折数之前
@@ -4456,9 +4462,7 @@ internal fun routeNoteArrow(
             val liftPad = max(ARROW_BEND_CLEARANCE_PX * 2f, lineH * 0.35f)
             // 目标那一行的墨迹（箭头只能停在它边上）：多行选区时不能拿整段包围盒当它，
             // 否则「穿过行间空白」也会被当成压字。
-            val rowInk = inkRects.filter {
-                abs(it.center.y - glyph.center.y) <= max(it.height, glyph.height) * 0.6f
-            }
+            val rowInk = rowOfGlyph(glyph, inkRects)
             val box = boxOf(glyph)
             // 框与原文在**同一行**（上下沿互相重叠）时，竖着进出只能走行上方 / 下方那条空白，
             // 横穿那一段必须走在**两行中间**（2026-12-07 用户，真机「变化」）。贴着行盒顶边
@@ -4491,8 +4495,10 @@ internal fun routeNoteArrow(
             // 按行盒边量会让横线贴着行盒顶边抹过去，读者看到一根压着字头的横线
             // （2026-12-11 用户：横段要「走墨迹的中间」）。
             val rowInkTop = rowInk.minOfOrNull { it.top } ?: box.top
-            val rowInkGlyphBottom = rectUnion(rowInk).bottom
-            val rowInkBottom = (noTouch ?: rectUnion(rowInk)).bottom
+            // 同一行的墨迹包围盒一个目标字只算一次（下面两处都要它的下缘）。
+            val rowInkUnion = rectUnion(rowInk)
+            val rowInkGlyphBottom = rowInkUnion.bottom
+            val rowInkBottom = (noTouch ?: rowInkUnion).bottom
             // 相邻行的行盒：用来判断量到的墨迹是不是真的属于**紧挨着**的那一行。
             // 上一行那一截被批注框盖住时，最靠上的障碍会隔着一整行（真机 318：313 的批注框底
             // 探进目标行 2px，上一行右边的墨迹就量不到，只剩两行外的字），照着它取中线会把
@@ -4748,9 +4754,7 @@ internal fun routeNoteArrow(
         // 外面没有正文，③ 一律不发、落回竖横竖——生产调用方恒传页面墨迹，不受影响。
         if (glyphs.isEmpty()) return false
         val right = arrowSide == NoteSide.RIGHT
-        val row = glyphs.filter {
-            abs(it.center.y - t.glyph.center.y) <= max(it.height, t.glyph.height) * 0.6f
-        }
+        val row = rowOfGlyph(t.glyph, glyphs)
         return if (right) {
             val rowRight = row.maxOfOrNull { it.right } ?: return false
             t.glyph.right >= rowRight - NOTE_GEOM_EPS &&
@@ -5880,6 +5884,23 @@ internal fun routeNoteArrow(
  *   见 [noteArrowRow]）；缺省空时退回旧口径「与框纵向最近的那一行」。
  * - 正下 / 正上 / 没有布点方向 → 仍旧取最近的几个字（最近那个被围死时还能换下一个）。
  */
+/** 行分组阈值：纵向中心差在两者较高者的这个倍数以内算同一行（见 [rowOfGlyph]）。 */
+private const val ARROW_ROW_GROUP_RATIO: Float = 0.6f
+
+/**
+ * 「这个字属于哪一行」的判定：纵向中心差不超过两者较高者的 [ARROW_ROW_GROUP_RATIO] 倍。
+ *
+ * 两处在问同一个问题——挑目标字时先找框纵向最近的那一行（[arrowTargetGlyphs]），
+ * 量引线时又要把目标那一行的墨迹圈出来当「只能停在它边上」的边界（[routeNoteArrow]）。
+ * 阈值过去各写一遍 `* 0.6f`，改一处漏一处会让「挑出来的行」和「量出来的边界」不是同一行。
+ *
+ * 另两处看似相同但目的不同、**不合并**：`visualRows`（版面分行，按 0.5 × 较矮行高）与
+ * `nearestLineIndex`（找最近行，按纵向重叠优先）回答的不是这个问题。
+ */
+private fun rowOfGlyph(glyph: Rect, glyphs: List<Rect>): List<Rect> = glyphs.filter {
+    abs(it.center.y - glyph.center.y) <= max(it.height, glyph.height) * ARROW_ROW_GROUP_RATIO
+}
+
 private fun arrowTargetGlyphs(
     side: NoteSide?,
     inkRects: List<Rect>,
@@ -5899,9 +5920,7 @@ private fun arrowTargetGlyphs(
         else -> 0f
     }
     val rowAnchor = pool.minByOrNull { gapY(it) } ?: return emptyList()
-    val rowGlyphs = pool.filter {
-        abs(it.center.y - rowAnchor.center.y) <= max(it.height, rowAnchor.height) * 0.6f
-    }
+    val rowGlyphs = rowOfGlyph(rowAnchor, pool)
     // 规则第 6 条「近哪头指哪头」：框中心落在这一行的左半就指行首那个字，右半就指行尾那个字。
     // 单行选区同样要比——右上角的横基准是「首字右偏一个字」，框本来就贴着头一个字，
     // 再去指行尾只会横着拉一条长引线（真机「以这种方式声明的变量」277px）。
@@ -8253,20 +8272,13 @@ private fun cubicPoint(a: Offset, c1: Offset, c2: Offset, b: Offset, t: Float): 
     )
 }
 
-/** 曲线按 [ARROW_CURVE_SAMPLES] 等分取点（首尾都取，共 N+1 个）。 */private fun curvePoints(curve: NoteArrow.Curve, samples: Int = ARROW_CURVE_SAMPLES): List<Offset> =
+/** 曲线按 [ARROW_CURVE_SAMPLES] 等分取点（首尾都取，共 N+1 个）。 */
+private fun curvePoints(curve: NoteArrow.Curve, samples: Int = ARROW_CURVE_SAMPLES): List<Offset> =
     (0..samples).map { i -> curvePointAt(curve, i / samples.toFloat()) }
 
-private fun curvePointAt(curve: NoteArrow.Curve, t: Float): Offset {
-    val u = 1f - t
-    val a = u * u * u
-    val b = 3f * u * u * t
-    val c = 3f * u * t * t
-    val d = t * t * t
-    return Offset(
-        a * curve.start.x + b * curve.c1.x + c * curve.c2.x + d * curve.end.x,
-        a * curve.start.y + b * curve.c1.y + c * curve.c2.y + d * curve.end.y,
-    )
-}
+/** 曲线的伯恩斯坦求值：与圆角折线的三次段共用 [cubicPoint]，采样密度只有 [samples] 一处。 */
+private fun curvePointAt(curve: NoteArrow.Curve, t: Float): Offset =
+    cubicPoint(curve.start, curve.c1, curve.c2, curve.end, t)
 
 /**
  * 2026-12-08（用户定口）：首段或末段太短时，把短腿那一折换成一段顺滑圆弧，连接直线段并
@@ -8529,6 +8541,17 @@ internal fun NoteBubbleHitAreas(
  * 所以臂长夹在末段长度的 **60%** 以内（留出可见的一小截线身，否则整个箭头就是一个三角疙瘩，
  * 2026-12-08 真机「不足以引发质的形变。」：框贴在字下沿、竖段只有 7px），半宽随之等比缩小。
  */
+/** 折线箭头长度最多吃到末段的这个比例：再长就只剩一个三角，看不出「线」的走向。 */
+private const val ARROW_HEAD_TAIL_RATIO: Float = 0.6f
+
+/**
+ * 箭头半宽 = 箭头长的这个比例（折线 / 弧线共用）。
+ *
+ * 折线与弧线只在**箭头长度**上不同：折线的末段就是线本身，箭头不能吃满；弧线的中轴取落点往回的弦，
+ * 弧身从夹角中间穿出，整段弦都可以给箭头用（见 [arcArrowHead]）。半宽比例两边一样。
+ */
+private const val ARROW_HEAD_HALF_RATIO: Float = 0.6f
+
 internal fun noteArrowHead(end: Offset, tail: Offset, headPx: Float, halfPx: Float): Pair<Offset, Float> {
     val dx = end.x - tail.x
     val dy = end.y - tail.y
@@ -8536,8 +8559,8 @@ internal fun noteArrowHead(end: Offset, tail: Offset, headPx: Float, halfPx: Flo
     if (len < 0.01f) return end to 0f
     val ux = dx / len
     val uy = dy / len
-    val head = min(headPx, len * 0.6f)
-    val half = min(halfPx, head * 0.6f)
+    val head = min(headPx, len * ARROW_HEAD_TAIL_RATIO)
+    val half = min(halfPx, head * ARROW_HEAD_HALF_RATIO)
     return Offset(end.x - ux * head, end.y - uy * head) to half
 }
 
@@ -8581,7 +8604,7 @@ internal fun arcArrowHead(
     if (len < 0.01f) return end to 0f
     val head = min(headPx, len)
     val base = end - d / len * head
-    val half = min(halfPx, head * 0.6f)
+    val half = min(halfPx, head * ARROW_HEAD_HALF_RATIO)
     return base to half
 }
 

@@ -3665,37 +3665,188 @@ private data class ArrowPath(
      * 「不往反方向起步」与「末段够长」两条**没有规则依据**，整条删掉——前者会杀掉第 3 条
      * 要的「上横下」，后者第 11 条已经给了出口。
      */
-    fun betterThan(other: ArrowPath?): Boolean {
-        if (other == null) return true
-        if (crosses != other.crosses) return crosses < other.crosses
-        // 「看得见箭头」排在形状与折数之前：一根没有箭头的直线 / L 指不出方向（规则第 11 条）。
-        if (drawable != other.drawable) return drawable
-        if (form != other.form) return form < other.form
-        if (bends != other.bends) return bends < other.bends
-        if (abs(hits - other.hits) > 0.5f) return hits < other.hits
-        // 贴着别人的框走排在这儿：宁可多走几十像素，也别贴着框边抹过去（2026-10-30 用户定口）。
-        if (grip != other.grip) return grip < other.grip
-        if (abs(length - other.length) > 0.5f) return length < other.length
-        if (abs(hug - other.hug) > 0.5f) return hug < other.hug
-        if (breakout != other.breakout) return !breakout
-        return order < other.order
-    }
+    fun betterThan(other: ArrowPath?): Boolean = arrowClearBeats(
+        crosses = crosses,
+        drawable = drawable,
+        form = form,
+        bends = bends,
+        hits = hits,
+        grip = grip,
+        length = length,
+        hug = hug,
+        breakout = breakout,
+        order = order,
+        other = other,
+    )
 
     /**
      * 全撞时的兜底顺序：不穿自己的框 → 不横穿自己那一行 → **交叉最少** → 形状 → 穿得少 →
      * 更短 → 候选顺序。照样画，不留空（规则第 8 条：实在没路时宁愿穿越，但要穿得少）。
      */
-    fun betterFallbackThan(other: ArrowPath?): Boolean {
-        if (other == null) return true
-        if (entersBubble != other.entersBubble) return !entersBubble
-        if (entersInk != other.entersInk) return !entersInk
-        if (drawable != other.drawable) return drawable
-        if (crosses != other.crosses) return crosses < other.crosses
-        if (form != other.form) return form < other.form
-        if (abs(hits - other.hits) > 0.5f) return hits < other.hits
-        if (abs(length - other.length) > 0.5f) return length < other.length
-        return order < other.order
+    fun betterFallbackThan(other: ArrowPath?): Boolean = arrowFallbackBeats(
+        entersBubble = entersBubble,
+        entersInk = entersInk,
+        drawable = drawable,
+        crosses = crosses,
+        form = form,
+        hits = hits,
+        length = length,
+        order = order,
+        other = other,
+    )
+}
+
+/**
+ * 通畅路径择优顺序的**唯一定义**（[ArrowPath.betterThan] 与 [measureArrowRoute] 的提前放弃共用）。
+ *
+ * 参数是原始字段而不是 [ArrowPath]：量化到一半的候选还没建对象（一页几千条，见 [measureArrowRoute]
+ * 的注释），必须能拿「当前累计值」直接跟已选出的那条比。
+ *
+ * 顺序（引线规则第 7 / 1 / 3 / 2 / 6 / 8 条）：交叉 → 可画 → 形状 → 折数 → 穿字 → 贴框 →
+ * 长度 → 贴字 → 突破 0.5em → 候选顺序。每项的方向、eps 只在这里写一次：
+ * 早停与最终择优一旦各写一份，eps 或次序的细微差别就会让最好的那条被静默掐掉。
+ */
+private fun arrowClearBeats(
+    crosses: Int,
+    drawable: Boolean,
+    form: Int,
+    bends: Int,
+    hits: Float,
+    grip: Float,
+    length: Float,
+    hug: Float,
+    breakout: Boolean,
+    order: Int,
+    other: ArrowPath?,
+): Boolean {
+    if (other == null) return true
+    if (crosses != other.crosses) return crosses < other.crosses
+    if (drawable != other.drawable) return drawable
+    if (form != other.form) return form < other.form
+    if (bends != other.bends) return bends < other.bends
+    if (abs(hits - other.hits) > 0.5f) return hits < other.hits
+    if (grip != other.grip) return grip < other.grip
+    if (abs(length - other.length) > 0.5f) return length < other.length
+    if (abs(hug - other.hug) > 0.5f) return hug < other.hug
+    if (breakout != other.breakout) return !breakout
+    return order < other.order
+}
+
+/**
+ * 兜底路径择优顺序的唯一定义（[ArrowPath.betterFallbackThan] 与 [measureArrowRoute] 的
+ * `limitFallback` 共用）。顺序：不进自己的框 → 不横穿本行 → 可画 → 交叉 → 形状 → 穿字 → 长度 → 候选序。
+ */
+private fun arrowFallbackBeats(
+    entersBubble: Boolean,
+    entersInk: Boolean,
+    drawable: Boolean,
+    crosses: Int,
+    form: Int,
+    hits: Float,
+    length: Float,
+    order: Int,
+    other: ArrowPath?,
+): Boolean {
+    if (other == null) return true
+    if (entersBubble != other.entersBubble) return !entersBubble
+    if (entersInk != other.entersInk) return !entersInk
+    if (drawable != other.drawable) return drawable
+    if (crosses != other.crosses) return crosses < other.crosses
+    if (form != other.form) return form < other.form
+    if (abs(hits - other.hits) > 0.5f) return hits < other.hits
+    if (abs(length - other.length) > 0.5f) return length < other.length
+    return order < other.order
+}
+
+/**
+ * 兜底顺序的**前两项**是否已经输了（[arrowFallbackBeats] 的开头，见 `consider` 的预筛）。
+ *
+ * 这两项只看「进了自己的框」「横穿自己锚点那一行」两个矩形，量任何一段线之前就能算出；
+ * 已经输了就不必再去扫这条候选的字墨迹。
+ */
+private fun arrowFallbackPrefixWorse(entersBubble: Boolean, entersInk: Boolean, other: ArrowPath): Boolean =
+    if (entersBubble != other.entersBubble) entersBubble else (entersInk && !other.entersInk)
+
+/**
+ * 一条折线的**形状事实**：末折会不会被省掉、画出来几折、画不画得出箭头、形状名次、
+ * 横段是不是贴着字头走。
+ *
+ * [measureArrowRoute] 与 [canStillWin] 共用这一份。早停判据必须与实测逐项同口径：
+ * 两处各算一遍时，任何一处漏了 `lineBand` 或把末折口径写反，都会让「该量的候选」被提前丢掉。
+ */
+private class ArrowShape(
+    /** 实际折数：末折被省掉时**不算**（见 [ArrowPath.rawBends]）。 */
+    val bends: Int,
+    /** 画出来的末段够不够画箭头（见 [ArrowPath.drawable]）。 */
+    val drawable: Boolean,
+    /** 形状名次（[ARROW_FORM_STRAIGHT] …）。 */
+    val form: Int,
+    /** 接箭头的那条横段落在目标行盒里（横着贴字头，见 [ArrowPath.flatOverHead]）。 */
+    val flatOverHead: Boolean,
+)
+
+/**
+ * 算一条折线的形状事实（纯几何，不碰障碍）。
+ *
+ * @param side 布点方向，定形状名次。
+ * @param shortTail 末段短于这个长度时按规则第 11 条删掉末折（0 = 一律保留）。
+ * @param lineBand 要指那一行的行盒：横段落在这条带子里就算「贴着字走」；null = 不判这一项。
+ */
+private fun arrowShapeOf(
+    xs: FloatArray,
+    ys: FloatArray,
+    count: Int,
+    side: NoteSide?,
+    shortTail: Float,
+    lineBand: Rect?,
+): ArrowShape {
+    if (count < 2) return ArrowShape(0, true, ARROW_FORM_OTHER, false)
+    val firstVertical = abs(xs[0] - xs[1]) < 0.01f
+    val lastVertical = abs(xs[count - 2] - xs[count - 1]) < 0.01f
+    val tailDx = xs[count - 1] - xs[count - 2]
+    val tailDy = ys[count - 1] - ys[count - 2]
+    val tailLen = sqrt(tailDx * tailDx + tailDy * tailDy)
+    // 末折会被删掉：按删掉以后的段数与首末段方向判形状。
+    val hideTail = shortTail > 0f && count >= 3 && lastVertical && tailLen < shortTail
+    // 画出来的末段：末折被删掉时，箭头落到倒数第二段的末端，那一段才是「看得见的末段」。
+    val shownTail = if (hideTail && count >= 3) {
+        val dx = xs[count - 2] - xs[count - 3]
+        val dy = ys[count - 2] - ys[count - 3]
+        sqrt(dx * dx + dy * dy)
+    } else {
+        tailLen
     }
+    // 画不下箭头 = 读者看到一根没有箭头的线（见 [ArrowPath.drawable]）。
+    val drawable = shortTail <= 0f || shownTail >= shortTail
+    val shownLastVertical = if (hideTail) {
+        abs(xs[count - 3] - xs[count - 2]) < 0.01f
+    } else {
+        lastVertical
+    }
+    // 横段几乎与正文同一高度（落在行盒里）时，上下两截竖线只剩一两个像素，箭头立不住
+    // （2026-12-07 用户，真机「变化」：落在左右侧、与原文几乎同一水平线的批注必须「竖横竖」，
+    // 横线走在两行中间）。只量**接箭头的那条横段**——跨线的是它；从框边出来的那一小截
+    // 本来就跟正文同高，拿它判会把「竖出去 → 行间横穿 → 竖下来」也一起毙掉。
+    var insideLine = false
+    if (lineBand != null) {
+        var k = count - 1
+        while (k >= 1 &&
+            (abs(ys[k] - ys[k - 1]) > 0.01f || abs(xs[k] - xs[k - 1]) < ARROW_INLINE_MIN_PX)
+        ) {
+            k--
+        }
+        if (k >= 1) {
+            val y = ys[k]
+            insideLine = y > lineBand.top + 1f && y < lineBand.bottom - 1f
+        }
+    }
+    val shownCount = count - (if (hideTail) 1 else 0)
+    return ArrowShape(
+        bends = max(0, shownCount - 2),
+        drawable = drawable,
+        form = arrowForm(side, shownCount, firstVertical, shownLastVertical, insideLine, lostTail = hideTail),
+        flatOverHead = insideLine,
+    )
 }
 
 /**
@@ -4453,8 +4604,7 @@ internal fun routeNoteArrow(
             val enters = arrowEnterFlags(xs, ys, count, bubble, target.own)
             val bubbleIn = (enters and 1) != 0
             val inkIn = (enters and 2) != 0
-            // 逐项比：进了框比没进差；同样「进不进框」时，横穿自己那一行比没横穿差。
-            if (if (bubbleIn != fb.entersBubble) bubbleIn else (inkIn && !fb.entersInk)) return
+            if (arrowFallbackPrefixWorse(bubbleIn, inkIn, fb)) return
         }
         // 先廉价判一句「这条候选就算量完也赢不了」：形状名次、折数、两端直线距离都由顶点直接
         // 算出，不必碰障碍。已经有一条不交叉的通畅引线时，比它更远的「同形状同折数 / 更差形状」
@@ -7406,29 +7556,14 @@ private fun canStillWin(
     // 现有最优还是「横着贴字头」的那条时同理：任何竖着落到原文上的走法都能翻盘，
     // 不能拿长度把它判死（2026-12-07「变化」）。
     if (best.flatOverHead) return true
-    val lastVertical = abs(xs[count - 2] - xs[count - 1]) < 0.01f
-    val tailDx = xs[count - 1] - xs[count - 2]
-    val tailDy = ys[count - 1] - ys[count - 2]
-    val hideTail = shortTail > 0f && count >= 3 && lastVertical &&
-        sqrt(tailDx * tailDx + tailDy * tailDy) < shortTail
-    val shown = if (hideTail) count - 1 else count
-    val shownTail = if (hideTail && count >= 3) {
-        val dx = xs[count - 2] - xs[count - 3]
-        val dy = ys[count - 2] - ys[count - 3]
-        sqrt(dx * dx + dy * dy)
-    } else {
-        sqrt(tailDx * tailDx + tailDy * tailDy)
-    }
-    val drawable = shortTail <= 0f || shownTail >= shortTail
+    // 形状事实与实测共用 [arrowShapeOf]：口径不一致时这里会把该量的候选提前判死。
+    // 不传 `lineBand`：这一关卡只用到「形状 / 折数 / 可画」，横着贴字头那项在 [best.flatOverHead]
+    // 那里已经整体放行过（它排在形状之前）。
+    val shape = arrowShapeOf(xs, ys, count, side, shortTail, lineBand = null)
     // 看得见箭头比形状 / 折数更靠前：现有最优看不见箭头时，任何画得出来的候选都能翻盘。
-    if (drawable != best.drawable) return drawable
-    val form = arrowForm(
-        side,
-        shown,
-        abs(xs[0] - xs[1]) < 0.01f,
-        if (hideTail) abs(xs[count - 3] - xs[count - 2]) < 0.01f else lastVertical,
-    )
-    val bends = max(0, shown - 2)
+    if (shape.drawable != best.drawable) return shape.drawable
+    val form = shape.form
+    val bends = shape.bends
     if (form < best.form) return true
     if (form == best.form && bends < best.bends) return true
     val dx = xs[count - 1] - xs[0]
@@ -7642,51 +7777,16 @@ private fun measureArrowRoute(
     noteArrowRouteTries++
     if (count < 2) return null
     val rawBends = max(0, count - 2)
-    // 形状名次 / 末段长度都是「开局就定死」的：量到一半就能拿它们跟现有最优比。
-    val firstVertical = abs(xs[0] - xs[1]) < 0.01f
-    val lastVertical = abs(xs[count - 2] - xs[count - 1]) < 0.01f
+    // 形状名次 / 末折删不删 / 可画不可画都是「开局就定死」的（见 [arrowShapeOf]）：
+    // 量到一半就能拿它们跟现有最优比。
+    val shape = arrowShapeOf(xs, ys, count, side, shortTail, lineBand)
+    val drawable = shape.drawable
+    val bends = shape.bends
+    val form = shape.form
+    val insideLine = shape.flatOverHead
     val tailDx = xs[count - 1] - xs[count - 2]
     val tailDy = ys[count - 1] - ys[count - 2]
     val tailLen = sqrt(tailDx * tailDx + tailDy * tailDy)
-    // 末折会被删掉：按删掉以后的段数与首末段方向判形状。
-    val hideTail = shortTail > 0f && count >= 3 && lastVertical && tailLen < shortTail
-    // 画出来的末段：末折被删掉时，箭头落到倒数第二段的末端，那一段才是「看得见的末段」。
-    val shownTail = if (hideTail && count >= 3) {
-        val dx = xs[count - 2] - xs[count - 3]
-        val dy = ys[count - 2] - ys[count - 3]
-        sqrt(dx * dx + dy * dy)
-    } else {
-        tailLen
-    }
-    // 画不下箭头 = 读者看到一根没有箭头的线（见 [ArrowPath.drawable]）。
-    val drawable = shortTail <= 0f || shownTail >= shortTail
-    val bends = if (hideTail) rawBends - 1 else rawBends
-    val shownLastVertical = if (hideTail) {
-        abs(xs[count - 3] - xs[count - 2]) < 0.01f
-    } else {
-        lastVertical
-    }
-    // 横段几乎与正文同一高度（落在行盒里）时，上下两截竖线只剩一两个像素，箭头立不住
-    // （2026-12-07 用户，真机「变化」：落在左右侧、与原文几乎同一水平线的批注必须「竖横竖」，
-    // 横线走在两行中间）。只量**接箭头的那条横段**——跨线的是它；从框边出来的那一小截
-    // 本来就跟正文同高，拿它判会把「竖出去 → 行间横穿 → 竖下来」也一起毙掉。
-    var insideLine = false
-    if (lineBand != null) {
-        var k = count - 1
-        while (k >= 1 &&
-            (abs(ys[k] - ys[k - 1]) > 0.01f || abs(xs[k] - xs[k - 1]) < ARROW_INLINE_MIN_PX)
-        ) {
-            k--
-        }
-        if (k >= 1) {
-            val y = ys[k]
-            insideLine = y > lineBand.top + 1f && y < lineBand.bottom - 1f
-        }
-    }
-    val form = arrowForm(
-        side, count - (if (hideTail) 1 else 0), firstVertical, shownLastVertical, insideLine,
-        lostTail = hideTail,
-    )
     var length = 0f
     var hits = 0f
     var crosses = 0
@@ -7771,49 +7871,21 @@ private fun measureArrowRoute(
         } else {
             // 斜段（正常不会出现）：退回逐条比，宁可多查也不漏判。
             drawn.crossingsAll(ax, ay, bx, by)
-        }        // 已量到的部分就赢不了了：后面的段只会让交叉 / 穿字 / 长度继续变大。
-        if (limitClear != null) {
-            val worse = if (crosses > limitClear.crosses) {
-                true
-            } else if (crosses == limitClear.crosses) {
-                when {
-                    drawable != limitClear.drawable -> !drawable
-                    form != limitClear.form -> form > limitClear.form
-                    bends != limitClear.bends -> bends > limitClear.bends
-                    hits > limitClear.hits + 0.5f -> true
-                    abs(hits - limitClear.hits) <= 0.5f && grip > limitClear.grip + 0.5f -> true
-                    abs(hits - limitClear.hits) <= 0.5f && abs(grip - limitClear.grip) <= 0.5f &&
-                        length > limitClear.length + 0.5f -> true
-                    abs(hits - limitClear.hits) <= 0.5f && abs(grip - limitClear.grip) <= 0.5f &&
-                        abs(length - limitClear.length) <= 0.5f &&
-                        hug > limitClear.hug + 0.5f -> true
-                    abs(hits - limitClear.hits) <= 0.5f && abs(grip - limitClear.grip) <= 0.5f &&
-                        abs(length - limitClear.length) <= 0.5f &&
-                        abs(hug - limitClear.hug) <= 0.5f && breakout && !limitClear.breakout -> true
-                    else -> false
-                }
-            } else {
-                false
-            }
-            if (worse) return null
+        }
+        // 已量到的部分就赢不了了：后面的段只会让交叉 / 穿字 / 长度继续变大。
+        // 判据与最终择优是**同一个函数**（[arrowClearBeats]）：两处各写一份时，eps 或次序的
+        // 一点差别就会让最好的那条被静默掐掉（见 docs/批注定位与引线-重复实现收敛方案.md 第 1 步）。
+        if (limitClear != null &&
+            !arrowClearBeats(
+                crosses, drawable, form, bends, hits, grip, length, hug, breakout, order, limitClear,
+            )
+        ) {
+            return null
         }
         if (limitFallback != null) {
-            val worse = if (enters != limitFallback.entersBubble) {
-                enters
-            } else if (drawable != limitFallback.drawable) {
-                !drawable
-            } else if (crosses > limitFallback.crosses) {
-                true
-            } else if (crosses == limitFallback.crosses) {
-                when {
-                    form != limitFallback.form -> form > limitFallback.form
-                    hits > limitFallback.hits + 0.5f -> true
-                    abs(hits - limitFallback.hits) <= 0.5f && length > limitFallback.length + 0.5f -> true
-                    else -> false
-                }
-            } else {
-                false
-            }
+            val worse = !arrowFallbackBeats(
+                enters, entersInk, drawable, crosses, form, hits, length, order, limitFallback,
+            )
             // 只有**已经确定要穿东西**的候选才归兜底那一档；通畅的候选走 best 那一档，
             // 拿兜底的形状名次去掐它会误杀（4 折但通畅的路，名次不如一条穿字的直线）。
             if (worse && (enters || hits > 1e-4f)) return null

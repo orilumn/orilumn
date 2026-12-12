@@ -5392,7 +5392,6 @@ class NoteBubblesTest {
      * 有底色 / 边框时框边就是那条边：1em 从正文墨迹到框边。框透明时框边看不见，
      * 框里那层 0.35em 内边距是纯空白，读者看到的是 1.35em——扣掉它，让批注的**字**
      * 离正文墨迹正好 1em（引线的横段也随之短同样的 0.35em）。
-     * 名次（[noteNaturalDistance]）与落位同一把尺子，否则透明的框边会被算得比「正下 1em」更近。
      */
     @Test
     fun `the side gap ends at the visible edge of the bubble`() {
@@ -5403,18 +5402,6 @@ class NoteBubblesTest {
             "透明：框边只让出 1em − 内边距，字才在 1em 上",
             unframed.sideGap - unframed.padX,
             unframed.nearGapX,
-            0.01f,
-        )
-        assertEquals(
-            "名次也得按看得见的边算",
-            framed.sideGap,
-            noteNaturalDistance(NoteSide.RIGHT, framed),
-            0.01f,
-        )
-        assertEquals(
-            "透明的正右与正下应当同距（1em 的字），不能被内边距算近",
-            noteNaturalDistance(NoteSide.BELOW, unframed),
-            noteNaturalDistance(NoteSide.RIGHT, unframed),
             0.01f,
         )
     }

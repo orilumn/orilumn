@@ -677,9 +677,8 @@ internal fun noteArrowNeckPx(lineH: Float): Float =
 /**
  * 一条批注的一个候选框（纯几何）。
  *
- * 字段只服务两件事：**排序**（整句 → 环数 → 折行 → 就近 → 方向 / 留白）
- * 与**落位**（[rect] 是最终框）。先保整句；同一环里折行最少的先（[lines]），
- * 折行相同才比就近（[distanceBand] / [excessDistance]），最后才比方向与留白档。
+ * 字段只服务两件事：**排序**（名次距离 → 方向 → 引线走廊 → 折行 → 覆盖原文）
+ * 与**落位**（[rect] 是最终框）。排序口径见 [notePlacementOrder]。
  */
 internal data class NoteCandidate(
     val annotationId: Long,
@@ -731,35 +730,6 @@ internal data class NoteCandidate(
      */
     val sideOneLine: Boolean = false,
     /**
-     * 超出这个方向「自然留白」的距离（2026-10-27 用户定口：位置选择改为就近）。
-     *
-     * 正右 / 正左的自然留白是 [NoteMetrics.sideGap]；正上 / 正下是 1em（竖线引线空档）；
-     * 四个斜向是「一个字的横向走廊 + 2px 近侧」的合成。
-     * 排序先比这个「额外被拉长的引线」，再比方向：
-     * 都在自然留白内时仍按方向名次取位；只有某个方向被迫放得更远时，
-     * 才让位给真正贴着选区的方向。手搓候选不传时退回 [distance]。
-     */
-    val excessDistance: Float = distance,
-    /**
-     * 就近分档：额外引线长度按**一个行高**一档（2026-10-29 用户定口）。
-     *
-     * 同一片空白会被长短不一的行割成宽窄、高低不同的几块，差一个行高以内算「同样近」，
-     * 这一档里挑最宽的那块（折行最少）——「首先选最近的，其他选最宽的，至少折行少」。
-     * 差到一行以上才算真的更远，近的那块先占。
-     */
-    val distanceBand: Int = 0,
-    /**
-     * 斜向候选离「角落基准」的横向偏移（2026-10-27 用户定口）：
-     * 右上 / 右下取 `rect.left - cornerRightX`，左上 / 左下取 `cornerLeftX - rect.right`，
-     * 其余方向为 0。
-     *
-     * 右上角的定义是「至少比选区首字右偏一个字」，那个位置就是**默认的最近位置**。
-     * 空白更靠右时（上一行右端形成的页边距列会把框一路推到行尾）也能凑出「右上」，
-     * 但那是**被拉远**的右上：就近距离同为 0 时先比这个偏移，最后才比框顶，
-     * 免得更高的远端框凭 `rect.top` 抢走角落里真正的那个位置。
-     */
-    val cornerOffset: Float = 0f,
-    /**
      * 这个候选用哪一档留白（2026-10-24 用户定口）：
      * [NOTE_MARGIN_TIER_PREFERRED] = 四周 1em（正上 / 正下与正侧）；[NOTE_MARGIN_TIER_FAR_MIN] = 远侧收 0.1em。
      * 四个斜向的上下近侧固定 2px，不随档位变化。
@@ -767,17 +737,6 @@ internal data class NoteCandidate(
      * 排序时它排在方向名次之后：同一个方向上，空间够就先要 1em，不够才要细缝。
      */
     val marginTier: Int = NOTE_MARGIN_TIER_PREFERRED,
-    /**
-     * 规则第 10 条「跨越其他标注视同跨行」：这个框与锚点之间**隔着几行别的批注墨迹**。
-     *
-     * 排序时按 `ring + crossed` 比远近：同一圈里，要越过别人那条的路子排到没越过的后面去。
-     */
-    val crossed: Int = 0,
-    /**
-     * 这个候选是不是来自**基准行**（多行选区取末行）。只作同距、同向时的最后决胜：
-     * 首行 / 末行都够近时仍贴末行，保持「基准行」口径稳定；首行更近或更合适时照常赢。
-     */
-    val onBaseRow: Boolean = false,
     /**
      * 滑进空白时的横向**硬下限 / 上限**（`-∞ / +∞` = 不限）。
      *
@@ -795,12 +754,7 @@ internal data class NoteCandidate(
      */
     val anchorRow: Int = -1,
     /**
-     * 框在「选区横向凸出那一侧」还留着多宽的横向空档（规则 4）：两侧都凸出时取较大的那一侧，
-     * 包含关系下为 0；够不够画 L 形引线见 [corridorEnough]。
-     */
-    val corridorPx: Float = 0f,
-    /**
-     * [corridorPx] 够不够画 L 形引线（规则 4：这一侧要留 1em）。
+     * 规则 4 的横向走廊够不够画 L 形引线（这一侧要留 1em）。
      *
      * 不够时仍可用（引线退成更短的横段或直连），只是排在同一档里 `true` 的后面。
      * 只有竖直相邻（正上 / 正下及其斜向）的候选会判，其余恒 `true`。
@@ -844,23 +798,6 @@ internal data class NoteCandidate(
      */
     fun conflicts(other: NoteCandidate, marginX: Float = 0f, marginY: Float = marginX): Boolean =
         noteRectsConflict(solid, other.solid, marginX, marginY)
-}
-
-/**
- * 这个方向「贴着选区」时的自然距离：正侧是 1em（引线要从这段空档出去），
- * 正上 / 正下同样是 1em（竖直引线的空档），四个斜向是「横向一个字走廊 + 2px 近侧」的合成。
- *
- * 候选生成（[noteCandidates] 的 `add`）用它算「超出自然留白的那一段」（[NoteCandidate.excessDistance]）。
- */
-internal fun noteNaturalDistance(side: NoteSide, metrics: NoteMetrics): Float = when (side) {
-    // 近侧 1em：透明框也算到批注的字（[visibleGap] 已把看不见的内边距补回去），
-    // 所以这里与框边 / 字墨迹无关，就是那 1em 空档本身。
-    NoteSide.RIGHT, NoteSide.LEFT -> metrics.sideGap
-    NoteSide.ABOVE, NoteSide.BELOW -> metrics.preferredMargin
-    NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT,
-    NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
-        sqrt(metrics.sideGap * metrics.sideGap + NOTE_MIN_MARGIN_PX * NOTE_MIN_MARGIN_PX)
-    NoteSide.OTHER -> 0f
 }
 
 /**
@@ -1758,10 +1695,9 @@ internal fun noteCandidates(
         // 只对**横向有重叠**的框设这道门槛：横向完全错开（框整个在原文一侧、如页边距那一列）
         // 本来就不属于「横向没错开」，引线由布线另走一道弯，不在这里卡死——否则整列页边距
         // 只剩锚点自己那一行能用，长批注全被逼成小图标（真机整页排满时的老问题）。
-        var needsCorridor = false
-        var corridorPx = 0f
+        // 规则 4 的横向走廊够不够（页边距例外与横向完全错开的框不设这道门槛）。
+        var corridorEnough = true
         if (rule4.covered && !snugMargin && rule4.xOverlap) {
-            needsCorridor = true
             // 横向互相包含：没有「原文凸出的那一侧」，L 的竖段落不进任何一块空白。
             if (!rule4.leftOut && !rule4.rightOut) return
             // 空白矩形是按 [NOTE_MIN_MARGIN_PX] 外扩障碍后切出来的：它的边界比**真空白**
@@ -1797,8 +1733,9 @@ internal fun noteCandidates(
                 solid = metrics.solidRect(rect, size.lines)
                 neckProbe = NoteRule4Probe.of(solid, inkUnion, srcUnion, metrics.em)
             }
-            // 报的是**真让出去**的那一段，按挪后的框边量。
-            corridorPx = noteCorridorRuns(rule4, solid, srcUnion, f).widest
+            // 够不够：按挪后的框边量**真让出去**的那一段（这一档只报够 / 不够）。
+            corridorEnough =
+                noteCorridorRuns(rule4, solid, srcUnion, f).widest + NOTE_GEOM_EPS >= metrics.nearGapX
         }
         var side = classify(rect)
         // 推缝是否真的挪了框：挪过就要按最终位置重建规则 4 探针（见下面的 [huggingNow]）。
@@ -1849,27 +1786,6 @@ internal fun noteCandidates(
         }
         val huggingNow = !snugMargin && rule4Now.covered
 
-        // 规则第 10 条：框与锚点之间隔了几行**别的批注**，就当多跨了几行。
-        // `otherRowLeft` 的键就是「这一行有别的批注墨迹」，直接数它们有几行落在这段空档里。
-        val crossed = if (otherRowLeft.isEmpty()) {
-            0
-        } else {
-            val down = rect.top >= baseRow.rect.bottom - NOTE_GEOM_EPS
-            val up = rect.bottom <= baseRow.rect.top + NOTE_GEOM_EPS
-            when {
-                down -> otherRowLeft.keys.count { r ->
-                    val row = lines.getOrNull(r) ?: return@count false
-                    row.rect.top >= baseRow.rect.bottom - NOTE_GEOM_EPS &&
-                        row.rect.bottom <= rect.top + NOTE_GEOM_EPS
-                }
-                up -> otherRowLeft.keys.count { r ->
-                    val row = lines.getOrNull(r) ?: return@count false
-                    row.rect.bottom <= baseRow.rect.top + NOTE_GEOM_EPS &&
-                        row.rect.top >= rect.bottom - NOTE_GEOM_EPS
-                }
-                else -> 0
-            }
-        }
         // 同一块空白被不同极大矩形重复切出时，落位可能完全一样：只留一个。
         // 键打成整数（方向 + 留白档 + 四个坐标各 13 位）：页坐标 < 8192，拼字符串纯属浪费。
         // 键的算法抽到 [noteCandidateDedupeKey]。
@@ -1920,21 +1836,6 @@ internal fun noteCandidates(
             retreatLines = retreatLines,
             fallbackLineH = metrics.lineH,
         )
-        // 这个方向「贴着选区」时的自然距离：正侧是 1em，正上 / 正下同样是 1em（近侧空档），
-        // 四个斜向是「横向 1em 引线走廊 + 2px 近侧」的合成（2026-10-27 用户定口）。
-        // 排序先比**超出自然留白的那一段**，避免把 1em 的侧边箭头空档误当成「远」。
-        val natural = noteNaturalDistance(side, metrics)
-        // 亚像素差不算「更远」：浮点误差会让同距的正右输给右上 / 右下。
-        // 按 0.5px 分桶，半像素以内的差视觉上分不出来，交给方向名次决胜。
-        val excess = rankDistance - natural
-        // 斜向离角落基准的横向偏移（见 [NoteCandidate.cornerOffset]）：排序时先比它再比框顶。
-        val cornerOffset = when (side) {
-            NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT -> max(0f, rect.left - cornerRightX)
-            NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT -> max(0f, cornerLeftX - rect.right)
-            else -> 0f
-        }
-        // 走廊在这里已经兑现（放不下就 return 了）：页边距例外与横向完全错开的框不受这道门槛约束。
-        val corridorEnough = !needsCorridor || corridorPx + NOTE_GEOM_EPS >= metrics.nearGapX
         // 与这一行并排（纵向相交）、整个人在行的右 / 左侧：近侧那 1em 是硬约束，
         // 后面滑进空白时不许再往这一行贴（见 [NoteCandidate.nearFloorX]）。
         var nearFloorX = Float.NEGATIVE_INFINITY
@@ -1964,17 +1865,7 @@ internal fun noteCandidates(
             rankDistance = rankDistance,
             retreatLines = retreatLines,
             sideOneLine = sideOneLine,
-            excessDistance = if (excess <= NOTE_GEOM_EPS) {
-                0f
-            } else {
-                (excess / NOTE_GEOM_EPS).roundToInt() * NOTE_GEOM_EPS
-            },
-            cornerOffset = cornerOffset,
-            distanceBand = if (excess <= NOTE_GEOM_EPS) 0 else (excess / metrics.lineH).toInt(),
             marginTier = tier,
-            crossed = crossed,
-            onBaseRow = rowIndex == base,
-            corridorPx = corridorPx,
             corridorEnough = corridorEnough,
             snugMargin = snugMargin,
             anchorRow = rowIndex,
@@ -3617,8 +3508,6 @@ private data class ArrowPath(
      * 原文上的走法才有意义。
      */
     val flatOverHead: Boolean = false,
-    /** 末段长度：短于「画得下箭头」的门槛时按第 11 条省掉末折（见 `finish`）。 */
-    val tailLen: Float = Float.MAX_VALUE,
     /**
      * 画出来的末段够不够画箭头（[noteArrowHead] 把臂长夹在末段的 90% 以内）。
      *
@@ -7937,9 +7826,6 @@ private fun measureArrowRoute(
     val bends = shape.bends
     val form = shape.form
     val insideLine = shape.flatOverHead
-    val tailDx = xs[count - 1] - xs[count - 2]
-    val tailDy = ys[count - 1] - ys[count - 2]
-    val tailLen = sqrt(tailDx * tailDx + tailDy * tailDy)
     var length = 0f
     scan.reset()
     for (i in 1 until count) {
@@ -7992,7 +7878,6 @@ private fun measureArrowRoute(
         order = order,
         form = form,
         flatOverHead = insideLine,
-        tailLen = tailLen,
         drawable = drawable,
         breakout = breakout,
         corner = corner,
@@ -8144,7 +8029,11 @@ private fun ArrowPath.withoutUndrawableTail(lineH: Float): ArrowPath {
     val end = points[points.size - 1]
     val bend = points[points.size - 2]
     if (abs(end.x - bend.x) >= 0.01f) return this
-    if (tailLen >= noteArrowNeckPx(lineH)) return this
+    // 末段长度现算（与 [measureArrowRoute] 量形状时同一个表达式）：这个值只在这里用一次，
+    // 不必再随 [ArrowPath] 一路带着。
+    val tailDx = end.x - bend.x
+    val tailDy = end.y - bend.y
+    if (sqrt(tailDx * tailDx + tailDy * tailDy) >= noteArrowNeckPx(lineH)) return this
     return copy(points = points.subList(0, points.size - 1).toList())
 }
 

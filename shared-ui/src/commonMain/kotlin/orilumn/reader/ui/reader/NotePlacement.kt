@@ -601,7 +601,7 @@ internal class NoteCorridorRuns(
 
 /**
  * 量规则 4 的横向走廊：按 [solid] 当前的左右边算，所以框挪过之后要重算
- * （`corridorPx` 报的是真让出去的那一段，见 `noteCandidates` 的 `add`）。
+ * （报的是真让出去的那一段，见 `noteCandidates` 的 `add`）。
  */
 internal fun noteCorridorRuns(
     probe: NoteRule4Probe,

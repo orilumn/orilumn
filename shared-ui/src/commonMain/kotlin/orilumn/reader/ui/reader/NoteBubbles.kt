@@ -4846,7 +4846,7 @@ internal fun routeNoteArrow(
     }
 
     /** 一组「出口 × 入口」：直线能走就直线，走不通再按折数由少到多试正交折线。 */
-    fun tryRoute(exit: ArrowExit, entry: ArrowEntry, target: ArrowTarget) {
+    fun tryRoute(exit: ArrowEnd, entry: ArrowEnd, target: ArrowTarget) {
         val pureSide = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
         val sameRow = bubble.top < target.box.bottom - NOTE_GEOM_EPS &&
             bubble.bottom > target.box.top + NOTE_GEOM_EPS
@@ -4874,8 +4874,8 @@ internal fun routeNoteArrow(
                 )
                 // 两段「离角 0.5em」的可用区间对不上（一行高的框只剩中点，字墨迹中心又差几像素）：
                 // 差得不多就按规则第 4 条后半句**取消内缩**，取两段之间正中的坐标。
-                // 放宽也有底线：坐标得同时落在两条边的**整段**范围内（[ArrowExit.edgeLo] /
-                // [ArrowEntry.edgeLo]），否则起点就滑出框边、漂到框外去了。
+                // 放宽也有底线：坐标得同时落在两条边的**整段**范围内（[ArrowEnd.edgeLo] /
+                // [ArrowEnd.edgeLo]），否则起点就滑出框边、漂到框外去了。
                 // 不这么做，正右批注明明没阻挡也会被折成三段（2026-10-25 用户第 7 条）。
                 lo - hi <= max(bubbleEm * 0.5f, 2f) -> {
                     val edgeLo = max(exit.edgeLo, entry.edgeLo)
@@ -6004,13 +6004,19 @@ private fun visualRows(glyphs: List<Rect>, bands: List<Rect>): List<Rect> {
 }
 
 /**
- * 引线出口：落在框的哪条边、第一段是不是横线。
+ * 引线的一端：出口落在框的哪条边、入口落在目标字的哪条边。
+ *
+ * 两端字段完全相同（位置 + 沿边可用区间 + 整段范围 + 边 + 突破 / 怼角），
+ * 过去分成 `ArrowEnd` / `ArrowEnd` 两份、各写一套构造模板：一侧加约束另一侧忘加也不会报错。
+ * 语义只由调用位置区分——`tryRoute` 的第一个参数是出口、第二个是入口。
  *
  * [lo] / [hi] 是**这条边上还能落点的区间**（横边是 y 区间、竖边是 x 区间）：
- * 端点离框的四角至少 0.5em，所以直线只能在这段区间里找共同坐标。
+ * 端点离框（或选区）的四角至少 0.5em，所以直线只能在这段区间里找共同坐标。
  * 没有区间信息（退化调用）时放开成全边。
+ *
+ * [horizontal] 是**首 / 末段的方向**：横边（左 / 右）上的端点头一段横着走，竖边（上 / 下）则竖着走。
  */
-private data class ArrowExit(
+private data class ArrowEnd(
     val point: Offset,
     val horizontal: Boolean,
     val lo: Float = Float.NEGATIVE_INFINITY,
@@ -6018,35 +6024,58 @@ private data class ArrowExit(
     /** 这条边的**整段**范围（不带 0.5em 内缩）：放宽直线时端点也不许滑出边外。 */
     val edgeLo: Float = Float.NEGATIVE_INFINITY,
     val edgeHi: Float = Float.POSITIVE_INFINITY,
-    /** 出口在框的哪条边（[ARROW_EDGE_LEFT] …，-1 = 未知）：第一段只能朝边外走。 */
+    /** 端点在这条边的哪一侧（[ARROW_EDGE_LEFT] …，-1 = 未知）：首 / 末段只能朝边外走。 */
     val edge: Int = -1,
-    /** 为了绕开障碍突破了框边 0.5em 内缩（规则第 4 条）。 */
+    /** 为了绕开障碍突破了边 0.5em 内缩（规则第 4 条）。 */
     val breakout: Boolean = false,
     /** 这个突破点直接怼在边的两头（见 [ArrowEdgePoint.corner]）。 */
     val corner: Boolean = false,
 )
 
 /**
- * 引线入口：落在目标字的哪条边、最后一段是不是横线。
+ * 端点构造模板：按「哪条边 + 沿边坐标 + 边线坐标」推出端点位置与首 / 末段方向。
  *
- * [lo] / [hi] 同 [ArrowExit]：横着进是 y 区间、竖着进是 x 区间，
- * 竖着进时**优先取「框与选区的横向重叠段」**（引线规则第 1 条：正下方就是一条竖线）。
+ * 原来各 `arrowXxx` 每处都手写 `Offset(...)`、`horizontal = ...`、区间与边号：
+ * 同一套字段在 16 处重复，方向 → 位置的映射写错一处只会让引线悄悄绕远。
+ *
+ * @param edge 端点所在的边（[ARROW_EDGE_LEFT] …）
+ * @param edgeAt 那条边的坐标：左 / 右边是 x，上 / 下边是 y
+ * @param at 沿边的坐标：左 / 右边是 y，上 / 下边是 x
  */
-private data class ArrowEntry(
-    val point: Offset,
-    val horizontal: Boolean,
-    val lo: Float = Float.NEGATIVE_INFINITY,
-    val hi: Float = Float.POSITIVE_INFINITY,
-    /** 同 [ArrowExit.edgeLo]：入口所在那条边的整段范围。 */
-    val edgeLo: Float = Float.NEGATIVE_INFINITY,
-    val edgeHi: Float = Float.POSITIVE_INFINITY,
-    /** 入口落在目标框的哪条边：最后一段只能从边外进（否则箭头会朝"行内"指）。 */
-    val edge: Int = -1,
-    /** 为了绕开障碍突破了行盒边 0.5em 内缩（规则第 4 条）。 */
-    val breakout: Boolean = false,
-    /** 这个突破点直接怼在边的两头（见 [ArrowEdgePoint.corner]）。 */
-    val corner: Boolean = false,
-)
+private fun arrowEnd(
+    edge: Int,
+    edgeAt: Float,
+    at: Float,
+    bandLo: Float,
+    bandHi: Float,
+    edgeLo: Float,
+    edgeHi: Float,
+    breakout: Boolean = false,
+    corner: Boolean = false,
+): ArrowEnd = when (edge) {
+    ARROW_EDGE_LEFT, ARROW_EDGE_RIGHT -> ArrowEnd(
+        point = Offset(edgeAt, at),
+        horizontal = true,
+        lo = bandLo,
+        hi = bandHi,
+        edgeLo = edgeLo,
+        edgeHi = edgeHi,
+        edge = edge,
+        breakout = breakout,
+        corner = corner,
+    )
+    else -> ArrowEnd(
+        point = Offset(at, edgeAt),
+        horizontal = false,
+        lo = bandLo,
+        hi = bandHi,
+        edgeLo = edgeLo,
+        edgeHi = edgeHi,
+        edge = edge,
+        breakout = breakout,
+        corner = corner,
+    )
+}
 
 /** 端点落在哪条边：0 左 / 1 右 / 2 上 / 3 下（-1 = 未知，不判方向）。 */
 private const val ARROW_EDGE_LEFT: Int = 0
@@ -6416,8 +6445,8 @@ private fun arrowSideEntries(
     breakoutAllowed: Boolean = false,
     /** 划线标注的禁触带（这一行的墨迹 + 这条线）：竖着进时停在它外侧。 */
     noTouch: Rect? = null,
-): List<ArrowEntry> {
-    val out = LinkedHashSet<ArrowEntry>()
+): List<ArrowEnd> {
+    val out = LinkedHashSet<ArrowEnd>()
     val h = glyph.height
     val rightFamily = side.isRightFamily
     val overlapY = bubble.top < glyph.bottom - NOTE_GEOM_EPS && bubble.bottom > glyph.top + NOTE_GEOM_EPS
@@ -6437,11 +6466,14 @@ private fun arrowSideEntries(
                 floatArrayOf(bubble.center.y), obstacles, vertical = false,
                 breakoutAllowed = breakoutAllowed,
             )) {
-                out += ArrowEntry(
-                    Offset(x, p.at), horizontal = true,
-                    lo = bandLow(p, bandA, bandB), hi = bandHigh(p, bandA, bandB),
-                    edgeLo = glyph.top, edgeHi = glyph.bottom,
+                out += arrowEnd(
                     edge = if (rightFamily) ARROW_EDGE_RIGHT else ARROW_EDGE_LEFT,
+                    edgeAt = x,
+                    at = p.at,
+                    bandLo = bandLow(p, bandA, bandB),
+                    bandHi = bandHigh(p, bandA, bandB),
+                    edgeLo = glyph.top,
+                    edgeHi = glyph.bottom,
                     breakout = p.breakout,
                     corner = p.corner,
                 )
@@ -6463,11 +6495,19 @@ private fun arrowSideEntries(
             val centerX = clampInset(ilo, ihi, glyph.center.x)
             val verticalCenter = (side == NoteSide.ABOVE || side == NoteSide.BELOW) &&
                 centerX > bubble.left + NOTE_GEOM_EPS && centerX < bubble.right - NOTE_GEOM_EPS
-            out += ArrowEntry(
-                Offset(if (verticalCenter) centerX else cornerEntryX(bubble, anchor, glyph, gap, xAnchor), y),
-                horizontal = false, lo = ilo, hi = ihi,
-                edgeLo = xAnchor.left, edgeHi = xAnchor.right,
+            val entryX = if (verticalCenter) {
+                centerX
+            } else {
+                cornerEntryX(bubble, anchor, glyph, gap, xAnchor)
+            }
+            out += arrowEnd(
                 edge = if (above) ARROW_EDGE_TOP else ARROW_EDGE_BOTTOM,
+                edgeAt = y,
+                at = entryX,
+                bandLo = ilo,
+                bandHi = ihi,
+                edgeLo = xAnchor.left,
+                edgeHi = xAnchor.right,
             )
         }
     }
@@ -6482,11 +6522,14 @@ private fun arrowSideEntries(
                 floatArrayOf(bubble.center.x), obstacles, vertical = true,
                 breakoutAllowed = breakoutAllowed,
             )) {
-                out += ArrowEntry(
-                    Offset(p.at, y), horizontal = false,
-                    lo = bandLow(p, alongLo, alongHi), hi = bandHigh(p, alongLo, alongHi),
-                    edgeLo = glyph.left, edgeHi = glyph.right,
+                out += arrowEnd(
                     edge = if (above) ARROW_EDGE_TOP else ARROW_EDGE_BOTTOM,
+                    edgeAt = y,
+                    at = p.at,
+                    bandLo = bandLow(p, alongLo, alongHi),
+                    bandHi = bandHigh(p, alongLo, alongHi),
+                    edgeLo = glyph.left,
+                    edgeHi = glyph.right,
                     breakout = p.breakout,
                     corner = p.corner,
                 )
@@ -6552,7 +6595,7 @@ private fun arrowBelowEntries(
     breakoutAllowed: Boolean = false,
     /** 划线标注的禁触带（这一行的墨迹 + 这条线）：可以进得行盒，但停在它外侧。 */
     noTouch: Rect? = null,
-): List<ArrowEntry> {
+): List<ArrowEnd> {
     val y = verticalEntryEdge(box, above = !below, noTouch = noTouch)
     val h = glyph.height
     val inset = max(h * 0.5f, 0.5f)
@@ -6604,10 +6647,14 @@ private fun arrowBelowEntries(
         .filter { g -> picked.none { abs(it.at - g) < 0.5f } }
         .map { g -> ArrowEdgePoint(g, breakout = g < bandLo || g > bandHi) }
     return (gaps + picked).map { p ->
-        ArrowEntry(
-            Offset(p.at, y), horizontal = false,
-            lo = bandLow(p, bandA, bandB), hi = bandHigh(p, bandA, bandB),
-            edgeLo = anchor.left, edgeHi = anchor.right, edge = edge,
+        arrowEnd(
+            edge = edge,
+            edgeAt = y,
+            at = p.at,
+            bandLo = bandLow(p, bandA, bandB),
+            bandHi = bandHigh(p, bandA, bandB),
+            edgeLo = anchor.left,
+            edgeHi = anchor.right,
             breakout = p.breakout,
             corner = p.corner,
         )
@@ -6622,7 +6669,7 @@ private fun arrowBelowEntries(
 private fun arrowBelowExits(
     bubble: Rect,
     below: Boolean,
-    entry: ArrowEntry,
+    entry: ArrowEnd,
     em: Float,
     /** 附近障碍：沿边取点时拿它们的边当候选（贴着框缝穿出去）。 */
     obstacles: List<Rect> = emptyList(),
@@ -6630,8 +6677,8 @@ private fun arrowBelowExits(
     breakoutAllowed: Boolean = false,
     /** 图形 / 表格 / 别的批注框：沿它们的边取点时退开一点（见 [ARROW_SOLID_CLEAR_EM]）。 */
     solids: List<Rect> = emptyList(),
-): List<ArrowExit> {
-    val out = LinkedHashSet<ArrowExit>()
+): List<ArrowEnd> {
+    val out = LinkedHashSet<ArrowEnd>()
     val clearPx = arrowSolidClearPx(em, solids)
     val pad = max(if (em > 0f) em * 0.5f else 0f, NOTE_GEOM_EPS)
     val bandXA = bubble.left + pad
@@ -6662,11 +6709,14 @@ private fun arrowBelowExits(
         vertical = true,
         cap = edgePointCap(breakoutAllowed),
     )) {
-        out += ArrowExit(
-            Offset(p.at, facingY), horizontal = false,
-            lo = bandLow(p, bandXA, bandXB), hi = bandHigh(p, bandXA, bandXB),
-            edgeLo = bubble.left, edgeHi = bubble.right,
+        out += arrowEnd(
             edge = if (below) ARROW_EDGE_TOP else ARROW_EDGE_BOTTOM,
+            edgeAt = facingY,
+            at = p.at,
+            bandLo = bandLow(p, bandXA, bandXB),
+            bandHi = bandHigh(p, bandXA, bandXB),
+            edgeLo = bubble.left,
+            edgeHi = bubble.right,
             breakout = p.breakout,
             corner = p.corner,
         )
@@ -6690,11 +6740,14 @@ private fun arrowBelowExits(
         vertical = false,
         cap = edgePointCap(breakoutAllowed),
     )) {
-        out += ArrowExit(
-            Offset(sideX, p.at), horizontal = true,
-            lo = bandLow(p, bandYA, bandYB), hi = bandHigh(p, bandYA, bandYB),
-            edgeLo = bubble.top, edgeHi = bubble.bottom,
+        out += arrowEnd(
             edge = if (bubble.center.x >= entry.point.x) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT,
+            edgeAt = sideX,
+            at = p.at,
+            bandLo = bandLow(p, bandYA, bandYB),
+            bandHi = bandHigh(p, bandYA, bandYB),
+            edgeLo = bubble.top,
+            edgeHi = bubble.bottom,
             breakout = p.breakout,
             corner = p.corner,
         )
@@ -6822,7 +6875,7 @@ private fun verticalEntryEdge(
  * 第一个点总与入口对齐（能直接画直线），其余几个让折线有绕行余地。
  */
 private fun arrowSideExits(
-    entry: ArrowEntry,
+    entry: ArrowEnd,
     side: NoteSide,
     bubble: Rect,
     glyph: Rect,
@@ -6843,8 +6896,8 @@ private fun arrowSideExits(
      * 它是一条真正的行间走廊（规则第 3 / 10 条），不是随便贴着框角的位置，第一遍就参与候选。
      */
     extraSideYs: List<Float> = emptyList(),
-): List<ArrowExit> {
-    val out = LinkedHashSet<ArrowExit>()
+): List<ArrowEnd> {
+    val out = LinkedHashSet<ArrowEnd>()
     val clearPx = arrowSolidClearPx(em, solids)
     val eps = NOTE_GEOM_EPS
     // 起点离框的四个角也至少 0.5em（引线规则第 4 条）：框边的可用区间。
@@ -6863,10 +6916,14 @@ private fun arrowSideExits(
         if (sideMidY != null) {
             // 单行 / 多行批注：左右两侧默认只从指定高度横着出去，不再沿边找「离入口近」的落点。
             val y = sideMidY
-            out += ArrowExit(
-                Offset(x, y), horizontal = true, lo = y, hi = y,
-                edgeLo = bubble.top, edgeHi = bubble.bottom,
+            out += arrowEnd(
                 edge = if (x <= bubble.center.x) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT,
+                edgeAt = x,
+                at = y,
+                bandLo = y,
+                bandHi = y,
+                edgeLo = bubble.top,
+                edgeHi = bubble.bottom,
             )
         } else {
             for (p in edgePoints(
@@ -6877,11 +6934,14 @@ private fun arrowSideExits(
                 edgeAt = x,
                 outward = if (x <= bubble.center.x) -1 else 1,
             )) {
-                out += ArrowExit(
-                    Offset(x, p.at), horizontal = true,
-                    lo = bandLow(p, loY, hiY), hi = bandHigh(p, loY, hiY),
-                    edgeLo = bubble.top, edgeHi = bubble.bottom,
+                out += arrowEnd(
                     edge = if (x <= bubble.center.x) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT,
+                    edgeAt = x,
+                    at = p.at,
+                    bandLo = bandLow(p, loY, hiY),
+                    bandHi = bandHigh(p, loY, hiY),
+                    edgeLo = bubble.top,
+                    edgeHi = bubble.bottom,
                     breakout = p.breakout,
                     corner = p.corner,
                 )
@@ -6897,10 +6957,14 @@ private fun arrowSideExits(
         // [ArrowPath.betterThan]（都是侧边出线，一折的 L 赢过先横后竖再横的之字形）。
         for (y in extraSideYs) {
             if (y < bubble.top + eps || y > bubble.bottom - eps) continue
-            out += ArrowExit(
-                Offset(x, y), horizontal = true, lo = y, hi = y,
-                edgeLo = bubble.top, edgeHi = bubble.bottom,
+            out += arrowEnd(
                 edge = if (x <= bubble.center.x) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT,
+                edgeAt = x,
+                at = y,
+                bandLo = y,
+                bandHi = y,
+                edgeLo = bubble.top,
+                edgeHi = bubble.bottom,
             )
         }
     }
@@ -6913,11 +6977,14 @@ private fun arrowSideExits(
             edgeAt = y,
             outward = if (y <= bubble.center.y) -1 else 1,
         )) {
-            out += ArrowExit(
-                Offset(p.at, y), horizontal = false,
-                lo = bandLow(p, loX, hiX), hi = bandHigh(p, loX, hiX),
-                edgeLo = bubble.left, edgeHi = bubble.right,
+            out += arrowEnd(
                 edge = if (y <= bubble.center.y) ARROW_EDGE_TOP else ARROW_EDGE_BOTTOM,
+                edgeAt = y,
+                at = p.at,
+                bandLo = bandLow(p, loX, hiX),
+                bandHi = bandHigh(p, loX, hiX),
+                edgeLo = bubble.left,
+                edgeHi = bubble.right,
                 breakout = p.breakout,
                 corner = p.corner,
             )
@@ -6957,7 +7024,7 @@ private fun arrowExit(
     relation: NoteArrowRelation,
     bubble: Rect,
     anchor: Rect,
-): ArrowExit {
+): ArrowEnd {
     val (loY, hiY) = bandOf(bubble.top + NOTE_GEOM_EPS, bubble.bottom - NOTE_GEOM_EPS)
     val (loX, hiX) = bandOf(bubble.left + NOTE_GEOM_EPS, bubble.right - NOTE_GEOM_EPS)
     val yAt = clampInset(loY, hiY, bubble.center.y)
@@ -6965,46 +7032,46 @@ private fun arrowExit(
     return when (side) {
         // 右下 / 右上 / 左下 / 左上：从**朝正文那条竖边**横着出去，再 90° 竖回文字。
         NoteSide.BELOW_RIGHT, NoteSide.ABOVE_RIGHT, NoteSide.RIGHT ->
-            ArrowExit(
+            ArrowEnd(
                 Offset(bubble.left, yAt), horizontal = true, lo = loY, hi = hiY,
                 edgeLo = bubble.top, edgeHi = bubble.bottom,
             )
         NoteSide.BELOW_LEFT, NoteSide.ABOVE_LEFT, NoteSide.LEFT ->
-            ArrowExit(
+            ArrowEnd(
                 Offset(bubble.right, yAt), horizontal = true, lo = loY, hi = hiY,
                 edgeLo = bubble.top, edgeHi = bubble.bottom,
             )
-        NoteSide.BELOW -> ArrowExit(
+        NoteSide.BELOW -> ArrowEnd(
             Offset(xAt, bubble.top), horizontal = false, lo = loX, hi = hiX,
             edgeLo = bubble.left, edgeHi = bubble.right,
         )
-        NoteSide.ABOVE -> ArrowExit(
+        NoteSide.ABOVE -> ArrowEnd(
             Offset(xAt, bubble.bottom), horizontal = false, lo = loX, hi = hiX,
             edgeLo = bubble.left, edgeHi = bubble.right,
         )
         null, NoteSide.OTHER -> when (relation) {
-            NoteArrowRelation.RIGHT -> ArrowExit(
+            NoteArrowRelation.RIGHT -> ArrowEnd(
                 Offset(bubble.left, yAt), true, loY, hiY, bubble.top, bubble.bottom,
             )
-            NoteArrowRelation.LEFT -> ArrowExit(
+            NoteArrowRelation.LEFT -> ArrowEnd(
                 Offset(bubble.right, yAt), true, loY, hiY, bubble.top, bubble.bottom,
             )
-            NoteArrowRelation.ABOVE -> ArrowExit(
+            NoteArrowRelation.ABOVE -> ArrowEnd(
                 Offset(xAt, bubble.bottom), false, loX, hiX, bubble.left, bubble.right,
             )
-            NoteArrowRelation.BELOW -> ArrowExit(
+            NoteArrowRelation.BELOW -> ArrowEnd(
                 Offset(xAt, bubble.top), false, loX, hiX, bubble.left, bubble.right,
             )
             // 斜靠：竖直方向先分开就先竖着出去，否则横着出去。
             NoteArrowRelation.SIDE -> if (anchor.bottom <= bubble.top || anchor.top >= bubble.bottom) {
                 val up = anchor.bottom <= bubble.top
-                ArrowExit(
+                ArrowEnd(
                     Offset(xAt, if (up) bubble.top else bubble.bottom), false, loX, hiX,
                     bubble.left, bubble.right,
                 )
             } else {
                 val leftward = anchor.right <= bubble.left
-                ArrowExit(
+                ArrowEnd(
                     Offset(if (leftward) bubble.left else bubble.right, yAt), true, loY, hiY,
                     bubble.top, bubble.bottom,
                 )
@@ -7037,7 +7104,7 @@ private fun arrowEntries(
     bubble: Rect,
     glyph: Rect,
     box: Rect,
-    exit: ArrowExit,
+    exit: ArrowEnd,
     horizontal: Boolean,
     /** 附近障碍：沿边取点时拿它们的边当候选（贴着字缝穿出去）。 */
     obstacles: List<Rect> = emptyList(),
@@ -7045,7 +7112,7 @@ private fun arrowEntries(
     breakoutAllowed: Boolean = false,
     /** 划线标注的禁触带（这一行的墨迹 + 这条线）：竖着进时停在它外侧。 */
     noTouch: Rect? = null,
-): List<ArrowEntry> {
+): List<ArrowEnd> {
     val h = glyph.height
     if (horizontal) {
         // 横进的 y 夹在字身中部，碰不到字下方的划线，x 仍停在字墨迹的边上。
@@ -7059,10 +7126,14 @@ private fun arrowEntries(
             floatArrayOf(exit.point.y), obstacles, vertical = false,
             breakoutAllowed = breakoutAllowed,
         ).map { p ->
-            ArrowEntry(
-                Offset(x, p.at), horizontal = true,
-                lo = bandLow(p, bandA, bandB), hi = bandHigh(p, bandA, bandB),
-                edgeLo = glyph.top, edgeHi = glyph.bottom, edge = edge,
+            arrowEnd(
+                edge = edge,
+                edgeAt = x,
+                at = p.at,
+                bandLo = bandLow(p, bandA, bandB),
+                bandHi = bandHigh(p, bandA, bandB),
+                edgeLo = glyph.top,
+                edgeHi = glyph.bottom,
                 breakout = p.breakout,
                 corner = p.corner,
             )
@@ -7078,10 +7149,14 @@ private fun arrowEntries(
         floatArrayOf(exit.point.x), obstacles, vertical = true,
         breakoutAllowed = breakoutAllowed,
     ).map { p ->
-        ArrowEntry(
-            Offset(p.at, y), horizontal = false,
-            lo = bandLow(p, bandA, bandB), hi = bandHigh(p, bandA, bandB),
-            edgeLo = glyph.left, edgeHi = glyph.right, edge = edge,
+        arrowEnd(
+            edge = edge,
+            edgeAt = y,
+            at = p.at,
+            bandLo = bandLow(p, bandA, bandB),
+            bandHi = bandHigh(p, bandA, bandB),
+            edgeLo = glyph.left,
+            edgeHi = glyph.right,
             breakout = p.breakout,
             corner = p.corner,
         )

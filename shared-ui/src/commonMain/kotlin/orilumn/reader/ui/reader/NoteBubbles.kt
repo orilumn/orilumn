@@ -27,6 +27,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import orilumn.reader.engine.skia.NoteTextLayout
 import orilumn.reader.engine.skia.NoteTextSpec
 import kotlin.math.abs
@@ -467,7 +471,8 @@ internal object EstimatedNoteTextSizer : NoteTextSizer {
  * 而且纯函数重算一遍也还是同一个值。
  */
 internal class CachingNoteTextSizer(
-    private val delegate: NoteTextSizer,
+    /** 真排版尺子：并行布点时每条批注各包一层自己的缓存，共用的只有这把纯函数尺子。 */
+    val delegate: NoteTextSizer,
     private val maxEntries: Int = 4096,
 ) : NoteTextSizer {
 
@@ -1260,6 +1265,8 @@ internal fun noteCandidates(
 ): List<NoteCandidate> {
     val text = note.text.trim()
     if (text.isEmpty() || note.rects.isEmpty() || lines.isEmpty() || freeRects.isEmpty()) return emptyList()
+    // 空白表切格：columnRects / bandRects 每次调用不再整表过滤（见 [FreeRectGrid]）。
+    val freeGrid = FreeRectGrid(freeRects)
     val total = text.count { it != '\n' }
     if (total == 0) return emptyList()
     val anchor = rectUnion(note.rects)
@@ -1567,23 +1574,32 @@ internal fun noteCandidates(
      * 明明旁边还有能折行的竖条，却只能打省略号。两个都生成，由分配阶段按「整句优先」挑。
      */
     fun columnRects(x: Float, row: Rect, toRight: Boolean): List<Rect> {
-        val yHint = row.center.y
-        val cols = freeRects.filter { f ->
-            x >= f.left - NOTE_GEOM_EPS && x <= f.right + NOTE_GEOM_EPS &&
-                (if (toRight) f.right - x else x - f.left) > 1f &&
-                // 必须与这一行**纵向相交**：整块空白都在行下方，那是「下」不是「右」。
-                f.top < row.bottom - NOTE_GEOM_EPS && f.bottom > row.top + NOTE_GEOM_EPS
+        val value = run {
+            val yHint = row.center.y
+            // 纵向相交的池与 x 无关：页级缓存（见 [FreeRectGrid.rowPool]）；横向含不含 x 这里再过滤。
+            val cols = ArrayList<Rect>()
+            for (f in freeGrid.rowPool(row.top, row.bottom)) {
+                if (x >= f.left - NOTE_GEOM_EPS && x <= f.right + NOTE_GEOM_EPS &&
+                    (if (toRight) f.right - x else x - f.left) > 1f
+                ) {
+                    cols.add(f)
+                }
+            }
+            if (cols.isEmpty()) emptyList()
+            else {
+                val atY = cols.filter { yHint >= it.top - NOTE_GEOM_EPS && yHint <= it.bottom + NOTE_GEOM_EPS }
+                if (atY.isEmpty()) {
+                    val nearest = cols.minWithOrNull(compareBy({ abs(it.center.y - yHint) }, { -it.height }))
+                    listOfNotNull(nearest)
+                } else {
+                    fun room(f: Rect) = if (toRight) f.right - x else x - f.left
+                    val widest = atY.maxWithOrNull(compareBy({ room(it) }, { it.height }))
+                    val tallest = atY.maxWithOrNull(compareBy({ it.height }, { room(it) }))
+                    listOfNotNull(widest, tallest).distinct()
+                }
+            }
         }
-        if (cols.isEmpty()) return emptyList()
-        val atY = cols.filter { yHint >= it.top - NOTE_GEOM_EPS && yHint <= it.bottom + NOTE_GEOM_EPS }
-        if (atY.isEmpty()) {
-            val nearest = cols.minWithOrNull(compareBy({ abs(it.center.y - yHint) }, { -it.height }))
-            return listOfNotNull(nearest)
-        }
-        fun room(f: Rect) = if (toRight) f.right - x else x - f.left
-        val widest = atY.maxWithOrNull(compareBy({ room(it) }, { it.height }))
-        val tallest = atY.maxWithOrNull(compareBy({ it.height }, { room(it) }))
-        return listOfNotNull(widest, tallest).distinct()
+        return value
     }
 
     /**
@@ -1593,34 +1609,38 @@ internal fun noteCandidates(
      * 应该让后者参与竞争（整句优先），而不是先被薄空白截断。
      */
     fun bandRects(y: Float, xHint: Float, below: Boolean): List<Rect> {
-        // 障碍按 `marginY` 外扩，空白带的上 / 下缘会比「行盒边 + 2px」晚 / 早几像素：
-        // 斜向的 y 恰好落在带外 1~2px 时，整块宽空白就被漏掉，只剩页边距那条窄缝
-        // （真机「用 var 声明」：本行下方整带宽 1808px，却只找到左侧 198px 的窄列，
-        // 框被挤到页左、框右缘离选区右缘差了四个字）。这里按一个 marginY 容差认带，
-        // 落位时仍由 `top = max(row.rect.bottom + 2, f.top)` 把框顶推到真正的空白里。
-        val band = freeRects.filter {
-            y >= it.top - marginY - NOTE_GEOM_EPS && y <= it.bottom + marginY + NOTE_GEOM_EPS
+        val value = run {
+            // 障碍按 `marginY` 外扩，空白带的上 / 下缘会比「行盒边 + 2px」晚 / 早几像素：
+            // 斜向的 y 恰好落在带外 1~2px 时，整块宽空白就被漏掉，只剩页边距那条窄缝
+            // （真机「用 var 声明」：本行下方整带宽 1808px，却只找到左侧 198px 的窄列，
+            // 框被挤到页左、框右缘离选区右缘差了四个字）。这里按一个 marginY 容差认带，
+            // 落位时仍由 `top = max(row.rect.bottom + 2, f.top)` 把框顶推到真正的空白里。
+            // 查询条件与 xHint 无关：页级缓存里同一条带只问一次（见 [FreeRectGrid.bandPool]）。
+            val band = freeGrid.bandPool(y, below, marginY)
+            if (band.isEmpty()) emptyList()
+            else {
+                fun depth(f: Rect) = if (below) f.bottom - y else y - f.top
+                fun dx(f: Rect) = when {
+                    xHint > f.right -> xHint - f.right
+                    xHint < f.left -> f.left - xHint
+                    else -> 0f
+                }
+                // 先排除「连一行都放不下」的薄缝（贴边的切口），再按横向距离、可用进深取。
+                val need = if (metrics.framed) metrics.lineH else metrics.inkHeight(1)
+                val usable = band.filter { depth(it) >= need - marginY - NOTE_GEOM_EPS }
+                val pool = usable.ifEmpty { band }
+                // **不能只留「最近 / 最深」两块**（2026-10-24 用户定口）：锚在行首时斜向基准点落在左边，
+                // 页面左侧页边距那条窄缝既更近又更深，于是正文右侧的大块空白被整块挤掉——
+                // 真机上就是「上一行右侧明明空着，却直接跳到隔两行」。这里按面积先取前几块，
+                // 再补上横向最近、进深最大的各一块，让宽而矮的空白和窄而高的空白都能参与竞争。
+                val picked = ArrayList<Rect>(5)
+                pool.sortedByDescending { it.width * it.height }.take(3).forEach { picked += it }
+                pool.minWithOrNull(compareBy({ dx(it) }, { -depth(it) }, { -it.width }))?.let { picked += it }
+                pool.maxWithOrNull(compareBy({ depth(it) }, { -dx(it) }, { it.width }))?.let { picked += it }
+                picked.distinct()
+            }
         }
-        if (band.isEmpty()) return emptyList()
-        fun depth(f: Rect) = if (below) f.bottom - y else y - f.top
-        fun dx(f: Rect) = when {
-            xHint > f.right -> xHint - f.right
-            xHint < f.left -> f.left - xHint
-            else -> 0f
-        }
-        // 先排除「连一行都放不下」的薄缝（贴边的切口），再按横向距离、可用进深取。
-        val need = if (metrics.framed) metrics.lineH else metrics.inkHeight(1)
-        val usable = band.filter { depth(it) >= need - marginY - NOTE_GEOM_EPS }
-        val pool = usable.ifEmpty { band }
-        // **不能只留「最近 / 最深」两块**（2026-10-24 用户定口）：锚在行首时斜向基准点落在左边，
-        // 页面左侧页边距那条窄缝既更近又更深，于是正文右侧的大块空白被整块挤掉——
-        // 真机上就是「上一行右侧明明空着，却直接跳到隔两行」。这里按面积先取前几块，
-        // 再补上横向最近、进深最大的各一块，让宽而矮的空白和窄而高的空白都能参与竞争。
-        val picked = ArrayList<Rect>(5)
-        pool.sortedByDescending { it.width * it.height }.take(3).forEach { picked += it }
-        pool.minWithOrNull(compareBy({ dx(it) }, { -depth(it) }, { -it.width }))?.let { picked += it }
-        pool.maxWithOrNull(compareBy({ depth(it) }, { -dx(it) }, { it.width }))?.let { picked += it }
-        return picked.distinct()
+        return value
     }
 
     /**
@@ -2874,12 +2894,12 @@ internal fun noteBubblePlacements(
     }
     // 候选：整页每块空白都算（规则 1 只比距离，不再按圈分批要空白），
     // 而且只要**整句放得下**的候选项——规则 8 取消了截断：折行都放不下就直接塌成小图标。
-    fun generate(note: NoteInk): List<NoteCandidate> = noteCandidates(
+    fun generate(note: NoteInk, sizer: NoteTextSizer): List<NoteCandidate> = noteCandidates(
         note = note,
         lines = lines,
         freeRects = freeRects,
         metrics = metrics,
-        sizer = noteTextSizer,
+        sizer = sizer,
         // 「一个汉字」按正文字号算：斜向摆法要据此把框挪开首 / 末字符。
         charWidthPx = body,
         otherRowLeft = otherRowLefts.getValue(note.annotationId),
@@ -2889,9 +2909,25 @@ internal fun noteBubblePlacements(
         completeOnly = true,
     )
 
+    // 候选生成逐条独立：并行跑、按固定顺序合并，输出与串行逐字相同。共用的可变状态只有
+    // 尺子缓存与空白网格，各条改用独立实例（引擎尺子是纯函数 + 进程级缓存，线程口径见
+    // [orilumn.reader.engine.skia.NoteTextLayout]）；runBlocking 只阻塞布点车道自己，
+    // 工作线程在默认池上。
+    val generated = runBlocking {
+        ordered.map { note ->
+            async(Dispatchers.Default) {
+                val sizer = if (noteTextSizer is CachingNoteTextSizer) {
+                    CachingNoteTextSizer(noteTextSizer.delegate)
+                } else {
+                    noteTextSizer
+                }
+                note.annotationId to generate(note, sizer)
+            }
+        }.awaitAll().toMap()
+    }
     val candidatesByNote = HashMap<Long, List<NoteCandidate>>(ordered.size)
     for (note in ordered) {
-        val list = generate(note)
+        val list = generated.getValue(note.annotationId)
         if (list.isNotEmpty()) candidatesByNote[note.annotationId] = list
     }
 
@@ -2962,6 +2998,7 @@ internal fun noteBubblePlacements(
     }
     val drawn = ArrayList<NoteArrow>(out.size)
     val arrowById = HashMap<Long, NoteArrow?>(out.size)
+    var routeMaxMs = 0L
     for (b in routeOrder) {
         // 小图标形态没有可指向的框，本来就不画箭头（§2.1）。
         if (b.compact) continue
@@ -3001,6 +3038,7 @@ internal fun noteBubblePlacements(
             .filter { it.annotationId != b.annotationId && !it.compact }
             .mapNotNull { bubbleRects[it.annotationId] }
             .toList()
+        val routeMark = TimeSource.Monotonic.markNow()
         val arrow = routeNoteArrow(
             bubble = self,
             inkRects = ink,
@@ -3021,6 +3059,8 @@ internal fun noteBubblePlacements(
             marginSide = marginSide,
             bubbleSolid = noteFramed,
         )
+        val routeMs = routeMark.elapsedNow().inWholeMilliseconds
+        if (routeMs > routeMaxMs) routeMaxMs = routeMs
         if (arrow != null) drawn += arrow
         arrowById[b.annotationId] = arrow
     }
@@ -3033,6 +3073,7 @@ internal fun noteBubblePlacements(
             " free=$freeMs cand=$candMs assign=$assignMs" +
             " route=${placeMark.elapsedNow().inWholeMilliseconds - freeMs - candMs - assignMs}" +
             " tries=$noteArrowRouteTries" +
+            " routeMax=$routeMaxMs" +
             " total=${placeMark.elapsedNow().inWholeMilliseconds}",
     )
     return routed
@@ -7048,6 +7089,111 @@ private fun canStillWin(
 
 /** 候选路径的实测次数（真机排查用：一页引线慢的时候先看这个数）。 */
 internal var noteArrowRouteTries: Int = 0
+
+/**
+ * 空白表的空间网格：列 / 带空白查询（[noteCandidates] 的 columnRects / bandRects）原先每次调用
+ * 都整表过滤（真机一页 1576 次调用、579ms），切格后查询只扫与查询带相交的格子。
+ *
+ * 建格时每个矩形进它碰到的**所有**格子；查询返回「与给定纵向带相交（且可选含给定横坐标）」的
+ * 全部矩形下标——是精确判据答案的**超集**，调用方仍原样跑原判据，输出与整表扫描逐字相同。
+ * 返回下标按原表序排好，让下游的稳定排序 / 取最值与旧顺序逐字一致。
+ */
+internal class FreeRectGrid(rects: List<Rect>, private val cellPx: Float = 256f) {
+    private val all: List<Rect> = rects
+    private val rowBands = HashMap<Int, ArrayList<Int>>()
+    private val bandCols = HashMap<Long, ArrayList<Int>>()
+    private val stamp = IntArray(rects.size)
+    private var querySeq = 0
+
+    /**
+     * 带空白查询的缓存：键 = (below, y 位模式)。查询条件里没有 xHint（它只是取位提示），
+     * 同一条带被三个 xHint 变体与同行不同环反复问 —— 只问第一次。
+     * [marginY] 在一页内恒定（度量随版面），不进键。网格逐条批注自建（并行生成不共可变状态），
+     * 缓存因此只在一条批注内共享。
+     */
+    private val bandPools = HashMap<Boolean, HashMap<Int, List<Rect>>>()
+
+    /** 列空白的纵向池缓存：键 = (行上缘位模式, 行下缘位模式)。x 过滤与取位留给调用方。 */
+    private val rowPools = HashMap<Long, List<Rect>>()
+
+    /** 与纵向带 [y - marginY]..[y + marginY] 相交的空白（[below] 只影响后续取位，不影响池）。 */
+    fun bandPool(y: Float, below: Boolean, marginY: Float): List<Rect> {
+        val byY = bandPools.getOrPut(below) { HashMap() }
+        byY[y.toRawBits()]?.let { return it }
+        val out = ArrayList<Rect>()
+        for (idx in query(y - marginY - NOTE_GEOM_EPS, y + marginY + NOTE_GEOM_EPS)) {
+            val f = all[idx]
+            if (y >= f.top - marginY - NOTE_GEOM_EPS && y <= f.bottom + marginY + NOTE_GEOM_EPS) {
+                out.add(f)
+            }
+        }
+        byY[y.toRawBits()] = out
+        return out
+    }
+
+    /** 与行盒 [rowTop]..[rowBottom] 纵向相交的空白；横向含不含 [x] 由调用方再过滤。 */
+    fun rowPool(rowTop: Float, rowBottom: Float): List<Rect> {
+        val key = (rowTop.toRawBits().toLong() shl 32) or
+            (rowBottom.toRawBits().toLong() and 0xFFFFFFFFL)
+        rowPools[key]?.let { return it }
+        val out = ArrayList<Rect>()
+        for (idx in query(rowTop, rowBottom)) {
+            val f = all[idx]
+            if (f.top < rowBottom - NOTE_GEOM_EPS && f.bottom > rowTop + NOTE_GEOM_EPS) out.add(f)
+        }
+        rowPools[key] = out
+        return out
+    }
+
+    init {
+        for ((idx, f) in rects.withIndex()) {
+            val r0 = kotlin.math.floor(f.top / cellPx).toInt()
+            val r1 = kotlin.math.floor(f.bottom / cellPx).toInt()
+            val c0 = kotlin.math.floor(f.left / cellPx).toInt()
+            val c1 = kotlin.math.floor(f.right / cellPx).toInt()
+            for (r in r0..r1) {
+                (rowBands.getOrPut(r) { ArrayList(4) }).add(idx)
+                for (c in c0..c1) {
+                    (bandCols.getOrPut((r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)) {
+                        ArrayList(4)
+                    }).add(idx)
+                }
+            }
+        }
+    }
+
+    /** 与纵向带 [top]..[bottom] 相交的矩形下标（[x] 非空时还要求含该横坐标）。 */
+    fun query(top: Float, bottom: Float, x: Float? = null): List<Int> {
+        val seq = ++querySeq
+        val out = ArrayList<Int>(8)
+        val r0 = kotlin.math.floor((top - NOTE_GEOM_EPS) / cellPx).toInt()
+        val r1 = kotlin.math.floor((bottom + NOTE_GEOM_EPS) / cellPx).toInt()
+        val c0 = if (x == null) null else kotlin.math.floor((x - NOTE_GEOM_EPS) / cellPx).toInt()
+        val c1 = if (x == null) null else kotlin.math.floor((x + NOTE_GEOM_EPS) / cellPx).toInt()
+        for (r in r0..r1) {
+            if (c0 == null || c1 == null) {
+                for (idx in rowBands[r] ?: continue) {
+                    if (stamp[idx] != seq) {
+                        stamp[idx] = seq
+                        out.add(idx)
+                    }
+                }
+            } else {
+                for (c in c0..c1) {
+                    for (idx in bandCols[(r.toLong() shl 32) or (c.toLong() and 0xFFFFFFFFL)] ?: continue) {
+                        if (stamp[idx] != seq) {
+                            stamp[idx] = seq
+                            out.add(idx)
+                        }
+                    }
+                }
+            }
+        }
+        out.sort()
+        return out
+    }
+}
+
 
 /**
  * 候选是否「进了自己的框」或「横穿自己锚点那一行」——兜底判据里排在最前面的两项，

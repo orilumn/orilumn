@@ -8,6 +8,7 @@ import kotlin.math.min
 import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import orilumn.reader.engine.skia.DrawLine
@@ -3911,6 +3912,65 @@ class NoteBubblesTest {
         assertTrue("装不下一个字的碎片应被丢掉，实际=$free", free.all { it.width >= 5f && it.height >= 5f })
     }
 
+    @Test
+    fun `free rect cache hits on identical inputs and recomputes on changed obstacles`() {
+        FreeRectCache.clear()
+        val bounds = rect(0f, 0f, 100f, 100f)
+        val obstacles = listOf(rect(10f, 10f, 20f, 20f))
+        var computes = 0
+        fun compute(b: Rect, obs: List<Rect>, w: Float, h: Float) =
+            maximalFreeRects(b, obs, w, h).also { computes++ }
+
+        val first = FreeRectCache.getOrCompute(bounds, obstacles, 1f, 1f) { compute(bounds, obstacles, 1f, 1f) }
+        // 同输入再问：命中同一实例，不现算。
+        val second = FreeRectCache.getOrCompute(bounds, obstacles, 1f, 1f) { compute(bounds, obstacles, 1f, 1f) }
+        assertEquals("命中应复用同一列表", first, second)
+        assertEquals("命中不该现算", 1, computes)
+
+        // 结构相等的不同列表实例（改批注文字后重建的障碍表）也算命中。
+        val copy = obstacles.map { rect(it.left, it.top, it.right, it.bottom) }
+        val third = FreeRectCache.getOrCompute(bounds, copy, 1f, 1f) { compute(bounds, copy, 1f, 1f) }
+        assertEquals(first, third)
+        assertEquals(1, computes)
+
+        // 障碍变 → 现算；宽高变 → 现算。
+        val grown = obstacles + rect(50f, 50f, 60f, 60f)
+        val fourth = FreeRectCache.getOrCompute(bounds, grown, 1f, 1f) { compute(bounds, grown, 1f, 1f) }
+        assertNotEquals("障碍变了不该复用", first, fourth)
+        assertEquals(2, computes)
+        // minW=50：宽 10px 的左侧条装不下，应被丢掉——结果与 first 不同。
+        val fifth = FreeRectCache.getOrCompute(bounds, obstacles, 50f, 1f) { compute(bounds, obstacles, 50f, 1f) }
+        assertNotEquals("最小宽变了不该复用", first, fifth)
+        assertEquals(3, computes)
+        FreeRectCache.clear()
+    }
+
+    @Test
+    fun `free rect cache evicts beyond eight pages`() {
+        FreeRectCache.clear()
+        var computes = 0
+        fun key(i: Float): Pair<Rect, List<Rect>> {
+            val bounds = rect(0f, 0f, 100f, 100f + i)
+            return bounds to listOf(rect(10f, 10f, 20f, 20f))
+        }
+        fun compute(bounds: Rect, obstacles: List<Rect>) =
+            maximalFreeRects(bounds, obstacles, 1f, 1f).also { computes++ }
+
+        // 塞满 8 页后再放第 9 页：最老的（键 0）应被挤掉。
+        for (i in 0..8) {
+            val (bounds, obstacles) = key(i.toFloat())
+            FreeRectCache.getOrCompute(bounds, obstacles, 1f, 1f) { compute(bounds, obstacles) }
+        }
+        assertEquals("9 页各算一次", 9, computes)
+        val (evictedBounds, evictedObstacles) = key(0f)
+        FreeRectCache.getOrCompute(evictedBounds, evictedObstacles, 1f, 1f) { compute(evictedBounds, evictedObstacles) }
+        assertEquals("被挤掉的老页要重算", 10, computes)
+        // 最新的键 8 仍在缓存里。
+        val (latestBounds, latestObstacles) = key(8f)
+        FreeRectCache.getOrCompute(latestBounds, latestObstacles, 1f, 1f) { compute(latestBounds, latestObstacles) }
+        assertEquals("最新一页仍命中", 10, computes)
+        FreeRectCache.clear()
+    }
 
     @Test
     fun `width estimate counts wide characters wider`() {

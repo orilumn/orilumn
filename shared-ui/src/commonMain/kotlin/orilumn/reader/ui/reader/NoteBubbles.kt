@@ -2863,14 +2863,14 @@ internal fun noteBubblePlacements(
     // 行盒（正文每一行的框）：竖着进时箭头停在它的边框上（引线规则第 9 条）。
     val lineBoxes = lines.map { it.rect }
     val arrowSolids = obstacles.figures + obstacles.tables + obstacles.strokes
-    val freeRects = maximalFreeRects(
-        bounds = blankBounds,
-        obstacles = inflatedObstacles,
-        minW = max(small * 1.2f, 1f),
-        // 框是透明的（读者关掉底色与边框）时行距那一段不占地方：整行宽、只放得下字墨迹的
-        // 段间空白也是一块能用的空白，不能在这里就按整行行盒丢掉（2026-12-08 用户定口）。
-        minH = if (metrics.framed) lineH else metrics.inkHeight(1),
-    )
+    // 空白表跨排版缓存：只改批注文字 / 回翻重排时障碍不变，切分结果直接复用（见 [FreeRectCache]）。
+    val freeMinW = max(small * 1.2f, 1f)
+    // 框是透明的（读者关掉底色与边框）时行距那一段不占地方：整行宽、只放得下字墨迹的
+    // 段间空白也是一块能用的空白，不能在这里就按整行行盒丢掉（2026-12-08 用户定口）。
+    val freeMinH = if (metrics.framed) lineH else metrics.inkHeight(1)
+    val freeRects = FreeRectCache.getOrCompute(blankBounds, inflatedObstacles, freeMinW, freeMinH) {
+        maximalFreeRects(blankBounds, inflatedObstacles, freeMinW, freeMinH)
+    }
     val freeMs = placeMark.elapsedNow().inWholeMilliseconds
 
     // 同一行有多条批注时，落在这一行上方 / 下方的框要让过**左侧那条**首字那一格
@@ -3204,6 +3204,47 @@ internal fun tightLineInk(line: Rect, glyphInk: List<Rect>): Rect {
         bottom = max(bottom, g.bottom)
     }
     return if (bottom <= top) line else Rect(line.left, top, line.right, bottom)
+}
+
+/**
+ * 空白表的跨排版缓存（性能优化，方案见 docs/旁注布点-性能优化方案.md §2.1）。
+ *
+ * 空白表只依赖（版面边界 + 障碍集 + 最小宽高），**不依赖批注文字**：只改批注文字、
+ * 回翻重排时障碍逐字节相同，却每次重切（真机 free 段 0.35~0.46s）。这里按键缓存切分结果。
+ *
+ * 键存**完整输入**做结构相等比较，不是只存哈希——哈希碰撞串页不可接受，而障碍表
+ * 单页只有几百个矩形，比较与存储都可忽略。LRU 保 8 页：翻页回看的邻页数量级就够，
+ * 内存单页几 KB。布点车道与并行候选块可能并发进来，锁住。
+ */
+internal object FreeRectCache {
+    private const val MAX_ENTRIES = 8
+
+    private data class Key(
+        val bounds: Rect,
+        val obstacles: List<Rect>,
+        val minW: Float,
+        val minH: Float,
+    )
+
+    private val cache = object : LinkedHashMap<Key, List<Rect>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, List<Rect>>): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    /** 命中返回同一列表实例（[maximalFreeRects] 的结果只读共享）；未命中现算并存入。 */
+    fun getOrCompute(
+        bounds: Rect,
+        obstacles: List<Rect>,
+        minW: Float,
+        minH: Float,
+        compute: () -> List<Rect>,
+    ): List<Rect> = kotlin.synchronized(cache) {
+        val key = Key(bounds, obstacles, minW, minH)
+        cache[key] ?: compute().also { cache[key] = it }
+    }
+
+    /** 测试用：清空缓存，回到冷启动状态。 */
+    fun clear() = kotlin.synchronized(cache) { cache.clear() }
 }
 
 /**

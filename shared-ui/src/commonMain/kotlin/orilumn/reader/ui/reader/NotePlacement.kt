@@ -186,7 +186,7 @@ private fun bestFeasibleCandidate(
     marginX: Float,
     marginY: Float,
     em: Float,
-    neck: Float,
+    minVerticalGap: Float,
     metrics: NoteMetrics?,
 ): Pair<NoteCandidate, Boolean>? {
     fun free(c: NoteCandidate): Boolean = blocked.none { c.conflicts(it, marginX, marginY) }
@@ -208,7 +208,7 @@ private fun bestFeasibleCandidate(
                 marginX,
                 marginY,
                 em,
-                neck,
+                minVerticalGap,
                 srcRects = note.rects,
                 metrics = metrics,
             )
@@ -249,8 +249,11 @@ internal fun placeNotesByDistance(
     marginY: Float,
     /** 旁注字号（px）：规则 4 的 1em 空档按它量。 */
     em: Float,
-    /** 竖直引线至少要留的缝（px，见 `noteArrowNeckPx`）：短到画不下箭头的位置不让滑动落进去。 */
-    neck: Float = 0f,
+    /**
+     * 正上 / 正下竖直引线要留的空档（px，= 1em）：沿空白滑动时不许把框贴得比它更近；
+     * 0 = 不量（纯几何测试）。
+     */
+    minVerticalGap: Float = 0f,
     /** 旁注度量：透明框按字墨迹量滑动后的框高与边界；缺省按整框。 */
     metrics: NoteMetrics? = null,
 ): List<NoteChoice> {
@@ -269,7 +272,7 @@ internal fun placeNotesByDistance(
     fun bestFor(note: NoteInk): Pair<NoteCandidate, Boolean>? =
         bestFeasibleCandidate(
             note, sorted.getValue(note.annotationId), order, placedCands,
-            marginX, marginY, em, neck, metrics,
+            marginX, marginY, em, minVerticalGap, metrics,
         )
 
     while (remaining.isNotEmpty()) {
@@ -313,6 +316,10 @@ internal fun noteRectsConflict(a: Rect, b: Rect, marginX: Float, marginY: Float)
  * （[NoteMetrics.verticalBottomLead]，2026-12-09「弹簧」）；最后按退路档加行高
  * （退路口径见 [NoteCandidate.retreatLines]）。滑出来的格子必须与候选表里的格子用同一把尺子比。
  *
+ * 2026-12-12 用户定口「上方与下方空白等高时，上方应优先」：上下两侧的可见空档只差框自己
+ * 那点内缩时（真机「弹簧」：上方 18.5px、下方 15.2px），名次算同距，交给方向决胜（上先）。
+ * 优惠固定 [NOTE_UP_BIAS_EM]，远的照样输——只把「本来就该算一样高」的两侧拉平。
+ *
  * @param sideOneLine 锚点自己那一行有没有「一行放下整条批注」的侧边空档（生成期事实）。
  * @param retreatLines 这条候选要额外计的退路行数；滑动端沿用生成时算好的值。
  * @param fallbackLineH `metrics == null` 时的行高（旧调用与纯几何测试）。
@@ -333,8 +340,17 @@ internal fun noteRankDistance(
     } else {
         0f
     }
-    return max(0f, rankedGap - lead) + retreatLines * (metrics?.lineH ?: fallbackLineH)
+    val upBias = if (metrics != null && side.isAboveFamily) metrics.em * NOTE_UP_BIAS_EM else 0f
+    return max(0f, rankedGap - lead - upBias) + retreatLines * (metrics?.lineH ?: fallbackLineH)
 }
+
+/**
+ * 上方候选的名次优惠（单位 em，2026-12-12 用户定口）。
+ *
+ * 上下两块空档看起来一样高时选上方：原文字墨迹在行盒里偏下，正下那条的可见空档天生比
+ * 正上少几像素；不补这一下，同一处空白会一会儿排上、一会儿排下（真机「弹簧」）。
+ */
+internal const val NOTE_UP_BIAS_EM: Float = 0.25f
 
 /**
  * 在候选自己的那块空白里把框滑到最近的空位（规则 6）。
@@ -349,8 +365,8 @@ internal fun slideWithinBlank(
     marginX: Float,
     marginY: Float,
     em: Float,
-    /** 竖直进线的最小缝（见 [noteVerticalNeckOk]）：0 = 不量。 */
-    neck: Float = 0f,
+    /** 正上 / 正下的竖直空档门槛（见 [noteVerticalGapOk]）：0 = 不量。 */
+    minVerticalGap: Float = 0f,
     /** 原文选区矩形（规则 4 的横向凸出按它量）；缺省 = [anchors]。 */
     srcRects: List<Rect> = anchors,
     /**
@@ -415,7 +431,7 @@ internal fun slideWithinBlank(
                 if (placed.any { noteRectsConflict(solid, it.solid, marginX, marginY) }) continue
                 if (!noteRule4Ok(solid, union, em, c.snugMargin, srcUnion)) continue
                 if (!noteCorridorOk(solid, union, em, corridorGap, f, srcUnion)) continue
-                if (!noteVerticalNeckOk(solid, union, neck, c.snugMargin, c.anchor, em, srcUnion)) continue
+                if (!noteVerticalGapOk(solid, union, minVerticalGap, c.snugMargin, c.anchor, em, srcUnion)) continue
                 // 距离与名次和生成端（`noteCandidates` 的 `add`）**同一套公式**：按字墨迹量、
                 // 透明框横向把看不见的内缩补回来（[noteNearPad] / [visibleGap]）；名次再横向折半
                 // （[NOTE_RANK_X_WEIGHT]，2026-12-11 用户定口）、上方位置扣掉框底那段看不见的
@@ -486,7 +502,7 @@ internal fun noteSourceProtrusion(rect: Rect, src: Rect): Float {
  * 两处的 eps 与阈值来源靠调用方自觉对齐：一处改了另一处不会编译报错，只会变成
  * 「候选是照这个几何生成的，滑过去又被另一套判据判死」。
  *
- * 这里只回答**事实**，不决定推不推框：推出 1em / 退回最小缝是生成端的落位动作。
+ * 这里只回答**事实**，不决定推不推框：推出 1em 或淘汰这一格是生成端的落位动作。
  */
 internal class NoteRule4Probe private constructor(
     /** 框与原文上下相邻（规则 4 的前提）。 */
@@ -647,34 +663,44 @@ private fun noteCorridorOk(
 }
 
 /**
- * 竖直进线的缝太短就不让滑动把框贴回字上（2026-12-08 用户定口）。
+ * 竖直进线的空档不够就不让滑动把框贴回字上（2026-12-08 用户定口）。
  *
  * 框沿空白滑到最近的空格时，往往会一路贴到字边上（真机 313：框顶离字下沿只剩 7px）。
  * 那个缝里画出来的箭头只剩一个三角疙瘩，读者看不出它指向哪一段。这类格子直接淘汰，
- * 让这条批注去用候选表里那格「离字 1em」的位置——距离远一点点，但引线看得见。
+ * 让这条批注去用候选表里那格「离字 1em」的位置。
  *
- * 四个角不量这一道：它们的引线先横后竖，竖段落在框外的横向走廊里，不需要近侧缝。
+ * 2026-12-12 用户定口：门槛就是整条 1em（不再退到「刚好画得下箭头」的最小缝）——
+ * 留不出 1em 的格子不成立，批注换别的候选，实在没有就收成小图标。
+ *
+ * 框**整个落在原文一侧**（横向不重叠）时不量 1em：它的引线横着接进原文侧边，
+ * 或先横后竖走框外那条横向走廊，不需要近侧那道 1em。只有这种才算「错开」；
+ * 框横着压在原文上时（哪怕选区比框宽、从框两侧伸出去一大截），底下没有走廊，仍要 1em。
+ * 贴住原文（不足 2px）的错开框照样不成立——横段没地方走（见下面 [NoteRule4Probe]）。
  */
-private fun noteVerticalNeckOk(
+internal fun noteVerticalGapOk(
     rect: Rect,
     union: Rect,
-    neck: Float,
+    minGap: Float,
     snugMargin: Boolean,
     anchor: NoteAnchorGeometry?,
     em: Float,
     srcUnion: Rect = union,
 ): Boolean {
-    if (neck <= 0f || snugMargin || anchor == null) return true
-    val side = anchor.sideOf(rect)
-    if (side != NoteSide.ABOVE && side != NoteSide.BELOW) return true
+    if (minGap <= 0f || snugMargin || anchor == null) return true
+    // 判「上下相邻」按几何（规则 4 的探针），不按方向名：框横着压在原文上时，方向可能被
+    // 算成 ABOVE_RIGHT / BELOW_LEFT，但它底下一样没有走廊，不能因此跳过这道门槛。
     val probe = NoteRule4Probe.of(rect, union, srcUnion, em)
+    if (!probe.vertical) return true
+    // 错开的框（整条落在原文一侧、横向不重叠）画的是 L 形引线：先横出去、再在框外的
+    // 走廊里竖着落到字边，不需要近侧那段 1em 竖缝（2026-12-08 用户定口）。但框底压在字上时，
+    // 横段也没地方走，画出来只剩一个钩子（2026-12-12 真机「拉动弹簧」）。
+    // 框横着压住原文时（哪怕选区比框宽、从框两侧伸出去一大截），底下没有走廊，仍要 1em。
+    val corridorless = probe.staggered && !probe.xOverlap
     // 竖直缝按**字墨迹**量（旧实现两侧都是这么写的）：选区块在行末宽出字墨迹的那一截
     // 不是读者眼里的「字」，不能因为它而判成「横向压着原文」。
-    if (!probe.xOverlapInk) return true
-    // 错开的框（原文在两侧凸出 ≥ 1em）画的是 L 形引线：先横出去、再在框外的走廊里竖着
-    // 落到字边，不需要近侧那段 15px 的缝（2026-12-08 用户定口）。这道门槛只管**单直线**。
-    if (probe.staggered) return true
-    return probe.gap + NOTE_GEOM_EPS >= neck
+    if (!probe.xOverlapInk && !corridorless) return true
+    if (corridorless) return probe.gap + NOTE_GEOM_EPS >= NOTE_MIN_MARGIN_PX
+    return probe.gap + NOTE_GEOM_EPS >= minGap
 }
 
 /**
@@ -709,8 +735,8 @@ internal fun shareBlankNotes(
     marginY: Float,
     /** 旁注字号（px）：共用空白时滑动仍要守规则 4 的 1em 空档。 */
     em: Float,
-    /** 竖直引线的最小缝（px）：滑动同样不许把框贴回字上。 */
-    neck: Float = 0f,
+    /** 正上 / 正下的竖直空档门槛（px，= 1em）：滑动同样不许把框贴回字上。 */
+    minVerticalGap: Float = 0f,
     /** 旁注度量：透明框按字墨迹量滑动后的框高与边界；缺省按整框。 */
     metrics: NoteMetrics? = null,
 ): List<NoteChoice> {
@@ -785,7 +811,7 @@ internal fun shareBlankNotes(
                         marginX,
                         marginY,
                         em,
-                        neck,
+                        minVerticalGap,
                         srcRects = note.rects,
                         metrics = metrics,
                     )
@@ -807,7 +833,7 @@ internal fun shareBlankNotes(
         val note = byId[id] ?: return null
         return bestFeasibleCandidate(
             note, candidatesByNote[id].orEmpty().sortedWith(order), order, blocked,
-            marginX, marginY, em, neck, metrics,
+            marginX, marginY, em, minVerticalGap, metrics,
         )?.first
     }
 
@@ -851,7 +877,7 @@ internal fun shareBlankNotes(
                         marginX,
                         marginY,
                         em,
-                        neck,
+                        minVerticalGap,
                         srcRects = note.rects,
                         metrics = metrics,
                     )

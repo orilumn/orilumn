@@ -68,6 +68,38 @@ class NotePlacementTest {
         )
     }
 
+    /**
+     * 2026-12-12 用户定口「上方与下方空白等高时，上方应优先」（真机「弹簧」）：
+     * 上方 17px、下方 15px 这种只差框自己那点内缩的距离算同距，交给方向决胜；
+     * 上方真远出一大截（40px）时照样输给下方。
+     */
+    @Test
+    fun `above wins when its visible gap is only slightly farther`() {
+        val m = NoteMetrics(NoteStyle(fontPx = 20f), framed = false)
+        val src = rect(100f, 100f, 300f, 140f)
+        fun rank(side: NoteSide, gap: Float): Float = noteRankDistance(
+            solid = if (side == NoteSide.ABOVE) {
+                rect(100f, 100f - gap - 40f, 300f, 100f - gap)
+            } else {
+                rect(100f, 140f + gap, 300f, 140f + gap + 40f)
+            },
+            inks = listOf(src),
+            side = side,
+            metrics = m,
+            sideOneLine = true,
+            retreatLines = 0,
+            fallbackLineH = 20f,
+        )
+        assertTrue(
+            "3px 的差是行盒内缩造成的，算同距：上 ${rank(NoteSide.ABOVE, 17f)} < 下 ${rank(NoteSide.BELOW, 15f)}",
+            rank(NoteSide.ABOVE, 17f) < rank(NoteSide.BELOW, 15f),
+        )
+        assertTrue(
+            "上方真远 40px 时不能让优惠翻盘",
+            rank(NoteSide.ABOVE, 40f) > rank(NoteSide.BELOW, 15f),
+        )
+    }
+
     @Test
     fun `one em corridor beats fewer lines and x containment is not a criterion`() {
         val narrow = cand(3, rect(0f, 0f, 40f, 20f), corridorEnough = false)
@@ -177,6 +209,94 @@ class NotePlacementTest {
         assertEquals("空白比框窄时滑不动", null, slid)
     }
 
+    private fun anchorBelow() = NoteAnchorGeometry(
+        firstInkTop = 100f,
+        baseInkBottom = 130f,
+        baseRowCenterY = 115f,
+        cornerRightX = 120f,
+        cornerLeftX = 200f,
+        firstGlyphLeft = 80f,
+        lastGlyphRight = 240f,
+        glyphs = listOf(rect(80f, 100f, 240f, 130f)),
+    )
+
+    /**
+     * 2026-12-12 用户定口：正上 / 正下留不满 1em 的格子直接淘汰。
+     * 框比原文宽、原文没有 ≥1em 的凸出（画不出 L）时，12px 的缝（真机「弹簧」）不成立；
+     * 留满 1em 才放行。
+     */
+    @Test
+    fun `plain above or below box needs one em of vertical gap`() {
+        val src = rect(80f, 100f, 240f, 130f)
+        val anchor = anchorBelow()
+        val snug = rect(70f, 142f, 250f, 162f)   // 离字墨迹 12px
+        val roomy = rect(70f, 150f, 250f, 170f)  // 离字墨迹 20px = 1em
+        assertFalse(
+            "12px 的缝画不出 1em 引线，不能落位",
+            noteVerticalGapOk(snug, src, 20f, false, anchor, 20f),
+        )
+        assertTrue(
+            "留满 1em 就成立",
+            noteVerticalGapOk(roomy, src, 20f, false, anchor, 20f),
+        )
+    }
+
+    /** 框整个落在原文右侧：L 的竖段走那条走廊，竖直近侧 2px 就够（规则 4）。 */
+    @Test
+    fun `staggered box draws an L and does not need the near vertical gap`() {
+        val src = rect(80f, 100f, 240f, 130f)
+        val staggered = rect(260f, 132f, 430f, 152f)
+        assertTrue(
+            "整条框在原文一侧，引线改画 L",
+            noteVerticalGapOk(staggered, src, 20f, false, anchorBelow(), 20f),
+        )
+    }
+
+    /**
+     * 2026-12-12 真机「拉动弹簧」：错开的框挤在上一条批注与原文之间，框底正好压在字墨迹上
+     * （0 空档），L 的横段没有地方走，画出来只剩一个钩子。错开不等于可以贴住。
+     */
+    @Test
+    fun `staggered box touching the ink is rejected`() {
+        val src = rect(80f, 100f, 240f, 130f)
+        val touching = rect(260f, 130f, 430f, 150f)
+        assertFalse(
+            "gap = 0 的错开框画不出横段，不能落位",
+            noteVerticalGapOk(touching, src, 20f, false, anchorBelow(), 20f),
+        )
+    }
+
+    /**
+     * 2026-12-12 真机「拉动弹簧」：选区很长、批注框窄，框横着压在原文上。此时原文从框两侧
+     * 各伸出去一大截，「凸出 ≥ 1em」为真，但框底下没有横向走廊——L 的竖段无处落脚。
+     * 这种框仍要整条 1em；只有整条框落在原文一侧时才免。
+     */
+    @Test
+    fun `overlapping box still needs one em even when the source protrudes`() {
+        val src = rect(80f, 100f, 240f, 130f)
+        val snug = rect(100f, 132f, 270f, 152f)
+        assertFalse(
+            "框压在原文上，凸出再多也不是 L 的走廊",
+            noteVerticalGapOk(snug, src, 20f, false, anchorBelow(), 20f),
+        )
+        val roomy = rect(100f, 150f, 270f, 170f)
+        assertTrue(
+            "留满 1em 才成立",
+            noteVerticalGapOk(roomy, src, 20f, false, anchorBelow(), 20f),
+        )
+    }
+
+    /** 原文贴行首 / 行末的页边距例外（规则第 13 条）本来就是 2px 近侧，不受这道门槛约束。 */
+    @Test
+    fun `margin exception keeps the two pixel placement`() {
+        val src = rect(80f, 100f, 240f, 130f)
+        val snug = rect(70f, 142f, 250f, 162f)
+        assertTrue(
+            "页边距 L 是另一条引线路径",
+            noteVerticalGapOk(snug, src, 20f, snugMargin = true, anchorBelow(), 20f),
+        )
+    }
+
     /**
      * 滑动的横向走廊门槛量到**看得见的边**，与生成端同一把尺子（2026-12-12 统一）：
      * 透明框只让出 0.65em（1em − 0.35em 内缩）；旧滑动端按框边多要 0.35em（1em），
@@ -232,8 +352,11 @@ class NotePlacementTest {
         assertNotNull(slid)
         assertEquals("过得了可见边走廊的贴字格应获胜", 82.1f, slid!!.rect.top, 0.5f)
         val solidBottom = 82.1f + metrics.inkTopInset + metrics.inkHeight(1)
-        val expected = max(0f, (100f - solidBottom) - metrics.verticalBottomLead)
-        assertEquals("名次 = 可见空档 − 框底看不见行距（与生成端同公式）", expected, slid.rankDistance, 0.01f)
+        val expected = max(
+            0f,
+            (100f - solidBottom) - metrics.verticalBottomLead - metrics.em * NOTE_UP_BIAS_EM,
+        )
+        assertEquals("名次 = 可见空档 − 框底看不见行距 − 上方优惠（与生成端同公式）", expected, slid.rankDistance, 0.01f)
     }
 
     @Test

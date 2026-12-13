@@ -267,6 +267,80 @@ class NoteBubblesTest {
         assertEquals("留白应从首字墨迹左缘量起", 130f - noteMetrics.nearGapX, left.rect.right, 0.5f)
     }
 
+    /** 行尾是「。」这类窄墨迹标点：高亮带铺到字格末端，1em 要从带边量，探针才不会落进带子的外扩里。 */
+    @Test
+    fun `trailing band edge counts as the visible line end`() {
+        val line = rect(0f, 0f, 210f, 40f)
+        val band = rect(160f, 0f, 210f, 40f)
+        // 空白从带的右缘 210 外扩 2px 后开始。只按末字墨迹 180 量，探针会停在 180+1em < 210，
+        // 整块空白被 `columnRects` 过滤掉（真机「原样。」就是这么丢掉正右的）。
+        val list = candidates(
+            noteInk(1, listOf(band)),
+            listOf(rect(212f, 0f, 600f, 800f)),
+            listOf(NoteTextLine(rect = line, index = 0, inkRight = 180f)),
+        )
+        val right = list.first { it.side == NoteSide.RIGHT }
+        assertEquals("留白应从带的右缘量起", 210f + noteMetrics.nearGapX, right.rect.left, 0.5f)
+    }
+
+    /** 左侧同理：行首的带边（引号 / 括号的 advance）才是看得见的那条边。 */
+    @Test
+    fun `leading band edge counts as the visible line start`() {
+        val line = rect(100f, 0f, 500f, 40f)
+        val band = rect(120f, 0f, 300f, 40f)
+        val list = candidates(
+            noteInk(1, listOf(band)),
+            listOf(rect(0f, 0f, 116f, 800f)),
+            listOf(NoteTextLine(rect = line, index = 0, inkLeft = 140f)),
+        )
+        val left = list.first { it.side == NoteSide.LEFT }
+        assertEquals("留白应从带的左缘量起", 120f - noteMetrics.nearGapX, left.rect.right, 0.5f)
+    }
+
+    /** 正右横线也停在看得见的带边上：高亮箭头不得扎进底色（规则第 9 条）。 */
+    @Test
+    fun `right leader stops at the band edge instead of the narrow glyph ink`() {
+        // 真机「原样。」（2026-12-13）：末字「。」的墨迹只占字格左下角，高亮底色铺到 861。
+        // 横线若停在墨迹 834，箭头会扎进高亮底色 27px；与布点同一把尺子，停在带边 861。
+        val band = rect(723f, 1837f, 861f, 1906f)
+        val period = rect(790f, 1852f, 834f, 1894f)
+        val bubble = rect(887f, 1843.9f, 1076f, 1899.1f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(period),
+            glyphs = listOf(period),
+            lineH = 40f,
+            side = NoteSide.RIGHT,
+            lineBoxes = listOf(rect(0f, 1837f, 1820f, 1906f)),
+            targetInk = listOf(period),
+            cornerInk = listOf(band),
+        )
+        assertTrue("正右要画出横线，实际=$arrow", arrow is NoteArrow.Straight)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("落点停在带边，不进高亮底色", band.right, pts.last().x, 0.5f)
+    }
+
+    /** 正左同理（行首的引号 / 括号 advance 比墨迹宽）。 */
+    @Test
+    fun `left leader stops at the band edge instead of the narrow glyph ink`() {
+        val band = rect(100f, 1837f, 300f, 1906f)
+        val quote = rect(110f, 1852f, 140f, 1894f)
+        val bubble = rect(0f, 1843.9f, 86f, 1899.1f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(quote),
+            glyphs = listOf(quote),
+            lineH = 40f,
+            side = NoteSide.LEFT,
+            lineBoxes = listOf(rect(0f, 1837f, 1820f, 1906f)),
+            targetInk = listOf(quote),
+            cornerInk = listOf(band),
+        )
+        assertTrue("正左要画出横线，实际=$arrow", arrow is NoteArrow.Straight)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("落点停在带边，不进高亮底色", band.left, pts.last().x, 0.5f)
+    }
+
     /** 只收行两端的 advance 空白；行内词缝仍被障碍整段盖住，不算能放批注的空白。 */
     @Test
     fun `text line trims only its outer ends to glyph ink`() {
@@ -2103,7 +2177,9 @@ class NoteBubblesTest {
         val pts = arrowPoints(arrow!!)
         assertEquals("一条横线就到：$pts", 2, pts.size)
         assertEquals("起点在框的右边：$pts", 190.9f, pts[0].x, 0.5f)
-        assertEquals("终点停在行首字的左边：$pts", 311.5f, pts[1].x, 0.5f)
+        // 落点停在**看得见的那条边**（高亮底色铺到整字格 309.5，字墨迹从 311.5 起）：
+        // 与布点的留白同一把尺子，箭头不压到字上（2026-12-13 「原样。」）。
+        assertEquals("终点停在行首字带边的左边：$pts", 309.5f, pts[1].x, 0.5f)
         assertEquals("横线水平：$pts", pts[0].y, pts[1].y, 0.01f)
         assertTrue(
             "落点在目标字墨迹竖带内：$pts",
@@ -2486,6 +2562,72 @@ class NoteBubblesTest {
             }
         }
         assertEquals("两个拐角各一段弧", 2, arcCount)
+    }
+
+    @Test
+    fun `interline gap is measured by the ink above the horizontal run`() {
+        // 真机 2026-12-13 15:47（PA2353，0.6.0）：「变化呢？」的橙色批注落在同一行右侧，
+        // 引线正上方是红色批注「相邻批注左右留引线空间。」的小字，左端正文「么。」比它低 9px。
+        // 旧口径取整行最靠下的墨迹（1549），横段落在 1562.5，读者看着压向本行；
+        // 现在只量横段正上方那一段（邻批注的字也算），横段走 (1535.9 + 1575.5) / 2。
+        val rows = listOf(
+            rect(217f, 1354f, 1715f, 1423f),
+            rect(217f, 1423f, 1715f, 1492f),
+            rect(217f, 1492f, 1715f, 1561f),
+            rect(217f, 1561f, 1715f, 1630f),
+            rect(217f, 1630f, 1715f, 1699f),
+        )
+        fun grid(y0: Float, y1: Float, x0: Float, x1: Float) = buildList {
+            var x = x0
+            while (x < x1) {
+                add(rect(x, y0, min(x + 46f, x1), y1))
+                x += 46f
+            }
+        }
+        // 上一行（「…那么。」）只到 x=1090：横段正上方那一小段里只有邻批注的字。
+        val glyphs = grid(1368f, 1413f, 217f, 1715f) +
+            grid(1436.5f, 1482.5f, 217f, 1340f) +
+            grid(1506.5f, 1551.5f, 217f, 1090f) +
+            grid(1575.5f, 1620.5f, 217f, 1345f) +
+            grid(1644f, 1689f, 217f, 1715f)
+        val ink = (0..3).map { i ->
+            rect(1137.5f + i * 40.25f, 1575.5f, 1137.5f + (i + 1) * 40.25f, 1620.5f)
+        }
+        val redBubble = rect(1090f, 1496f, 1587f, 1551.2f)
+        // 透明批注框（无底色、无边框）：看得见的是字墨迹，上下各收掉半截行距。
+        val redInk = NoteMetrics(NoteStyle.forBody(56f), framed = false).solidRect(redBubble, 1)
+        val wavy = rect(1137.5f, 1625f, 1298.5f, 1640f)
+        val arrow = routeNoteArrow(
+            bubble = rect(1371.5f, 1567.9f, 1560.5f, 1623.1f),
+            inkRects = ink,
+            glyphs = glyphs,
+            otherBubbles = listOf(redBubble),
+            otherInk = listOf(redInk),
+            lineH = 55.2f,
+            side = NoteSide.RIGHT,
+            lineBoxes = rows,
+            targetInk = ink,
+            rowBoxEntry = true,
+            underlineBands = listOf(wavy),
+            pageLines = listOf(wavy),
+            cornerInk = listOf(rect(1137.5f, 1561f, 1321.5f, 1630f)),
+            noteLines = 1,
+            bubbleSolid = false,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖 + 横 + 竖：$pts", 4, pts.size)
+        assertEquals("横穿是一段水平线：$pts", pts[1].y, pts[2].y, 0.01f)
+        val y = pts[1].y
+        val inkTop = ink.minOf { it.top }
+        assertEquals(
+            "横段按邻批注的字量中线：$pts",
+            (redInk.bottom + inkTop) * 0.5f,
+            y,
+            0.6f,
+        )
+        val rowMid = (1549f + inkTop) * 0.5f // 整行最靠下的墨迹「么。」↔ 本行字顶
+        assertTrue("不再按整行最低墨迹量（$rowMid）：$pts", y < rowMid - 4f)
+        assertTrue("横段仍在两行之间：$pts", y > redInk.bottom && y < inkTop)
     }
 
     @Test
@@ -3652,12 +3794,14 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `no arrow when the bubble already touches the ink`() {
+    fun `arrow is drawn even when the bubble nearly touches the ink`() {
+        // 2026-12-12 用户定口：删掉「贴住原文就不画线」的兜底，引线一律要画；
+        // 布点不会再产出贴住墨迹的框（正上 / 正下留不满 1em 的格子直接淘汰）。
         val arrow = routeNoteArrow(
             bubble = rect(0f, 0f, 100f, 40f),
             inkRects = listOf(rect(100.4f, 0f, 200f, 40f)),
         )
-        assertTrue("贴着墨迹时没有可画的箭头", arrow == null)
+        assertTrue("贴着墨迹也要画出箭头，实际=$arrow", arrow != null)
     }
 
     @Test

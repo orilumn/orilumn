@@ -54,6 +54,31 @@ private fun noteAnchorCover(c: NoteCandidate): Float {
     return max(0f, min(c.rect.right, a.lastGlyphRight) - max(c.rect.left, a.firstGlyphLeft))
 }
 
+/** 上下族（正上 / 正下与它们两侧的斜向）：方向名次 0 = 上、2 = 下（见 [noteDirectionRank]）。 */
+private fun isUpDownSide(c: NoteCandidate): Boolean {
+    val rank = noteDirectionRank(c.side)
+    return rank == 0 || rank == 2
+}
+
+/**
+ * 上下摆法的候选之间：**压住原文的赢过完全错开的**（2026-12-13 用户定口）。
+ *
+ * 框落在原文正上 / 正下方、横向压住所选文字时，读者一眼看出它在说哪一段；错开到一旁的框
+ * 得顺着引线找回来——真机「拉动弹簧」：左边一大片空着，框却贴在最右缘、和所选长句一个
+ * 字的交叠都没有，只因为那一格挨得近。
+ *
+ * 只分「压住 / 没压住」这一档：两块都压着原文时仍由距离决胜（这条规则不翻越距离）——
+ * 因此它只把「错开到版心右缘」那类格子排到后面，改了也最多退到最近的、看得见原文的一格。
+ *
+ * 只在**同一条批注**自己的候选之间用（[bestFeasibleCandidate]）：不同批注的横向重叠长度
+ * 没有可比性，跨条仍按距离与规则 6 的内容长度决胜。右侧 / 左侧那一列与本行同高，
+ * 不在这条规则里，短行右侧的取位不受影响。
+ */
+private fun noteUpDownOverlapWins(a: NoteCandidate, b: NoteCandidate): Boolean {
+    if (!isUpDownSide(a) || !isUpDownSide(b)) return false
+    return noteAnchorCover(a) > NOTE_GEOM_EPS && noteAnchorCover(b) <= NOTE_GEOM_EPS
+}
+
 /** 距离分桶：半像素以内的差视觉上分不出来，交给后面的判据决胜（规则 2「距离相同」）。 */
 internal fun noteDistanceBucket(distancePx: Float): Int =
     (max(0f, distancePx) / 0.5f).roundToInt()
@@ -220,7 +245,11 @@ private fun bestFeasibleCandidate(
         if (found == null) continue
         val b = best
         val cmp = if (b == null) -1 else order.compare(found, b)
-        if (b == null || cmp < 0 || (cmp == 0 && !slid && bestSlid)) {
+        val better = b == null ||
+            noteUpDownOverlapWins(found, b) ||
+            (!noteUpDownOverlapWins(b, found) &&
+                (cmp < 0 || (cmp == 0 && !slid && bestSlid)))
+        if (better) {
             best = found
             bestSlid = slid
         }
@@ -760,8 +789,31 @@ internal fun shareBlankNotes(
      * 每条批注记成（距离桶, 方向名次）两个数：距离相同的两条安排里，
      * 「上 → 右 → 下 → 左」也要照规则 2 决胜，不能因为距离打平就维持先到先得。
      */
-    fun score(group: List<NoteChoice>): List<Int> =
-        group.map {
+    /**
+     * 框是不是就压在**自己原文**的正上 / 正下方：横向有交叠，竖直也只隔一点行距。
+     *
+     * 只按横向交叠会把隔着几行的框也认成「压着原文」（真机样例页 14：框在上一行上方 70px、
+     * 横向倒压着，被当成「正下方」抢了位置）；竖直距离超过 1em 说明它已落在别的行间空白里，
+     * 不算「压在原文上下」。
+     */
+    fun pressesOwnText(c: NoteCandidate): Boolean {
+        if (!isUpDownSide(c) || noteAnchorCover(c) <= NOTE_GEOM_EPS) return false
+        val a = c.anchor ?: return false
+        val gap = if (noteDirectionRank(c.side) == 0) {
+            a.firstInkTop - c.rect.bottom
+        } else {
+            c.rect.top - a.baseInkBottom
+        }
+        return gap <= em + NOTE_GEOM_EPS
+    }
+
+    fun score(group: List<NoteChoice>): List<Int> {
+        // 上下摆法压住**自己原文**的组优先（2026-12-13 用户定口，与 [noteUpDownOverlapWins]
+        // 同一条道理，只是落到共用空白里）：同一块空白里，长批注脚下的那一格不该先给「借用
+        // 这块空白」的短批注占掉，把长批注挤到版心右缘、和所选长句一个字都不交叠。
+        // 只在**都放得下**时决定谁用哪一格；用不用这块空白仍由距离与规则 6 决定。
+        val covered = group.count { pressesOwnText(it.candidate) }
+        val ranked = group.map {
             noteDistanceBucket(it.candidate.rankDistance) to noteDirectionRank(it.candidate.side)
         }
             .sortedWith(
@@ -769,6 +821,8 @@ internal fun shareBlankNotes(
                     .thenByDescending { it.second },
             )
             .flatMap { listOf(it.first, it.second) }
+        return listOf(-covered) + ranked
+    }
 
     fun better(a: List<NoteChoice>, b: List<NoteChoice>): Boolean {
         val sa = score(a)

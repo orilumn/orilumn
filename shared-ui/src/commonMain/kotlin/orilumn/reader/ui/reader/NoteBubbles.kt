@@ -1787,40 +1787,46 @@ internal fun noteCandidates(
         // 空白里放得下就**把框推出去**（不是只改名次：名次按 1em 算、框还贴在字上，一样画不出线）。
         // 2026-12-12 用户定口：删掉「最小缝」兜底——推不到 1em 的格子直接淘汰，错开的斜角不受
         // 这道门槛约束（它画 L，竖段落在横向走廊里）。
-        if (!snugMargin && (side == NoteSide.ABOVE || side == NoteSide.BELOW)) {
-            // 缝按**字墨迹**量：透明框底下那半段行距是空的，不算进「画不下箭头」的缝。
-            if (verticalProbe.xOverlapInk && verticalProbe.gap + NOTE_GEOM_EPS < metrics.preferredMargin) {
-                fun pushBy(px: Float): Boolean {
-                    if (px <= NOTE_GEOM_EPS) return true
-                    val moved = if (side == NoteSide.BELOW) {
-                        Rect(rect.left, rect.top + px, rect.right, rect.bottom + px)
-                    } else {
-                        Rect(rect.left, rect.top - px, rect.right, rect.bottom - px)
-                    }
-                    val movedSolid = metrics.solidRect(moved, size.lines)
-                    if (movedSolid.top < f.top - NOTE_GEOM_EPS ||
-                        movedSolid.bottom > f.bottom + NOTE_GEOM_EPS
-                    ) {
-                        return false
-                    }
-                    rect = moved
-                    solid = movedSolid
-                    side = classify(rect)
-                    pushed = true
-                    return true
+        //
+        // 判「上下相邻」「横向错开」都按**几何**（[NoteRule4Probe]），不按方向名：
+        // 方向枚举只是「框落在原文哪个方位」的描述，不参与排序，也不能拿它决定要不要留缝。
+        // 长选区里一条整个被选区罩住的窄框没有 L 的走廊，必须和正上 / 正下一样让出 1em
+        // （真机 2026-12-13「拉动弹簧」：框停在字下沿 1.7px，引线穿过下一行字顶）。
+        //
+        // 「错开」要有真走廊：原文在某一侧凸出框外 ≥1em——L 的竖段才能落进框外那段空白里。
+        // 包含关系（框罩住原文 / 原文罩住框）两侧都不凸出，一律按未错开处理。
+        //
+        // 门槛不要求「框整个在字上 / 下」：框边压进字里几像素时竖直缝是负的，同样画不出线，
+        // 也要往外推（只按「上下相邻」判会漏掉这一档，正是真机那条框压住下一行字顶的情形）。
+        if (!snugMargin && !verticalProbe.staggered &&
+            verticalProbe.gap + NOTE_GEOM_EPS < metrics.preferredMargin &&
+            verticalProbe.xOverlapInk
+        ) {
+            // 往下推还是往上推，按框心在原文墨迹中线的哪一侧（压住边线的框也各归自己那侧）；
+            // 推的距离按「框要离那条边满 1em」直接算，框边已经压进字里时也是这个式子。
+            val below = solid.center.y >= inkUnion.center.y
+            val pushPx = if (below) {
+                inkUnion.bottom + metrics.preferredMargin - solid.top
+            } else {
+                solid.bottom - (inkUnion.top - metrics.preferredMargin)
+            }
+            if (pushPx > NOTE_GEOM_EPS) {
+                val moved = if (below) {
+                    Rect(rect.left, rect.top + pushPx, rect.right, rect.bottom + pushPx)
+                } else {
+                    Rect(rect.left, rect.top - pushPx, rect.right, rect.bottom - pushPx)
                 }
-                // 只有**整个落在原文一侧**（横向不重叠）的框才算「错开」、才画 L：竖段落在
-                // 框外的横向走廊里，纵向近侧只要留 2px 让横段走得过去，不推远。
-                // 框横着压在原文上时（哪怕框比选区还宽、选区从框的一侧伸出去一大截），
-                // 上面 / 下面根本没有走廊，L 的竖段无处落脚——这种框仍要求 1em 竖直缝
-                // （真机「拉动弹簧」：宽选区里一条窄框，停在字上方 5px，画出来只剩一个钩子）。
-                if (verticalProbe.staggered && !verticalProbe.xOverlap) {
-                    // 贴住原文（0~1px）的格子照样淘汰：横段没地方走。
-                    if (verticalProbe.gap + NOTE_GEOM_EPS < NOTE_MIN_MARGIN_PX) return
-                } else if (!pushBy(metrics.preferredMargin - verticalProbe.gap)) {
-                    // 必须让出整条 1em；推不到位就淘汰这一格，让这条批注去用别的候选。
+                val movedSolid = metrics.solidRect(moved, size.lines)
+                // 必须让出整条 1em；推不到位就淘汰这一格，让这条批注去用别的候选。
+                if (movedSolid.top < f.top - NOTE_GEOM_EPS ||
+                    movedSolid.bottom > f.bottom + NOTE_GEOM_EPS
+                ) {
                     return
                 }
+                rect = moved
+                solid = movedSolid
+                side = classify(rect)
+                pushed = true
             }
         }
         // 走廊平移只改了 x；竖直位置在推缝之后才算定，落墨区到这里再取一次。
@@ -4290,10 +4296,11 @@ internal fun noteArrowRelation(bubble: Rect, anchor: Rect): NoteArrowRelation {
  * @param glyphs 本页所有逐字墨迹（含自己的，内部剔除）：换成逐字几何后，线能从两字之间、
  *   标点前后穿过，不再把整行当一个黑块。
  * @param solids 图形 / 表格 / 线条。
- * @param otherBubbles 其他旁注框（整行行盒，引线不得进入）。
+ * @param otherBubbles 其他旁注框（整行行盒）。有底 / 边框时引线不得进入；透明框改由
+ *   [otherInk] 挡（见 [bubbleSolid]）。
  * @param otherInk 其他旁注框里**看得见的那块**（透明框上下各收掉行距；带底 / 边框就是框本身）。
- *   行间中线按它量：读者看到的上一行到哪儿为止，是邻批注的字，不是它那圈看不见的行距
- *   （2026-12-13 真机「变化呢？」）。
+ *   行间中线按它量：读者看到的上一行到哪儿为止，是邻批注的字，不是它那圈看不见的行距。
+ *   透明框时它同时是引线的障碍：行距空着，可以借道（2026-12-13 真机「变化呢？」）。
  * @param drawnArrows 已经画好的引线：尽量不穿越（软惩罚）。
  * @param lineH 旁注行高：折线找障碍的范围以它为单位。
  * @param side 这条批注的布点方向（§1.1）：决定引线从框的哪条边出去（正对时走法线，
@@ -4347,8 +4354,10 @@ internal fun routeNoteArrow(
      * 批注框有没有看得见的底 / 边框（[noteBubblePlacements] 的 `noteFramed`）。
      *
      * 有底 / 边框时引线不许进框：进框的那一截会被框盖住（引线画在框下面）。
-     * 都没有时框只是「文字的排版盒」，底部那一截行距是空的，横段可以借它走——隔行、
+     * 都没有时框只是「文字的排版盒」，上下两截行距是空的，横段可以借它走——隔行、
      * 与原文横向错开的引线因此能真正落在两行正中间（规则第 10 条），而不是被框底顶上去。
+     * **别的透明框同规则**（2026-12-13 真机「变化呢？」）：整行行盒不挡引线，只挡看得见的
+     * 字墨迹；不然邻框的行距会把一条本来就在可见缝里的横段判成「进框」。
      */
     bubbleSolid: Boolean = true,
     /**
@@ -4469,7 +4478,12 @@ internal fun routeNoteArrow(
             add(ArrowObstacle(g, ARROW_GLYPH_TOL_PX, text = true))
         }
         for (s in solids) add(ArrowObstacle(s, ARROW_SOLID_TOL_PX, box = true))
-        for (b in otherBubbles) add(ArrowObstacle(b, ARROW_SOLID_TOL_PX, box = true))
+        // 透明的旁注框只挡**看得见的那块**字墨迹：上下行距是空的，别的引线可以借它走。
+        // 这与 [bubbleSolid] 对**自己**的框是同一把尺子；整行行盒只适用于有底 / 边框的框。
+        // 真机「变化呢？」（2026-12-13）：313 的框底一直盖到本行字顶，可见字却只到 1549，
+        // 横段明明在可见字下方，按整行行盒却判成「进框」，只能从 313 上方绕一整行。
+        val otherBoxes = if (!bubbleSolid && otherInk.isNotEmpty()) otherInk else otherBubbles
+        for (b in otherBoxes) add(ArrowObstacle(b, ARROW_SOLID_TOL_PX, box = true))
         // 划线本身也是硬障碍：箭头可以进它所在的行盒，但横着从线上压过去照样算「触及」。
         // 高亮标注不看这份几何（调用方本就不会传，这里再挡一道，免得旧数据影响旧行为）。
         if (rowBoxEntry) {
@@ -4620,6 +4634,21 @@ internal fun routeNoteArrow(
             } else {
                 emptyList()
             }
+            // 自己框外那条**可见缝**的中线：邻批注的可见字下缘 ↔ 自己框的顶边（下方镜像）。
+            // 透明框的上半 / 下半行距是空的，引线从框顶 / 框底竖着出去，横段可以走整条缝；
+            // 只按本行字顶量会把横段压低半行，末段竖线只剩十几像素、箭头只有半个
+            // （2026-12-13 真机「变化呢？」：313 的框底盖到本行字顶，可见字只到 1549，
+            // 横段该在 1558；按字顶量成 1562，末段 11px，退回绕到 313 上方一行）。
+            val ownEdgeMidYs = if (besideRow) {
+                listOfNotNull(
+                    ((prevInk + bubble.top) * 0.5f)
+                        .takeIf { prevInk + NOTE_GEOM_EPS < bubble.top },
+                    ((bubble.bottom + nextInk) * 0.5f)
+                        .takeIf { bubble.bottom + NOTE_GEOM_EPS < nextInk },
+                )
+            } else {
+                emptyList()
+            }
             // 「横着贴字头」的量尺：行盒上半截行距（框顶到字头之间靠近字的那一半）不算行间，
             // 横段落进去就与字头齐平。上移到**墨迹中线**以后它自然落在这一带之外，
             // 不能再按整个行盒判（否则 318 的「上横下」永远排后备档，输给绕到行下方的走法）。
@@ -4687,7 +4716,7 @@ internal fun routeNoteArrow(
                 gapYs = listOfNotNull(
                     // 隔行、且与原文横向完全错开的批注：横段贴着框边走，竖段才够长（见函数说明）。
                     interlineLeaderY(bubble, box, lineBoxes, anchor),
-                ) + liftYs + sideMidYs +
+                ) + liftYs + sideMidYs + ownEdgeMidYs +
                     arrowGapMidYs(
                         nearObstacles,
                         // 挨着本行的框：行间空隙也只在这一段（横段的横向范围）里量，

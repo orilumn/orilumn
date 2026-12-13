@@ -2417,11 +2417,14 @@ class NoteBubblesTest {
     /**
      * 真机 2026-12-11「拉动弹簧」：贴着原文的窄缝（一行只放得下 4 个字）离原文 8.5px，
      * 七字批注只能折两行；正上方那块宽空白离原文 11px，整句一行放得下。
-     * 旧排序只比距离（0.5px 一桶），2.5px 的差就让两行位赢了，读者看到的是「明明有地方却折行」。
-     * 折行现在按半个行高计入名次距离：真实距离仍是窄缝更近，但名次上一行位必须赢。
+     *
+     * 2026-12-13：窄缝整个罩在选区横向范围内（包含关系），按规则 4 不再算「横向错开」——
+     * 它左右都没有 1em 空白可走 L 形引线，只能外推 1em 改画单根引线（真实距离因此变成
+     * 42.48）；右侧伸出选区的宽空白仍可按「横向错开」贴着放（11px），一行位必须先排。
+     * 折行现在按半个行高计入名次距离：真实距离不再更近的窄缝更不能靠 2.5px 抢走一行位。
      */
     @Test
-    fun `a folded slot loses to a one line slot a hair farther away`() {
+    fun `a folded contained slot is pushed one em and loses to a one line overhang slot`() {
         val m = NoteMetrics.forBody(59f)
         val row = NoteTextLine(
             rect = rect(217.5f, 1768f, 1715f, 1837f),
@@ -2454,9 +2457,15 @@ class NoteBubblesTest {
         val single = list.filter { it.freeRect == wide && it.lines == 1 }
             .minByOrNull { it.distance }
         assertTrue("一行位与两行位都要生成：$list", folded != null && single != null)
+        assertEquals(
+            "含在选区里的窄缝要外推 1em（左右都没有 L 形走廊，不许贴着字放）",
+            m.preferredMargin,
+            row.inkTop - folded!!.rect.bottom,
+            0.5f,
+        )
         assertTrue(
-            "真实距离仍是窄缝更近：两行 ${folded!!.distance} / 一行 ${single!!.distance}",
-            folded.distance < single.distance,
+            "外推 1em 后窄缝不再更近：两行 ${folded.distance} / 一行 ${single!!.distance}",
+            folded.distance > single.distance,
         )
         assertTrue(
             "多折一行要按半个行高计入名次：两行 ${folded.rankDistance} / 一行 ${single.rankDistance}" +
@@ -2628,6 +2637,65 @@ class NoteBubblesTest {
         val rowMid = (1549f + inkTop) * 0.5f // 整行最靠下的墨迹「么。」↔ 本行字顶
         assertTrue("不再按整行最低墨迹量（$rowMid）：$pts", y < rowMid - 4f)
         assertTrue("横段仍在两行之间：$pts", y > redInk.bottom && y < inkTop)
+    }
+
+    @Test
+    fun `same row note uses the visible gap under a lower neighbor note`() {
+        // 真机 2026-12-13 22:41（PA2353，0.6.0）：313 的框比 15:47 那张低约 13px，框底探进
+        // 目标行，可见字墨迹下缘 1549、本行字顶 1576，缝只剩约 27px。旧几何下引线只能从 313
+        // 上方绕一整行（横段被抬到 1495）；这里要求它走红字下方的小拱，横段落在可见缝里。
+        val rows = listOf(
+            rect(217f, 1354f, 1715f, 1423f),
+            rect(217f, 1423f, 1715f, 1492f),
+            rect(217f, 1492f, 1715f, 1561f),
+            rect(217f, 1561f, 1715f, 1630f),
+            rect(217f, 1630f, 1715f, 1699f),
+        )
+        fun grid(y0: Float, y1: Float, x0: Float, x1: Float) = buildList {
+            var x = x0
+            while (x < x1) {
+                add(rect(x, y0, min(x + 46f, x1), y1))
+                x += 46f
+            }
+        }
+        val glyphs = grid(1368f, 1413f, 217f, 1715f) +
+            grid(1436.5f, 1482.5f, 217f, 1340f) +
+            grid(1506.5f, 1551.5f, 217f, 1090f) +
+            grid(1575.5f, 1620.5f, 217f, 1345f) +
+            grid(1644f, 1689f, 217f, 1715f)
+        val ink = (0..3).map { i ->
+            rect(1137.5f + i * 40.25f, 1575.5f, 1137.5f + (i + 1) * 40.25f, 1620.5f)
+        }
+        val redBubble = rect(1090f, 1509f, 1587f, 1567f)
+        val redInk = NoteMetrics(NoteStyle.forBody(56f), framed = false).solidRect(redBubble, 1)
+        val wavy = rect(1137.5f, 1625f, 1298.5f, 1640f)
+        val bubble = rect(1371.5f, 1567.9f, 1560.5f, 1623.1f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = ink,
+            glyphs = glyphs,
+            otherBubbles = listOf(redBubble),
+            otherInk = listOf(redInk),
+            lineH = 55.2f,
+            side = NoteSide.RIGHT,
+            lineBoxes = rows,
+            targetInk = ink,
+            rowBoxEntry = true,
+            underlineBands = listOf(wavy),
+            pageLines = listOf(wavy),
+            cornerInk = listOf(rect(1137.5f, 1561f, 1321.5f, 1630f)),
+            noteLines = 1,
+            bubbleSolid = false,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖 + 横 + 竖：$pts", 4, pts.size)
+        assertEquals("横穿是一段水平线：$pts", pts[1].y, pts[2].y, 0.01f)
+        val y = pts[1].y
+        assertTrue(
+            "横段要落在红字下缘（${redInk.bottom}）与自己的框顶（${bubble.top}）之间，不能绕到红字上方：$pts",
+            y > redInk.bottom && y < bubble.top,
+        )
+        assertTrue("末段要够画箭头：$pts", pts[3].y - y >= noteShortTailPx(55.2f) - 0.01f)
     }
 
     @Test

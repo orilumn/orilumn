@@ -35,6 +35,7 @@ class NotePlacementTest {
         distance: Float = 2f,
         lines: Int = 1,
         corridorEnough: Boolean = true,
+        anchor: NoteAnchorGeometry? = null,
     ) = NoteCandidate(
         annotationId = id,
         rect = box,
@@ -46,6 +47,18 @@ class NotePlacementTest {
         ring = 0,
         distance = distance,
         corridorEnough = corridorEnough,
+        anchor = anchor,
+    )
+
+    /** 选区 0..40、墨迹上下缘 0 / 20 的锚点几何：给「横向压住原文多少」用。 */
+    private val anchor = NoteAnchorGeometry(
+        firstInkTop = 0f,
+        baseInkBottom = 20f,
+        baseRowCenterY = 10f,
+        cornerRightX = 30f,
+        cornerLeftX = 10f,
+        firstGlyphLeft = 0f,
+        lastGlyphRight = 40f,
     )
 
     @Test
@@ -120,6 +133,70 @@ class NotePlacementTest {
             listOf(2L, 1L),
             listOf(three, one).sortedWith(notePlacementOrder()).map { it.annotationId },
         )
+    }
+
+    /**
+     * 2026-12-13 用户定口（真机「拉动弹簧」）：上下摆法里，**横向压住原文更多**的格子优先，
+     * 哪怕旁边有一格离得更近——框贴着版心右缘、和所选长句一个字的交叠都没有时，读者看不出
+     * 它在说哪一段（左边明明还空着）。右侧 / 左侧那一列不在此列，短行右侧取位不受影响。
+     */
+    @Test
+    fun `below box overlapping the selection beats a nearer staggered one`() {
+        val note = note(1)
+        val nearRight = cand(
+            1,
+            rect(46f, 22f, 86f, 42f),
+            side = NoteSide.BELOW_RIGHT,
+            distance = 2f,
+            anchor = anchor,
+        )
+        val under = cand(
+            1,
+            rect(0f, 60f, 40f, 80f),
+            side = NoteSide.BELOW,
+            distance = 30f,
+            anchor = anchor,
+        )
+        val placed = placeNotesByDistance(
+            notes = listOf(note),
+            candidatesByNote = mapOf(1L to listOf(nearRight, under)),
+            marginX = 0f,
+            marginY = 0f,
+            em = 10f,
+        )
+        assertEquals(
+            "横向压住原文的格子要赢过离得近但完全错开的格子",
+            under.rect,
+            placed.single().candidate.rect,
+        )
+    }
+
+    /** 两块都压着原文时仍按距离：这条规则只负责「有没有压住」，不翻越距离。 */
+    @Test
+    fun `distance still decides between boxes that both overlap the selection`() {
+        val note = note(1)
+        val nearer = cand(
+            1,
+            rect(0f, 60f, 40f, 80f),
+            side = NoteSide.BELOW,
+            distance = 6f,
+            anchor = anchor,
+        )
+        val farther = cand(
+            1,
+            rect(10f, 90f, 50f, 110f),
+            side = NoteSide.BELOW,
+            distance = 9f,
+            anchor = anchor,
+        )
+        val placed = placeNotesByDistance(
+            notes = listOf(note),
+            candidatesByNote = mapOf(1L to listOf(farther, nearer)),
+            marginX = 0f,
+            marginY = 0f,
+            em = 10f,
+        )
+        assertEquals("都压着原文时离得近的先", nearer.rect, placed.single().candidate.rect)
     }
 
     @Test
@@ -765,5 +842,53 @@ class NotePlacementTest {
         assertEquals("长批注赢走这块空白", 4f, byId.getValue(2L).candidate.distance, 0.01f)
         assertEquals("让位的那条去自己全部候选里的次优（下方 10px）", 10f, byId.getValue(1L).candidate.distance, 0.01f)
         assertEquals(below, byId.getValue(1L).candidate.freeRect)
+    }
+
+    /**
+     * 共用一块空白时，**压在原文脚下**的那一格先给这条批注自己（2026-12-13 用户定口）：
+     * 借这块空白落脚、离自己原文更近的另一条改到旁边，不能把长批注挤到版心右缘
+     * （真机「拉动弹簧」：328 的框被 329 挤到最右，和所选长句一个字都不交叠）。
+     *
+     * 这块空白高 20、竖直门槛 10：贴着原文的框永远留不出 1em，只有候选表里那一格
+     * （横向压住原文、竖缝只有 3px）能让它坐在原文正下方；按纯距离均衡，短批注的近位会把
+     * 这一格占掉，长批注只能滑到空白右端（不在原文横向范围里）。
+     */
+    @Test
+    fun `shared blank keeps the note over its own source before the nearer slot`() {
+        val blank = rect(50f, 0f, 400f, 20f)
+        val long = NoteInk(1, "想法", 0, listOf(rect(0f, -23f, 200f, -3f)))
+        val short = NoteInk(2, "想法", 0, listOf(rect(0f, 0f, 40f, 20f)))
+        val longAnchor = NoteAnchorGeometry(
+            firstInkTop = -23f,
+            baseInkBottom = -3f,
+            baseRowCenterY = -13f,
+            cornerRightX = 20f,
+            cornerLeftX = 180f,
+            firstGlyphLeft = 0f,
+            lastGlyphRight = 200f,
+        )
+        val overOwn = cand(1, rect(90f, 0f, 190f, 19f), free = blank, distance = 20f, anchor = longAnchor)
+        // 长批注当前被挤到空白最右端：横向完全不在自己原文的范围里。
+        val pushedRight = cand(1, rect(300f, 0f, 400f, 19f), free = blank, distance = 250f, anchor = longAnchor)
+        val near = cand(2, rect(55f, 0f, 95f, 19f), free = blank, side = NoteSide.RIGHT, distance = 15f)
+        val far = cand(2, rect(310f, 0f, 350f, 19f), free = blank, side = NoteSide.RIGHT, distance = 250f)
+        val result = shareBlankNotes(
+            notes = listOf(long, short),
+            // 现状：纯按距离均衡，短批注占住近位，长批注被挤到空白最右端。
+            choices = listOf(NoteChoice(long, pushedRight), NoteChoice(short, near)),
+            candidatesByNote = mapOf(1L to listOf(overOwn), 2L to listOf(near, far)),
+            marginX = 0f,
+            marginY = 0f,
+            em = 10f,
+            minVerticalGap = 10f,
+        )
+        val byId = result.associateBy { it.note.annotationId }
+        val a = byId.getValue(1L).candidate
+        val b = byId.getValue(2L).candidate
+        assertEquals("长批注拿回自己原文脚下那一格", rect(90f, 0f, 190f, 19f), a.rect)
+        assertTrue(
+            "短批注让到这一格右边（实际 ${b.rect.left}），不再把长批注挤出去",
+            b.rect.left >= 190f - 0.01f,
+        )
     }
 }

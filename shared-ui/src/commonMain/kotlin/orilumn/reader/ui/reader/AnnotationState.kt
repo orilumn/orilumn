@@ -65,6 +65,12 @@ class AnnotationState(private val host: ReaderHost) {
     /** 预读在途的章：同一章不重复读（快速翻章时 effect 会连着起两次）。 */
     private val prefetching = mutableSetOf<Int>()
 
+    /**
+     * 章 → 展示坐标失效代。批注嵌入的插入表一变就 +1（[dropPrefetched]），在途的预读读的是
+     * 旧插入表下的坐标，按旧代读回的结果作废、不许写进 [prefetched]。
+     */
+    private val prefetchEpoch = HashMap<Int, Int>()
+
     /** 放进预读表并按最近使用淘汰（容量见 [PREFETCH_CAPACITY]）。 */
     private fun putPrefetched(
         current: Map<Int, List<Annotation>>,
@@ -131,6 +137,7 @@ class AnnotationState(private val host: ReaderHost) {
     suspend fun prefetch(chapter: Int) {
         if (chapter < 0 || chapter == this.chapter) return
         if (prefetched.containsKey(chapter) || !prefetching.add(chapter)) return
+        val epoch = prefetchEpoch[chapter] ?: 0
         val read: List<Annotation>? = try {
             host.annotationsForChapter(chapter)
         } catch (c: kotlinx.coroutines.CancellationException) {
@@ -143,6 +150,8 @@ class AnnotationState(private val host: ReaderHost) {
         if (read == null) return
         // 读库期间已经进章：这份结果用不上了，交给 load 自己的那次读。
         if (chapter == this.chapter) return
+        // 读库期间插入表变了：这一份按旧表换算，数字已不对，宁可不给（下一轮会重读）。
+        if (epoch != (prefetchEpoch[chapter] ?: 0)) return
         val list = sort(read)
         prefetched = putPrefetched(prefetched, chapter, list)
     }
@@ -152,6 +161,31 @@ class AnnotationState(private val host: ReaderHost) {
         if (chapter < 0) return
         prefetch(chapter + 1)
         prefetch(chapter - 1)
+    }
+
+    /**
+     * 丢掉 [chapter] 的预读快照：批注嵌入的插入表一变，展示偏移整体平移，快照里的数字
+     * （装饰 / 命中 / 布点共用）就指向别的字了。
+     *
+     * 只处理**预读**：当前章由调用方走 [reload]（要等首读落地再读，见 `ReaderScreen` 的
+     * 批注嵌入 effect）；没有快照时零动作。
+     */
+    fun dropPrefetched(chapter: Int) {
+        if (chapter < 0 || chapter == this.chapter) return
+        // 代先 +1：在途那一轮预读读的是旧插入表，回来后按代作废（见 [prefetch]）。
+        prefetchEpoch[chapter] = (prefetchEpoch[chapter] ?: 0) + 1
+        // 在途标记作废，否则紧接着的 prefetch 会被它挡掉，这一章要等下一次触发才重读。
+        prefetching.remove(chapter)
+        if (prefetched.containsKey(chapter)) prefetched = prefetched - chapter
+    }
+
+    /** 作废全部预读：表清空，且在途那一轮按代作废（不能让它把旧表换算的结果写回来）。 */
+    private fun invalidatePrefetched() {
+        for (ch in prefetching.toList()) {
+            prefetchEpoch[ch] = (prefetchEpoch[ch] ?: 0) + 1
+        }
+        prefetching.clear()
+        if (prefetched.isNotEmpty()) prefetched = emptyMap()
     }
 
     /**
@@ -172,7 +206,8 @@ class AnnotationState(private val host: ReaderHost) {
         if (ch < 0) return
         // 全书标注在别处改过（笔记清单里删的可能是别的章的标注）：预读快照一律作废，
         // 免得翻过去时拿旧数据布点。重备由调用方决定（见 ReaderScreen 的 epoch effect）。
-        if (prefetched.isNotEmpty()) prefetched = emptyMap()
+        // 在途那一轮同样作废：它按**旧**插入表换算展示坐标，落地后数字已经不对。
+        invalidatePrefetched()
         val read = try {
             host.annotationsForChapter(ch)
         } catch (c: kotlinx.coroutines.CancellationException) {
@@ -266,6 +301,7 @@ class AnnotationState(private val host: ReaderHost) {
         annotations = emptyList()
         loaded = false
         prefetched = emptyMap()
+        prefetchEpoch.clear()
         revision++
     }
 

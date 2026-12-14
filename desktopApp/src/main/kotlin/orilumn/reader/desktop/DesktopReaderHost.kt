@@ -19,6 +19,8 @@ import orilumn.reader.engine.revision.TextEditPlan
 import orilumn.reader.engine.BoxChapterLayouter
 import orilumn.reader.engine.ImageLoader
 import orilumn.reader.engine.LinkTarget
+import orilumn.reader.engine.NotePush
+import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
 import orilumn.reader.engine.paging.PageSlice
 import orilumn.reader.engine.skia.DecodedImage
@@ -511,6 +513,33 @@ class DesktopReaderHost(
         }
 
     override fun seamSpaceOffsets(chapter: Int): IntArray = controller.chapterTextSeamSpaces(chapter)
+
+    // ---- 批注嵌入段落：批注表与开关转手给引擎（用户层的样式派生在 `NoteEmbedSpecs.kt`）----
+
+    override fun setChapterNotes(chapter: Int, notes: List<NoteSpec>): NotePush =
+        controller.setChapterNotes(chapter, notes)
+
+    override fun setNoteEmbedEnabled(on: Boolean): Boolean = controller.setNoteEmbedEnabled(on)
+
+    override fun embeddedNoteIds(chapter: Int): Set<Long> = controller.embeddedNoteIds(chapter)
+
+    override fun noteEmbedOffsets(chapter: Int): IntArray = controller.noteEmbedOffsets(chapter)
+
+    override suspend fun noteEmbedRelayout(chapter: Int, originalAnchor: Int): ReaderPos? =
+        withContext(Dispatchers.Default) {
+            controller.relayoutAfterNoteChange(chapter, originalAnchor)
+                ?.let { ReaderPos(it.first, it.second, atCover = false) }
+        }
+
+    override suspend fun repaintEmbeddedNotes(
+        chapter: Int,
+        displayAnchor: Int,
+        originalAnchor: Int,
+    ): ReaderPos? =
+        withContext(Dispatchers.Default) {
+            controller.repaintAfterNoteChange(chapter, displayAnchor, originalAnchor)
+                ?.let { ReaderPos(it.first, it.second, atCover = false) }
+        }
 
     // ---- 文本标注：转手给桌面 ShelfStore → 共享 LibraryDb（与平板同一条 CRUD 语义） ----
 

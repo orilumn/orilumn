@@ -51,13 +51,101 @@ class StyledSegments(val segments: List<StyledSegment>) {
  * @property genStyle 生成/引号段的伪元素（或 `q`）计算样式：run 收集优先用它
  *   取色/字体/位移（`::before` 继承原发元素，浏览器同式）；作者文本段恒 null。
  * @property smallCaps `small-caps` 原小写 run（0.8 字号，字体收集单列成段）。
+ * @property synthetic 合成段（批注嵌入）：有屏幕字、没有原文对应。`node` 恒 null（不继承
+ *   叶块的装饰/链接/注音），格式只从 [genStyle] 取；run 收集按「痕迹字符」处理（见
+ *   `docs/批注嵌入段落-实施方案.md` §3.5）。默认 false = 旧行为。
  */
 class StyledSegment(
     val node: MarkupElement?,
     val text: String,
     val genStyle: ComputedStyle? = null,
     val smallCaps: Boolean = false,
+    val synthetic: Boolean = false,
 )
+
+/**
+ * 叶内一段**合成文字**（批注嵌入）：插在叶文本 [localOffset] 处、参与断行与分页。
+ *
+ * 与 `::before/::after` 走同一条 `genStyle` 通道（着色/字体/基线/装饰/行内盒五家收集器
+ * 一次到位），差别只是位置在叶中间、且被标成「非作者」。
+ *
+ * @property localOffset 叶「已完成收尾」文本内的偏移（[StyledSegments.text] 坐标系）。
+ *   同一偏移多条按列表顺序依次插入（调用方按稳定序排好）。
+ * @property text 批注文字（已归一为单行，见方案 §8.3）。
+ * @property style 批注合成样式（由锚点叶的计算样式派生，见方案 §8）。
+ * @property key 批注 id（同一条批注跨段合并行内盒用；0 = 不合并）。
+ */
+class InlineInject(
+    val localOffset: Int,
+    val text: String,
+    val style: ComputedStyle,
+    val key: Long = 0L,
+)
+
+/**
+ * 把合成段按 [InlineInject.localOffset] 拼进收尾后的段表（偏移越界钳到叶首/叶尾）。
+ *
+ * 偏移语义：`localOffset = n` 表示「第 n 个字**之后**」的插入点（0 = 叶首、叶长 = 叶尾）。
+ * 段表是按元素切的，一个长文本节点本身就是一整段 ⇒ 插入点常落在段**内部**，必须把该段切成
+ * 前后两段（`text` 切片），否则合成段会被推到这个元素的全部文字之后（位置错一整个节点）。
+ * 同一偏移多条按 [injects] 的既有顺序依次插入（调用方按稳定序排好）。
+ */
+private fun spliceInjects(segs: StyledSegments, injects: List<InlineInject>): StyledSegments {
+    if (injects.isEmpty()) return segs
+    val list = segs.segments
+    val textLen = segs.text.length
+    val ordered = injects.sortedBy { it.localOffset }
+    val out = ArrayList<StyledSegment>(list.size + ordered.size * 2)
+    var k = 0
+    var pos = 0
+    fun synth(i: Int) {
+        val inj = ordered[i]
+        if (inj.text.isEmpty()) return
+        out.add(StyledSegment(null, inj.text, genStyle = inj.style, synthetic = true))
+    }
+    for (s in list) {
+        val a = pos
+        val b = pos + s.text.length
+        var cur = a
+        // 段首及段首之前的插入点：先落合成段（与 `::before` 同位置）。
+        while (k < ordered.size && ordered[k].localOffset.coerceIn(0, textLen) <= a) {
+            synth(k)
+            k++
+        }
+        // 段内插入点：切成 [cur, o) + 合成段，位置逐段前移。
+        while (k < ordered.size) {
+            val o = ordered[k].localOffset.coerceIn(0, textLen)
+            if (o >= b) break
+            if (s.text.isNotEmpty()) {
+                out.add(
+                    StyledSegment(
+                        s.node, s.text.substring(cur - a, o - a),
+                        genStyle = s.genStyle, smallCaps = s.smallCaps, synthetic = s.synthetic,
+                    ),
+                )
+            }
+            synth(k)
+            cur = o
+            k++
+        }
+        if (s.text.isNotEmpty()) {
+            val from = cur - a
+            out.add(
+                if (from == 0) s else StyledSegment(
+                    s.node, s.text.substring(from),
+                    genStyle = s.genStyle, smallCaps = s.smallCaps, synthetic = s.synthetic,
+                ),
+            )
+        }
+        pos = b
+    }
+    // 叶尾之后的插入点（含锚在叶末的批注）。
+    while (k < ordered.size) {
+        synth(k)
+        k++
+    }
+    return StyledSegments(out)
+}
 
 /**
  * `::first-letter` 伪元素计算样式查找（原发元素 → 样式；null = 无该伪元素规则 / 未命中）。
@@ -101,7 +189,7 @@ fun styledSegments(
         if (t0.isEmpty()) return StyledSegments(emptyList())
         val out = ArrayList<StyledSegment>()
         addTextSeg(out, root, t0, styleOf)
-        return StyledSegments(out)
+        return spliceInjects(StyledSegments(out), genOf(root)?.inlines.orEmpty())
     }
     // `::first-letter`：只对**原发元素**（叶根）解一次；匿名叶（`root.isText`）没有伪元素语义，
     // 上面已早退。命中与否由调用方的章节级开关决定（无该规则的书连查找都不建）。
@@ -129,7 +217,7 @@ fun styledSegments(
                 c.tag == "br" -> segs.add(StyledSegment(c, "\n"))
                 c.tag == "img" -> segs.add(StyledSegment(c, "￼"))
                 // P3-c: 行内裸 q（无生成 CSS 章节的零开销路径；phase 开时 gen 条目已含引号）。
-                c.tag == "q" && genOf(c) == null -> {
+                c.tag == "q" && genOf(c)?.genDeclared != true -> {
                     val qStyle = styleOf?.invoke(c)
                     val qQuotes = qStyle?.quotes ?: quotes
                     val open = GeneratedContent.openAt(qDepth, qQuotes)
@@ -149,8 +237,10 @@ fun styledSegments(
     walk(root, 0, rootQuotes)
     mergeBoundarySpaces(segs, leafWs)
     val out = finishSegments(segs, leafWs)
-    if (firstLetter == null) return out
-    return applyFirstLetter(out, firstLetter)
+    // 批注嵌入：合成段拼在叶级收尾之后（不参与去首尾空白/段间空格合并），再走首字切分。
+    val injected = spliceInjects(out, genOf(root)?.inlines.orEmpty())
+    if (firstLetter == null) return injected
+    return applyFirstLetter(injected, firstLetter)
 }
 
 /**
@@ -171,6 +261,8 @@ private fun applyFirstLetter(segs: StyledSegments, style: ComputedStyle): Styled
     for (i in list.indices) {
         val t = list[i].text
         if (t.isEmpty()) continue
+        // 批注嵌入的合成段不是书里的字：`::first-letter` 只作用于作者文本。
+        if (list[i].synthetic) continue
         val tag = list[i].node?.tag
         if (tag == "br" || tag == "img") continue
         if (t.all { it == ' ' || it == '\n' || it == '\t' }) continue

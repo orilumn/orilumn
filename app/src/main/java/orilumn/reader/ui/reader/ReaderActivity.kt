@@ -1016,6 +1016,9 @@ class ReaderActivity : ComponentActivity() {
         profile = TypographicProfile.build(next, dpDensity)
         // 字重不在此下发：它已是 UI 层（tier 44）声明，随 profile 进级联即生效。
         engine?.profile = profile
+        // 批注嵌入总开关（方案 §6.2）：折叠所有批注 = 不嵌入，正文行流回到只有原书文字。
+        // 这里只翻开关；按原书锚点重排由阅读面那个 effect 统一做（它拿着前后两张表）。
+        engine?.setNoteEmbedEnabled(next.noteEmbed && !next.noteCollapseAll)
         // 正文底色滑条可能翻过明暗阈值，状态栏图标跟着换（只设 appearance，不碰显隐）。
         syncBarIconTone()
     }

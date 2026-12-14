@@ -88,16 +88,19 @@ internal fun ReaderHost.reviewBreakText(chapter: Int): ReviewBreakText {
 internal fun ReaderHost.plainTextOf(chapter: Int): ReviewBreakText {
     val a = reviewBreakOffsets(chapter)
     val b = seamSpaceOffsets(chapter)
-    if (b.isEmpty()) return if (a.isEmpty()) ReviewBreakText.NONE else ReviewBreakText(a)
-    if (a.isEmpty()) return ReviewBreakText(b)
-    // 两表各自升序，合并去重（同一位置既是 ¶ 又是接缝空白时只摘一次）。
-    val out = IntArray(a.size + b.size)
-    var i = 0
-    var j = 0
+    val c = noteEmbedOffsets(chapter)
+    if (b.isEmpty() && c.isEmpty()) return if (a.isEmpty()) ReviewBreakText.NONE else ReviewBreakText(a)
+    if (a.isEmpty() && c.isEmpty()) return ReviewBreakText(b)
+    if (a.isEmpty() && b.isEmpty()) return ReviewBreakText(c)
+    // 三表各自升序：并成一张后排序去重（同一位置既是 ¶ 又是接缝空白 / 批注时只摘一次）。
+    val all = IntArray(a.size + b.size + c.size)
+    a.copyInto(all, 0)
+    b.copyInto(all, a.size)
+    c.copyInto(all, a.size + b.size)
+    all.sort()
     var k = 0
-    while (i < a.size || j < b.size) {
-        val v = if (j >= b.size) a[i++] else if (i >= a.size) b[j++] else if (a[i] <= b[j]) a[i++] else b[j++]
-        if (k == 0 || out[k - 1] != v) out[k++] = v
+    for (v in all) {
+        if (k == 0 || all[k - 1] != v) all[k++] = v
     }
-    return ReviewBreakText(if (k == out.size) out else out.copyOf(k))
+    return ReviewBreakText(if (k == all.size) all else all.copyOf(k))
 }

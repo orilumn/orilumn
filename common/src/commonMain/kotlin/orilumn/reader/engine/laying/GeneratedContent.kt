@@ -34,8 +34,20 @@ object GeneratedContent {
     /** 一段生成文本（已求值＋已做原发元素 `text-transform`）与伪元素计算样式（run 着色/字体依据）。 */
     data class GenText(val text: String, val style: ComputedStyle)
 
-    /** 一元素的两端生成内容（null 成员 = 无）。 */
-    data class GenPair(val before: GenText?, val after: GenText?)
+    /**
+     * 一元素的两端生成内容（null 成员 = 无）。
+     *
+     * @property inlines 叶内**批注嵌入**的合成段（只有叶根会带；空 = 无批注，旧路径零开销）。
+     * @property genDeclared 该条目是否来自生成 CSS 的 phase-1（含双空条目）。批注嵌入借同一条
+     *   查找通道下发，但**不算**生成内容——`q` 的就地配引号判据靠它区分，避免把带批注的
+     *   `q` 误当成「phase-1 已处理引号」。
+     */
+    data class GenPair(
+        val before: GenText?,
+        val after: GenText?,
+        val inlines: List<InlineInject> = emptyList(),
+        val genDeclared: Boolean = true,
+    )
 
     /**
      * 章节是否需要 phase-1（解析后样式表含伪元素 content 声明或计数器声明）。
@@ -310,6 +322,29 @@ typealias GenOf = (MarkupElement) -> GeneratedContent.GenPair?
 
 /** 空查找（无生成 CSS 章节与全部存量调用方的零行为默认值）。 */
 val EmptyGen: GenOf = { null }
+
+/**
+ * 把**批注嵌入**的叶内合成段挂到既有生成内容通道上（单源：重/轻/桌面三路同式）。
+ *
+ * 为什么借 [GenOf] 而不是新开一条参数：字符流、五家 run 收集器、重轻两路塑形已经全部拿着
+ * 同一个 `genOf`（`::before/::after` 的同一条 `genStyle` 通道），批注段在语义上就是「叶中间的
+ * 生成文字」。挂在它上面，任何消费方都不可能只看到一半（下标不同步的老问题）。
+ *
+ * @param inlines 叶元素 → 叶内合成段（空表 = 无批注，直接返回 [base]，零开销）。
+ */
+fun notesGenOf(base: GenOf, inlines: Map<MarkupElement, List<InlineInject>>): GenOf {
+    if (inlines.isEmpty()) return base
+    return lookup@{ el ->
+        val injected = inlines[el]
+        val pair = base(el)
+        when {
+            injected.isNullOrEmpty() -> pair
+            // 批注不算生成内容：`genDeclared = false` 保证 `q` 的就地配引号照旧生效。
+            pair == null -> GeneratedContent.GenPair(null, null, injected, genDeclared = false)
+            else -> pair.copy(inlines = injected, genDeclared = pair.genDeclared)
+        }
+    }
+}
 
 /** 祖先链（根→父，nearest last；伪元素级联与整章 compute 同序）。 */
 fun ancestorsOf(el: MarkupElement): List<MarkupElement> {

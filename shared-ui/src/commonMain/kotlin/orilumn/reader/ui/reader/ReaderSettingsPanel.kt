@@ -250,10 +250,15 @@ fun ReaderSettingsPanel(
         }
         /**
          * 字体槽位提交：正文 / 标题 / 等宽换字体要重新断行（排版提交）；
-         * 批注字体只改旁注覆盖层的字形（无重排提交，与色槽同口径）。
+         * 批注字体只在未嵌入时算纯覆盖层字形（无重排提交）。嵌入激活时批注字在正文行流里，
+         * 换族 / 换字重同样断行 ⇒ 必须重排（方案 §6.3）。
          */
         fun commitSlot(next: ReaderSettings) {
-            if (slotKey == "noteFont") onCommitLight(next) else onCommitTypography(next)
+            if (slotKey == "noteFont" && !(s.noteEmbed && !s.noteCollapseAll)) {
+                onCommitLight(next)
+            } else {
+                onCommitTypography(next)
+            }
         }
         /**
          * 切排版主题：按目标模式重置本书排版参数，但四向页边距原样保留（含切到原书模式）；
@@ -412,6 +417,9 @@ fun ReaderSettingsPanel(
                     fmt = { "${it.roundToInt()}" }),
             )
             Sub.AnnotationColors -> {
+                // 批注嵌入激活（未折叠）时，批注字真的在正文行流里 ⇒ 字号 / 字族 / 折叠态都是
+                // 版式字段，必须走重排提交；未激活时仍只改覆盖层像素（方案 §6.2/§6.3）。
+                val embedActive = s.noteEmbed && !s.noteCollapseAll
                 val slots = annotationColorSlots(s, annotationColorKind)
                 val slotCount = slots.size.coerceAtLeast(1)
                 val selected = annotationColorSlot.coerceIn(0, slotCount - 1)
@@ -484,9 +492,19 @@ fun ReaderSettingsPanel(
                         onCommitLight(withDefaultAnnotationColorSlots(s))
                         colorPoolResetCount++
                     }),
-                    // 折叠所有批注：整页只留贴着划线的小图标。纯像素开关，走无重排提交。
-                    // 放在这一组的最上面：它是「要不要看见批注」的总闸，打开后其余批注控件一律置灰。
-                    ItemKey(onEnter = { onCommitLight(s.copy(noteCollapseAll = !s.noteCollapseAll)) }),
+                    // 折叠所有批注：整页只留贴着划线的小图标。嵌入激活时它是版式字段（折叠会同时
+                    // 关掉嵌入、正文行流随之变化）；未激活时才回到「纯像素开关」。
+                    ItemKey(onEnter = {
+                        val next = s.copy(noteCollapseAll = !s.noteCollapseAll)
+                        if (s.noteEmbed) onCommitTypography(next) else onCommitLight(next)
+                    }),
+                    // 批注嵌入段落（方案 §6）：批注文字并入正文行流、参与断行与分页。
+                    // 开关本身必然改版面，走重排提交；上面的折叠开关是总闸（折叠时本开关灰置）。
+                    ItemKey(
+                        // 折叠态是「要不要看见批注」的总闸：这时开不开嵌入都不生效，开关灰置。
+                        enabled = !s.noteCollapseAll,
+                        onEnter = { onCommitTypography(s.copy(noteEmbed = !s.noteEmbed)) },
+                    ),
                     // 批注字体：复用正文那套字体下钻页（同一套系统 / 导入字体列表），
                     // 写入的是旁注覆盖层自己的族，不影响正文。
                     ItemKey(
@@ -501,7 +519,8 @@ fun ReaderSettingsPanel(
                         noteFontSizeMax(s),
                         NOTE_FONT_SIZE_STEP,
                         apply = { v ->
-                            onCommitLight(s.copy(noteFontScale = noteFontScaleFor(s, v)))
+                            val next = s.copy(noteFontScale = noteFontScaleFor(s, v))
+                            if (embedActive) onCommitTypography(next) else onCommitLight(next)
                         },
                         fmt = { noteFontSizeLabel(it) },
                         enabled = !s.noteCollapseAll,
@@ -918,6 +937,8 @@ fun ReaderSettingsPanel(
                                 listState = listState,
                                 commitLight = onCommitLight,
                                 previewLight = onPreviewLight,
+                                commitTypography = onCommitTypography,
+                                previewTypo = onPreview,
                                 onSelectKind = { annotationColorKind = it },
                                 onSelectSlot = { k, i ->
                                     annotationColorKind = k
@@ -1640,6 +1661,9 @@ private fun AnnotationColorPage(
     listState: LazyListState,
     commitLight: (ReaderSettings) -> Unit,
     previewLight: (ReaderSettings) -> Unit,
+    /** 排版提交 / 排版预览：批注嵌入激活时，批注字号与折叠态真的改断行（方案 §6.3）。 */
+    commitTypography: (ReaderSettings) -> Unit,
+    previewTypo: (ReaderSettings) -> Unit,
     onSelectKind: (AnnotationKind) -> Unit,
     onSelectSlot: (AnnotationKind, Int) -> Unit,
     /** 「恢复默认颜色池」的按下反馈：true 时按钮文字换成「已恢复」并金色高亮。 */
@@ -1836,31 +1860,51 @@ private fun AnnotationColorPage(
                 index = 6,
             )
         }
-        // 折叠所有批注：整页退成贴着划线的小图标。只改覆盖层像素，走无重排提交。
-        // 它是「要不要看见批注」的总闸：打开后下面的字体、字号、描边、底色、同色字一律置灰。
+        // 折叠所有批注：整页退成贴着划线的小图标。嵌入激活时它是版式字段（折叠会关掉嵌入），
+        // 未激活时只改覆盖层像素。它是「要不要看见批注」的总闸：打开后下面的嵌入、字体、字号、
+        // 描边、底色、同色字一律置灰。
         item {
             SetSwitch(
                 label = "折叠所有批注",
                 checked = s.noteCollapseAll,
-                onChange = { commitLight(s.copy(noteCollapseAll = it)) },
+                onChange = {
+                    val next = s.copy(noteCollapseAll = it)
+                    if (s.noteEmbed) commitTypography(next) else commitLight(next)
+                },
                 p = p,
                 nav = nav,
                 index = 7,
             )
         }
+        // 批注嵌入段落：批注文字并入正文行流（与高亮/划线在正文里同排）。打开必然改版面，
+        // 走重排提交；上面的「折叠所有批注」仍是总闸（折叠 = 不嵌入，整页只剩小图标）。
         item {
-            SetRow(
-                label = "批注字体",
-                value = noteFontLabel,
-                onTap = keys[8].onEnter,
+            SetSwitch(
+                label = "批注嵌入段落",
+                checked = s.noteEmbed,
+                onChange = { commitTypography(s.copy(noteEmbed = it)) },
                 p = p,
+                // 折叠所有批注时嵌入本就不生效，开关随其余批注控件一起灰置（方案 §6.1）。
                 enabled = !s.noteCollapseAll,
                 nav = nav,
                 index = 8,
             )
         }
         item {
+            SetRow(
+                label = "批注字体",
+                value = noteFontLabel,
+                onTap = keys[9].onEnter,
+                p = p,
+                enabled = !s.noteCollapseAll,
+                nav = nav,
+                index = 9,
+            )
+        }
+        item {
             // 滑条编辑的是**字号**（读数即所见，0.1 一档）；存盘仍按倍率，正文字号变了旁注等比跟着变。
+            // 嵌入激活时批注字在正文行流里，字号变必然改断行 ⇒ 重排提交。
+            val embedActive = s.noteEmbed && !s.noteCollapseAll
             UiSliderRow(
                 label = "批注字号",
                 min = noteFontSizeMin(s),
@@ -1868,17 +1912,24 @@ private fun AnnotationColorPage(
                 step = NOTE_FONT_SIZE_STEP,
                 value = noteFontSizeValue(s),
                 fmt = { noteFontSizeLabel(it) },
-                onPreview = { v -> previewLight(s.copy(noteFontScale = noteFontScaleFor(s, v))) },
-                onCommit = { v -> commitLight(s.copy(noteFontScale = noteFontScaleFor(s, v))) },
+                onPreview = { v ->
+                    val next = s.copy(noteFontScale = noteFontScaleFor(s, v))
+                    if (embedActive) previewTypo(next) else previewLight(next)
+                },
+                onCommit = { v ->
+                    val next = s.copy(noteFontScale = noteFontScaleFor(s, v))
+                    if (embedActive) commitTypography(next) else commitLight(next)
+                },
                 p = p,
                 enabled = !s.noteCollapseAll,
                 labelWidth = labelW,
                 nav = nav,
-                index = 9,
+                index = 10,
             )
         }
-        // 旁注框的三种画法：只改覆盖层像素，走无重排提交（与上面两项同口径）。
-        // 折叠态下页面上只剩小图标，小图标不是文字、有自己的固定画法，这三项一并置灰。
+        // 旁注框的三种画法：只改覆盖层像素 / 嵌入字的颜色与底色，走无重排提交
+        //（横向内缩恒定，开关不改页界，方案 §8.4）。折叠态下页面上只剩小图标，
+        // 小图标不是文字、有自己的固定画法，这三项一并置灰。
         item {
             SetSwitch(
                 label = "显示批注边框",
@@ -1887,7 +1938,7 @@ private fun AnnotationColorPage(
                 p = p,
                 enabled = !s.noteCollapseAll,
                 nav = nav,
-                index = 10,
+                index = 11,
             )
         }
         item {
@@ -1898,7 +1949,7 @@ private fun AnnotationColorPage(
                 p = p,
                 enabled = !s.noteCollapseAll,
                 nav = nav,
-                index = 11,
+                index = 12,
             )
         }
         item {
@@ -1909,7 +1960,7 @@ private fun AnnotationColorPage(
                 p = p,
                 enabled = !s.noteCollapseAll,
                 nav = nav,
-                index = 12,
+                index = 13,
             )
         }
         // 显示审阅模式：与底栏「审阅」是同一个状态（默认打开），切换会重排有修订的章，不是纯像素开关。
@@ -1923,7 +1974,7 @@ private fun AnnotationColorPage(
                     onChange = { toggleReview() },
                     p = p,
                     nav = nav,
-                    index = 13,
+                    index = 14,
                 )
             }
         }

@@ -48,9 +48,8 @@ class SettingsLayoutScopeTest {
         "highlightDefaultSlot", "underlineDefaultSlot",
         // 浮动菜单记住的上次类别 / 划线线型：纯菜单偏好，不影响版面。
         "annotationLastKind", "annotationLastLineStyle",
-        // 批注字体 / 字重 / 字号只作用于旁注覆盖层，不改正文排版。
-        "noteFont", "noteFontWeight", "noteFontScale",
-        "noteCollapseAll", "noteBorder", "noteBackground", "noteTextSameColor",
+        // 旁注框的描边 / 底色 / 文字用色只改像素（横向内缩恒定，见方案 §8.4）。
+        "noteBorder", "noteBackground", "noteTextSameColor",
         // 开书探针的只读读数：只给面板显示，不参与渲染。
         "probeIndent", "probeLineSpacing", "probeParagraphSpacing", "probeLetterSpacing",
     )
@@ -63,6 +62,14 @@ class SettingsLayoutScopeTest {
         "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans", "useUserScripts",
         "fontScale", "layoutTheme", "fontSize",
         "fontWeightAnchors", "fontWeightAnchorsBySlot",
+    )
+
+    /**
+     * **条件性版式字段**（批注嵌入，方案 §6.2）：嵌入关 = 纯 UI（不重排）；嵌入开 = 版式字段
+     * （批注字进正文行流，字号/字族/折叠态都会改断行）。两种基线都要成立。
+     */
+    private val conditionalFields = listOf(
+        "noteFont", "noteFontWeight", "noteFontScale", "noteCollapseAll",
     )
 
     /**
@@ -109,6 +116,7 @@ class SettingsLayoutScopeTest {
         "noteFont" -> s.copy(noteFont = if (s.noteFont == "TestFamily") "OtherFamily" else "TestFamily")
         "noteFontWeight" -> s.copy(noteFontWeight = if (s.noteFontWeight == 700) 400 else 700)
         "noteFontScale" -> s.copy(noteFontScale = if (s.noteFontScale == 1.4f) 1.1f else 1.4f)
+        "noteEmbed" -> s.copy(noteEmbed = !s.noteEmbed)
         "noteCollapseAll" -> s.copy(noteCollapseAll = !s.noteCollapseAll)
         "noteBorder" -> s.copy(noteBorder = !s.noteBorder)
         "noteBackground" -> s.copy(noteBackground = !s.noteBackground)
@@ -177,6 +185,35 @@ class SettingsLayoutScopeTest {
     }
 
     @Test
+    fun `批注嵌入的条件版式字段按两种基线各自成立`() {
+        val embedOff = base
+        val embedOn = base.copy(noteEmbed = true, noteCollapseAll = false)
+        for (f in conditionalFields) {
+            val offChanged = mutate(f, embedOff)
+            assertTrue("探针无效：$f 改成后与基线相等", offChanged != embedOff)
+            assertEquals(
+                "嵌入关时 [$f] 仍是纯 UI 字段（只改覆盖层，不得触发重排）",
+                embedOff.withoutNonLayout(), offChanged.withoutNonLayout(),
+            )
+            val onChanged = mutate(f, embedOn)
+            assertTrue("探针无效（嵌入开）：$f 改成后与基线相等", onChanged != embedOn)
+            assertFalse(
+                "嵌入开时 [$f] 决定正文行流，变更必须被判定为版式变化",
+                embedOn.withoutNonLayout() == onChanged.withoutNonLayout(),
+            )
+        }
+        // 嵌入开关本身**始终**是版式字段（两种基线下都要重排）。
+        assertFalse(
+            "noteEmbed 打开必然改版面",
+            base.withoutNonLayout() == base.copy(noteEmbed = true).withoutNonLayout(),
+        )
+        assertFalse(
+            "noteEmbed 关闭必然改版面",
+            embedOn.withoutNonLayout() == embedOn.copy(noteEmbed = false).withoutNonLayout(),
+        )
+    }
+
+    @Test
     fun `亮度族仍被 withoutLight 覆盖`() {
         for (f in nonLayoutFields.filter { it.startsWith("brightness") || it.startsWith("eyeProtection") }) {
             assertEquals(
@@ -202,15 +239,19 @@ class SettingsLayoutScopeTest {
         val nonLayout = nonLayoutFields.toSet()
         val layout = layoutFields.toSet()
         val inert = inertFields.toSet()
+        val conditional = conditionalFields.toSet() + "noteEmbed"
         assertEquals("非版式族与版式族有交集", emptySet<String>(), nonLayout.intersect(layout))
         assertEquals("非版式族与惰性族有交集", emptySet<String>(), nonLayout.intersect(inert))
         assertEquals("版式族与惰性族有交集", emptySet<String>(), layout.intersect(inert))
-        val unclassified = declared - nonLayout - layout - inert
+        assertEquals("条件族与非版式族有交集", emptySet<String>(), conditional.intersect(nonLayout))
+        assertEquals("条件族与版式族有交集", emptySet<String>(), conditional.intersect(layout))
+        assertEquals("条件族与惰性族有交集", emptySet<String>(), conditional.intersect(inert))
+        val unclassified = declared - nonLayout - layout - inert - conditional
         assertTrue(
             "ReaderSettings 新增字段未分类（忘记登记进 withoutNonLayout？）：$unclassified",
             unclassified.isEmpty(),
         )
-        val stale = (nonLayout + layout + inert) - declared
+        val stale = (nonLayout + layout + inert + conditional) - declared
         assertTrue("分类表里有已不存在的字段：$stale", stale.isEmpty())
     }
 

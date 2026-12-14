@@ -286,6 +286,7 @@ class SettingsPersistenceScopeTest {
         "noteFont" -> s.copy(noteFont = "NoteFace")
         "noteFontWeight" -> s.copy(noteFontWeight = if (s.noteFontWeight == 700) 400 else 700)
         "noteFontScale" -> s.copy(noteFontScale = if (s.noteFontScale == 1.4f) 1.1f else 1.4f)
+        "noteEmbed" -> s.copy(noteEmbed = !s.noteEmbed)
         "noteCollapseAll" -> s.copy(noteCollapseAll = !s.noteCollapseAll)
         "noteBorder" -> s.copy(noteBorder = !s.noteBorder)
         "noteBackground" -> s.copy(noteBackground = !s.noteBackground)

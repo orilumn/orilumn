@@ -139,6 +139,9 @@ fun collectTextDecorationRuns(
         if (n <= 0) continue
         val node = seg.node
         val paints: List<DecorationPaint> = when {
+            // 批注嵌入的合成段不继承宿主（叶块/段落）的装饰：下划线/删除线是书的痕迹，
+            // 不能传染给读者写的批注（方案 §3.5）。只叠批注自己的样式层。
+            seg.synthetic -> seg.genStyle?.let { withLayer(emptyList(), it) } ?: emptyList()
             // 生成内容：原发元素的装饰照叠，伪元素自身再叠一层。
             seg.genStyle != null -> {
                 val host = node

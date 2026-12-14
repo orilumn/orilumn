@@ -283,6 +283,17 @@ data class ReaderSettings(
      */
     val noteFontScale: Float = 1f,
     /**
+     * **批注嵌入段落**（默认关）：批注文字并入正文行流、参与断行与分页，而不是画在页边。
+     *
+     * 与 [noteCollapseAll] 互斥语义：折叠所有批注打开时本开关在 UI 上灰置，实际排版按折叠态
+     * （不嵌入、整页小图标）。见 `docs/批注嵌入段落-实施方案.md` §6。
+     *
+     * **是版式字段**：开关必然改版面；嵌入激活时 [noteFont] / [noteFontWeight] /
+     * [noteFontScale] / [noteCollapseAll] 也随之成为版式字段（见 [withoutNonLayout]）。
+     * 纯全局、换书沿用；旧档缺键 = false（覆盖层旧路径，无需 schema 迁移）。
+     */
+    val noteEmbed: Boolean = false,
+    /**
      * **折叠所有批注**（默认关）：整页的批注都退成原文右下角的小图标，不显示文字框。
      *
      * 读者想安静读正文时打开。折叠态下旁注框的描边 / 底色 / 同色字三个开关都不起作用
@@ -465,13 +476,16 @@ data class ReaderSettings(
         underlineDefaultSlot = 0,
         annotationLastKind = "",
         annotationLastLineStyle = "",
-        // 批注字体 / 字重 / 字号：只改旁注覆盖层，不进版式（面板走 onCommitLight）。
-        noteFont = "",
-        noteFontWeight = 0,
-        noteFontScale = 1f,
-        // 折叠所有批注：只改覆盖层怎么画（整页退成小图标），同样不进版式。
-        noteCollapseAll = false,
-        // 旁注框的描边 / 底色 / 文字用色：同样只改覆盖层怎么画。
+        // 批注嵌入（方案 §6.2）：`noteEmbed` 本身**始终**是版式字段；嵌入激活时批注字体族 /
+        // 字重 / 字号 / 折叠态也决定正文行流 ⇒ 一并参与比较；未激活时按纯 UI 清空（旧行为）。
+        noteEmbed = noteEmbed,
+        // 折叠态在**嵌入打开时**决定「还嵌不嵌」⇒ 它与 noteEmbed 同级参与比较（折叠会关掉嵌入）；
+        // 字体族/字重/字号只在真的在嵌入时才进版面（折叠态下字是图标，字号无关）。
+        noteCollapseAll = if (noteEmbed) noteCollapseAll else false,
+        noteFont = if (noteEmbed && !noteCollapseAll) noteFont else "",
+        noteFontWeight = if (noteEmbed && !noteCollapseAll) noteFontWeight else 0,
+        noteFontScale = if (noteEmbed && !noteCollapseAll) noteFontScale else 1f,
+        // 旁注框的描边 / 底色 / 文字用色：横向内缩恒定，只有颜色变 ⇒ 始终不进版式（方案 §8.4）。
         noteBorder = true,
         noteBackground = true,
         noteTextSameColor = false,
@@ -743,6 +757,7 @@ data class ReaderSettings(
                         .takeIf { it in 100..900 } ?: 0,
                     noteFontScale = SettingsJson.optDouble(o, "noteFontScale", d.noteFontScale.toDouble())
                         .toFloat().coerceIn(MIN_NOTE_FONT_SCALE, MAX_NOTE_FONT_SCALE),
+                    noteEmbed = SettingsJson.optBoolean(o, "noteEmbed", d.noteEmbed),
                     noteCollapseAll = SettingsJson.optBoolean(o, "noteCollapseAll", d.noteCollapseAll),
                     noteBorder = SettingsJson.optBoolean(o, "noteBorder", d.noteBorder),
                     noteBackground = SettingsJson.optBoolean(o, "noteBackground", d.noteBackground),

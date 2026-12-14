@@ -1087,7 +1087,13 @@ internal fun shareBlankNotes(
             }
         }
         // 正常排法把主人挤出了这块空白 / 挤成更多行时，才请退路批注让位。
-        val evicted = if (normal == null || !keepsAnchored(normal)) {
+        //
+        // 「长的先占」已生效时不再算退路方案（2026-12-14，真机「就像 / 尝试」）：退路方案
+        // 穷举组内顺序后按距离均衡挑一套，会把争抢的那一格还给短批注、把长批注推到版心右缘
+        // （「就像」17 字挤到右缘两行，「尝试」6 字回到自己原文脚下）。长度规则说得明白——
+        // 长批注先占最近的格子，短批注退到自己下一个位置；短批注被挤出这块空白正是规则的结果，
+        // 不是要请退路批注来救的毛病。
+        val evicted = if (longestFirst == null && (normal == null || !keepsAnchored(normal))) {
             arrangeEvictingFallbacks(anchored, fallbacks)
         } else {
             null

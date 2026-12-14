@@ -36,6 +36,7 @@ class NotePlacementTest {
         lines: Int = 1,
         corridorEnough: Boolean = true,
         anchor: NoteAnchorGeometry? = null,
+        nearCeilX: Float = Float.POSITIVE_INFINITY,
     ) = NoteCandidate(
         annotationId = id,
         rect = box,
@@ -48,6 +49,7 @@ class NotePlacementTest {
         distance = distance,
         corridorEnough = corridorEnough,
         anchor = anchor,
+        nearCeilX = nearCeilX,
     )
 
     /** 选区 0..40、墨迹上下缘 0 / 20 的锚点几何：给「横向压住原文多少」用。 */
@@ -889,6 +891,60 @@ class NotePlacementTest {
         assertTrue(
             "短批注让到这一格右边（实际 ${b.rect.left}），不再把长批注挤出去",
             b.rect.left >= 190f - 0.01f,
+        )
+    }
+
+    /**
+     * 真机「就像 / 尝试」（2026-12-14）：长批注（「就像」，17 字）最近的格子与短批注（「尝试」，
+     * 6 字）的近位重叠，长的应当先占；短批注让到别处后，「长的先占」这个方案就该定下来。
+     *
+     * 退路方案（把组员互相错开、让最委屈的那条尽量近）不能反过来把长的推回空白右端：
+     * 两条都放得下时，短批注挪到别处虽然更「均衡」，仍要先满足长度规则。真机「尝试」占着近位、
+     * 「就像」被挤到版心右缘，就是这一步被退路方案的均衡分翻了盘；借地方的第三条批注一直
+     * 落在这块空白上，两遍处理这块空白时退路方案都重算一次，于是两遍都回到同一处。
+     *
+     * 坐标取自真机日志；两条距离按现场关系取值（短批注以这块空白为最近、第三条以别处为家），
+     * 不是为了复刻原始数值——长度规则只看「谁以这块空白为近位」，与距离大小无关。
+     */
+    @Test
+    fun `longest note keeps the contested slot when a fallback is evicted`() {
+        val blank = rect(561f, 1285f, 1816.3f, 1363f)
+        val rightBlank = rect(1163f, 1147f, 1816.3f, 1363f)
+        val upperBlank = rect(188f, 1152f, 1816.3f, 1225f)
+        val long = NoteInk(322, "x轴要加权重，否则太容易隔行了。", 0, listOf(rect(358.9f, 1423f, 451.7f, 1492f)))
+        val short = NoteInk(324, "加个批注看看", 0, listOf(rect(309.5f, 1285f, 401.5f, 1354f)))
+        val fallback = NoteInk(320, "多小？", 0, listOf(rect(1528.5f, 1354f, 1668.2f, 1423f)))
+
+        val longHere = cand(322, rect(589.4f, 1297.5f, 1363.9f, 1363f), free = blank, distance = 180.15f)
+        val longRight = cand(322, rect(1191.4f, 1231.9f, 1794.5f, 1363f), free = rightBlank, distance = 500f, lines = 2)
+        val shortHere = cand(324, rect(589.4f, 1286.7f, 911.6f, 1352.3f), free = blank, side = NoteSide.RIGHT, distance = 204.5f, nearCeilX = 911.6f)
+        val shortElsewhere = cand(324, rect(216.9f, 1159.5f, 539.1f, 1225f), free = upperBlank, side = NoteSide.ABOVE, distance = 350f)
+        val borrowed = cand(320, rect(1438.6f, 1297.2f, 1602.2f, 1362.7f), free = rightBlank, distance = 400f)
+        val ownHome = cand(320, rect(1516.5f, 1159.5f, 1680.2f, 1225f), free = upperBlank, distance = 500f)
+
+        val result = shareBlankNotes(
+            notes = listOf(long, short, fallback),
+            // 现状：短批注占着近位，长批注被挤到版心右缘，借地方的第三条压在这块空白上。
+            choices = listOf(
+                NoteChoice(short, shortHere),
+                NoteChoice(long, longRight),
+                NoteChoice(fallback, borrowed),
+            ),
+            candidatesByNote = mapOf(
+                322L to listOf(longHere, longRight),
+                324L to listOf(shortHere, shortElsewhere),
+                320L to listOf(borrowed, ownHome),
+            ),
+            marginX = 4.75f,
+            marginY = 4.75f,
+            em = 47.5f,
+            minVerticalGap = 47.5f,
+        )
+        val byId = result.associateBy { it.note.annotationId }
+        assertEquals("长批注先占争抢的那一格", longHere.rect, byId.getValue(322L).candidate.rect)
+        assertTrue(
+            "短批注让开近位（实际 ${byId.getValue(324L).candidate.rect}）",
+            byId.getValue(324L).candidate.rect != shortHere.rect,
         )
     }
 }

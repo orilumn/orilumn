@@ -107,7 +107,7 @@
 
 详见 `docs/调试日志与分页跟踪.md`；下面是每次必走的摘要。
 
-- **连接**：端口每次会变，优先 mDNS 自查：`dns-sd -L "adb-400D91019H00000-rg2R7j" _adb-tls-connect._tcp local` 取端口（输出 `Android.local.:<端口>`），再 `adb connect 172.16.0.203:<端口>`；mDNS 无响应才去平板无线调试界面抄；双条目时命令一律带 `-s`。
+- **连接**：端口每次会变，优先 mDNS 自查：`dns-sd -L "adb-400D91019H00000-rg2R7j" _adb-tls-connect._tcp local` 取端口（输出 `Android.local.:<端口>`），再 `adb connect 172.16.0.203:<端口>`；Linux 上没有 `dns-sd`，组播也常收不到，改用 `python3 tools/adb_port.py 172.16.0.203`（单播 mDNS 查 SRV）取端口；两样都不行才去平板无线调试界面抄；双条目时命令一律带 `-s`。
 - **定论只看落盘**：`adb -s <addr> shell run-as orilumn.reader cat files/logs/日志_YYYYMMDD.txt`，配 `grep -E "Orilumn.FLIP|PGAP|PGL|DISK-HIT"`。logcat 会被 OEM 限流丢行，只做实时 tail。
 - **禁止拉取 logcat**（`logcat -d` 等）：系统级日志含其他应用隐私，只看 APP 私有目录落盘文件。
 - 先看文件时间戳：无新日志 = 新包没跑起来；先 `am force-stop orilumn.reader` 再 `am start -n orilumn.reader/.MainActivity`。

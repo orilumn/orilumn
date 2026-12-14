@@ -74,23 +74,36 @@ internal fun noteEmbedSpecsOf(
     noteSpec: NoteTextSpec,
     density: Float,
     /**
-     * 标注坐标 → **原书空间**。阅读面手里的标注是展示空间（宿主 `annotationsForChapter` 已把
-     * 落库的原书区间换算过来，见 `TabletReaderHost.toRenderedRange`），而嵌入表的锚点必须回原书
-     * 空间（方案 §2.3）：引擎再按修订表把它换算成渲染偏移。少了这一步，批注会按「展示偏移」
-     * 当原书偏移插入，前面每有一条批注就整体右移一截。
+     * 标注坐标 → **原书空间**区间（`first..last`，`last + 1` 是终点）。阅读面手里的标注是展示
+     * 空间（宿主 `annotationsForChapter` 已把落库的原书区间换算过来，见
+     * `TabletReaderHost.toRenderedRange`），而嵌入表的锚点必须回原书空间（方案 §2.3）：引擎再按
+     * 修订表把它换算成渲染偏移。少了这一步，批注会按「展示偏移」当原书偏移插入，前面每有一条
+     * 批注就整体右移一截。
+     *
+     * `null` = 宿主取不到（未实现 / 本章结构未载入），按「同一坐标」处理。
+     *
+     * 返回**空区间**时给零宽锚点（`charStart == charEnd`）：标注落在只有展示字、没有原文对应的
+     * 位置（读者自己补进去的字 / 展示坐标过期落在批注字里），原书空间里就没有可标注的区间。
+     * `Annotation` 本身不允许空区间，所以这里必须**绕开它**直接算锚点——以前在调用方用
+     * `a.copy(charStart = r.first, charEnd = r.first)` 造零宽标注，`require(charEnd > charStart)`
+     * 直接崩在主线程（真机 2026-12-14：打开书，`charEnd 必须大于 charStart：[4622, 4622)`）。
+     * 引擎只认 `charEnd` 这个插入点，零宽锚点合法（方案 §2.3 的「删空后退回」同口径）。
      */
-    toOriginal: (Annotation) -> Annotation = { it },
+    toOriginal: (Annotation) -> IntRange? = { it.charStart until it.charEnd },
 ): List<NoteSpec> {
     val out = ArrayList<NoteSpec>(annotations.size)
     for (a in annotations) {
         val text = normalizeNoteText(a.note) ?: continue
-        val anchor = toOriginal(a)
+        val r = toOriginal(a)
+        val charStart = r?.first ?: a.charStart
+        // 空区间 `last + 1 == first`：零宽锚点，`NoteSpec` 允许（`Annotation` 不允许）。
+        val charEnd = r?.let { it.last + 1 } ?: a.charEnd
         out.add(
             NoteSpec(
                 key = a.id,
                 text = text,
-                charStart = anchor.charStart,
-                charEnd = anchor.charEnd,
+                charStart = charStart,
+                charEnd = charEnd,
                 style = noteEmbedStyleOf(
                     settings = settings,
                     profile = profile,

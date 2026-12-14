@@ -519,12 +519,21 @@ fun ReaderScreen(
     // ② 开关变了按**原书锚点**重排本章当前页。批注表与开关都用「旧列表 → 新列表」这一组键，
     // 引擎自己判断是「只换像素」还是「重新分页」（NotePush），这里只负责把结果落回阅读面。
     val noteEmbedActive = settings.noteEmbed && !settings.noteCollapseAll
+    // 推表已经把插入表换了、而内存里的标注还是**旧表**读出的展示坐标：重读落地之前不许再算、
+    // 再推 NoteSpec。
+    //
+    // 再算一次就要把旧表的展示偏移经 `originalRangeOf` 按新表换算回原书，等于把前面每条批注的
+    // 字数又减一遍：锚点每推一回偏一截（真机 2026-12-14：16ms 内 A→B→A′→A 来回，最后一次把
+    // `[289,303)` 推成 `[289,294)`，高亮与批注文字一起错位）。旧展示偏移还可能整段落进新表的
+    // 批注字里，换算两边钳到同一锚点（空区间）—— 这里干脆不算。
+    var noteSpecsStale by remember(currentHost) { mutableStateOf(false) }
     val noteSpecsByChapter = remember(
-        currentHost, noteEmbedActive, annotationState.chapter, annotationState.revision,
+        currentHost, noteEmbedActive, noteSpecsStale,
+        annotationState.chapter, annotationState.revision,
         annotationState.prefetched, profile, noteTextSpec, density,
         settings.noteFontScale, settings.noteBorder, settings.noteBackground, settings.noteTextSameColor,
     ) {
-        if (!noteEmbedActive) {
+        if (!noteEmbedActive || noteSpecsStale) {
             emptyMap()
         } else {
             val chapters = LinkedHashSet<Int>()
@@ -535,13 +544,10 @@ fun ReaderScreen(
                 // 本章 / 邻章还没读回：不推空表（空表 = 真的没有批注，会把已排好的批注抹掉）。
                 val anns = annotationState.annotationsFor(ch) ?: continue
                 // 阅读面的标注是**展示空间**（与页面字符同尺）；嵌入表要原书锚点。
+                // 空区间交给 `noteEmbedSpecsOf` 落成零宽锚点：`Annotation` 不许空区间，
+                // 在这里 `copy` 会崩主线程（见该函数的参数注释）。
                 out[ch] = noteEmbedSpecsOf(anns, settings, profile, noteTextSpec, density) { a ->
-                    val r = currentHost.originalRangeOf(ch, a.charStart, a.charEnd)
-                    when {
-                        r == null -> a
-                        r.isEmpty() -> a.copy(charStart = r.first, charEnd = r.first)
-                        else -> a.copy(charStart = r.first, charEnd = r.last + 1)
-                    }
+                    currentHost.originalRangeOf(ch, a.charStart, a.charEnd)
                 }
             }
             out
@@ -557,12 +563,6 @@ fun ReaderScreen(
     // 已作废、版式又没重建，`pageLines` 读不到任何东西，页面就停在空白页（真机 2026-12-14：
     // `NOTE-RELAYOUT` 之后紧跟 `non-Readback layout ... blank content`，且没有下一次重排）。
     var noteRelayoutRequest by remember(currentHost) { mutableStateOf<NoteRelayoutRequest?>(null) }
-    // 推表已经把插入表换了、而内存里的标注还是**旧表**读出的展示坐标：重读落地之前不许再推。
-    //
-    // 再推一次就要把旧表的展示偏移经 `originalRangeOf` 按新表换算回原书，等于把前面每条批注的
-    // 字数又减一遍：锚点每推一回偏一截（真机 2026-12-14：16ms 内 A→B→A′→A 来回，最后一次把
-    // `[289,303)` 推成 `[289,294)`，高亮与批注文字一起错位）。
-    var noteSpecsStale by remember(currentHost) { mutableStateOf(false) }
     LaunchedEffect(currentHost) {
         while (true) {
             val req = snapshotFlow { noteRelayoutRequest }.filterNotNull().first()

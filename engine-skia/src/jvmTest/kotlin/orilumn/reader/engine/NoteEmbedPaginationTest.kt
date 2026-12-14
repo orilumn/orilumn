@@ -71,6 +71,35 @@ class NoteEmbedPaginationTest {
         assertTrue(c.chapterText(0)!!.contains(NOTE))
     }
 
+    /**
+     * 零宽原书锚点（`charStart == charEnd`）是合法输入：标注落在只有展示字、没有原文对应的
+     * 位置时，`shared-ui` 只能给一个插入点（见 `NoteEmbedSpecs.kt`）。
+     *
+     * 真机 2026-12-14：打开书时换算得到空原书区间，调用方为了凑出一个标注对象把起止写成同一个
+     * 数，`Annotation` 的 `require(charEnd > charStart)` 崩在主线程；引擎这边只认 `charEnd`，
+     * 零宽锚点必须照常落进正文。
+     */
+    @Test
+    fun `零宽原书锚点也能嵌入批注`() = runBlocking {
+        val c = openBook(paragraphs = 8)
+        c.ensureChapterLayout(0, 0) ?: error("no layout")
+        val anchor = 5
+        c.setNoteEmbedEnabled(true)
+        val push = c.setChapterNotes(
+            0,
+            listOf(
+                NoteSpec(
+                    key = 7, text = NOTE, charStart = anchor, charEnd = anchor,
+                    style = NoteEmbedStyle(fontPx = 12f),
+                ),
+            ),
+        )
+        assertEquals(NotePush.RELAYOUT, push)
+        c.relayoutAfterNoteChange(0, anchor) ?: error("no landing")
+        assertEquals(setOf(7L), c.embeddedNoteIds(0))
+        assertTrue("零宽锚点的批注字必须进正文", c.chapterText(0)!!.contains(NOTE))
+    }
+
     @Test
     fun `大章锚点临时页也带上批注字`() = runBlocking {
         // 超过短章阈值（120 块）：走锚点临时表，而不是前台整章全量。

@@ -473,7 +473,7 @@ class LineWindowDrawer(
             // 读 placement.xs 会让矩形整体右移「从行首到该字的累计收紧量」（实测 10~17px），
             // 用户看到的是「选区偏右、行首字母没选上」（真机缺陷）。
             val track = glyphTrack(line, placement, start, endExcl)?.xs ?: placement.xs
-            val (left, right) = spanOn(track, placement.advs, ps, pe) ?: continue
+            val (left, right) = decorSpanOn(line, start, endExcl - start, track, placement.advs, ps, pe) ?: continue
             if (right <= left) continue
             out.add(
                 LineDecorRect(
@@ -532,7 +532,7 @@ class LineWindowDrawer(
             val ps = (s - line.charBase - start).coerceIn(0, endExcl - start)
             val pe = (e - line.charBase - start).coerceIn(ps, endExcl - start)
             val track = glyphTrack(line, placement, start, endExcl)?.xs ?: placement.xs
-            val (left, right) = spanOn(track, placement.advs, ps, pe) ?: continue
+            val (left, right) = decorSpanOn(line, start, endExcl - start, track, placement.advs, ps, pe) ?: continue
             if (right <= left) continue
             val lineExtra = rubyExtra(line, start, endExcl)
             val baseY = baselineY(line, lineExtra, start, endExcl)
@@ -1003,6 +1003,47 @@ class LineWindowDrawer(
     }
 
     /**
+     * 装饰区间 `[from, to)`（**窗口内下标**）的可见左右缘；右缘再扣掉
+     * [leadInsetOfBoxStartingAt]（紧接其后开始的行内盒的左侧内缩）。
+     *
+     * `to == n`（装饰排到本行行尾）时不扣：盒其实起在下一行行首，本行右缘该到哪就到哪。
+     */
+    private fun decorSpanOn(
+        line: DrawLine,
+        start: Int,
+        n: Int,
+        xs: FloatArray,
+        advs: FloatArray,
+        from: Int,
+        to: Int,
+    ): Pair<Float, Float>? {
+        val (left, rightRaw) = spanOn(xs, advs, from, to) ?: return null
+        val trim = if (to < n) leadInsetOfBoxStartingAt(line, start, to) else 0f
+        val right = rightRaw - trim
+        return if (right <= left) null else left to right
+    }
+
+    /**
+     * 正好在窗口内第 [localEnd] 个字**之前**开始的行内盒，其左侧横向内缩之和
+     * （`margin.left + padding.left + border.left`，px）。
+     *
+     * [inlineBoxEdges] 把这层内缩记在 `start - 1` 那个字的 advance 上，于是「到盒前一个字
+     * 为止」的高亮 / 划线会把盒的左内边距一起圈进去。批注这类带底色的行内盒上，读者看到的是
+     * 「原文高亮压进批注底色的左内边距」——两片底色叠出一条竖带（同一行、同一段）。
+     * 盒的 border-box 从 [localEnd] 起算，装饰到那里就该收边；量取与绘制同一组字段。
+     */
+    private fun leadInsetOfBoxStartingAt(line: DrawLine, start: Int, localEnd: Int): Float {
+        if (line.inlineBoxRuns.isEmpty()) return 0f
+        var sum = 0f
+        for (r in line.inlineBoxRuns) {
+            if (!r.advancesHorizontally) continue
+            if (r.start - start != localEnd) continue
+            sum += r.margin.left + r.padding.left + r.border.left
+        }
+        return sum
+    }
+
+    /**
      * 标注高亮底色：画在文字与书内行内盒之上、字形之下（读者意图压过书的背景）。
      *
      * 纵向取整行框 [DrawLine.yTop]..[DrawLine.yBottom]（荧光笔感，跨行连续）；横向读**落墨实走**
@@ -1027,7 +1068,7 @@ class LineWindowDrawer(
             val lo = (r.start - start).coerceIn(0, n)
             val hi = (r.endExclusive - start).coerceIn(lo, n)
             if (hi <= lo) continue
-            val (left, right) = spanOn(xs, placement.advs, lo, hi) ?: continue
+            val (left, right) = decorSpanOn(line, start, n, xs, placement.advs, lo, hi) ?: continue
             if (right <= left) continue
             val paint = Paint().apply { color = withAlpha(r.argb, line.alpha) }
             canvas.drawRect(
@@ -1073,7 +1114,7 @@ class LineWindowDrawer(
             val lo = (r.start - start).coerceIn(0, n)
             val hi = (r.endExclusive - start).coerceIn(lo, n)
             if (hi <= lo) continue
-            val (left, right) = spanOn(xs, placement.advs, lo, hi) ?: continue
+            val (left, right) = decorSpanOn(line, start, n, xs, placement.advs, lo, hi) ?: continue
             if (right <= left) continue
             val thickness = (r.thicknessPx ?: (line.fontSizePx * ANNOTATION_UNDERLINE_THICKNESS_EM)).coerceAtLeast(1f)
             val centerY = baseY + (r.offsetPx ?: (line.fontSizePx * defaultOffsetEm))

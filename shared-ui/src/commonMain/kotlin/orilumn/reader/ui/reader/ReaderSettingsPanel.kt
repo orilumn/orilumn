@@ -492,19 +492,19 @@ fun ReaderSettingsPanel(
                         onCommitLight(withDefaultAnnotationColorSlots(s))
                         colorPoolResetCount++
                     }),
-                    // 批注嵌入段落（方案 §6）：批注文字并入正文行流、参与断行与分页。
-                    // 开关本身必然改版面，走重排提交；打开后折叠所有批注仍可把嵌入关掉（灰置）。
-                    ItemKey(
-                        // 折叠态是「要不要看见批注」的总闸：这时开不开嵌入都不生效，开关灰置。
-                        enabled = !s.noteCollapseAll,
-                        onEnter = { onCommitTypography(s.copy(noteEmbed = !s.noteEmbed)) },
-                    ),
                     // 折叠所有批注：整页只留贴着划线的小图标。嵌入激活时它是版式字段（折叠会同时
                     // 关掉嵌入、正文行流随之变化）；未激活时才回到「纯像素开关」。
                     ItemKey(onEnter = {
                         val next = s.copy(noteCollapseAll = !s.noteCollapseAll)
                         if (s.noteEmbed) onCommitTypography(next) else onCommitLight(next)
                     }),
+                    // 批注嵌入段落（方案 §6）：批注文字并入正文行流、参与断行与分页。
+                    // 开关本身必然改版面，走重排提交；上面的折叠开关是总闸（折叠时本开关灰置）。
+                    ItemKey(
+                        // 折叠态是「要不要看见批注」的总闸：这时开不开嵌入都不生效，开关灰置。
+                        enabled = !s.noteCollapseAll,
+                        onEnter = { onCommitTypography(s.copy(noteEmbed = !s.noteEmbed)) },
+                    ),
                     // 批注字体：复用正文那套字体下钻页（同一套系统 / 导入字体列表），
                     // 写入的是旁注覆盖层自己的族，不影响正文。
                     ItemKey(
@@ -1860,22 +1860,8 @@ private fun AnnotationColorPage(
                 index = 6,
             )
         }
-        // 批注嵌入段落：批注文字并入正文行流（与高亮/划线在正文里同排）。打开必然改版面，
-        // 走重排提交；打开后「折叠所有批注」仍是总闸（折叠 = 不嵌入，整页只剩小图标）。
-        item {
-            SetSwitch(
-                label = "批注嵌入段落",
-                checked = s.noteEmbed,
-                onChange = { commitTypography(s.copy(noteEmbed = it)) },
-                p = p,
-                // 折叠所有批注时嵌入本就不生效，开关随其余批注控件一起灰置（方案 §6.1）。
-                enabled = !s.noteCollapseAll,
-                nav = nav,
-                index = 7,
-            )
-        }
         // 折叠所有批注：整页退成贴着划线的小图标。嵌入激活时它是版式字段（折叠会关掉嵌入），
-        // 未激活时只改覆盖层像素。它是「要不要看见批注」的总闸：打开后下面的字体、字号、
+        // 未激活时只改覆盖层像素。它是「要不要看见批注」的总闸：打开后下面的嵌入、字体、字号、
         // 描边、底色、同色字一律置灰。
         item {
             SetSwitch(
@@ -1886,6 +1872,20 @@ private fun AnnotationColorPage(
                     if (s.noteEmbed) commitTypography(next) else commitLight(next)
                 },
                 p = p,
+                nav = nav,
+                index = 7,
+            )
+        }
+        // 批注嵌入段落：批注文字并入正文行流（与高亮/划线在正文里同排）。打开必然改版面，
+        // 走重排提交；上面的「折叠所有批注」仍是总闸（折叠 = 不嵌入，整页只剩小图标）。
+        item {
+            SetSwitch(
+                label = "批注嵌入段落",
+                checked = s.noteEmbed,
+                onChange = { commitTypography(s.copy(noteEmbed = it)) },
+                p = p,
+                // 折叠所有批注时嵌入本就不生效，开关随其余批注控件一起灰置（方案 §6.1）。
+                enabled = !s.noteCollapseAll,
                 nav = nav,
                 index = 8,
             )

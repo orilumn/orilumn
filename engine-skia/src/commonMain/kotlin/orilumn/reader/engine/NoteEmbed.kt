@@ -71,7 +71,9 @@ data class NoteEmbedStyle(
  * 一条待嵌入的**批注文字**（方案 §5.2 的 `noteInlines` 一项）。
  *
  * 坐标是**原书空间**的锚点：嵌入点落在 `charEnd`（被标注原文的末端）之后；整段原书区间被修订
- * 删空时退回 `charStart` 的渲染位置（方案 §2.3）。`key` 用于同一条批注跨行片段合并（行内盒
+ * 删空时退回 `charStart` 的渲染位置（方案 §2.3）。`charEnd` 处正好有一条修订的纯插入（读者补的
+ * 换行 / 新字）时**停在插入之前**——那些字排在原文之后，批注跟着原文走；锚点正好等于下一叶
+ * 叶首时落在前一叶叶尾，不跑到下一段开头。`key` 用于同一条批注跨行片段合并（行内盒
  * `slice` 语义）与稳定排序，通常就是标注 id。
  */
 data class NoteSpec(
@@ -138,6 +140,9 @@ class NoteInjections(
 /**
  * 只做锚点落位（原书空间 → 叶 + 叶内渲染偏移），**不**派生样式。
  *
+ * 锚点是**被标注原文的渲染末端**（[toRendered] 由调用方传入，见控制器 `noteAnchorOf`：不越过
+ * 正好压在该处的纯插入）；压在叶首时挂到前一叶叶尾，见下方注释（方案 §2.3）。
+ *
  * 拆成两步是因为样式必须由「当前这次 prepare 的级联」现场解（重路径整表、轻路径懒解），
  * 而锚点落位只认结构缓存的叶集与起点（排版无关，可跨字号/主题复用）。
  */
@@ -157,11 +162,22 @@ fun resolveNoteAnchors(
         .sortedWith(compareBy({ it.second }, { it.first.charStart }, { it.first.key }))
     val out = ArrayList<ResolvedNote>(ordered.size)
     for ((spec, anchor) in ordered) {
-        val idx = leafIndexAt(renderedStarts, anchor)
+        var idx = leafIndexAt(renderedStarts, anchor)
         if (idx < 0) continue
+        var local = (anchor - renderedStarts[idx]).toInt().coerceAtLeast(0)
+        // 锚点正好压在叶首：被标注的原文在**前一叶**的末尾（修订在这一处拆了段 / 补了换行时
+        // 最常见）。批注挂在原文后面，落在前一叶尾才和原文同一行；留在后一叶就是下一行 /
+        // 下一段的开头（读者报「批注跑到下一行」）。前一叶没有字（图片 / 空叶）或两张叶里有
+        // 表格行时仍留在后一叶：前者无处可挂，后者首版不嵌入（方案 §10）。
+        if (local == 0 && idx > 0 && !isTableRowLeaf(leaves[idx])) {
+            val prevLen = (renderedStarts[idx] - renderedStarts[idx - 1]).toInt()
+            if (prevLen > 0 && !isTableRowLeaf(leaves[idx - 1])) {
+                idx -= 1
+                local = prevLen
+            }
+        }
         // 表格行叶首版不支持（方案 §10）：行字符流由格内块拼出，注入点不同。
         if (isTableRowLeaf(leaves[idx])) continue
-        val local = (anchor - renderedStarts[idx]).toInt().coerceAtLeast(0)
         out.add(ResolvedNote(leaves[idx], local, spec.text, spec.style, spec.key))
     }
     return out

@@ -20,6 +20,7 @@ import org.junit.Test
  * 1. **插入表**：`rendered → display` 是分段平移；点在批注内部钳回锚点；往返一致；
  *    区间起点/末端对「锚在端点上的批注」归属正确（起点不吞掉相邻批注、末端不含自己的批注）；
  * 2. **锚点落位**：原书锚点经结构缓存的**渲染**叶起点二分到叶 + 叶内偏移，越界钳到叶尾；
+ *    锚点正好压在叶首时挂到前一叶叶尾（原文后面），不跑到下一段开头；前一叶是表格行 / 无字时例外；
  * 3. **合成样式**：批注不从锚点叶继承痕迹（下划线/缩进/外边距/可见性），字号/内缩/底色/描边
  *    由宿主给的派生输入决定；无底色无描边时几何仍留横向内缩（方案 §8.4）。
  */
@@ -188,6 +189,54 @@ class NoteEmbedTest {
         val resolved = resolveNoteAnchors(specs, listOf(p), longArrayOf(0), { it })
         assertEquals(listOf(2L, 1L), resolved.map { it.key })
         assertEquals(listOf(5, 100), resolved.map { it.localOffset })
+    }
+
+    @Test
+    fun `锚点压在叶首时挂到前一叶尾`() {
+        // 修订在这一处拆了段：被标注的「了」是前一叶的末字，后端偏移正好等于下一叶的叶首。
+        // 批注必须跟着原文落在前一叶尾（同一行），不能跑到下一段开头。
+        val p1 = node("p", listOf(text("他们走了")))
+        val p2 = node("p", listOf(text("。下一段")))
+        val leaves = listOf(p1, p2)
+        val starts = longArrayOf(0, 4)
+        val resolved = resolveNoteAnchors(
+            listOf(NoteSpec(1, "注", charStart = 3, charEnd = 4, style = style())),
+            leaves, starts, { it },
+        )
+        assertEquals(p1, resolved.single().leaf)
+        assertEquals(4, resolved.single().localOffset)
+        // 章首（偏移 0）没有「前一叶」：仍然落在第一叶叶首。
+        val head = resolveNoteAnchors(
+            listOf(NoteSpec(2, "首", charStart = 0, charEnd = 0, style = style())),
+            leaves, starts, { it },
+        )
+        assertEquals(p1, head.single().leaf)
+        assertEquals(0, head.single().localOffset)
+    }
+
+    @Test
+    fun `前一叶是表格行时锚点仍留在后一叶`() {
+        // 表格行叶首版不嵌入（方案 §10）：不能为了贴原文把批注塞进表格行，宁可留在后一叶。
+        val cell = node("p", listOf(text("格")))
+        val row = node("tr", listOf(cell))
+        val p2 = node("p", listOf(text("后")))
+        val leaves = listOf(cell, p2)
+        val starts = longArrayOf(0, 1)
+        val resolved = resolveNoteAnchors(
+            listOf(NoteSpec(1, "注", charStart = 0, charEnd = 1, style = style())),
+            leaves, starts, { it },
+        )
+        assertEquals(p2, resolved.single().leaf)
+        assertEquals(0, resolved.single().localOffset)
+        // 反过来（锚点所在叶是表格行）也一样：不为贴原文把批注往前挪进正文段落。
+        val p1 = node("p", listOf(text("前")))
+        val cell2 = node("p", listOf(text("格")))
+        val row2 = node("tr", listOf(cell2))
+        val skipped = resolveNoteAnchors(
+            listOf(NoteSpec(2, "注", charStart = 0, charEnd = 1, style = style())),
+            listOf(p1, cell2), longArrayOf(0, 1), { it },
+        )
+        assertTrue("表格行里的批注首版不嵌入", skipped.isEmpty())
     }
 
     @Test

@@ -298,7 +298,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         val cache = unitAt(chapter)?.structureCache
         val anchorsReady = cache != null && cache.leaves.isNotEmpty() &&
             cache.globalCharStarts.size == cache.leaves.size
-        val map = NoteDisplayMap.build(embeddableNotes(chapter, specs)) { renderOffsetOf(chapter, it) }
+        val map = NoteDisplayMap.build(embeddableNotes(chapter, specs)) { noteAnchorOf(chapter, it) }
         // 结构未就绪时「哪些批注真的进版面」还判不出来（表格行叶要跳过）：这种表不缓存，
         // 等结构建好（= 本章真正排过）后再算一遍，避免把带表格批注的偏移固定下来。
         if (anchorsReady) noteDisplayMaps[chapter] = key to map
@@ -317,7 +317,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         val cache = unitAt(chapter)?.structureCache ?: return specs
         if (cache.leaves.isEmpty() || cache.globalCharStarts.size != cache.leaves.size) return specs
         val resolved = resolveNoteAnchors(specs, cache.leaves, cache.globalCharStarts) {
-            renderOffsetOf(chapter, it)
+            noteAnchorOf(chapter, it)
         }
         if (resolved.size == specs.size) return specs
         val kept = HashSet<Long>(resolved.size * 2)
@@ -414,7 +414,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
                 href = chapterHrefOf(unit),
                 notes = notesForLayout(unit.chapterIndex),
-                toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                toRendered = { noteAnchorOf(unit.chapterIndex, it) },
             )
             val pageIndex = pageIndexForChar(table.pages, displayAnchor)
             val want = table.pages[pageIndex]
@@ -869,7 +869,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
                 href = chapterHrefOf(unit),
                 notes = notesForLayout(unit.chapterIndex),
-                toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                toRendered = { noteAnchorOf(unit.chapterIndex, it) },
             )
             // 段数变了（并段 / 拆段）⇒ 块下标整体错位，表一个字符偏移都不能按「平移」算。
             if (prepare.totalBlocks != table.totalBlocks) {
@@ -1685,6 +1685,24 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         if (!revisionSpaceActive(chapter)) return original
         val map = revisionMaps[chapter] ?: return original
         return if (reviewMode) map.toReview(original) else map.toRendered(original)
+    }
+
+    /**
+     * 批注嵌入锚点（方案 §2.3）：**被标注原文的渲染末端**，不越过正好压在这里的纯插入。
+     *
+     * 与 [renderOffsetOf] 只差「锚点正好压着一条纯插入」这一刻：读者在那里补的换行 / 新字排在
+     * 被标注的原文**之后**，批注跟着原文走，必须停在插入之前——越过它，批注就被排到下一行
+     * （或下一段）的开头。口径与 [renderedRange] 的区间末端一致（`crossInsertions = false`）：
+     * 高亮画到哪个字为止，批注就挂在哪之后。
+     */
+    private fun noteAnchorOf(chapter: Int, originalEnd: Int): Int {
+        if (!revisionSpaceActive(chapter)) return originalEnd
+        val map = revisionMaps[chapter] ?: return originalEnd
+        return if (reviewMode) {
+            map.toReview(originalEnd, crossInsertions = false)
+        } else {
+            map.toRendered(originalEnd, crossInsertions = false)
+        }
     }
 
     private fun originalOffsetOfRendered(chapter: Int, rendered: Int): Int {
@@ -3686,7 +3704,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 val light = bc.prepareLight(
                     markup, bundle, profile, contentW, unit.structureCache, contentH, href = chapterHrefOf(unit),
                     notes = notesForLayout(unit.chapterIndex),
-                    toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                    toRendered = { noteAnchorOf(unit.chapterIndex, it) },
                 )
                 val projection = light.chapterTextProjection()
                 if (unit.layoutEpoch == epoch && unit.chapterTextCache == null) unit.putTextProjection(projection)
@@ -3827,7 +3845,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
             onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit),
             notes = notesForLayout(unit.chapterIndex),
-            toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+            toRendered = { noteAnchorOf(unit.chapterIndex, it) },
         )
         // 结构与分页表必须同源：正典分页表的块号按**写表时的叶序**记下，而结构缓存走另一道
         // 手工版本闸门（`ChapterStructureCodec.STRUCTURE_VERSION`）。闸门漏 bump 会留下叶数不同
@@ -3931,7 +3949,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
                     href = chapterHrefOf(unit),
                     notes = notesForLayout(unit.chapterIndex),
-                    toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                    toRendered = { noteAnchorOf(unit.chapterIndex, it) },
                 )
             } else null
             val forceTempLarge = probe != null && probe.totalBlocks > SMALL_CHAPTER_BLOCKS
@@ -3999,7 +4017,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                         markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
                         onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit),
                         notes = notesForLayout(unit.chapterIndex),
-                        toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                        toRendered = { noteAnchorOf(unit.chapterIndex, it) },
                     )
                     val sp = platformNowMs()
                     val product = boxLayouter.incrementalLayoutForPage(
@@ -4041,7 +4059,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                         markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
                         onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit),
                         notes = notesForLayout(unit.chapterIndex),
-                        toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                        toRendered = { noteAnchorOf(unit.chapterIndex, it) },
                     )
                     // 选区用的整章文本投影转后台（见 scheduleChapterTextProjection）：此刻最要紧的是
                     // 锚页流，整章级联（大章 ~5s）不该挡在这里。临时表在途用的是 `light` 自己的懒缓存，
@@ -4072,7 +4090,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                         markup, unit.cssBundle, profile, contentWidth, contentHeight,
                         genStrings = boundGenStrings(unit), href = chapterHrefOf(unit),
                         notes = notesForLayout(unit.chapterIndex),
-                        toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                        toRendered = { noteAnchorOf(unit.chapterIndex, it) },
                         structureCache = unit.structureCache,
                     ).let { boxLayouter.fullLayout(it, profile, contentWidth, contentHeight) }
                 } else {
@@ -4453,7 +4471,7 @@ private fun dispatchB1(
                     it, unit.cssBundle, profile, contentW, contentH,
                     genStrings = boundGenStrings(unit), href = chapterHrefOf(unit),
                     notes = notesForLayout(unit.chapterIndex),
-                    toRendered = { o -> renderOffsetOf(unit.chapterIndex, o) },
+                    toRendered = { o -> noteAnchorOf(unit.chapterIndex, o) },
                     structureCache = unit.structureCache,
                 )
             }
@@ -4837,7 +4855,7 @@ private fun prepareFor(
         markup, unit.cssBundle, profile, contentWidth, contentHeight,
         genStrings = boundGenStrings(unit), href = chapterHrefOf(unit),
         notes = notesForLayout(unit.chapterIndex),
-        toRendered = { o -> renderOffsetOf(unit.chapterIndex, o) },
+        toRendered = { o -> noteAnchorOf(unit.chapterIndex, o) },
         structureCache = unit.structureCache,
     ).also { unit.bindPrepare(it, paramHash) }
 }
@@ -5648,7 +5666,7 @@ private suspend fun prefillPageTask(
             href = chapterHrefOf(u0),
             // 批注嵌入：页表与页首字符都是**展示空间**，装配窗口必须用同一份注入表塑形。
             notes = notesForLayout(chapterIdx),
-            toRendered = { renderOffsetOf(chapterIdx, it) },
+            toRendered = { noteAnchorOf(chapterIdx, it) },
         )
     } else {
         windowPrepCache?.takeIf { it.first == prepKey }?.second
@@ -5657,7 +5675,7 @@ private suspend fun prefillPageTask(
                 onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) },
                 href = chapterHrefOf(u0),
                 notes = notesForLayout(chapterIdx),
-                toRendered = { renderOffsetOf(chapterIdx, it) },
+                toRendered = { noteAnchorOf(chapterIdx, it) },
             ).also { windowPrepCache = prepKey to it }
     }
     val local = HashMap<Int, ParagraphShapeRef>()
@@ -6521,7 +6539,7 @@ private fun finishCanonicalBackground(
                     href = chapterHrefOf(unit),
                     // 批注嵌入：锚点与页首都是展示空间（方案 §3.4）。
                     notes = notesForLayout(chapter),
-                    toRendered = { renderOffsetOf(chapter, it) },
+                    toRendered = { noteAnchorOf(chapter, it) },
                 )
                 val tLight = platformNowMs()
                 if (light.totalBlocks > SMALL_CHAPTER_BLOCKS) {
@@ -6597,7 +6615,7 @@ private fun finishCanonicalBackground(
                     href = chapterHrefOf(unit),
                     // 批注嵌入：锚点与页首都是展示空间（方案 §3.4）。
                     notes = notesForLayout(chapter),
-                    toRendered = { renderOffsetOf(chapter, it) },
+                    toRendered = { noteAnchorOf(chapter, it) },
                 )
                 val tLight = platformNowMs()
                 if (light.totalBlocks > SMALL_CHAPTER_BLOCKS) {
@@ -7100,7 +7118,7 @@ private fun finishCanonicalBackground(
                     href = chapterHrefOf(unit),
                     // 预热的页窗口要按展示空间塑形（页表是展示空间）。
                     notes = notesForLayout(index),
-                    toRendered = { renderOffsetOf(index, it) },
+                    toRendered = { noteAnchorOf(index, it) },
                 )
                 preflightReadiness[index] = paramHash
                 // Disk table ready under the current params → bind + pre-shape the FIRST page window so
@@ -8389,7 +8407,7 @@ private fun finishCanonicalBackground(
             href = chapterHrefOf(unit),
             // 点按的 charOffset 是展示空间：块表与链接区间必须按同一份注入表算（方案 §3.4）。
             notes = notesForLayout(chapter),
-            toRendered = { renderOffsetOf(chapter, it) },
+            toRendered = { noteAnchorOf(chapter, it) },
         )
         if (prepare.totalBlocks <= 0) return null
         val idx = prepare.blockIndexForChar(charOffset.coerceAtLeast(0))
@@ -8450,7 +8468,7 @@ private fun finishCanonicalBackground(
             href = chapterHrefOf(unit),
             // 目录 / 片段锚点最后要交给 relayoutTo（展示空间）：这里算出的字符偏移必须是展示空间。
             notes = notesForLayout(chapter),
-            toRendered = { renderOffsetOf(chapter, it) },
+            toRendered = { noteAnchorOf(chapter, it) },
         )
         return prepare.takeIf { it.totalBlocks > 0 }
     }

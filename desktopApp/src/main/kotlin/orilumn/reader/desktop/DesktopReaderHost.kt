@@ -531,6 +531,16 @@ class DesktopReaderHost(
                 ?.let { ReaderPos(it.first, it.second, atCover = false) }
         }
 
+    override suspend fun repaintEmbeddedNotes(
+        chapter: Int,
+        displayAnchor: Int,
+        originalAnchor: Int,
+    ): ReaderPos? =
+        withContext(Dispatchers.Default) {
+            controller.repaintAfterNoteChange(chapter, displayAnchor, originalAnchor)
+                ?.let { ReaderPos(it.first, it.second, atCover = false) }
+        }
+
     // ---- 文本标注：转手给桌面 ShelfStore → 共享 LibraryDb（与平板同一条 CRUD 语义） ----
 
     override suspend fun annotationsForChapter(chapter: Int): List<Annotation> = try {

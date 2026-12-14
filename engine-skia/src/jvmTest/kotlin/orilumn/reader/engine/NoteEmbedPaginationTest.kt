@@ -98,6 +98,84 @@ class NoteEmbedPaginationTest {
         assertTrue("锚点临时页的行必须含批注字，实际=[$drawn]", drawn.contains(NOTE))
     }
 
+    /**
+     * 只换批注**颜色**（底色 / 描边 / 字色）：页界一个字都不动，但绘制模型里的颜色必须换新。
+     *
+     * ## 锁什么
+     *
+     * 真机 2026-12-14：在设置里打开「显示批注边框」→ 推表返回 `REPAINT` → 页面永久空白
+     * （`push=REPAINT` 之后紧跟 `non-Readback ... blank content`，此后再无本章排版记录）。原因有两层：
+     *  1. 推表当场把本章版式作废，而**没有谁重塑**（调用方只推了一个重组代际）；
+     *  2. 就算重塑，颜色不在内容版本 / 页快照键里，旧色的页快照会被命中而画回旧色。
+     *
+     * 这里先锁「推表不许把读者眼前这一页弄空」，再锁「重塑后页界不变、颜色真的换了」。
+     */
+    @Test
+    fun `只换批注颜色后原位重塑，页面不空白且换成新色`() = runBlocking {
+        val c = openBook(paragraphs = 8)
+        c.ensureChapterLayout(0, 0) ?: error("no layout")
+        val table = c.unitAt(0)?.paginationTable ?: error("no table")
+        val anchor = (table.totalChars / 3).coerceAtLeast(1)
+        c.setNoteEmbedEnabled(true)
+        fun spec(border: String) = NoteSpec(
+            key = 1, text = NOTE, charStart = (anchor - 1).coerceAtLeast(0), charEnd = anchor,
+            style = NoteEmbedStyle(fontPx = 12f, borderHex = border, borderWidthPx = 1f),
+        )
+        fun noteBorder(lines: List<orilumn.reader.engine.skia.DrawLine>): String? =
+            lines.asSequence().flatMap { it.inlineBoxRuns.asSequence() }
+                .firstOrNull { it.borderColors != null }?.borderColors?.top
+
+        assertEquals(NotePush.RELAYOUT, c.setChapterNotes(0, listOf(spec("#112233"))))
+        val landed = c.relayoutAfterNoteChange(0, 0) ?: error("no landing")
+        val afterPush = c.unitAt(0)?.paginationTable ?: error("no table after push")
+        val before = c.pageLines(0, landed.second) ?: error("page must draw")
+        assertEquals("#112233", noteBorder(before))
+
+        // 颜色不进版式指纹：推表只报 REPAINT，且**不许**在这里把读者眼前的版式作废（否则推表到
+        // 重塑之间就是白页，重塑一旦被打断就永远白）。
+        assertEquals(NotePush.REPAINT, c.setChapterNotes(0, listOf(spec("#abcdef"))))
+        assertTrue("纯颜色变化在重塑之前不许把页面弄空", c.pageLines(0, landed.second) != null)
+
+        val repainted = c.repaintAfterNoteChange(0, landed.second.charStart, 0) ?: error("no repaint landing")
+        assertEquals("页界不动", landed.second.charStart, repainted.second.charStart)
+        assertEquals("页界不动", landed.second.charEnd, repainted.second.charEnd)
+        assertEquals("不许重新分页", afterPush.totalChars, c.unitAt(0)?.paginationTable?.totalChars)
+        val after = c.pageLines(0, repainted.second).orEmpty()
+        assertTrue("重塑后这一页仍要画得出来", after.isNotEmpty())
+        assertEquals("描边色必须换成新色（旧色的页快照 / 段落形状不许命中）", "#abcdef", noteBorder(after))
+    }
+
+    /**
+     * 原位重塑用不了时，重绘必须按**原书**锚点落位，不许拿展示偏移顶上。
+     *
+     * 真机 2026-12-14：打开批注底色 → 只换色的 `REPAINT` 与一次换插入表的 `RELAYOUT` 撞在一起，
+     * 展示偏移在表换过之后已经指向别的字；退路把那个数直接交给 `relayoutTo`，页面整体挪了一截。
+     */
+    @Test
+    fun `重塑快路径用不了时按原书锚点落位`() = runBlocking {
+        // 大章只有锚点临时表：`repaintPageInPlace` 必然放弃，走退路。
+        val c = openBook(paragraphs = 140)
+        c.ensureChapterLayout(0, 0) ?: error("no layout")
+        c.setNoteEmbedEnabled(true)
+        fun spec(border: String) = NoteSpec(
+            key = 1, text = NOTE, charStart = 0, charEnd = 5,
+            style = NoteEmbedStyle(fontPx = 12f, borderHex = border, borderWidthPx = 1f),
+        )
+        assertEquals(NotePush.RELAYOUT, c.setChapterNotes(0, listOf(spec("#112233"))))
+        val landed = c.relayoutAfterNoteChange(0, 0) ?: error("no landing")
+        assertEquals(NotePush.REPAINT, c.setChapterNotes(0, listOf(spec("#abcdef"))))
+
+        // 展示偏移故意指到章中另一页：按它落位会离开当前页。
+        val wrongDisplay = landed.second.charEnd + 3000
+        val repainted = c.repaintAfterNoteChange(0, wrongDisplay, originalAnchor = 0)
+            ?: error("no repaint landing")
+        assertTrue(
+            "退路必须按原书锚点（0）落位，实际 charStart=${repainted.second.charStart}",
+            repainted.second.charStart < landed.second.charEnd,
+        )
+        assertTrue("退路落地后这一页仍要画得出来", c.pageLines(0, repainted.second).orEmpty().isNotEmpty())
+    }
+
     private suspend fun openBook(paragraphs: Int): BookDocumentController {
         val book = temp.newFile("note-embed-$paragraphs.epub")
         writeEpub(book, paragraphs)

@@ -120,6 +120,19 @@ internal fun selectionMenuOpensOnPointer(type: PointerEventType, pressed: Boolea
 // 跨页缓存键 imgKeyOf / bgKeyOf 已搬到 PageContent.kt（P1-2：页内容成模块后它们有两个用户）。
 
 /**
+ * 批注表变化后要补的那一次版式动作（[ReaderScreen] 里独立 effect 串行执行）。
+ *
+ * [originalAnchor] 是推表**之前**取好的**原书**锚点，永远成立。
+ * [displayAnchor] 只在「插入表没变、只换像素」时给：此时当前页的展示偏移在变化前后指向同一个字，
+ * 可以按同一张表原位重塑。两者不能互相顶替——插入表一旦换过，展示偏移就指到别的字上了。
+ */
+private data class NoteRelayoutRequest(
+    val chapter: Int,
+    val originalAnchor: Int,
+    val displayAnchor: Int? = null,
+)
+
+/**
  * S28 阅读面（shared-ui commonMain）：画布 + 手势 + 进度 + 亮度遮罩 + 字体切换逻辑的统一载体。
  *
  * 平移自 Android `ReaderActivity` 的 Compose 覆盖层与渲染入口，平台差异全部收敛到 [ReaderHost]
@@ -537,27 +550,39 @@ fun ReaderScreen(
     // 引擎侧上一次拿到的开关值：宿主可能在别处（如排版预览的 liveApply）先把它翻过去，
     // 只看 `setNoteEmbedEnabled` 的返回值会漏掉「关闭嵌入」那一次重排。
     var noteEmbedApplied by remember(currentHost) { mutableStateOf(false) }
-    // 批注嵌入后的重排请求（章 → 推表**之前**取好的原书锚点）。
+    // 批注嵌入后的版式请求（见 [NoteRelayoutRequest]）。
     //
     // 必须放在独立 effect 里串行执行：上面这个 effect 的键含批注表与预读快照，进章后邻章
     // 预读一回来它就重启；若重排挂在它的协程里，重启会把正排到一半的重排取消掉——本章内容
     // 已作废、版式又没重建，`pageLines` 读不到任何东西，页面就停在空白页（真机 2026-12-14：
     // `NOTE-RELAYOUT` 之后紧跟 `non-Readback layout ... blank content`，且没有下一次重排）。
-    var noteRelayoutRequest by remember(currentHost) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var noteRelayoutRequest by remember(currentHost) { mutableStateOf<NoteRelayoutRequest?>(null) }
+    // 推表已经把插入表换了、而内存里的标注还是**旧表**读出的展示坐标：重读落地之前不许再推。
+    //
+    // 再推一次就要把旧表的展示偏移经 `originalRangeOf` 按新表换算回原书，等于把前面每条批注的
+    // 字数又减一遍：锚点每推一回偏一截（真机 2026-12-14：16ms 内 A→B→A′→A 来回，最后一次把
+    // `[289,303)` 推成 `[289,294)`，高亮与批注文字一起错位）。
+    var noteSpecsStale by remember(currentHost) { mutableStateOf(false) }
     LaunchedEffect(currentHost) {
         while (true) {
             val req = snapshotFlow { noteRelayoutRequest }.filterNotNull().first()
             // 先取走再做：做的期间来的新请求留在槽里，这一轮结束后接上（旧的锚点已经过时）。
             noteRelayoutRequest = null
-            val landed = currentHost.noteEmbedRelayout(req.first, req.second)
+            val landed = if (req.displayAnchor != null) {
+                // 只换颜色：按同一张表原位重塑，读者看旧色直到新页成形，中间不空一帧。
+                // 插入表若在这之间被换过，宿主按**原书**锚点正式重排（展示偏移不能顶替它）。
+                currentHost.repaintEmbeddedNotes(req.chapter, req.displayAnchor, req.originalAnchor)
+            } else {
+                currentHost.noteEmbedRelayout(req.chapter, req.originalAnchor)
+            }
             // 重排期间读者可能已经翻走：那份页位只属于当时那一章，不能把人拽回来。
-            if (landed != null && openPos?.chapter == req.first) {
+            if (landed != null && openPos?.chapter == req.chapter) {
                 openPos = landed
                 hostRevision++
             }
         }
     }
-    LaunchedEffect(currentHost, noteEmbedActive, noteSpecsByChapter) {
+    LaunchedEffect(currentHost, noteEmbedActive, noteSpecsByChapter, noteSpecsStale) {
         val from = openPos
         // 先按**旧**映射取原书锚点：批注表一换，展示偏移就整体平移，按数字平移会把读者带偏。
         val anchor = from?.let {
@@ -570,13 +595,15 @@ fun ReaderScreen(
         var push = NotePush.NONE
         // 本章/邻章各推了什么：插入表变了（RELAYOUT）的章，内存里的展示坐标全部作废。
         val relayoutChapters = HashSet<Int>()
-        if (noteEmbedActive) {
+        if (noteEmbedActive && !noteSpecsStale) {
             // 开关先落，再推表：`setChapterNotes` 只在嵌入开着时才算版式指纹。
             for ((ch, specs) in noteSpecsByChapter) {
                 val r = currentHost.setChapterNotes(ch, specs)
                 if (r == NotePush.RELAYOUT) relayoutChapters.add(ch)
                 if (ch == from?.chapter && r != NotePush.NONE) push = r
             }
+            // 插入表换了 ⇒ 本章标注的展示坐标整体平移；等下面那次重读把它们换过来再推。
+            if (push == NotePush.RELAYOUT && from != null) noteSpecsStale = true
         }
         // 开关整个翻过去时，**每一份**预读快照都是按旧的「有没有嵌入」读出来的（关掉嵌入时
         // 根本不会调 `setChapterNotes`，RELAYOUT 也就无从得知），一并作废。
@@ -585,16 +612,23 @@ fun ReaderScreen(
         // 读出的展示坐标（装饰 / 旁注 / 命中共用），不重读就会在正文里整体偏掉；邻章预读同理。
         // 只换底色 / 描边 / 字色时偏移不变，不重读（方案 §8.4）。
         fun reloadAnnotationsAfterNoteGeometry(chapter: Int?) {
-            if (chapter == null || chapter != annotationState.chapter) return
+            // 一律走协程、连「这一章不用重读」也在 finally 里清标志：否则推表设下的
+            // [noteSpecsStale] 没人清，之后永远不再推表（批注就再不进版面了）。
             scope.launch {
-                // 进章那一拍可能正有一次首读在飞（它读回时按**当时**的插入表换算展示坐标）：
-                // 等它落地再重读一次，最后写入的必须是新插入表下的坐标。
-                withTimeoutOrNull(600) {
-                    while (annotationState.chapter == chapter && !annotationState.loaded) delay(16)
+                try {
+                    if (chapter == null || chapter != annotationState.chapter) return@launch
+                    // 进章那一拍可能正有一次首读在飞（它读回时按**当时**的插入表换算展示坐标）：
+                    // 等它落地再重读一次，最后写入的必须是新插入表下的坐标。
+                    withTimeoutOrNull(600) {
+                        while (annotationState.chapter == chapter && !annotationState.loaded) delay(16)
+                    }
+                    if (annotationState.chapter != chapter) return@launch
+                    annotationState.reload()
+                    annotationState.prefetchNeighbors(chapter)
+                } finally {
+                    // 重读落地（换章 / 等不到也一样）后，展示坐标重新对得上当前插入表，可以接着推表。
+                    noteSpecsStale = false
                 }
-                if (annotationState.chapter != chapter) return@launch
-                annotationState.reload()
-                annotationState.prefetchNeighbors(chapter)
             }
         }
         val chapter = from?.chapter
@@ -607,8 +641,25 @@ fun ReaderScreen(
         )
         if (geometryChanged) reloadAnnotationsAfterNoteGeometry(chapter)
         // 重排交给上面那个独立 effect 串行做：本 effect 会随批注表 / 预读快照重启。
-        if (geometryChanged && chapter != null && anchor != null) {
-            noteRelayoutRequest = chapter to anchor
+        when {
+            geometryChanged && chapter != null && anchor != null ->
+                noteRelayoutRequest = NoteRelayoutRequest(chapter, originalAnchor = anchor)
+            // 纯像素变化（底色 / 描边 / 字色）：页界与插入表都没动，按同一张表原位重塑本页。
+            // 以前这里只推一个重组代际，**没人重塑**，而推表已经把版式作废了 ⇒ 页面永远空白
+            //（真机 2026-12-14：`push=REPAINT` 之后紧跟 `blank content`，再没有本章排版记录）。
+            //
+            // 槽里已经排着同章的一份「按原书锚点重排」时不许顶掉它：那份才带得回正确落位，
+            // 换成展示偏移会在换了插入表的重排里指到别的字上。反方向顶掉待做的重绘没问题。
+            push == NotePush.REPAINT && chapter != null && from != null -> {
+                val pending = noteRelayoutRequest
+                if (pending == null || pending.chapter != chapter || pending.displayAnchor != null) {
+                    noteRelayoutRequest = NoteRelayoutRequest(
+                        chapter,
+                        originalAnchor = anchor ?: from.slice.charStart,
+                        displayAnchor = from.slice.charStart,
+                    )
+                }
+            }
         }
         // 邻章的预读快照同理：它按**旧**插入表读出，表一变，翻过去时整章的高亮 / 划线 / 旁注
         // 会整体偏掉。丢掉重读（重读发生在推表之后，换算用的是新表）。

@@ -251,8 +251,8 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
      * 下一帧按同一张分页表重新塑形即可。
      *
      * @return 推送的后果（[NotePush]）：[NotePush.RELAYOUT] = 版式真变了（调用方要按原书锚点
-     *   重排本章）；[NotePush.REPAINT] = 只有颜色变（调用方刷一次页面即可）；[NotePush.NONE] =
-     *   完全没变，或嵌入关着（表留着，下次打开直接用）。
+     *   重排本章）；[NotePush.REPAINT] = 只有颜色变（调用方要按同一张表重塑本章当前页，见
+     *   [repaintAfterNoteChange]）；[NotePush.NONE] = 完全没变，或嵌入关着（表留着，下次打开直接用）。
      */
     fun setChapterNotes(chapter: Int, notes: List<NoteSpec>): NotePush {
         val old = noteSpecs[chapter].orEmpty()
@@ -270,9 +270,13 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             bookContentRev = computeBookContentRev()
             return NotePush.RELAYOUT
         }
-        // 纯颜色变化：页界与字符偏移一个字节都没变（横向内缩恒定），只把本章的内存版式
-        // 丢掉重塑，磁盘分页表照旧可用（内容版本不含颜色，见方案 §5.1）。
-        unitAt(chapter)?.invalidateLayout()
+        // 纯颜色变化：页界与字符偏移一个字节都没变（横向内缩恒定），磁盘分页表照旧可用
+        //（内容版本不含颜色，见方案 §5.1）。读者眼前那一章的版式**不在这里作废**：让它继续
+        // 按旧色画，等 [repaintAfterNoteChange] 一次换成新色，中间不空一帧（真机 2026-12-14：
+        // 在这里作废、又没有谁重塑，页面就停在空白页）。别的章没人看，而颜色只存在版式里，
+        // 留着翻过去就是旧色，照旧作废。
+        val unit = unitAt(chapter)
+        if (unit != null && chapter != displayedChapter) unit.invalidateLayout()
         return NotePush.REPAINT
     }
 
@@ -354,6 +358,99 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         Logger.w(logTag, "NOTE-RELAYOUT ch=$chapter anchor=$originalAnchor display=$display")
         invalidateChapterContent(chapter)
         return relayoutTo(chapter, display, nearestPageStart = false, tailBackfill = false)
+    }
+
+    /**
+     * 批注嵌入只换**像素**（底色 / 描边 / 字色）后重塑本章当前页（方案 §8.4）。
+     *
+     * [displayAnchor] 是展示空间偏移：颜色不进插入表，这个数在**插入表没变**时指向同一个字。
+     * 页界没变，所以分页表与内容版本都留着，只按同一张表把目标页塑一遍。
+     *
+     * [originalAnchor] 是同一页页首的原书偏移，只在快路径用不了时使用。两种空间的数不能互换：
+     * 推断途中插入表已经被别的推表换过，展示偏移就指向了别的字，直接交给 [relayoutTo] 会把页面
+     * 整体挪一截（真机 2026-12-14：打开「显示批注底色」后页面偏移）。
+     *
+     * 成形结果**先在锁内算好、最后才绑定**：算的这几十毫秒里读者继续看旧色，绑定之后才换新，
+     * 中间不空一帧。走不了原位重塑（大章临时表在途 / 结构未就绪 / 表已作废）时退回按原书锚点
+     * 重排——那条路会短暂空白，但一定收敛，不会像「只作废不重塑」那样停在白页。
+     */
+    suspend fun repaintAfterNoteChange(
+        chapter: Int,
+        displayAnchor: Int,
+        originalAnchor: Int,
+    ): Pair<Int, PageSlice>? {
+        val unit = unitAt(chapter)
+        Logger.w(logTag, "NOTE-REPAINT ch=$chapter display=$displayAnchor original=$originalAnchor")
+        if (unit == null) return null
+        repaintPageInPlace(unit, displayAnchor)?.let { return it }
+        // 快路径没成：插入表可能已经换过，展示偏移不再可信 ⇒ 走原书锚点的正式重排。
+        Logger.w(logTag, "NOTE-REPAINT slow ch=$chapter original=$originalAnchor")
+        return relayoutAfterNoteChange(chapter, originalAnchor)
+    }
+
+    /**
+     * 原位重塑一页：同一张表、同一页界，只把这一页的绘制模型按**当前**批注样式重新塑出来。
+     *
+     * 返回 null = 这条快路径用不了（没有可用的内存表 / 临时表会话在途 / 塑出来与表对不上），
+     * 此时 unit 保持原样——调用方退回锚点重排。
+     */
+    private suspend fun repaintPageInPlace(unit: ChapterUnit, displayAnchor: Int): Pair<Int, PageSlice>? {
+        val bc = layouter as? BoxChapterLayouter ?: return null
+        if (viewW <= 0 || viewH <= 0) return null
+        val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
+        val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
+        val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
+        val t0 = platformNowMs()
+        return layoutMutex.withLock {
+            val markup = unit.markup ?: return@withLock null
+            // 临时表会话自己握着绘制源，锁内换布局会与它的翻页竞争：交给 [relayoutAfterNoteChange] 那条路。
+            if (unit.inProgress != null) return@withLock null
+            val table = unit.paginationTable?.takeIf {
+                it.paramHash == paramHash && it.contentRev == chapterContentRev(unit.chapterIndex)
+            } ?: return@withLock null
+            bindChapterFor(unit)
+            val prepare = bc.prepareLight(
+                markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+                onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                href = chapterHrefOf(unit),
+                notes = notesForLayout(unit.chapterIndex),
+                toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+            )
+            val pageIndex = pageIndexForChar(table.pages, displayAnchor)
+            val want = table.pages[pageIndex]
+            val product = bc.incrementalLayoutForPage(
+                prepare = prepare,
+                profile = profile,
+                contentW = contentWidth,
+                contentH = contentHeight,
+                table = table,
+                targetPage = pageIndex,
+                pagesToShape = 1,
+                // 旧缓存里每段形状都带着**旧色**：这一页必须从新样式塑，不许命中它们。
+                cache = HashMap(),
+                prefillL2 = null,
+            )
+            val shaped = product.slices.getOrNull(pageIndex)
+            if (shaped == null || shaped.firstLine < 0 ||
+                shaped.charStart != want.charStart || shaped.charEnd != want.charEnd
+            ) {
+                Logger.w(logTag, "NOTE-REPAINT miss ch=${unit.chapterIndex} page=$pageIndex " +
+                    "shaped=${shaped?.let { "[${it.charStart},${it.charEnd}) l=${it.firstLine}" }} " +
+                    "table=[${want.charStart},${want.charEnd})")
+                return@withLock null
+            }
+            // 旧色的成形结果一律不留：块形状 / 页产物 / 邻页回读 / 页快照都是「画出来的颜色」。
+            unit.blockShapeCache = null
+            unit.pageCache.clear()
+            peekedReadback = null
+            if (bookId >= 0) runCatching { pageSnapshotStore()?.clear(bookId) }
+            unit.bind(product.layout, product.slices)
+            unit.shapedPageFrom = pageIndex
+            unit.shapedPageTo = (pageIndex + 1).coerceAtMost(table.pages.size)
+            unit.pageCache[pageIndex] = ChapterUnit.PageProduct(product.layout, product.slices, paramHash)
+            Logger.w(logTag, "NOTE-REPAINT ch=${unit.chapterIndex} page=$pageIndex t=${platformNowMs() - t0}ms")
+            unit.chapterIndex to product.slices[pageIndex]
+        }
     }
 
     /**

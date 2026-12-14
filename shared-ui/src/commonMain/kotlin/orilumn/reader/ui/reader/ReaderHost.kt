@@ -256,6 +256,20 @@ interface ReaderHost {
     suspend fun noteEmbedRelayout(chapter: Int, originalAnchor: Int): ReaderPos? = null
 
     /**
+     * 批注嵌入只换**像素**（底色 / 描边 / 字色）后重塑本章当前页并返回新落位（方案 §8.4）。
+     *
+     * [displayAnchor] 是展示空间偏移：插入表没变时它在变化前后指向同一个字，只有这种情况才
+     * 能走原位重塑。[originalAnchor] 是同一页页首的**原书**偏移，重塑走不了时按它正式重排。
+     * 两种空间的数不能互换：插入表一旦换过，展示偏移就指向别的字。默认实现返回 null（宿主不支持
+     * 就保持原页，等下一次正常排版）。
+     */
+    suspend fun repaintEmbeddedNotes(
+        chapter: Int,
+        displayAnchor: Int,
+        originalAnchor: Int,
+    ): ReaderPos? = null
+
+    /**
      * 本章全部标注（D-19）：按起点、id 升序；读取失败返回空表。
      *
      * `shared-ui` 进章时读一次，之后增删改先改内存并递增装饰修订号，再异步落库；

@@ -5815,7 +5815,7 @@ internal fun routeNoteArrow(
             for (t in targets) {
                 if (rowsBetweenLineBoxes(t.box) > 0) continue
                 val overlap = overlapBand(
-                    bubble.left, bubble.right, anchor.left, anchor.right,
+                    bubble.left, bubble.right, hugInk.left, hugInk.right,
                     max(t.glyph.height * 0.5f, 0.5f),
                 ) ?: continue
                 val x = clampInset(overlap.first, overlap.second, bubble.center.x)
@@ -5841,6 +5841,7 @@ internal fun routeNoteArrow(
                 for (entry in arrowBelowEntries(
                     bubble, t.glyph, anchor, t.box, below,
                     t.obstacleRects, breakoutAllowed, t.noTouch,
+                    rowInk = hugInk, rowGlyphs = targetInk,
                 )) {
                     for (exit in arrowBelowExits(
                         bubble, below, entry, bubbleEm, t.obstacleRects, breakoutAllowed,
@@ -6757,13 +6758,25 @@ private fun arrowBelowEntries(
     breakoutAllowed: Boolean = false,
     /** 划线标注的禁触带（这一行的墨迹 + 这条线）：可以进得行盒，但停在它外侧。 */
     noTouch: Rect? = null,
+    /**
+     * 落点允许的横向范围 = **要指的那一行**的选区墨迹（`targetInk` 的并集）。
+     *
+     * 不许用整条选区的并集（[anchor]）：跨行选区的并集铺满整行，落点会被放行到目标行以外，
+     * 真机「霎时里」的引线就是这么落到上一行字缝里的。缺省 = [anchor]（单行选区两者相同）。
+     */
+    rowInk: Rect = anchor,
+    /**
+     * 目标行选区**逐字**墨迹：字缝只许用来穿上一行，不许当落点（方案 §0.1：
+     * 「不落在两个字之间的缝里」）。空 = 判不了，按旧口径。
+     */
+    rowGlyphs: List<Rect> = emptyList(),
 ): List<ArrowEnd> {
     val y = verticalEntryEdge(box, above = !below, noTouch = noTouch)
     val h = glyph.height
     val inset = max(h * 0.5f, 0.5f)
-    val overlap = overlapBand(bubble.left, bubble.right, anchor.left, anchor.right, inset)
-    val bandA = overlap?.first ?: max(glyph.left, anchor.left + h * 0.5f)
-    val bandB = overlap?.second ?: min(glyph.right, anchor.right - h * 0.5f)
+    val overlap = overlapBand(bubble.left, bubble.right, rowInk.left, rowInk.right, inset)
+    val bandA = overlap?.first ?: max(glyph.left, rowInk.left + h * 0.5f)
+    val bandB = overlap?.second ?: min(glyph.right, rowInk.right - h * 0.5f)
     // 行盒 = 所选文字的盒子（2026-10-28 定口）：整条边就是选区墨迹的左右两端；
     // 首选区间（框 ∩ 选区各收 0.5em）走不通时，允许突破到这两端（规则第 4 条）。
     val edge = if (below) ARROW_EDGE_BOTTOM else ARROW_EDGE_TOP
@@ -6782,7 +6795,7 @@ private fun arrowBelowEntries(
     val nearBubble = if (below) bubble.bottom else bubble.top
     val picked = preferFreeRun(
         edgePoints(
-            anchor.left, anchor.right, bandA, bandB,
+            rowInk.left, rowInk.right, bandA, bandB,
             floatArrayOf(bubble.center.x), obstacles, vertical = true,
             breakoutAllowed = breakoutAllowed,
             limit = cap * 3,
@@ -6804,19 +6817,34 @@ private fun arrowBelowEntries(
     // （[breakoutAllowed]）再放进来，跟 [edgePoints] 的 `put` 一个口径。
     val bandLo = min(bandA, bandB) - NOTE_GEOM_EPS
     val bandHi = max(bandA, bandB) + NOTE_GEOM_EPS
-    val gaps = verticalGapCentres(anchor.left, anchor.right, y, nearBubble, obstacles)
+    // 「不落在两个字之间的缝里」（方案 §0.1）：目标行这一行的字缝只用来穿上一行，不许当落点。
+    // 缝正好落在某个选区字身上时仍可用——竖线就是落在这个字上。
+    val gaps = verticalGapCentres(rowInk.left, rowInk.right, y, nearBubble, obstacles)
         .filter { g -> breakoutAllowed || (g >= bandLo && g <= bandHi) }
         .filter { g -> picked.none { abs(it.at - g) < 0.5f } }
+        .filter { g -> rowGlyphs.isEmpty() || rowGlyphs.any { g > it.left && g < it.right } }
         .map { g -> ArrowEdgePoint(g, breakout = g < bandLo || g > bandHi) }
-    return (gaps + picked).map { p ->
+    // 「正上 / 正下落在要指的那个字的字心」（2026-12-08 用户定口）：字心排在贴边点前面，
+    // 但排在**穿过上一行的字缝**后面——缝本身是空着的，竖线从那儿下来最干净；
+    // 上面已把落在目标行自己字缝里的候选剔掉，这里的缝一定落在某个选区字身上。
+    val lo = min(bandA, bandB)
+    val hi = max(bandA, bandB)
+    val centerX = clampInset(lo, hi, glyph.center.x)
+    val rest = picked.filter { abs(it.at - centerX) >= 0.5f }
+    val ordered = if (centerX in rowInk.left..rowInk.right && gaps.none { abs(it.at - centerX) < 0.5f }) {
+        gaps + ArrowEdgePoint(centerX, breakout = false) + rest
+    } else {
+        gaps + rest
+    }
+    return ordered.map { p ->
         arrowEnd(
             edge = edge,
             edgeAt = y,
             at = p.at,
             bandLo = bandLow(p, bandA, bandB),
             bandHi = bandHigh(p, bandA, bandB),
-            edgeLo = anchor.left,
-            edgeHi = anchor.right,
+            edgeLo = rowInk.left,
+            edgeHi = rowInk.right,
             breakout = p.breakout,
             corner = p.corner,
         )

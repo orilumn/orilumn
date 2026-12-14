@@ -152,6 +152,48 @@ class ChapterUnit(
     var tempRenderLayout: BookLayout? = null
         private set
 
+    /** [tempRenderLayout] 画的是哪一页（与后者同生共死）。作废版式时靠它认出「眼前这一页」，
+     *  把绘制源留给 [heldDrawLayout]（大章临时表没有 `layout`，只认 [tempRenderLayout]）。 */
+    var tempRenderSlice: PageSlice? = null
+        private set
+
+    /**
+     * 重排期间留给绘制层的**上一帧**（版式 + 当时的页切片）。
+     *
+     * 批注嵌入开关 / 批注表变化会作废本章内容与版式，而重排要几十到几百毫秒：这段里
+     * `layout` 与 `tempRenderLayout` 都是空的，`pageLines` 无处可取，屏幕就空一帧
+     *（真机 2026-12-14：开关「折叠所有批注」白屏闪一下，30fps 录屏里 4~12 帧整页无字）。
+     * 作废前把正在显示的那一页的绘制源留在这里，新页绑定（[bind]）即清。
+     *
+     * 只服务绘制回读（[BookDocumentController.pageLines] 等），不参与落位 / 命中 / 分页：
+     * 页切片与版式同属一份，按 `charStart` 对上才给，翻页或新表落位后自然不再命中。
+     */
+    var heldDrawLayout: BookLayout? = null
+        private set
+    private var heldDrawSlices: List<PageSlice> = emptyList()
+
+    /** 收好当前这一帧（版式 + 全部页切片），供作废后的绘制回读使用。 */
+    fun holdDrawFrame(layout: BookLayout, slices: List<PageSlice>) {
+        if (slices.isEmpty()) return
+        heldDrawLayout = layout
+        heldDrawSlices = slices
+    }
+
+    /** 新的绘制源已就绪（[bind]）或本章被驱逐：旧帧立刻放掉，不留常驻。 */
+    fun clearHeldDrawFrame() {
+        heldDrawLayout = null
+        heldDrawSlices = emptyList()
+    }
+
+    /** 旧帧里与 [slice] 同一页的那一份（章内偏移 + 类型都相同才认）。 */
+    fun heldDrawPage(slice: PageSlice): Pair<BookLayout, PageSlice>? {
+        val layout = heldDrawLayout ?: return null
+        val held = heldDrawSlices.firstOrNull {
+            it.charStart == slice.charStart && it.kind == slice.kind
+        } ?: return null
+        return layout to held
+    }
+
     /** Cache of per-block `ParagraphShapeRef`s for the current layout-parameter cycle (indexed by leaf
      *  index). Reused across flips so a block is shaped at most once per params; cleared on
      *  [invalidateLayout]. Null until the first block is shaped. */
@@ -196,14 +238,18 @@ class ChapterUnit(
     }
 
     /** Points [tempRenderLayout] at the current temp page's layout so [PageRenderer] draws it. */
-    fun setTempRenderLayout(l: BookLayout) {
+    fun setTempRenderLayout(l: BookLayout, slice: PageSlice) {
         this.tempRenderLayout = l
+        this.tempRenderSlice = slice
+        // 新的绘制源已就位：重排期借来的旧帧立刻归还（同 [bind]）。
+        clearHeldDrawFrame()
     }
 
     /** Clears the temp pagination (anchor streaming finished/invalidated). */
     fun clearInProgress() {
         this.inProgress = null
         this.tempRenderLayout = null
+        this.tempRenderSlice = null
     }
 
     /** Marks this chapter as laid-out even when only the anchor temp pages exist. */
@@ -227,6 +273,8 @@ class ChapterUnit(
         this.pageSlices = pageSlices
         this.laidOut = true
         this.pathMarker = PathKind.WIN
+        // 新页已经能画，重排期间借来的旧帧立刻归还（见 [heldDrawLayout]）。
+        clearHeldDrawFrame()
     }
 
     /** Binds a FULL-chapter layout result (R1): [bind] plus records the shaped window as the full
@@ -267,6 +315,7 @@ class ChapterUnit(
         paginationTable = null
         inProgress = null
         tempRenderLayout = null
+        tempRenderSlice = null
         blockShapeCache = null
         pageCache.clear()
         linkRangeCache.clear()

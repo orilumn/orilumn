@@ -7,6 +7,8 @@ import kotlinx.coroutines.runBlocking
 import okio.Path.Companion.toPath
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -100,6 +102,44 @@ class NoteEmbedPaginationTest {
         assertTrue("零宽锚点的批注字必须进正文", c.chapterText(0)!!.contains(NOTE))
     }
 
+    /**
+     * 开关「折叠所有批注」= 批注嵌入总闸翻转：本章文字整体变，重排要几十到几百毫秒。
+     * 这段里屏幕必须继续显示**旧页**，不能空一帧。
+     *
+     * 真机 2026-12-14 用户报「折叠所有批注开关时白屏闪一下」：录屏 30fps 里 4 帧整页无字，
+     * 日志恰好是 `note embed -> false` 紧跟 `non-Readback layout ... blank content`。
+     * 作废本章版式时把当前这一帧收进绘制回读，新页绑定后自动放掉。
+     */
+    @Test
+    fun `关闭批注嵌入重排期间旧页仍可绘制`() = runBlocking {
+        val c = openBook(paragraphs = 8)
+        c.ensureChapterLayout(0, 0) ?: error("no layout")
+        c.setNoteEmbedEnabled(true)
+        c.setChapterNotes(
+            0,
+            listOf(
+                NoteSpec(
+                    key = 1, text = NOTE, charStart = 0, charEnd = 5,
+                    style = NoteEmbedStyle(fontPx = 12f),
+                ),
+            ),
+        )
+        val landed = c.relayoutAfterNoteChange(0, 0) ?: error("no landing")
+        val before = c.pageLines(0, landed.second).orEmpty().joinToString("") { it.text }
+        assertTrue("嵌入已落地，屏上应有批注字，实际=[$before]", before.contains(NOTE))
+
+        // 关掉总闸：本章内容版本变了、版式当场作废；新页落地前必须还能画旧页。
+        c.setNoteEmbedEnabled(false)
+        val held = c.pageLines(0, landed.second)
+        assertNotNull("重排期间屏上仍须有旧页（否则整页空白）", held)
+        assertTrue("旧页内容应保持嵌入时的样子", held!!.joinToString("") { it.text }.contains(NOTE))
+
+        // 按原书锚点重排、新页绑定后，旧帧放掉：画出来的行不再含批注字。
+        val relanded = c.relayoutAfterNoteChange(0, 0) ?: error("no relanding")
+        val after = c.pageLines(0, relanded.second).orEmpty().joinToString("") { it.text }
+        assertFalse("新页绑定后不得继续画旧帧里的批注字，实际=[$after]", after.contains(NOTE))
+    }
+
     @Test
     fun `大章锚点临时页也带上批注字`() = runBlocking {
         // 超过短章阈值（120 块）：走锚点临时表，而不是前台整章全量。
@@ -125,6 +165,47 @@ class NoteEmbedPaginationTest {
         assertTrue(c.chapterText(0)!!.contains(NOTE))
         val drawn = c.pageLines(0, landed.second).orEmpty().joinToString("") { it.text }
         assertTrue("锚点临时页的行必须含批注字，实际=[$drawn]", drawn.contains(NOTE))
+    }
+
+    /**
+     * 大章（锚点临时表）同样不许空帧：这一路**没有** `layout`，眼前那一页只在
+     * [orilumn.reader.engine.ChapterUnit.tempRenderLayout] 里。
+     *
+     * 真机 2026-12-14 现场就是这样：ch373 是 14 页的长章，版式由锚点临时表提供；
+     * 只按 `layout` 收旧帧的写法拿到 null，开关「折叠所有批注」仍白屏 4 帧以上。
+     */
+    @Test
+    fun `大章关闭批注嵌入重排期间旧页仍可绘制`() = runBlocking {
+        val c = openBook(paragraphs = 140)
+        val unit = c.ensureChapterLayout(0, 0) ?: error("no layout")
+        assertTrue("大章应走锚点临时表（没有整章表）", unit.paginationTable == null)
+        c.setNoteEmbedEnabled(true)
+        c.setChapterNotes(
+            0,
+            listOf(
+                NoteSpec(
+                    key = 1, text = NOTE, charStart = 0, charEnd = 5,
+                    style = NoteEmbedStyle(fontPx = 12f),
+                ),
+            ),
+        )
+        val landed = c.relayoutAfterNoteChange(0, 0) ?: error("no landing")
+        val before = c.pageLines(0, landed.second).orEmpty().joinToString("") { it.text }
+        assertTrue("锚点临时页里应有批注字，实际=[$before]", before.contains(NOTE))
+        assertNotNull("这一路必须确认眼前页来自 tempRenderLayout（没有整章 layout）", unit.tempRenderLayout)
+
+        // 关掉总闸：临时会话与 tempRenderLayout 一并作废；新页置入前必须还能画旧页。
+        c.setNoteEmbedEnabled(false)
+        val held = c.pageLines(0, landed.second)
+        assertNotNull("大章重排期间屏上仍须有旧页（否则整页空白）", held)
+        assertTrue(
+            "旧页内容应保持嵌入时的样子，实际=[${held!!.joinToString("") { it.text }}]",
+            held.joinToString("") { it.text }.contains(NOTE),
+        )
+
+        val relanded = c.relayoutAfterNoteChange(0, 0) ?: error("no relanding")
+        val after = c.pageLines(0, relanded.second).orEmpty().joinToString("") { it.text }
+        assertFalse("新临时页置入后不得继续画旧帧里的批注字，实际=[$after]", after.contains(NOTE))
     }
 
     /**

@@ -236,7 +236,9 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         if (noteEmbedOn == on) return false
         noteEmbedOn = on
         noteDisplayMaps.clear()
-        for (ch in noteSpecs.keys) invalidateChapterContent(ch)
+        // 开关会让正文文字整体变（批注字进出），本章版式必须重排；但读者眼前那一页先留着画，
+        // 等新页绑定再换（见 [invalidateChapterContent] 的 holdFrame）。
+        for (ch in noteSpecs.keys) invalidateChapterContent(ch, holdFrame = true)
         bookContentRev = computeBookContentRev()
         Logger.w(logTag, "note embed -> $on chapters=${noteSpecs.size}")
         return true
@@ -266,7 +268,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             Logger.w(logTag, "NOTE-PUSH ch=$chapter old=${old.size} new=${notes.size} " +
                 "oldSpec=${old.map { "${it.key}:${it.charStart}-${it.charEnd}/${it.text.length}" }} " +
                 "newSpec=${notes.map { "${it.key}:${it.charStart}-${it.charEnd}/${it.text.length}" }}")
-            invalidateChapterContent(chapter)
+            invalidateChapterContent(chapter, holdFrame = true)
             bookContentRev = computeBookContentRev()
             return NotePush.RELAYOUT
         }
@@ -356,7 +358,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         if (unitAt(chapter) == null) return null
         val display = renderedOffset(chapter, originalAnchor)
         Logger.w(logTag, "NOTE-RELAYOUT ch=$chapter anchor=$originalAnchor display=$display")
-        invalidateChapterContent(chapter)
+        invalidateChapterContent(chapter, holdFrame = true)
         return relayoutTo(chapter, display, nearestPageStart = false, tailBackfill = false)
     }
 
@@ -722,17 +724,36 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
      * 作废一章的**内容派生状态**（正文修订提交后调用）：章树 / 结构 / 版式 / 分页表 / 页缓存全丢，
      * 下次落位按新内容重新载入重放并重排。别的章一概不动（修订只影响本章）。
      *
+     * @param holdFrame `true` = 读者眼前那一章先留一份旧版式给绘制层（见
+     *   [ChapterUnit.heldDrawLayout]）。批注表 / 开关变化用它：文字要重排，但重排完成前屏幕
+     *   不能空一帧；新页 [ChapterUnit.bind] 后旧帧即放掉。
+     *
      * 调用前宿主必须已经 `reloadTextRevisions()`（或至少让数据库里能读到新表）。
      */
-    fun invalidateChapterContent(chapter: Int) {
+    fun invalidateChapterContent(chapter: Int, holdFrame: Boolean = false) {
         noteDisplayMaps.remove(chapter)
         dropChapterContentCaches(chapter)
         val unit = unitAt(chapter)
+        // 旧版式在 evict/invalidate 之后就没了，先把这一帧收好再动手。
+        // 大章在临时表会话里时没有 `layout`，眼前那一页只来自 [ChapterUnit.tempRenderLayout]
+        //（真机 2026-12-14：只认 layout 的写法在这里拿到 null，开关仍白屏）。
+        val held = if (holdFrame && unit != null && chapter == displayedChapter) {
+            val tempL = unit.tempRenderLayout
+            val tempS = unit.tempRenderSlice
+            val l = unit.layout
+            val s = unit.pageSlices
+            when {
+                tempL != null && tempS != null -> tempL to listOf(tempS)
+                l != null && s.isNotEmpty() -> l to s
+                else -> null
+            }
+        } else null
         unit?.evictParsedState()
         unit?.invalidateLayout()
+        if (held != null) unit?.holdDrawFrame(held.first, held.second)
         // 文字区间变了，旧锚的页首已不对应同一处内容。
         if (reviewSwitchAnchor?.chapter == chapter) reviewSwitchAnchor = null
-        Logger.w(logTag, "revisions invalidate ch=$chapter rev=${chapterContentRev(chapter)}")
+        Logger.w(logTag, "revisions invalidate ch=$chapter rev=${chapterContentRev(chapter)} held=${held != null}")
     }
 
     /**
@@ -4880,7 +4901,7 @@ private fun tempPointerValid(ip: InProgressPagination): Boolean =
 
 private fun setCurrentTempPage(unit: ChapterUnit, ip: InProgressPagination, page: TempPage) {
     ip.setCurrent(page.slice)
-    if (unit.inProgress === ip) unit.setTempRenderLayout(page.layout)
+    if (unit.inProgress === ip) unit.setTempRenderLayout(page.layout, page.slice)
 }
 
 /** Syncs the navigation pointer to the (currently displayed) temp page. The torn anchor pair shares a
@@ -6822,6 +6843,8 @@ private fun finishCanonicalBackground(
                 if (dist <= window) continue
                 if (u.inProgress != null || u.tempBirth != null) continue
                 u.structureCache.lock.withLock { u.evictParsedState() }
+                // 驱逐的章没人看，重排期借来的旧帧也一起放掉（不随章常驻）。
+                u.clearHeldDrawFrame()
             }
         }
     }
@@ -7993,13 +8016,18 @@ private fun finishCanonicalBackground(
             return rb to pk.slice
         }
         val rb = (unit.tempRenderLayout ?: unit.layout) as? PagedLayout ?: run {
+            // 重排期间借来的上一帧（批注开关 / 批注表刚作废本章版式）：新页绑定前继续画旧页，
+            // 屏幕不空一帧。只按同一页切片认，翻页或新表落位后自然不命中。
+            val held = unit.heldDrawPage(slice)
+            val heldLayout = held?.first as? PagedLayout
+            if (heldLayout != null) return heldLayout to held.second
             // 非 Readback 的 drawable（legacy/增量布局）静默空白：Q1-b interim 降级，记 w 可见。
             // 带上 null 归属与切片区间：整页空白的现场只有这一行可查（页面显示不出来时
             // `pageLines` 是本页唯一的绘制源，缺了它画布什么也不画，且只读不自愈）。
             Logger.w(logTag, "non-Readback layout ch=${unit.chapterIndex} kind=${slice.kind} " +
                 "char=[${slice.charStart},${slice.charEnd}) lines=[${slice.firstLine},${slice.lastLineExclusive}) " +
                 "unitLayout=${unit.layout != null} tempLayout=${unit.tempRenderLayout != null} " +
-                "temp=${unit.inProgress != null}, blank content")
+                "temp=${unit.inProgress != null} held=${unit.heldDrawLayout != null}, blank content")
             return null
         }
         return rb to slice

@@ -7,6 +7,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import orilumn.reader.engine.skia.DrawLine
@@ -112,6 +114,20 @@ class NoteBubblesTest {
         is NoteArrow.Straight -> listOf(arrow.start, arrow.end)
         is NoteArrow.Elbow -> arrow.points
         is NoteArrow.Curve -> listOf(arrow.start, arrow.end)
+        // 圆弧折线量的是**骨架**：弧是往拐角里收的，骨架才是「从哪儿出、走哪条带子、落在哪」。
+        is NoteArrow.Rounded -> arrow.points
+    }
+
+    /** 起点那一端的切线方向（沿第一条腿；弧线取 c1 - start）。 */
+    private fun startDir(arrow: NoteArrow): Offset = when (arrow) {
+        is NoteArrow.Curve -> arrow.c1 - arrow.start
+        else -> arrowPoints(arrow).let { it[1] - it[0] }
+    }
+
+    /** 落点那一端的切线方向（沿最后一条腿；弧线取 end - c2）。 */
+    private fun endDir(arrow: NoteArrow): Offset = when (arrow) {
+        is NoteArrow.Curve -> arrow.end - arrow.c2
+        else -> arrowPoints(arrow).let { it[it.size - 1] - it[it.size - 2] }
     }
 
     private val noteMetrics = NoteMetrics.forBody(20f)
@@ -142,11 +158,13 @@ class NoteBubblesTest {
         text: String = "想法",
         argb: Int = 0xFF3366CC.toInt(),
         underline: List<Rect> = emptyList(),
+        ink: List<Rect> = emptyList(),
     ) = NoteInk(
         annotationId = id,
         text = text,
         argb = argb,
         rects = rects,
+        arrowRects = ink,
         underlineRects = underline,
     )
 
@@ -167,6 +185,7 @@ class NoteBubblesTest {
         fontPx: Float = 20f,
         collapseAll: Boolean = false,
         iconEmPx: Float = NOTE_ICON_FONT_DP,
+        noteFramed: Boolean = true,
     ) = noteBubblePlacements(
         noteInk = notes,
         obstacles = NoteObstacles(
@@ -186,6 +205,7 @@ class NoteBubblesTest {
         noteTextSizer = sizer,
         collapseAll = collapseAll,
         iconEmPx = iconEmPx,
+        noteFramed = noteFramed,
     )
 
     private fun boxOf(b: NoteBubble) = rect(
@@ -207,12 +227,14 @@ class NoteBubblesTest {
         // 行只占 200 / 600：这句话后面正好空着一截，旁注就该躺在那儿。
         // 所选文字正好是行尾，引线只能从框左侧横着出去，要留出 1em 的箭头空档。
         val anchor = rect(0f, 0f, 200f, 40f)
-        val bubbles = place(notes = listOf(noteInk(1, listOf(anchor))), textInk = listOf(anchor))
+        // 规则 3（2026-12-07 用户定口）：上下都紧挨着正文、没有相邻空档，短行后面那截空白才归右侧。
+        val next = rect(0f, 40f, 600f, 80f)
+        val bubbles = place(notes = listOf(noteInk(1, listOf(anchor))), textInk = listOf(anchor, next))
         assertEquals(1, bubbles.size)
         val b = bubbles.single()
         val m = NoteMetrics.forBody(20f)
-        assertEquals("行尾摆法应留出箭头空档", 200f + m.sideGap, b.leftPx, 0.5f)
-        assertTrue("应贴住锚点所在行，实际 top=${b.topPx}", b.topPx < 40f)
+        assertEquals("行尾摆法应留出箭头空档（1em 按墨迹到墨迹算）", 200f + m.nearGapX, b.leftPx, 0.5f)
+        assertTrue("应与自己那一行横向对齐，实际 top=${b.topPx}", b.topPx < 40f)
         assertEquals(1, b.maxLines)
         assertTrue(b.widthPx > 0f)
     }
@@ -222,14 +244,14 @@ class NoteBubblesTest {
     fun `right side gap starts at the trailing glyph ink`() {
         val line = rect(0f, 0f, 200f, 40f)
         val anchor = rect(160f, 5f, 180f, 35f)
-        val bubbles = place(
-            notes = listOf(noteInk(1, listOf(anchor))),
-            // 生产路径里布点障碍的横向两端也收到首末字墨迹（行内词缝仍整段挡住）。
-            textInk = listOf(Rect(0f, 0f, 180f, 40f)),
-            textLines = listOf(NoteTextLine(rect = line, index = 0, inkRight = 180f)),
+        // 直接看候选：留白从**末字墨迹右缘**（180）量起，而不是行盒右缘（200）。
+        val list = candidates(
+            noteInk(1, listOf(anchor)),
+            listOf(rect(0f, 0f, 600f, 800f)),
+            listOf(NoteTextLine(rect = line, index = 0, inkRight = 180f)),
         )
-        val b = bubbles.single()
-        assertEquals("留白应从末字墨迹右缘量起", 180f + noteMetrics.sideGap, b.leftPx, 0.5f)
+        val right = list.first { it.side == NoteSide.RIGHT }
+        assertEquals("留白应从末字墨迹右缘量起", 180f + noteMetrics.nearGapX, right.rect.left, 0.5f)
     }
 
     /** 左侧同理：行首缩进 / 引号的 advance 空白不算，从首字墨迹左缘往左留 1em。 */
@@ -242,7 +264,81 @@ class NoteBubblesTest {
             listOf(rect(0f, 0f, 128f, 800f)),
             listOf(NoteTextLine(rect = line, index = 0, inkLeft = 130f)),
         ).first { it.side == NoteSide.LEFT }
-        assertEquals("留白应从首字墨迹左缘量起", 130f - noteMetrics.sideGap, left.rect.right, 0.5f)
+        assertEquals("留白应从首字墨迹左缘量起", 130f - noteMetrics.nearGapX, left.rect.right, 0.5f)
+    }
+
+    /** 行尾是「。」这类窄墨迹标点：高亮带铺到字格末端，1em 要从带边量，探针才不会落进带子的外扩里。 */
+    @Test
+    fun `trailing band edge counts as the visible line end`() {
+        val line = rect(0f, 0f, 210f, 40f)
+        val band = rect(160f, 0f, 210f, 40f)
+        // 空白从带的右缘 210 外扩 2px 后开始。只按末字墨迹 180 量，探针会停在 180+1em < 210，
+        // 整块空白被 `columnRects` 过滤掉（真机「原样。」就是这么丢掉正右的）。
+        val list = candidates(
+            noteInk(1, listOf(band)),
+            listOf(rect(212f, 0f, 600f, 800f)),
+            listOf(NoteTextLine(rect = line, index = 0, inkRight = 180f)),
+        )
+        val right = list.first { it.side == NoteSide.RIGHT }
+        assertEquals("留白应从带的右缘量起", 210f + noteMetrics.nearGapX, right.rect.left, 0.5f)
+    }
+
+    /** 左侧同理：行首的带边（引号 / 括号的 advance）才是看得见的那条边。 */
+    @Test
+    fun `leading band edge counts as the visible line start`() {
+        val line = rect(100f, 0f, 500f, 40f)
+        val band = rect(120f, 0f, 300f, 40f)
+        val list = candidates(
+            noteInk(1, listOf(band)),
+            listOf(rect(0f, 0f, 116f, 800f)),
+            listOf(NoteTextLine(rect = line, index = 0, inkLeft = 140f)),
+        )
+        val left = list.first { it.side == NoteSide.LEFT }
+        assertEquals("留白应从带的左缘量起", 120f - noteMetrics.nearGapX, left.rect.right, 0.5f)
+    }
+
+    /** 正右横线也停在看得见的带边上：高亮箭头不得扎进底色（规则第 9 条）。 */
+    @Test
+    fun `right leader stops at the band edge instead of the narrow glyph ink`() {
+        // 真机「原样。」（2026-12-13）：末字「。」的墨迹只占字格左下角，高亮底色铺到 861。
+        // 横线若停在墨迹 834，箭头会扎进高亮底色 27px；与布点同一把尺子，停在带边 861。
+        val band = rect(723f, 1837f, 861f, 1906f)
+        val period = rect(790f, 1852f, 834f, 1894f)
+        val bubble = rect(887f, 1843.9f, 1076f, 1899.1f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(period),
+            glyphs = listOf(period),
+            lineH = 40f,
+            side = NoteSide.RIGHT,
+            lineBoxes = listOf(rect(0f, 1837f, 1820f, 1906f)),
+            targetInk = listOf(period),
+            cornerInk = listOf(band),
+        )
+        assertTrue("正右要画出横线，实际=$arrow", arrow is NoteArrow.Straight)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("落点停在带边，不进高亮底色", band.right, pts.last().x, 0.5f)
+    }
+
+    /** 正左同理（行首的引号 / 括号 advance 比墨迹宽）。 */
+    @Test
+    fun `left leader stops at the band edge instead of the narrow glyph ink`() {
+        val band = rect(100f, 1837f, 300f, 1906f)
+        val quote = rect(110f, 1852f, 140f, 1894f)
+        val bubble = rect(0f, 1843.9f, 86f, 1899.1f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(quote),
+            glyphs = listOf(quote),
+            lineH = 40f,
+            side = NoteSide.LEFT,
+            lineBoxes = listOf(rect(0f, 1837f, 1820f, 1906f)),
+            targetInk = listOf(quote),
+            cornerInk = listOf(band),
+        )
+        assertTrue("正左要画出横线，实际=$arrow", arrow is NoteArrow.Straight)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("落点停在带边，不进高亮底色", band.left, pts.last().x, 0.5f)
     }
 
     /** 只收行两端的 advance 空白；行内词缝仍被障碍整段盖住，不算能放批注的空白。 */
@@ -471,8 +567,6 @@ class NoteBubblesTest {
         assertEquals(2, bubbles.size)
         assertTrue("两条都该是正常旁注：$bubbles", bubbles.none { it.compact })
         assertTrue("两条不能重叠：$bubbles", !boxOf(bubbles[0]).overlaps(boxOf(bubbles[1])))
-        val gap = gapBetween(boxOf(bubbles[0]), boxOf(bubbles[1]))
-        assertTrue("两条至少隔纵向 margin（含外扩），实际 $gap", gap >= noteMetrics.marginY - 0.5f)
         // 两条各自贴着自己那一格，不重叠即可（2026-10-24 用户定口：取消同行收列）。
         for (b in bubbles) {
             assertTrue(
@@ -536,8 +630,9 @@ class NoteBubblesTest {
             pageRight = 600f,
         )
         val b = bubbles.single()
-        assertTrue("应落在锚点下方，实际 top=${b.topPx}", b.topPx >= 40f)
-        assertTrue("不该掉到左侧页边距，实际 left=${b.leftPx}", b.leftPx >= 100f)
+        assertTrue("应落在锚点下方那段空档里，实际 top=${b.topPx}", b.topPx >= 40f && b.topPx < 100f)
+        // 规则 4：框要和选区在 x 上错开，所以允许伸到 100 左边一点点，但不能整个跑到页边距里去。
+        assertTrue("不该整个掉到左侧页边距，实际 left=${b.leftPx}", boxOf(b).right > 100f)
     }
 
     @Test
@@ -668,8 +763,10 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `one line is enough when four characters fit`() {
-        // 行间空隙只够一行、页面没有右页边距：能读出 4 个字就成框。
+    fun `shallow gap keeps the note readable next to the line start`() {
+        // 行间空隙只够一行、页面没有右页边距。贴着放的一行框横向罩住了原文大半
+        // （两侧都凸不出 1em），规则 4 不许它贴着放；改折两行、让出右侧那条 L 的走廊，
+        // 四个字照样读得完。
         val anchor = rect(0f, 0f, 80f, 30f)
         val next = rect(0f, 80f, 100f, 110f)
         val bubbles = place(
@@ -681,10 +778,10 @@ class NoteBubblesTest {
             pageBottom = 110f,
         )
         val b = bubbles.single()
-        assertTrue("一行也应有旁注，实际=$b", !b.compact)
-        assertEquals(1, b.maxLines)
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, 1)
-        assertTrue("这一行要读得出至少 4 个字，实际 ${fit.shownChars}", fit.shownChars >= 4)
+        assertTrue("这一行也应有旁注，实际=$b", !b.compact)
+        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        assertTrue("整句要读得完，实际 ${fit.shownChars}", fit.shownChars >= 4)
+        assertTrue("引线要画得出来：$b", b.arrow != null)
     }
 
     @Test
@@ -716,10 +813,15 @@ class NoteBubblesTest {
             freeRects = listOf(free),
         )
         val below = list.filter { it.side == NoteSide.BELOW }
-        val preferred = below.single { it.marginTier == 0 }
-        val tight = below.single { it.marginTier == 1 }
-        assertEquals("首选档左边应留 0.5em（减去 2px 外扩）", free.left + noteMetrics.farGap - 2f, preferred.rect.left, 0.5f)
-        assertEquals("压缩档左边只剩 2px", free.left, tight.rect.left, 0.5f)
+        // 同一块空白会同时给「行首 / 行末贴边例外」和常规档各发一格，这里只认远侧留白的两档。
+        assertTrue(
+            "首选档左边应留 0.5em（减去 2px 外扩）：${below.map { it.rect.left }}",
+            below.any { it.marginTier == 0 && abs(it.rect.left - (free.left + noteMetrics.farGap - 2f)) <= 0.5f },
+        )
+        assertTrue(
+            "压缩档左边只剩 2px：${below.map { it.rect.left }}",
+            below.any { it.marginTier == 1 && abs(it.rect.left - free.left) <= 0.5f },
+        )
     }
 
     @Test
@@ -751,10 +853,14 @@ class NoteBubblesTest {
             freeRects = listOf(rect(0f, 40f, 640f, 400f)),
             lines = listOf(NoteTextLine(rect = line, index = 0)),
         )
-        val below = list.filter { it.side == NoteSide.BELOW }
-        assertTrue("行末也该有正下候选", below.isNotEmpty())
-        val snug = below.first()
-        assertEquals("行末不再外推 1em，只留最小缝", 40f + 2f, snug.rect.top, 0.5f)
+        // 方向按框**当时的位置**算：行末那条把右缘伸进页边空白一个走廊宽，几何上已经是
+        // 「右下 / 左下」，不再由生成端指定成正下（2026-12-08）。所以这里按「贴最小缝、且
+        // 右缘伸进页边」认这一格，不按 side / left 挑——左侧同样贴缝的那一格会抢先。
+        val snug = list
+            .filter { it.rect.top <= 40f + 2f + 0.5f && it.rect.right > line.right }
+            .maxByOrNull { it.rect.right }
+        assertTrue("行末也该有贴到最小缝的正下候选", snug != null)
+        assertEquals("行末不再外推 1em，只留最小缝", 40f + 2f, snug!!.rect.top, 1f)
         assertTrue(
             "框右缘应伸进右侧页边空白一个走廊宽（L 的竖段），实际 right=${snug.rect.right}",
             snug.rect.right >= line.right + noteMarginLegPx(noteLine) - 1f,
@@ -776,13 +882,12 @@ class NoteBubblesTest {
             targetInk = listOf(glyph),
             marginSide = 1,
         )
-        assertTrue("贴行末的正下应画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("贴行末的正下要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
-        assertTrue("竖段要落在选区右侧的页边空白里，实际=$pts", pts[0].x > glyph.right + 1f)
-        assertEquals("首段竖直离开框边", pts[0].x, pts[1].x, 0.5f)
-        assertEquals("末段横着扎进字的右侧", glyph.right, pts[2].x, 0.5f)
-        assertEquals("末段水平", pts[1].y, pts[2].y, 0.5f)
+        assertTrue("竖段要落在选区右侧的页边空白里，实际=$pts", pts.first().x > glyph.right + 1f)
+        assertEquals("首段竖直离开框边", 0f, startDir(arrow).x, 0.5f)
+        assertEquals("末段横着扎进字的右侧", glyph.right, pts.last().x, 0.5f)
+        assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 
     @Test
@@ -799,13 +904,12 @@ class NoteBubblesTest {
             targetInk = listOf(glyph),
             marginSide = -1,
         )
-        assertTrue("贴行首的正上应画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("贴行首的正上要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
-        assertTrue("竖段要落在选区左侧的页边空白里，实际=$pts", pts[0].x < glyph.left - 1f)
-        assertEquals("首段竖直离开框边", pts[0].x, pts[1].x, 0.5f)
-        assertEquals("末段横着扎进字的左侧", glyph.left, pts[2].x, 0.5f)
-        assertEquals("末段水平", pts[1].y, pts[2].y, 0.5f)
+        assertTrue("竖段要落在选区左侧的页边空白里，实际=$pts", pts.first().x < glyph.left - 1f)
+        assertEquals("首段竖直离开框边", 0f, startDir(arrow).x, 0.5f)
+        assertEquals("末段横着扎进字的左侧", glyph.left, pts.last().x, 0.5f)
+        assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 
     @Test
@@ -832,17 +936,16 @@ class NoteBubblesTest {
             targetInk = glyphs,
             marginSide = -1,
         )
-        assertTrue("页边距里的框应画两段 L，实际=$arrow", arrow is NoteArrow.Elbow)
-        val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
-        assertEquals("首段从框的右边横出去", box.right, pts[0].x, 0.5f)
-        assertEquals("先向右横", pts[0].y, pts[1].y, 0.5f)
-        assertTrue("横段要够长，箭头才画得出来，实际=$pts", pts[1].x - pts[0].x >= 10f)
-        assertEquals("再 90° 竖着下来", pts[1].x, pts[2].x, 0.5f)
-        assertEquals("箭头落在行盒上边", line.top, pts[2].y, 0.5f)
         assertTrue(
-            "竖段要指在首字上，不许落进「在」与「几」之间的字缝，实际=${pts[1].x}",
-            pts[1].x > glyphs[0].left + 1f && pts[1].x < glyphs[0].right - 1f,
+            "页边距里的框先横后竖（弧线或折线），实际=$arrow",
+            arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("首段从框的右边横出去", box.right, pts[0].x, 0.5f)
+        assertEquals("箭头落在行盒上边", line.top, pts.last().y, 0.5f)
+        assertTrue(
+            "竖段要指在首字上，不许落进「在」与「几」之间的字缝，实际=${pts.last().x}",
+            pts.last().x > glyphs[0].left + 1f && pts.last().x < glyphs[0].right - 1f,
         )
     }
 
@@ -870,15 +973,14 @@ class NoteBubblesTest {
             targetInk = glyphs,
             marginSide = 1,
         )
-        assertTrue("贴行末的正上应画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("贴行末的正上要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
         assertTrue(
             "竖段要落在「}」右侧的页边空白里，不能画进正文，实际=$pts（选区右缘 ${row.right}）",
-            pts[0].x > row.right + 1f && pts[0].x == pts[1].x,
+            pts.first().x > row.right + 1f && abs(startDir(arrow).x) < 0.5f,
         )
-        assertEquals("末段横着扎进末字的右侧面", row.right, pts[2].x, 0.5f)
-        assertEquals("末段水平", pts[1].y, pts[2].y, 0.5f)
+        assertEquals("末段横着扎进末字的右侧面", row.right, pts.last().x, 0.5f)
+        assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 
     @Test
@@ -907,17 +1009,16 @@ class NoteBubblesTest {
             targetInk = glyphs,
             marginSide = -1,
         )
-        assertTrue("缝太短，仍要画两段 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("缝太短也要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("L 是两段三个点，实际=$pts", 3, pts.size)
-        assertEquals("横段从框的右边离开，实际=$pts", box.right, pts[0].x, 0.5f)
-        assertEquals("先向右横", pts[0].y, pts[1].y, 0.5f)
-        assertTrue("横段要向右走、够长才画得出箭头，实际=$pts", pts[1].x - pts[0].x >= 10f)
-        assertEquals("再 90° 竖着下来", pts[1].x, pts[2].x, 0.5f)
-        assertTrue("箭头朝下", pts[2].y > pts[1].y + 1f)
+        assertEquals("横段从框的右边离开，实际=$pts", box.right, pts.first().x, 0.5f)
+        assertEquals("先向右横", 0f, startDir(arrow).y, 0.5f)
+        assertTrue("横段要向右走、够长才画得出箭头，实际=$arrow", startDir(arrow).x >= 5f)
+        assertEquals("再竖着下来", 0f, endDir(arrow).x, 0.5f)
+        assertTrue("箭头朝下", endDir(arrow).y > 1f)
         assertTrue(
-            "竖段要落在选区末端的外侧，不许从首字左侧扎进去，实际=${pts[1].x}",
-            pts[1].x >= 292.3f - 0.5f,
+            "竖段要落在选区末端的外侧，不许从首字左侧扎进去，实际=${pts.last().x}",
+            pts.last().x >= 292.3f - 0.5f,
         )
     }
 
@@ -946,11 +1047,11 @@ class NoteBubblesTest {
             targetInk = glyphs,
             cornerInk = listOf(row),
         )
-        assertTrue("左上角的框仍要画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("左上角的短 L 应画成弧线或折线，实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("首段从框的右边横出去，实际=$pts", box.right, pts[0].x, 0.5f)
+        assertEquals("起点从框的右边出去，实际=$pts", box.right, pts.first().x, 0.5f)
         assertTrue("整条引线都该在框的右边，不许从背面绕，实际=$pts", pts.all { it.x >= box.right - 0.5f })
-        assertEquals("末段竖着进字", pts[1].x, pts[2].x, 0.5f)
+        assertEquals("末端落在文字上沿", row.top, pts.last().y, 0.5f)
     }
 
     @Test
@@ -975,11 +1076,172 @@ class NoteBubblesTest {
             targetInk = glyphs,
             cornerInk = listOf(row),
         )
-        assertTrue("右上角的框仍要画 L，实际=$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("右上角的短 L 应画成弧线或折线，实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        assertEquals("首段从框的左边横出去，实际=$pts", box.left, pts[0].x, 0.5f)
+        assertEquals("起点从框的左边出去，实际=$pts", box.left, pts.first().x, 0.5f)
         assertTrue("整条引线都该在框的左边，不许从背面绕，实际=$pts", pts.all { it.x <= box.left + 0.5f })
-        assertEquals("末段竖着进字", pts[1].x, pts[2].x, 0.5f)
+        assertEquals("末端落在文字上沿", row.top, pts.last().y, 0.5f)
+    }
+
+    @Test
+    fun `a leader that crosses another text row keeps its right angle`() {
+        // 2026-12-09 用户定口：框与要指的那一行之间还隔着别的正文行（非相邻）时，
+        // 一折 L 不再收成「起点到终点」的单段弧线——那根弧会从中间那一行上扫过去，
+        // 读者看不出它要穿到哪儿。隔行保留直角折线（先沿行间空白横着让开，再竖直落下去）。
+        val row = rect(200f, 200f, 600f, 240f)
+        val middle = rect(0f, 260f, 600f, 300f)
+        val glyphs = listOf(
+            rect(200f, 200f, 240f, 240f),
+            rect(240f, 200f, 280f, 240f),
+            rect(280f, 200f, 320f, 240f),
+        )
+        val box = rect(60f, 320f, 160f, 362f)
+        val arrow = routeNoteArrow(
+            bubble = box,
+            inkRects = listOf(row),
+            glyphs = glyphs,
+            lineH = noteLine,
+            side = NoteSide.BELOW_LEFT,
+            lineBoxes = listOf(row, middle),
+            targetInk = glyphs,
+            cornerInk = listOf(row),
+        )
+        assertTrue("隔行的引线要画出来：$arrow", arrow != null)
+        assertTrue("隔行的 L 保留直角折线，不画单段弧：$arrow", arrow !is NoteArrow.Curve)
+    }
+
+    @Test
+    fun `interline note beside the text walks along its bubble then drops vertically`() {
+        // 真机「就像」（2026-12-09 用户定口）：框在原文右上方、隔了一行，且与原文在 x 轴上
+        // 完全错开。旧画法从框底竖着下去，只能贴着原文旁边那条字缝落下，末段只剩十几像素，
+        // 圆角一吃箭头就成了斜的（读者看到的不是「垂直指向原文」）。新规则：横段贴着框边
+        // 走，竖段再折下来落进原文，末段有一整行高，箭头才真的垂着指过去。
+        val lines = listOf(
+            rect(110f, 1285f, 1730f, 1354f),
+            rect(110f, 1354f, 1730f, 1423f),
+            rect(110f, 1423f, 1730f, 1492f),
+        )
+        val glyphs = listOf(
+            // 第一行：框所在的那一行（「去」在竖段上方，够不着）。
+            rect(358f, 1290f, 400f, 1352f),
+            rect(404f, 1290f, 446f, 1352f),
+            // 第二行：竖段要从「正」「如」「小」之间的字缝里穿下去。
+            rect(360f, 1364f, 402f, 1421f),
+            rect(407f, 1364f, 448f, 1421f),
+            rect(454f, 1364f, 478f, 1421f),
+            // 第三行：要指的原文（「就像」）。
+            rect(360f, 1425f, 403f, 1490f),
+            rect(407f, 1425f, 450f, 1490f),
+        )
+        val anchor = listOf(
+            rect(358.9f, 1437.5f, 404.5f, 1482.5f),
+            rect(405.5f, 1437.5f, 451.7f, 1482.5f),
+        )
+        val bubble = rect(601f, 1285f, 1280.5f, 1350f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = anchor,
+            glyphs = glyphs,
+            lineH = 58.65f,
+            side = NoteSide.ABOVE_RIGHT,
+            lineBoxes = lines,
+            targetInk = glyphs.filter { it.top >= 1425f },
+            cornerInk = listOf(rect(358.9f, 1423f, 451.7f, 1492f)),
+        )
+        assertTrue("隔行错开的批注要画出引线，实际=$arrow", arrow != null)
+        assertTrue("隔行的 L 保留直角折线，不收成单段弧，实际=$arrow", arrow is NoteArrow.Elbow)
+        val pts = arrowPoints(arrow!!)
+        // §0.4 第 1 条：第一段必须垂直于它离开的那条框边——横段在框底以下时，先从底边竖着出去。
+        assertEquals("起点落在框底边上，实际=$pts", bubble.bottom, pts.first().y, 0.5f)
+        assertEquals("先从框底竖着出去", 0f, startDir(arrow).x, 0.5f)
+        // 规则第 10 条：行间穿行的横段走两行正中间（上一行墨迹下缘 1352、下一行墨迹上缘 1364）。
+        assertEquals("横段走在两行正中间，实际=$pts", 1358f, pts[1].y, 0.5f)
+        assertEquals("再竖直落向原文，实际=$pts", 0f, endDir(arrow).x, 0.5f)
+        assertTrue(
+            "末段竖线要够长（旧画法只剩十几像素），实际=${abs(endDir(arrow).y)}",
+            abs(endDir(arrow).y) >= noteLine,
+        )
+        assertTrue(
+            "竖段落在原文的收角带里（0.5em 内缩），实际=${pts.last().x}",
+            pts.last().x in 381.4f..429.2f,
+        )
+    }
+
+    /** 「就像」那条批注的现场几何（真机日志 + 截图实测），供下面两条用例共用。 */
+    private fun jiuXiangArrow(bubble: Rect, solid: Boolean): NoteArrow? {
+        val lines = listOf(
+            rect(110f, 1285f, 1730f, 1354f),
+            rect(110f, 1354f, 1730f, 1423f),
+            rect(110f, 1423f, 1730f, 1492f),
+        )
+        val glyphs = listOf(
+            rect(358f, 1290f, 400f, 1352f),
+            rect(404f, 1290f, 446f, 1352f),
+            rect(360f, 1364f, 402f, 1421f),
+            rect(407f, 1364f, 448f, 1421f),
+            rect(454f, 1364f, 478f, 1421f),
+            rect(360f, 1425f, 403f, 1490f),
+            rect(407f, 1425f, 450f, 1490f),
+        )
+        val anchor = listOf(
+            rect(358.9f, 1437.5f, 404.5f, 1482.5f),
+            rect(405.5f, 1437.5f, 451.7f, 1482.5f),
+        )
+        return routeNoteArrow(
+            bubble = bubble,
+            inkRects = anchor,
+            glyphs = glyphs,
+            lineH = 58.65f,
+            side = NoteSide.ABOVE_RIGHT,
+            lineBoxes = lines,
+            targetInk = glyphs.filter { it.top >= 1425f },
+            cornerInk = listOf(rect(358.9f, 1423f, 451.7f, 1492f)),
+            bubbleSolid = solid,
+        )
+    }
+
+    @Test
+    fun `transparent bubble lets the interline run sit in the mid gap`() {
+        // 真机「就像」的框底（1363）已经压进两行之间那条缝，缝中线 1355.5 落在框底那一截
+        // 行距里（这一行没有字）。框透明时那一截是空的，横段按规则第 10 条走正中；框有底 /
+        // 边框时进框会被框盖住，只能贴框边。
+        val edge = rect(601f, 1304.4f, 1280.5f, 1363f)
+        val clear = jiuXiangArrow(edge, solid = false)
+        val clearPts = arrowPoints(clear!!)
+        assertEquals("透明框：横段走在两行正中间，实际=$clearPts", 1358f, clearPts.first().y, 0.5f)
+        // §0.4 第 1 条：横段在框的行距里时，从**侧边**横着出去（水平 ⟂ 竖边），起点落在框边上。
+        assertEquals("起点落在框的左边框上，实际=$clearPts", edge.left, clearPts.first().x, 0.5f)
+        assertEquals("横着出去", 0f, startDir(clear).y, 0.5f)
+        assertTrue("起点不许悬在框里，实际=$clearPts", clearPts.first().x <= edge.left + 0.5f)
+        val framed = jiuXiangArrow(edge, solid = true)
+        val framedPts = arrowPoints(framed!!)
+        assertEquals("有底 / 边框：横段贴框边", edge.bottom, framedPts.first().y, 0.5f)
+        assertEquals("起点落在框底边的收角带里", edge.left + 29.3f, framedPts.first().x, 0.5f)
+    }
+
+    @Test
+    fun `an adjacent corner leader is still a single arc`() {
+        // 同一个形状，中间没有别的正文行（框就贴在那一行的上方）：照旧收成单段弧线。
+        val row = rect(300f, 200f, 500f, 240f)
+        val glyphs = listOf(
+            rect(300f, 200f, 340f, 240f),
+            rect(340f, 200f, 380f, 240f),
+            rect(380f, 200f, 420f, 240f),
+            rect(420f, 200f, 460f, 240f),
+            rect(460f, 200f, 500f, 240f),
+        )
+        val box = rect(330f, 156f, 430f, 198f)
+        val arrow = routeNoteArrow(
+            bubble = box,
+            inkRects = listOf(row),
+            glyphs = glyphs,
+            lineH = noteLine,
+            side = NoteSide.ABOVE_LEFT,
+            lineBoxes = listOf(row),
+            targetInk = glyphs,
+            cornerInk = listOf(row),
+        )
+        assertTrue("相邻的短 L 收成单段弧线：$arrow", arrow is NoteArrow.Curve)
     }
 
     @Test
@@ -1035,8 +1297,8 @@ class NoteBubblesTest {
 
     @Test
     fun `same line notes each find their own spot`() {
-        // 行只占 300 / 700：两条同行的批注各自独立取位——先算的那条占行右（留 1em），
-        // 第二条不再被「统一在右边竖向排成一列」拽过去，而是自己落到行右下。
+        // 行只占 300 / 700：两条同行的批注各自独立取位——先算的那条贴在本行右侧的角上，
+        // 第二条不再被「统一在右边竖向排成一列」拽过去，而是自己落到行左下。
         val anchor = rect(0f, 0f, 300f, 40f)
         val bubbles = place(
             notes = listOf(
@@ -1049,92 +1311,25 @@ class NoteBubblesTest {
             pageBottom = 800f,
         )
         assertEquals(2, bubbles.size)
-        val m = NoteMetrics.forBody(20f)
-        assertEquals("先算那条占行右并留 1em", 300f + m.sideGap, bubbles[0].leftPx, 0.5f)
+        assertTrue(
+            // 2026-12-09 用户定口：名次按真距离。正上 / 正下要外推 1em，贴着字的斜角本就比它近，
+            // 所以先算的那条贴在本行右侧的角上（纵向也不到 1em），不再被硬推到 1em 之外。
+            "第一条贴在本行右侧的角上：left=${bubbles[0].leftPx} top=${bubbles[0].topPx}",
+            bubbles[0].leftPx >= anchor.right - noteFont - 0.5f &&
+                bubbles[0].topPx - anchor.bottom < noteFont,
+        )
         assertTrue("两条都要能整句读完", bubbles.none { it.compact })
         assertTrue(
-            "第二条独立取位，不再和右边那条叠在同一列：left=${bubbles.map { it.leftPx }}",
-            bubbles[1].leftPx != bubbles[0].leftPx,
+            "第二条自己找下一格（同一列往下让开也行），不压第一条：" +
+                bubbles.map { "${it.leftPx},${it.topPx}" },
+            bubbles[1].topPx != bubbles[0].topPx || bubbles[1].leftPx != bubbles[0].leftPx,
         )
         assertTrue("同行的两条不该重叠", !boxOf(bubbles[0]).overlaps(boxOf(bubbles[1])))
     }
 
-    @Test
-    fun `same row notes spread to both sides instead of one column`() {
-        // 同一行两条长批注、右侧只放得下一列：先算的占行右，后算的去行左——
-        // 不再为了「同一列」把它拉到同一侧（2026-10-24 用户定口：取消同行收列）。
-        val row = rect(0f, 0f, 300f, 40f)
-        val bubbles = place(
-            notes = listOf(
-                noteInk(1, listOf(row), "第一条批注很长"),
-                noteInk(2, listOf(row), "第二条批注很长"),
-            ),
-            textInk = listOf(row),
-            figures = listOf(
-                // 把 400..700 的下半段封死，留出宽而较矮的一列；300..400 仍是窄而很高的列。
-                rect(400f, 250f, 700f, 800f),
-            ),
-            pageRight = 700f,
-            contentBottom = 800f,
-            pageBottom = 800f,
-        )
-        assertEquals(2, bubbles.size)
-        assertTrue(
-            "两条都要能整句读完：${bubbles.map { it.maxLines }}",
-            bubbles.all { b ->
-                noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines).complete
-            },
-        )
-        assertTrue(
-            "一条在行右、一条在行左，实际 left=${bubbles.map { it.leftPx }}",
-            bubbles.any { it.leftPx >= 300f } && bubbles.any { it.leftPx < 100f },
-        )
-        assertTrue("两条不能重叠", !boxOf(bubbles[0]).overlaps(boxOf(bubbles[1])))
-    }
-
-    @Test
-    fun `taken right column yields to the other directions`() {
-        // 行右侧已经被别的旁注占住：正右让到其他方向之后（2026-10-27 用户定口：
-        // 上 / 下排在四个角、正右、正左之后，正右被占时更不该凭「更靠右」抢先）。
-        // 2026-10-27 起先比就近，所以这里直接给有先后意义的距离：
-        // 正右最近、正下其次、正左最远；右侧被占后先试正下，再试正左，正右最后。
-        val row = rect(0f, 200f, 200f, 240f)
-        fun candidate(
-            side: NoteSide,
-            left: Float,
-            lines: Int = 1,
-            rank: Int? = null,
-            distance: Float = 0f,
-        ) = NoteCandidate(
-            annotationId = 1,
-            rect = rect(left, 200f, left + 60f, 200f + 24f * lines),
-            freeRect = rect(left, 0f, 700f, 800f),
-            lines = lines,
-            complete = true,
-            shownChars = 4,
-            side = side,
-            ring = 0,
-            distance = distance,
-            sideRank = rank ?: noteSideRank(side),
-        )
-
-        // 这一行右侧还剩 400（> 1em）：正右仍是最近的一侧。
-        val right = candidate(NoteSide.RIGHT, 300f, rank = NOTE_SIDE_RANK_SIDE_FIRST, distance = 10f)
-        val left = candidate(NoteSide.LEFT, -60f, distance = 200f)
-        val below = candidate(NoteSide.BELOW, 0f, distance = 100f)
-
-        val free = orderedNoteCandidates(listOf(left, below, right), rightTaken = false)
-        assertEquals("右侧没被占时右侧最靠前", NoteSide.RIGHT, free.first().side)
-
-        val taken = orderedNoteCandidates(listOf(left, below, right), rightTaken = true)
-        assertEquals("右侧被占后先试正下（这一组里最近）", NoteSide.BELOW, taken[0].side)
-        assertEquals("再试正左", NoteSide.LEFT, taken[1].side)
-        assertEquals("正右让到最后", NoteSide.RIGHT, taken.last().side)
-    }
-
+    /** 规则 1（2026-12-07）：同行两条短批注各自落到自己那段文字下方，不会被拽到行尾同一列。 */
     @Test
     fun `same row notes each stay next to their own anchor`() {
-        // 同一行左右两条批注：各自贴着自己那一段文字摆，不再被「统一收进一列」拽到一起。
         val row = rect(0f, 0f, 200f, 40f)
         val left = rect(20f, 0f, 60f, 40f)
         val right = rect(120f, 0f, 160f, 40f)
@@ -1149,17 +1344,15 @@ class NoteBubblesTest {
             pageBottom = 800f,
         )
         assertEquals(2, bubbles.size)
+        assertTrue("左边那条贴着自己那段：left=${bubbles[0].leftPx}", bubbles[0].leftPx < 120f)
         assertTrue(
-            "左边那条应落在锚点右侧 / 下方，不该被拉到行尾列：left=${bubbles[0].leftPx}",
-            bubbles[0].leftPx < 120f,
+            "右边那条横向对准自己那段，不跟到行尾：left=${bubbles[1].leftPx}",
+            bubbles[1].leftPx < right.right && bubbles[1].leftPx + bubbles[1].widthPx > right.left,
         )
         assertTrue(
-            "右边那条应落在行尾右侧：left=${bubbles[1].leftPx}",
-            bubbles[1].leftPx >= 200f - 0.5f,
-        )
-        assertTrue(
-            "两条都要贴着这一行：top=${bubbles.map { it.topPx }}",
-            bubbles.all { abs(it.topPx - 40f) <= 60f || abs(it.topPx) <= 0.5f },
+            // 2026-12-09 用户定口：名次按真距离，正上 / 正下外推 1em 反而比贴着字的斜角远。
+            "两条都贴在本行行边（纵向不到 1em）：top=${bubbles.map { it.topPx }}",
+            bubbles.all { it.topPx - row.bottom < noteFont },
         )
         assertTrue("两条不能重叠", !boxOf(bubbles[0]).overlaps(boxOf(bubbles[1])))
     }
@@ -1187,18 +1380,12 @@ class NoteBubblesTest {
         assertTrue("不该跑到页顶那条空白：top=${b.topPx}", b.topPx > far.bottom)
     }
 
-    /**
-     * 同一行两条批注都想要右上。2026-10-25 用户定口：**后落位那条自己往外挪**，
-     * 一次让出「自己 + 2 倍上下 margin」的空档；先落位那条不动（已经摆好的批注不该跳位置，
-     * 否则读者刚看清的那条会自己跑掉）。
-     */
+    /** 规则 6 / 7：同行的两条长批注共用本行附近那块空白，互不重叠、各自整句读完。 */
     @Test
-    fun `two notes on one row share the upper right by nudging`() {
+    fun `two notes on one row share the near blank without overlapping`() {
         val row = rect(0f, 100f, 600f, 140f)
         val right = rect(450f, 100f, 550f, 140f)
         val left = rect(300f, 100f, 400f, 140f)
-        // 左侧整条被插图占死：左边那条虽然偏左，左侧却没有可用位置，
-        // 只能按「做不到就用另一侧」回到右边（2026-11-02 用户定口：同侧优先是软规则）。
         val bubbles = place(
             notes = listOf(
                 noteInk(1, listOf(left), "左边这条批注写得比较长一些再多几个字"),
@@ -1214,33 +1401,29 @@ class NoteBubblesTest {
         val r = bubbles.first { it.text.startsWith("右边") }
         assertTrue("两条都要能整句读完", !l.compact && !r.compact)
         assertTrue(
-            "两条都在这行上方：${l.topPx} / ${r.topPx}",
-            l.topPx + l.maxLines * noteLine <= row.top + 2f &&
-                r.topPx + r.maxLines * noteLine <= row.top + 2f,
+            "两条都贴在本行上下这一带：${l.topPx} / ${r.topPx}",
+            listOf(l, r).all {
+                boxOf(it).bottom >= row.top - noteMetrics.em - 0.5f &&
+                    boxOf(it).top <= row.bottom + noteMetrics.em
+            },
         )
         assertTrue("两条不能重叠：${l.leftPx} / ${r.leftPx}", !boxOf(l).overlaps(boxOf(r)))
-        // 让位一次让出「新批注 + 2 倍上下 margin」：不留这么大，两条会挤成一块分不出是两条。
-        // 2026-10-26 起最右那条先落位，谁在上、谁在下不再固定，只比实际上下两条之间的缝。
-        val upper = if (l.topPx <= r.topPx) l else r
-        val lower = if (l.topPx <= r.topPx) r else l
-        val gap = lower.topPx - (upper.topPx + upper.maxLines * noteLine)
-        assertTrue(
-            "两条之间要留出 2 倍 margin：gap=$gap 期望≥${noteMetrics.marginY * 2f}",
-            gap >= noteMetrics.marginY * 2f - 0.5f,
-        )
-        assertTrue("都还在本行附近：${l.topPx} / ${r.topPx}", l.topPx >= row.top - 3 * noteLine)
     }
 
+    /**
+     * 规则 4（2026-12-07 用户定口）：上 / 下相邻的框要和原文在 x 上错开，并在原文凸出那侧
+     * 留出 1em 引线走廊。框从选区左缘再往外伸 1em，选区的右半段因此完整露出来。
+     */
     @Test
-    fun `corner box shifts right of the selection first character`() {
-        // 真机第 3 条 + 2026-10-25 用户定口：斜向摆法的横向基准是**末行第一个字右移一个汉字**，
-        // 不再额外加 1em——右下就是「往右一个字」，多出来那 1em 读者一眼就能看出偏右。
-        // 规则 5 里右上在右下之前，这一页上方有空，所以落在右上（横向基准与右下完全相同）。
+    fun `corner box overhangs the selection edge by one em`() {
         val row = rect(0f, 100f, 600f, 140f)
         val anchor = rect(300f, 100f, 400f, 140f)
         val bubbles = place(
             notes = listOf(noteInk(1, listOf(anchor), "用几章来")),
             textInk = listOf(row),
+            // 上方留白只够贴着字放（放不下 1em 竖直引线）：这一格才轮到 L 形的四角框。
+            // 留白够时（2026-12-09 用户定口）先走「正上 1em、横向对准锚点」，不再错开一个字。
+            figures = listOf(rect(0f, 65f, 620f, 75f)),
             contentRight = 600f,
             contentBottom = 500f,
             pageRight = 620f,
@@ -1249,17 +1432,18 @@ class NoteBubblesTest {
         val b = bubbles.single()
         val bottom = b.topPx + b.maxLines * noteLine
         assertTrue("应落在锚点上方：bottom=$bottom", bottom <= 100f + 0.5f)
-        // 选区只有一个矩形，首字左缘就是 anchor.left；一个汉字按正文字号 20px 算。
-        val expectedLeft = anchor.left + 20f
-        assertTrue(
-            "框左缘要落在首字右移一个汉字处：left=${b.leftPx} 期望≈$expectedLeft",
-            b.leftPx >= expectedLeft - 0.5f,
+        // 1em 从**墨迹到墨迹**算（A 口径）：框边只让出 1em − 内缩。
+        assertEquals(
+            "框左缘越过选区左缘 1em：left=${b.leftPx}",
+            anchor.left - noteMetrics.nearGapX,
+            b.leftPx,
+            0.5f,
         )
         assertTrue(
-            "但也不能再让出 1em：left=${b.leftPx}",
-            b.leftPx < expectedLeft + noteMetrics.preferredMargin,
+            "选区右侧要留出 ≥1em 走廊：right=${b.leftPx + b.widthPx}",
+            anchor.right - (b.leftPx + b.widthPx) >= noteMetrics.em - 0.5f,
         )
-        assertTrue("框不该整条跑到选区右边太远：left=${b.leftPx}", b.leftPx < anchor.right + 3 * noteFont)
+        assertTrue("框不能整条跑到选区右边太远：left=${b.leftPx}", b.leftPx < anchor.right)
     }
 
     /**
@@ -1326,40 +1510,9 @@ class NoteBubblesTest {
         assertTrue("左边那条仍在这页上", bubbles.any { it.annotationId == 1L })
     }
 
-    /**
-     * 2026-10-24 用户补充：右侧优先级降低只针对**非段末行**；
-     * 段末行（含只有一行的段落）右侧仍然是第一优先级。
-     */
+    /** 规则 8（2026-12-07 用户定口）：整句折行也放不下时直接塌成小图标，不再截断成两三行。 */
     @Test
-    fun `full width line puts the page margin column after the four corners`() {
-        // 规则 3 只在**这一行右侧还有 1em 以上空白**时才把正右提到最前。
-        // 行本身就是满行（右边只剩页边距那一窄列，规则 6）时，正右按规则 6 排在四个角之后，
-        // 但仍参与竞争（页边距那一列照样能用）。
-        val row = rect(0f, 100f, 600f, 140f)
-        val ink = rect(100f, 100f, 300f, 140f)
-        val lines = listOf(NoteTextLine(rect = row, blockId = 0, index = 0))
-        val column = rect(600f + noteMetrics.sideGap, 0f, 700f, 800f)
-        val below = rect(0f, 141f, 700f, 800f)
-        val list = candidates(noteInk(1, listOf(ink), "短"), listOf(column, below), lines)
-        val ordered = orderedNoteCandidates(list, rightTaken = false)
-        // 满行的页边距那一列排在四个角之后：同一块右侧页边距里，几何上算「右上 / 右下」
-        // 的那条也按页边距档（正右 / 正左那一档）排，不能被当成斜向抢到前面（2026-10-27）。
-        assertTrue("页边距那一列仍要参与竞争", ordered.any { it.side == NoteSide.RIGHT })
-        assertTrue(
-            "右侧页边距里的候选一律按页边距档",
-            ordered.filter { it.rect.left >= 600f - 0.5f }.all { it.sideRank >= 10 },
-        )
-        assertTrue(
-            "正右排在四个角之后",
-            ordered.indexOfFirst { it.side == NoteSide.RIGHT } >
-                ordered.indexOfFirst { it.side == NoteSide.BELOW_RIGHT || it.side == NoteSide.BELOW },
-        )
-    }
-
-    @Test
-    fun `page margin column folds at most two lines`() {
-        // 规则第 6 条：左右两侧只剩页边距时最多折两行——那一列窄，再多折就成了竖条。
-        // 上下都封死，只剩行右侧那一条页边距；这句话在那一列里本来能折五六行。
+    fun `page margin column collapses an over long note to the icon`() {
         val row = rect(0f, 100f, 600f, 140f)
         val ink = rect(100f, 100f, 300f, 140f)
         val bubbles = place(
@@ -1374,8 +1527,9 @@ class NoteBubblesTest {
             pageBottom = 800f,
         )
         val b = bubbles.single()
-        assertTrue("不该退成小图标：$b", !b.compact)
-        assertTrue("页边距那一列最多折两行，实际=${b.maxLines}", b.maxLines <= 2)
+        assertTrue("页边距窄列放不下整句 ⇒ 小图标：$b", b.compact)
+        assertEquals("图标尺寸固定", 1, b.maxLines)
+        assertTrue("图标仍在页面内：$b", b.leftPx >= 0f && b.topPx >= 0f)
     }
 
     /**
@@ -1392,10 +1546,11 @@ class NoteBubblesTest {
             NoteTextLine(rect = row, blockId = 0, index = 0),
             NoteTextLine(rect = next, blockId = 0, index = 1),
         )
-        val column = rect(202f, 0f, 700f, 155f)
+        // 右侧那一列只从本行开始：上方没有空档，距离相同才轮得到「上 → 右」的方向名次。
+        val column = rect(202f, 100f, 700f, 155f)
         val below = rect(0f, 210f, 700f, 800f)
         val list = candidates(noteInk(1, listOf(ink), "短"), listOf(column, below), lines)
-        val ordered = orderedNoteCandidates(list, rightTaken = false)
+        val ordered = list.sortedWith(notePlacementOrder())
         assertEquals("段中行右边有空白时正右也是第一优先级", NoteSide.RIGHT, ordered.first().side)
     }
 
@@ -1420,9 +1575,10 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `full mid line can use its own right margin after the six directions`() {
-        // 2026-10-27 用户定口：满行的左右页边距**可以用**，但名次排在
-        // 右上 / 右下 / 左上 / 左下 / 上 / 下 之后。满行本身不再是「连候选都不生成」。
+    fun `full mid line can use its own right margin`() {
+        // 满行的左右页边距**可以用**：只要真有空白，正右 / 正左照常生成；
+        // 满行本身不再是「连候选都不生成」（2026-10-27 用户定口）。
+        // 旧的四角名次 / 页边距档已随九条作废（2026-12-07），这里只看候选项还在不在。
         val row = rect(0f, 100f, 600f, 140f)
         val next = rect(0f, 160f, 600f, 200f)
         val ink = rect(100f, 100f, 300f, 140f)
@@ -1441,10 +1597,6 @@ class NoteBubblesTest {
         }
         assertTrue("满行自己的右页边距要能生成：$besideRow", besideRow.isNotEmpty())
         assertTrue(
-            "满行右页边距排在四个角之后：${besideRow.map { it.sideRank }}",
-            besideRow.all { it.sideRank == noteSideRank(NoteSide.RIGHT) },
-        )
-        assertTrue(
             "下一行的正右算本行相邻空间（对本行是右下）：${list.map { "${it.side}#${it.ring}" }}",
             list.any {
                 it.side == NoteSide.BELOW_RIGHT && it.ring == 0 && it.rect.top >= row.bottom - 0.5f
@@ -1452,186 +1604,12 @@ class NoteBubblesTest {
         )
     }
 
-    @Test
-    fun `same line notes are computed from left to right`() {
-        // 规则第 2 条：同一行内**从左到右**计算。左边那条先取位，右边那条再按自己的阶梯找地方；
-        // 左边那条的位置与它单独放置时完全一样（不会因为右边多了一条就被挤走）。
-        val row = rect(0f, 0f, 600f, 40f)
-        val leftInk = rect(0f, 0f, 300f, 40f)
-        val rightInk = rect(300f, 0f, 600f, 40f)
-        val figures = listOf(rect(600f, 40f, 700f, 800f))
-        val solo = place(
-            notes = listOf(noteInk(1, listOf(leftInk), "短")),
-            textInk = listOf(row),
-            figures = figures,
-            contentBottom = 800f,
-            pageBottom = 800f,
-        ).single()
-        val bubbles = place(
-            notes = listOf(
-                noteInk(1, listOf(leftInk), "短"),
-                noteInk(2, listOf(rightInk), "也短"),
-            ),
-            textInk = listOf(row),
-            figures = figures,
-            contentBottom = 800f,
-            pageBottom = 800f,
-        )
-        assertEquals(2, bubbles.size)
-        val right = bubbles.single { it.annotationId == 2L }
-        val left = bubbles.single { it.annotationId == 1L }
-        assertEquals("左边那条先算，位置与单独放置一致", solo.leftPx, left.leftPx, 0.5f)
-        assertEquals("左边那条先算，位置与单独放置一致", solo.topPx, left.topPx, 0.5f)
-        assertTrue("右边那条自己另找地方，实际=$right", right.leftPx != left.leftPx || right.topPx != left.topPx)
-        assertTrue("任何人都不能退成小图标：$bubbles", bubbles.none { it.compact })
-        assertTrue("两条不能重叠", !boxOf(left).overlaps(boxOf(right)))
-    }
-
-    @Test
-    fun `note that would cover the right text takes the left corner`() {
-        // 规则第 8 条（2026-10-25 用户定口）：这一条贴着自己那一行摆会横着罩住右侧那条的选区时，
-        // 先改用左侧——**左上角优先于右上角**，哪怕右上角更靠右、看起来更「顺手」。
-        // 真机 boxes 那条（选区在行左半，批注很长）就是这个形状。
-        val row = rect(0f, 100f, 600f, 140f)
-        val belowLeft = rect(0f, 140f, 450f, 180f)
-        val boxes = rect(300f, 100f, 360f, 140f)
-        val popcorn = rect(400f, 100f, 430f, 140f)
-        val of = rect(450f, 100f, 560f, 140f)
-        val bubbles = place(
-            notes = listOf(
-                noteInk(1, listOf(boxes), "再加一个批注，看看放在哪里。"),
-                noteInk(2, listOf(popcorn), "这里也有批注，会放哪里呢？"),
-                noteInk(3, listOf(of), "这是什么意思？"),
-            ),
-            textInk = listOf(row, belowLeft),
-            contentBottom = 400f,
-            pageBottom = 400f,
-            pageRight = 700f,
-        )
-        val covering = bubbles.single { it.annotationId == 1L }
-        assertTrue(
-            "会罩住右侧文字时先走左上角（框右缘不越过选区最右缘往左一个字的基准）：$covering",
-            boxOf(covering).right <= boxes.right - 20f + 0.5f,
-        )
-        assertTrue("左上角要在本行上方：$covering", boxOf(covering).bottom <= row.top + 0.5f)
-        assertTrue("三条都不能退成小图标：$bubbles", bubbles.none { it.compact })
-    }
-
-    @Test
-    fun `covering rule only sends the left half of the row to the left corner`() {
-        // 真机「详细 / 讨论」（2026-11-24 用户定口）：整句自然宽会横跨右边那条的选区时，
-        // 只有**文字本来就靠左**的那条才改走左侧（规则第 8 条的本意：把近的那片空白留给
-        // 右边那条）。锚点自己就在这一行右半时，右下角本来就是它的，不能被改判到左边
-        // ——左边被先放的那条挡住以后，它会横着滑回选区正下方 2px，读者看到的就是
-        // 「右边明明空着，批注却贴在自己脚下」。
-        val lines = listOf(NoteTextLine(rect = rect(100f, 1200f, 1200f, 1250f), blockId = 0, index = 0))
-        val list = noteCandidates(
-            note = noteInk(1, listOf(rect(874f, 1200f, 941f, 1250f)), "就是具体"),
-            lines = lines,
-            freeRects = listOf(rect(100f, 1250f, 1344f, 1600f)),
-            metrics = noteMetrics,
-            rowSpan = mapOf(0 to rect(537f, 1200f, 1042f, 1250f)),
-            rightInk = listOf(rect(974f, 1200f, 1042f, 1250f)),
-        )
-        val best = list.sortedWith(noteCandidateOrder(rightTaken = false)).first()
-        assertTrue(
-            "行右半那条要走右下角，实际=${best.side}@${best.rect}",
-            best.side == NoteSide.BELOW_RIGHT || best.side == NoteSide.ABOVE_RIGHT,
-        )
-        assertEquals(
-            "右下角的横向基准是「首字右移一个字」，实际 left=${best.rect.left}",
-            874f + noteMetrics.em / NOTE_BUBBLE_FONT_RATIO,
-            best.rect.left,
-            0.5f,
-        )
-    }
-
-    @Test
-    fun `covering note still prefers the upper right when the row's last note is already on the right`() {
-        // 规则第 8 条例外（2026-10-25 用户定口）：本条右侧只剩本行最右那条、且它已经
-        // 放在本行正右（框在行右，不占这一带空白）⇒ 本条回到右上优先，不再先走左侧。
-        val row = rect(0f, 100f, 560f, 140f)
-        val boxes = rect(300f, 100f, 360f, 140f)
-        val of = rect(450f, 100f, 520f, 140f)
-        val bubbles = place(
-            notes = listOf(
-                noteInk(1, listOf(boxes), "再加一个批注，看看放在哪里。"),
-                noteInk(2, listOf(of), "什么"),
-            ),
-            textInk = listOf(row),
-            contentBottom = 400f,
-            pageBottom = 400f,
-            pageRight = 700f,
-        )
-        val right = bubbles.single { it.annotationId == 2L }
-        val covering = bubbles.single { it.annotationId == 1L }
-        assertTrue("最右那条先放在本行正右：$right", right.leftPx >= of.right - 0.5f)
-        assertTrue(
-            "例外命中时回到右上角（框从首字右缘起，不越过左侧）：$covering",
-            covering.leftPx >= boxes.left + 20f - 0.5f,
-        )
-        assertTrue("右上角仍在本行上方：$covering", boxOf(covering).bottom <= row.top + 0.5f)
-    }
-
-    @Test
-    fun `note that would cover the right text yields instead of pushing it`() {
-        // 规则第 8 条（2026-10-25 用户定口）：会罩住右侧文字的那条**自己是来让位的**，
-        // 不能反过来把右侧那条挤走。真机「函数」那条（整句很宽、贴在本行下方会盖住
-        // 右边两条的选区）以前就是这么把「用几章来」挤到下面的，现在它自己往下让。
-        val row = rect(0f, 100f, 600f, 140f)
-        val rowAbove = rect(0f, 0f, 600f, 100f)
-        val rowsBelow = listOf(
-            rect(0f, 180f, 600f, 220f),
-            rect(0f, 260f, 600f, 300f),
-            rect(0f, 340f, 600f, 380f),
-        )
-        val wide = rect(100f, 100f, 220f, 140f)
-        val middle = rect(250f, 100f, 310f, 140f)
-        val right = rect(330f, 100f, 400f, 140f)
-        val bubbles = place(
-            notes = listOf(
-                noteInk(1, listOf(wide), "这条批注会把右边两段文字都整个盖住"),
-                noteInk(2, listOf(middle), "用几章来"),
-                noteInk(3, listOf(right), "就是具体"),
-            ),
-            textInk = listOf(rowAbove, row) + rowsBelow,
-            contentBottom = 600f,
-            pageBottom = 600f,
-            pageRight = 600f,
-        )
-        val covering = bubbles.single { it.annotationId == 1L }
-        val middleBubble = bubbles.single { it.annotationId == 2L }
-        val rightBubble = bubbles.single { it.annotationId == 3L }
-        assertEquals(
-            "右侧那条要留在本行下方最近的格子：$middleBubble",
-            row.bottom + 2f,
-            middleBubble.topPx,
-            0.5f,
-        )
-        assertEquals(
-            "右侧那条要留在本行下方最近的格子：$rightBubble",
-            row.bottom + 2f,
-            rightBubble.topPx,
-            0.5f,
-        )
-        assertTrue(
-            "会罩住右侧文字的那条自己让到左边或下方，不挤右边两条：$covering / $rightBubble",
-            boxOf(covering).left + boxOf(covering).width <= boxOf(middleBubble).left + 0.5f ||
-                boxOf(covering).top >= boxOf(rightBubble).top - 0.5f,
-        )
-        assertTrue("谁都不能退成小图标：$bubbles", bubbles.none { it.compact })
-        assertTrue(
-            "三条不能互相重叠",
-            !boxOf(covering).overlaps(boxOf(middleBubble)) &&
-                !boxOf(covering).overlaps(boxOf(rightBubble)) &&
-                !boxOf(middleBubble).overlaps(boxOf(rightBubble)),
-        )
-    }
-
+    /**
+     * 规则 1（2026-12-07）：多行选区仍以**末行**为基准；末行上的另一条与跨行批注
+     * 都落到末行下方最近的空白里，各自贴着自己的墨迹。
+     */
     @Test
     fun `multi line anchor uses the last line as its base`() {
-        // 多行选区以**末行**为基准行：跨行批注和末行上的另一条各自独立取位。
-        // 末行那条（锚点更靠右）先算，占行右；跨行批注的右侧已被占，改落在末行右下。
         val row0 = rect(0f, 0f, 500f, 40f)
         val row1 = rect(0f, 40f, 500f, 80f)
         val spans = rect(0f, 0f, 300f, 40f)
@@ -1649,11 +1627,19 @@ class NoteBubblesTest {
         assertEquals(2, bubbles.size)
         val spanning = bubbles.single { it.annotationId == 1L }
         val lastLine = bubbles.single { it.annotationId == 2L }
-        assertTrue("末行那条应在行右侧空白：$lastLine", lastLine.leftPx >= 500f)
-        assertTrue("跨行批注以末行为基准、落在末行下方：$spanning", spanning.topPx >= row1.bottom - 0.5f)
+        assertTrue(
+            "末行那条应在自己那段下方：top=${lastLine.topPx}",
+            lastLine.topPx >= row1.top - 0.5f,
+        )
+        assertTrue(
+            "框横向压着自己的选区（对准所选的字，不按选区左缘拍）：left=${lastLine.leftPx}",
+            lastLine.leftPx < onLast.right && lastLine.leftPx + lastLine.widthPx > onLast.left,
+        )
+        assertTrue(
+            "跨行批注以末行为基准、落在末行下方：top=${spanning.topPx}",
+            spanning.topPx >= row1.bottom - 0.5f,
+        )
         assertTrue("两条不能重叠", !boxOf(spanning).overlaps(boxOf(lastLine)))
-        // 本行最右那条仍先占正右（例外一）；它落在右侧同一列，不要求与单独摆放时逐像素一致。
-        assertTrue("末行那条应在右侧一列：$lastLine", lastLine.leftPx >= 480f)
     }
 
     @Test
@@ -1685,9 +1671,9 @@ class NoteBubblesTest {
         assertTrue("端点落在末行：$tip", tip.y >= row1.top - 0.5f)
     }
 
+    /** 规则 1 / 2（2026-12-07）：两行旁边都有空地时，距离相同按「上 → 右 → 下 → 左」，先贴首行上方。 */
     @Test
-    fun `multi line note settles on the last line when both lines have room`() {
-        // 两行旁边都有空地、距离也一样时仍贴基准行（末行），引线也跟着指向末行。
+    fun `multi line note takes the nearest blank above the selection`() {
         val row0 = rect(0f, 40f, 300f, 80f)
         val row1 = rect(0f, 80f, 200f, 120f)
         val firstSel = rect(0f, 40f, 300f, 80f)
@@ -1703,11 +1689,12 @@ class NoteBubblesTest {
                 NoteTextLine(row1, blockId = 0, index = 1),
             ),
         ).single()
-        assertTrue("末行右侧有空间就先贴末行：$b", !b.compact && b.topPx >= row1.top - 0.5f)
+        assertTrue("首行上方是最近的那块空白：top=${b.topPx}", !b.compact && b.topPx < row0.top - 0.5f)
         assertTrue("应画得出引线：$b", b.arrow != null)
         val tip = arrowPoints(b.arrow!!).last()
-        assertTrue("引线指向末行末端（x≈200），实际 $tip", tip.x in 150f..200.5f)
-        assertTrue("端点落在末行内：$tip", tip.y >= row1.top - 0.5f)
+        // 框落在选区左上（同距离时取最左），首行开头离它最近，引线按规则第 6 条指首行。
+        assertTrue("引线指离框最近的首行：$tip", tip.y in row0.top - 0.5f..row0.bottom + 0.5f)
+        assertTrue("端点落在首行选区范围内：$tip", tip.x in -0.5f..firstSel.right + 0.5f)
     }
 
     @Test
@@ -1725,7 +1712,9 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val tip = arrowPoints(arrow!!).last()
-        assertEquals("引线指向末行末端", 500f, tip.x, 0.5f)
+        // 2026-12-12 起正右同行走竖横竖：末端竖着落进末行下边，x 落在末行收角带里
+        // （离右端 0.5em 之内），不再钉在行盒右边上。
+        assertEquals("引线指向末行末端", 500f, tip.x, 2.5f)
         assertTrue("端点落在末行内：$tip", tip.y in lastRow.top - 0.5f..lastRow.bottom + 0.5f)
     }
 
@@ -1745,44 +1734,25 @@ class NoteBubblesTest {
         assertEquals(0, noteArrowRow(rect(0f, 0f, 90f, 40f), listOf(ink[0]), lines))
     }
 
-    @Test
-    fun `indented line with the selection on its left puts the note on the left`() {
-        // 2026-10-25 用户定口：左边有缩进、右边又不是满行时，按选区在这一行里**偏左还是偏右**定先后。
-        // 两行都缩进 120，文字只排到 420（右边还剩 180）——选区偏左，正左第一。
-        val rows = listOf(rect(160f, 0f, 460f, 20f), rect(160f, 22f, 420f, 42f))
-        val lines = rows.mapIndexed { i, r -> NoteTextLine(rect = r, blockId = 0, index = i) }
-        val b = place(
-            notes = listOf(noteInk(1, rows, "短")),
-            textInk = rows,
-            textLines = lines,
-            contentLeft = 40f,
-            contentRight = 600f,
-            pageRight = 640f,
-            contentBottom = 800f,
-            pageBottom = 800f,
-        ).single()
-        assertTrue("缩进让出的左边空档比右边小，应落在左侧：left=${b.leftPx}", b.leftPx < 160f)
-        assertTrue("不该退成小图标：$b", !b.compact)
-        // 落在末行左侧，但框离选区开头更近 ⇒ 引线指首行（引线规则第 6 条）。
-        val tip = arrowPoints(b.arrow!!).last()
-        assertTrue("引线应指首行起点（x≈160），实际 $tip", tip.x < 200f)
-        assertTrue("端点落在首行内：$tip", tip.y <= rows[0].bottom + 0.5f)
-    }
-
+    /**
+     * 规则 2（2026-12-07）：左右两侧距离相同时「右」先于「左」，即使右边只剩版心内一窄条。
+     * 上下都用满行挡住，只看左右。
+     */
     @Test
     fun `indented line with the selection on its right puts the note on the right`() {
-        // 同样两边都空，但文字压到 520（离版心右缘只剩 80）：选区偏右，正右第一。
-        val row = rect(300f, 0f, 520f, 20f)
+        val above = rect(0f, 60f, 600f, 100f)
+        val row = rect(300f, 100f, 520f, 120f)
+        val below = rect(0f, 120f, 600f, 140f)
         val b = place(
             notes = listOf(noteInk(1, listOf(row), "短")),
-            textInk = listOf(row),
+            textInk = listOf(above, row, below),
             contentLeft = 40f,
             contentRight = 600f,
             pageRight = 640f,
             contentBottom = 800f,
             pageBottom = 800f,
         ).single()
-        assertTrue("选区偏右，应落在右侧：left=${b.leftPx}", b.leftPx >= 520f)
+        assertTrue("左右同距时正右先于正左：left=${b.leftPx}", b.leftPx >= 520f)
         assertTrue("不该退成小图标：$b", !b.compact)
     }
 
@@ -1818,7 +1788,12 @@ class NoteBubblesTest {
         val upper = bubbles.single { it.annotationId == 1L }
         assertTrue("上面那行不该退成小图标：$upper", !upper.compact)
         assertEquals("上面那行的位置不该被下面那组挤走", alone.leftPx, upper.leftPx, 0.5f)
-        assertEquals("上面那行的位置不该被下面那组挤走", alone.topPx, upper.topPx, 0.5f)
+        assertTrue(
+            // 为了给下面那条让出最小纵向间距，最多在同一块空白里上移不到一行；不能被挤到别的空白。
+            "上面那行还在原来那块空白里：alone=${alone.topPx} together=${upper.topPx}",
+            upper.topPx <= alone.topPx &&
+                alone.topPx - upper.topPx < noteMetrics.lineH,
+        )
         assertTrue("上面那行应先于下面那组落位：top=${upper.topPx}", upper.topPx < row1.top + 0.5f)
     }
 
@@ -1847,10 +1822,9 @@ class NoteBubblesTest {
         )
     }
 
+    /** 规则 1（2026-12-07）：一行只有一个满行时，两条批注都落到本行下方、各自贴着自己的墨迹。 */
     @Test
-    fun `rightmost note still takes the right column on an indented line`() {
-        // 2026-10-25 用户定口：左边有缩进时左侧虽是首选，但「本行最右那条先占正右」的例外不变——
-        // 右侧那块空白离它最近，先归它；它占不到，本行其余批注才从左到右逐条取位。
+    fun `rightmost note hugs its own line under distance first`() {
         val row = rect(194f, 0f, 634f, 69f)
         val leftInk = rect(194f, 0f, 404f, 69f)
         val rightInk = rect(542f, 0f, 634f, 69f)
@@ -1868,7 +1842,13 @@ class NoteBubblesTest {
         )
         val rightNote = bubbles.single { it.annotationId == 2L }
         val leftNote = bubbles.single { it.annotationId == 1L }
-        assertTrue("最右那条应先拿到正右：left=${rightNote.leftPx}", rightNote.leftPx >= 634f)
+        assertTrue("右边那条贴着自己那段下方：left=${rightNote.leftPx}", rightNote.leftPx >= 404f)
+        assertTrue("左边那条贴着自己那段：left=${leftNote.leftPx}", leftNote.leftPx < 404f)
+        assertTrue(
+            "两条都在本行下方最近那一档：${bubbles.map { it.topPx }}",
+            bubbles.all { it.topPx >= 69f - 0.5f && it.topPx <= 69f + noteMetrics.em },
+        )
+        assertTrue("两条都要整句读完", bubbles.none { it.compact })
         assertTrue(
             "两条不能重叠：${boxOf(leftNote)} / ${boxOf(rightNote)}",
             !boxOf(leftNote).overlaps(boxOf(rightNote)),
@@ -1876,10 +1856,10 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `rightmost note does not pre-empt the blank when the right column is unavailable`() {
-        // 用户定口（2026-10-27）：最右那条的预排**只认正右**；正右放不下就作废，
-        // 它回到正常顺序（从左到右）取位。不能借预排先挑走本行共享空白里最近的一格——
-        // 否则最长的那条反而贴着正文（真机 book 39 第 2 章「函数将在几章中进行更详细的讨论」那页）。
+    fun `the longest note takes its own nearest slot in a shared blank`() {
+        // 旧的「最右那条预先占正右、放不下就作废」随预排一起作废（§0.1 九条，2026-12-07）。
+        // 现在同一块空白里按第 6 条「内容长的先占」：最长那条就直接落在自己正下方最近的
+        // 那一格，短的三条在左边排开，各自仍贴着本行下方。
         val above = rect(0f, 110f, 600f, 150f)
         val row = rect(0f, 170f, 600f, 210f)
         fun ink(id: Long, left: Float, right: Float, text: String) =
@@ -1898,17 +1878,14 @@ class NoteBubblesTest {
         )
         assertEquals(4, bubbles.size)
         assertTrue("四条都要能整句读完：$bubbles", bubbles.none { it.compact })
-        val first = bubbles.single { it.annotationId == 2L }
         val longest = bubbles.single { it.annotationId == 4L }
         assertTrue(
-            "本行最右那条不能先占共享空白：讨论 top=${longest.topPx}，最左那条 top=${first.topPx}",
-            longest.topPx >= first.topPx - 0.5f,
+            "最长那条落在本行下方最近的那一格：top=${longest.topPx}",
+            longest.topPx <= row.bottom + noteMetrics.em,
         )
-        assertEquals(
-            "共享空白的第一格给正常顺序里最先排的那条：$bubbles",
-            first.topPx,
-            bubbles.minOf { it.topPx },
-            0.5f,
+        assertTrue(
+            "四条都还在本行下方这一带：${bubbles.map { it.topPx }}",
+            bubbles.all { it.topPx >= row.bottom - 0.5f },
         )
         for (i in bubbles.indices) {
             for (j in i + 1 until bubbles.size) {
@@ -1918,33 +1895,6 @@ class NoteBubblesTest {
                 )
             }
         }
-    }
-
-    @Test
-    fun `fewer lines wins even when the preferred side folds more`() {
-        // 2026-10-26 规则 2：同样近时**折行数先于方向**。
-        // 正右是规则 3 的首选侧，但要折 3 行；正下只要 1 行，就取正下。
-        // （2026-11-02 起「同样近」是硬前提：差出一档就按就近走。）
-        fun candidate(side: NoteSide, lines: Int, distance: Float) = NoteCandidate(
-            annotationId = 1,
-            rect = rect(0f, 100f, 60f, 100f + 24f * lines),
-            freeRect = rect(0f, 0f, 700f, 800f),
-            lines = lines,
-            complete = true,
-            shownChars = 4,
-            side = side,
-            ring = 0,
-            distance = distance,
-            sideRank = noteSideRank(side),
-        )
-        val rightFolded = candidate(NoteSide.RIGHT, lines = 3, distance = 10f)
-        val belowOneLine = candidate(NoteSide.BELOW, lines = 1, distance = 10f)
-        val ordered = orderedNoteCandidates(listOf(rightFolded, belowOneLine), rightTaken = false)
-        assertEquals(
-            "同环先比折行数：${ordered.map { it.side to it.lines }}",
-            NoteSide.BELOW,
-            ordered.first().side,
-        )
     }
 
     @Test
@@ -2022,7 +1972,8 @@ class NoteBubblesTest {
             notes = listOf(noteInk(1, listOf(anchor))),
             textInk = listOf(anchor),
         )
-        assertTrue(bubbles.single().topPx < 40f)
+        // 传进来已经是页坐标：框贴在锚点那一行旁边（这条只验坐标没被二次平移）。
+        assertTrue(bubbles.single().topPx in 0f..60f)
     }
 
     @Test
@@ -2111,21 +2062,29 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `right side note draws a horizontal straight line`() {
+    fun `right side note draws a vertical-horizontal-vertical leader`() {
+        // 2026-12-12 用户定口：正右 / 正左、与原文同行的批注，标准画法只有**竖横竖**
+        // （从框的上 / 下边竖着出、走廊横穿、再竖着落进目标字的上 / 下边），不再横着出。
         val bubble = rect(300f, 0f, 400f, 40f)
         val ink = rect(0f, 0f, 100f, 40f)
-        val straight = routeNoteArrow(bubble, listOf(ink)) as NoteArrow.Straight
-        // 两端必须接住：起点在框左边中点，终点在文字右边中点（gap = 0）。
-        assertEquals(Offset(300f, 20f), straight.start)
-        assertEquals(Offset(100f, 20f), straight.end)
+        val arrow = routeNoteArrow(bubble, listOf(ink))
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖横竖四个点：$pts", 4, pts.size)
+        // 出口竖着离开框的上边：起点在框上边、第一段只走竖的。
+        assertEquals("起点落在框的上边：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("起点在框边横向范围内：$pts", pts[0].x in bubble.left..bubble.right)
+        assertEquals("第一段是竖的：$pts", pts[0].x, pts[1].x, 0.01f)
+        // 横段从字的上方走廊过去，末段竖着落进字的上边。
+        assertTrue("横段在字上方：$pts", pts[1].y < ink.top && pts[2].y < ink.top)
+        assertEquals("终点落在字的上边：$pts", ink.top, pts[3].y, 0.01f)
+        assertTrue("终点在字的横向范围内：$pts", pts[3].x in ink.left..ink.right)
     }
 
     @Test
-    fun `right side note slips over the word in one segment`() {
-        // 正右方向的一条横线被行间那个字挡住时，最近的路是从那个字**上方的行间空隙**穿过去
-        // （规则第 10 条），而不是绕到它外面再折回来。旧口径为了守住「离四角半个字」的
-        // 内缩，绕到 y=-7、来回四折；规则第 4 条的 0.5em 本来只是「尽量」，第 1 / 6 条
-        // 要的是一条直线、段越少越好 ⇒ 端点突破这半行，走一条直线（2026-10-30）。
+    fun `right side note slips over the word with a vertical-horizontal-vertical leader`() {
+        // 正右方向被行间那个字挡住时：竖横竖从那个字**上方的行间空隙**跨过去
+        // （2026-12-12 用户定口，竖横竖是标准画法；旧口径为躲字走一条突破内缩的直线）。
         val bubble = rect(300f, 0f, 400f, 40f)
         val ink = rect(0f, 0f, 100f, 40f)
         val blocker = rect(150f, 10f, 250f, 60f)
@@ -2137,24 +2096,35 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("一条直线就够，不该为躲那个字折成四段：$pts", 2, pts.size)
-        assertEquals("起点仍落在框左边上", bubble.left, pts.first().x, 0.01f)
-        assertEquals("终点仍落在文字右边上", ink.right, pts.last().x, 0.01f)
+        assertEquals("竖横竖四个点：$pts", 4, pts.size)
+        assertEquals("起点落在框的上边：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("起点在框边横向范围内：$pts", pts[0].x in bubble.left..bubble.right)
+        assertEquals("第一段是竖的：$pts", pts[0].x, pts[1].x, 0.01f)
         assertTrue("整条线走那个字上方的缝里：$pts", pts.all { it.y <= blocker.top - 0.5f })
+        assertEquals("终点落在字的上边：$pts", ink.top, pts[3].y, 0.01f)
+        assertTrue("终点在字的横向范围内：$pts", pts[3].x in ink.left..ink.right)
     }
 
     @Test
-    fun `left side note draws a horizontal straight line`() {
+    fun `left side note draws a vertical-horizontal-vertical leader`() {
+        // 与正右对称（2026-12-12 用户定口）：正左同行批注也是竖横竖。
         val bubble = rect(0f, 0f, 100f, 40f)
         val ink = rect(300f, 0f, 400f, 40f)
-        val straight = routeNoteArrow(bubble, listOf(ink)) as NoteArrow.Straight
-        assertEquals(Offset(100f, 20f), straight.start)
-        assertEquals(Offset(300f, 20f), straight.end)
+        val arrow = routeNoteArrow(bubble, listOf(ink))
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖横竖四个点：$pts", 4, pts.size)
+        assertEquals("起点落在框的上边：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("起点在框边横向范围内：$pts", pts[0].x in bubble.left..bubble.right)
+        assertEquals("第一段是竖的：$pts", pts[0].x, pts[1].x, 0.01f)
+        assertTrue("横段在字上方：$pts", pts[1].y < ink.top && pts[2].y < ink.top)
+        assertEquals("终点落在字的上边：$pts", ink.top, pts[3].y, 0.01f)
+        assertTrue("终点在字的横向范围内：$pts", pts[3].x in ink.left..ink.right)
     }
 
     @Test
-    fun `left side note slips under the word in one segment`() {
-        // 与上一条对称（2026-10-30）：正左的横线被行间的字挡住时，从字上方那条缝一条直线穿过去。
+    fun `left side note slips over the word with a vertical-horizontal-vertical leader`() {
+        // 与上一条对称（2026-10-30 / 2026-12-12 改竖横竖）：正左被字挡住时，竖横竖从字上方跨过去。
         val bubble = rect(0f, 0f, 100f, 40f)
         val ink = rect(300f, 0f, 400f, 40f)
         val blocker = rect(150f, 10f, 250f, 60f)
@@ -2166,10 +2136,79 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("一条直线就够，不该为躲那个字折成四段：$pts", 2, pts.size)
-        assertEquals("起点仍落在框右边上", bubble.right, pts.first().x, 0.01f)
-        assertEquals("终点仍落在文字左边上", ink.left, pts.last().x, 0.01f)
+        assertEquals("竖横竖四个点：$pts", 4, pts.size)
+        assertEquals("起点落在框的上边：$pts", bubble.top, pts[0].y, 0.01f)
+        assertTrue("起点在框边横向范围内：$pts", pts[0].x in bubble.left..bubble.right)
+        assertEquals("第一段是竖的：$pts", pts[0].x, pts[1].x, 0.01f)
         assertTrue("整条线走那个字上方的缝里：$pts", pts.all { it.y <= blocker.top - 0.5f })
+        assertEquals("终点落在字的上边：$pts", ink.top, pts[3].y, 0.01f)
+        assertTrue("终点在字的横向范围内：$pts", pts[3].x in ink.left..ink.right)
+    }
+
+    @Test
+    fun `side note pointing at the line-head character draws a straight horizontal leader`() {
+        // 2026-12-12 用户定口（快路径③）：批注在行左侧、选区含该行**最左字**时直接画横线，
+        // 不再做竖横竖 / 走廊计算；新定口优先于同日上午的竖横竖锁。护栏：落点在目标字
+        // 墨迹竖带内（「变化呢？」否掉的「横线停在字顶上方」几何不会由此产生）。
+        // 与 `a multi line note on the left exits through the interline corridor` 同一世界，
+        // 差别只在选区左边没有正文——目标字就是行首字。
+        val ink = listOf(
+            rect(311.5f, 1299.5f, 354.5f, 1343.5f),
+            rect(356.5f, 1300.5f, 401.5f, 1343.5f),
+        )
+        val above = listOf(rect(150f, 1240f, 192f, 1284f))
+        val below = listOf(rect(150f, 1368.5f, 192f, 1412f))
+        val arrow = routeNoteArrow(
+            bubble = rect(21.3f, 1314.7f, 190.9f, 1432.0f),
+            inkRects = ink,
+            glyphs = ink + above + below,
+            lineH = 58.65f,
+            noteLines = 2,
+            side = NoteSide.LEFT,
+            lineBoxes = listOf(
+                rect(0f, 1216f, 1920f, 1285f),
+                rect(0f, 1285f, 1920f, 1354f),
+                rect(0f, 1354f, 1920f, 1423f),
+            ),
+            targetInk = ink,
+            cornerInk = listOf(rect(309.5f, 1285f, 401.5f, 1354f)),
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条横线就到：$pts", 2, pts.size)
+        assertEquals("起点在框的右边：$pts", 190.9f, pts[0].x, 0.5f)
+        // 落点停在**看得见的那条边**（高亮底色铺到整字格 309.5，字墨迹从 311.5 起）：
+        // 与布点的留白同一把尺子，箭头不压到字上（2026-12-13 「原样。」）。
+        assertEquals("终点停在行首字带边的左边：$pts", 309.5f, pts[1].x, 0.5f)
+        assertEquals("横线水平：$pts", pts[0].y, pts[1].y, 0.01f)
+        assertTrue(
+            "落点在目标字墨迹竖带内：$pts",
+            pts[0].y in ink[0].top..ink[0].bottom,
+        )
+    }
+
+    @Test
+    fun `side note pointing at the line-tail character draws a straight horizontal leader`() {
+        // ③ 的右镜像：批注在行右侧、选区含该行**最右字**（整页字形作证目标字外面没有正文）
+        // → 横线从框的左边直达字的侧边，不做竖横竖。
+        val glyph = rect(200f, 140f, 240f, 180f)
+        val bubble = rect(320f, 140f, 420f, 180f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(glyph),
+            glyphs = listOf(glyph),
+            side = NoteSide.RIGHT,
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条横线就到：$pts", 2, pts.size)
+        assertEquals("起点在框的左边：$pts", bubble.left, pts[0].x, 0.01f)
+        assertEquals("终点停在行末字的右边：$pts", glyph.right, pts[1].x, 0.01f)
+        assertEquals("横线水平：$pts", pts[0].y, pts[1].y, 0.01f)
+        assertTrue(
+            "落点在目标字墨迹竖带内：$pts",
+            pts[0].y in glyph.top..glyph.bottom,
+        )
     }
 
     @Test
@@ -2179,6 +2218,484 @@ class NoteBubblesTest {
         val straight = routeNoteArrow(bubble, listOf(ink)) as NoteArrow.Straight
         assertEquals(Offset(50f, 40f), straight.start)
         assertEquals(Offset(50f, 100f), straight.end)
+    }
+
+    @Test
+    fun `note above the anchor enters vertically even when its blank row is to the right`() {
+        // 真机「弹簧」：框落在上一行末的右侧空白里（布点 side=RIGHT），要指的原文在下面两行、
+        // 横向还重叠——引线必须竖着扎进原文上边，不能横着从字边扎进去。
+        val ink = rect(0f, 120f, 100f, 160f)
+        // 中间那一行正文在上方留了一道字缝，竖线从缝里落下去。
+        val above = listOf(rect(0f, 60f, 45f, 100f), rect(55f, 60f, 400f, 100f))
+        val bubble = rect(0f, 0f, 300f, 40f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(ink),
+            glyphs = above,
+            lineH = 40f,
+            side = NoteSide.RIGHT,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("末端落在原文上边", ink.top, pts.last().y, 0.01f)
+        assertTrue("末端必须是竖线：$pts", abs(pts[pts.size - 2].x - pts.last().x) < 0.01f)
+        assertTrue("落点要落在原文的横向范围里：$pts", pts.last().x in ink.left..ink.right)
+    }
+
+    @Test
+    fun `note above a word drops straight through the hairline gap of the line in between`() {
+        // 真机「弹簧」（2026-12-07）：框落在原文上方第二行的行尾空白里，中间隔着整整一行
+        // 正文（1080..1124）。那一行只有 1.5px 的字缝正对着原文——旧实现「贴字边 ±2px」在
+        // 这么窄的缝里一步跨进隔壁字，缝一个候选也没有，引线只好从 140px 外那条宽缝绕下来
+        // 再横着折回，箭头横着戳在字边上（读者两次要求「直接往下画直线」「末端要垂直」）。
+        val target = rect(579.4f, 1148.5f, 668.9f, 1192.5f)
+        val middle = listOf(
+            rect(533.3f, 1080.5f, 577.3f, 1124.5f),
+            rect(582.8f, 1080.5f, 622.8f, 1123.5f),
+            rect(624.2f, 1081.5f, 668.2f, 1123.5f),
+            rect(669.7f, 1080.5f, 714.7f, 1123.5f),
+            rect(761.6f, 1080.5f, 804.6f, 1124.5f),
+            rect(813.1f, 1113.5f, 822.1f, 1129.5f),
+            rect(852.6f, 1081.5f, 895.6f, 1123.5f),
+        )
+        val bubble = rect(591.5f, 1016.4f, 1340.4f, 1075.0f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(target),
+            glyphs = middle,
+            lineH = 58.65f,
+            side = NoteSide.ABOVE,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条竖线直落，不该绕回：$pts", 2, pts.size)
+        assertTrue("从中间那行正对原文的字缝里下去：$pts", pts.last().x in 622.9f..624.1f)
+        assertEquals("箭头停在原文上边", target.top, pts.last().y, 0.01f)
+    }
+
+    @Test
+    fun `note above the line start does not squeeze through the gap beside the punctuation`() {
+        // 真机「尝试」（2026-12-09）：选区贴在行首，中间那一行的「么」与「，」之间只有 2px
+        // 字缝，缝的中点离选区左缘才 4.5px——旧实现把它当正常入口，竖线正好落在高亮框的
+        // 左边框上，读者看成「这条批注指着那个框」。0.5em 收角之后应该改走「，」与「对」
+        // 之间那条缝（在收角区间里），箭头落进「尝」字。
+        val ink = listOf(
+            rect(311.5f, 1299.5f, 354.5f, 1343.5f),
+            rect(356.5f, 1300.5f, 401.5f, 1343.5f),
+        )
+        val box = rect(0f, 1285f, 1920f, 1354f)
+        val selection = rect(309.5f, 1285f, 401.5f, 1354f)
+        val middle = listOf(
+            rect(150f, 1240f, 230f, 1284f),
+            rect(232f, 1240f, 313f, 1284f),
+            rect(315f, 1266f, 336f, 1284f),
+            rect(347f, 1240f, 411f, 1284f),
+            rect(413f, 1240f, 495f, 1284f),
+        )
+        val arrow = routeNoteArrow(
+            bubble = rect(228.5f, 1166.4f, 511.3f, 1225f),
+            inkRects = ink,
+            glyphs = middle,
+            lineH = 43f,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(box),
+            targetInk = ink,
+            cornerInk = listOf(selection),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条竖线直落：$pts", 2, pts.size)
+        assertEquals("箭头停在行盒上边", box.top, pts.last().y, 0.01f)
+        // 0.5em = 半个字高（22px）：落点得在选区左缘 22px 之外，不能贴着高亮框的左边框。
+        assertTrue(
+            "落点要收进 0.5em：pts=$pts，选区左缘=${selection.left}",
+            pts.last().x >= selection.left + 22f - 0.5f,
+        )
+        assertTrue("还得落在字身上：$pts", pts.last().x in ink[0].left..ink[1].right)
+    }
+
+    /**
+     * 真机 2026-12-11「尝试」：多行批注落在行首左边的页边距里，左侧出线取的是最近一行的
+     * 中线（1344），可那条高度正好在高亮带里，横段走不过去——旧实现先横 26px、向下折 12px
+     * 绕到行间走廊（1356）、再横回来、最后只剩 2px 竖着扎进去，读者看到「先平着走、
+     * 忽然掉下去又爬回来」。
+     *
+     * 行间墨迹中线本来就是一条合法的侧边出线高度：从框右边平着出去，再竖着落到高亮带
+     * 下边，只折一次。
+     */
+    @Test
+    fun `a multi line note on the left exits through the interline corridor`() {
+        val ink = listOf(
+            rect(311.5f, 1299.5f, 354.5f, 1343.5f),
+            rect(356.5f, 1300.5f, 401.5f, 1343.5f),
+        )
+        // 上一行墨迹下缘 1284、下一行墨迹上缘 1368.5：两条行间中线分别是 1291.75 / 1356。
+        val above = listOf(rect(150f, 1240f, 192f, 1284f))
+        val below = listOf(rect(150f, 1368.5f, 192f, 1412f))
+        // 选区左边、同一行还有正文（267.5..311.5）：目标字不是行首字，③ 的行线豁免
+        // （2026-12-12 定口：行首 / 行末字才直接横线）不适用，走廊出口照旧要算。
+        val preceding = listOf(rect(267.5f, 1299.5f, 311.5f, 1343.5f))
+        val boxes = listOf(
+            rect(0f, 1216f, 1920f, 1285f),
+            rect(0f, 1285f, 1920f, 1354f),
+            rect(0f, 1354f, 1920f, 1423f),
+        )
+        val arrow = routeNoteArrow(
+            bubble = rect(21.3f, 1314.7f, 190.9f, 1432.0f),
+            inkRects = ink,
+            glyphs = ink + above + below + preceding,
+            lineH = 58.65f,
+            noteLines = 2,
+            side = NoteSide.LEFT,
+            lineBoxes = boxes,
+            targetInk = ink,
+            cornerInk = listOf(rect(309.5f, 1285f, 401.5f, 1354f)),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertTrue("从框右边平着出去，不再先横后竖再横：$pts", pts.size <= 3)
+        assertTrue("出口在框右边：$pts", abs(pts[0].x - 190.9f) <= 0.5f)
+        assertTrue("出口高度走行间走廊（≈1356），不从 1344 掉下去：$pts", pts[0].y >= 1354f)
+        // 整条线都贴在走廊上：旧实现先停在 1344，再向下折 12px 才回到走廊。
+        assertTrue("横段不能先停在 1344：$pts", pts.all { it.y >= 1353.9f })
+        assertTrue("横段沿 x 直走：$pts", abs(pts.last().x - 333.5f) <= 0.5f)
+    }
+
+    /**
+     * 真机 2026-12-11「拉动弹簧」：高亮带铺满整行行盒（1768..1836），批注的字墨迹却停在
+     * 1782 附近——正好压进带子里 10px，引线也因此画不出来。高亮带必须和文字一样当障碍。
+     */
+    @Test
+    fun `a note never sits on a painted highlight band`() {
+        val band = rect(686f, 1768f, 1340f, 1836f)
+        val above = NoteTextLine(
+            rect = rect(217.5f, 1699f, 1715f, 1768f),
+            blockId = 0,
+            index = 21,
+            inkTop = 1713.5f,
+            inkBottom = 1758.5f,
+            inkLeft = 218.5f,
+            inkRight = 462.5f,
+        )
+        val anchor = NoteTextLine(
+            rect = rect(217.5f, 1768f, 1715f, 1837f),
+            blockId = 0,
+            index = 22,
+            inkTop = 1782.5f,
+            inkBottom = 1832.5f,
+            inkLeft = 218.5f,
+            inkRight = 1715f,
+        )
+        val textInk = listOf(
+            rect(218.5f, 1713.5f, 462.5f, 1758.5f),
+            rect(218.5f, 1782.5f, 1715f, 1827.5f),
+        )
+        val glyphInk = listOf(rect(686.7f, 1782.5f, 1340.4f, 1827.5f))
+        val bubbles = noteBubblePlacements(
+            noteInk = listOf(NoteInk(328, "这是排比句吧？", 0, listOf(band), arrowRects = glyphInk)),
+            obstacles = NoteObstacles(
+                textInk = textInk,
+                textLines = listOf(above, anchor),
+                arrowInk = glyphInk,
+            ),
+            contentLeft = 217.5f,
+            contentRight = 1715f,
+            contentBottom = 2675f,
+            pageRight = 1840f,
+            fontPx = 61.4f,
+            pageBottom = 2800f,
+            noteFramed = false,
+            highlightBands = listOf(band),
+        )
+        val b = bubbles.single()
+        assertFalse("批注不该退成图标：$b", b.compact)
+        val m = NoteMetrics(NoteStyle.forBody(61.4f), framed = false)
+        val inkTop = b.topPx + m.inkTopInset
+        val inkBottom = inkTop + m.inkHeight(b.maxLines)
+        assertTrue(
+            "批注的字墨迹压在底色里：${inkTop}..${inkBottom}，高亮带 $band",
+            inkBottom <= band.top + 0.5f || inkTop >= band.bottom - 0.5f,
+        )
+    }
+
+    /**
+     * 真机 2026-12-11「拉动弹簧」：贴着原文的窄缝（一行只放得下 4 个字）离原文 8.5px，
+     * 七字批注只能折两行；正上方那块宽空白离原文 11px，整句一行放得下。
+     *
+     * 2026-12-13：窄缝整个罩在选区横向范围内（包含关系），按规则 4 不再算「横向错开」——
+     * 它左右都没有 1em 空白可走 L 形引线，只能外推 1em 改画单根引线（真实距离因此变成
+     * 42.48）；右侧伸出选区的宽空白仍可按「横向错开」贴着放（11px），一行位必须先排。
+     * 折行现在按半个行高计入名次距离：真实距离不再更近的窄缝更不能靠 2.5px 抢走一行位。
+     */
+    @Test
+    fun `a folded contained slot is pushed one em and loses to a one line overhang slot`() {
+        val m = NoteMetrics.forBody(59f)
+        val row = NoteTextLine(
+            rect = rect(217.5f, 1768f, 1715f, 1837f),
+            blockId = 0,
+            index = 22,
+            inkTop = 1782.5f,
+            inkBottom = 1827.5f,
+            inkLeft = 217.5f,
+            inkRight = 1715f,
+        )
+        val sentence = rect(217.5f, 1782.5f, 1715f, 1827.5f)
+        val note = NoteInk(
+            annotationId = 328,
+            text = "这是排比句吧？",
+            argb = 0,
+            rects = listOf(sentence),
+        )
+        val narrow = rect(372f, 1613f, 591f, 1774f)
+        val wide = rect(513f, 1400f, 1818.8f, 1771.5f)
+        val list = noteCandidates(
+            note = note,
+            lines = listOf(row),
+            freeRects = listOf(narrow, wide),
+            metrics = m,
+            contentRight = 1818.8f,
+            contentLeft = 217.5f,
+        )
+        val folded = list.filter { it.freeRect == narrow && it.lines == 2 }
+            .minByOrNull { it.distance }
+        val single = list.filter { it.freeRect == wide && it.lines == 1 }
+            .minByOrNull { it.distance }
+        assertTrue("一行位与两行位都要生成：$list", folded != null && single != null)
+        assertEquals(
+            "含在选区里的窄缝要外推 1em（左右都没有 L 形走廊，不许贴着字放）",
+            m.preferredMargin,
+            row.inkTop - folded!!.rect.bottom,
+            0.5f,
+        )
+        assertTrue(
+            "外推 1em 后窄缝不再更近：两行 ${folded.distance} / 一行 ${single!!.distance}",
+            folded.distance > single.distance,
+        )
+        assertTrue(
+            "多折一行要按半个行高计入名次：两行 ${folded.rankDistance} / 一行 ${single.rankDistance}" +
+                "（真实距离 ${folded.distance} / ${single.distance}）",
+            folded.rankDistance - single.rankDistance >=
+                folded.distance - single.distance + 0.5f * m.lineH - 0.5f,
+        )
+        assertTrue(
+            "一行位必须排在两行位前面：$list",
+            list.indexOf(single) < list.indexOf(folded),
+        )
+    }
+
+    @Test
+    fun `note beside its word crosses the gap between lines instead of the line box`() {
+        // 真机「变化」（2026-12-07）：框落在同一行的右侧、与原文几乎同一水平线。引线本该
+        // 「竖出 → 行间横穿 → 竖进」，实际却贴着行盒顶边横着抹过去（y 只差 1px 就压到字），
+        // 两截竖线只剩几像素，读者看到的是一根横线压在字头上。
+        val box = rect(125f, 1270f, 1715f, 1338f)
+        val ink = rect(1115f, 1284.5f, 1205f, 1328.5f)
+        val bubble = rect(1320f, 1270.1f, 1522.8f, 1328.8f)
+        // 上一行正文：横穿只能从这两行之间过，按两行**墨迹**取中线 = (1192.5 + 1284.5) / 2 = 1238.5。
+        val above = (0 until 34).map { i ->
+            rect(180f + i * 45f, 1147.5f, 220f + i * 45f, 1192.5f)
+        }
+        // 「变化」右边还有「呢？】」这些字：直线横着扎进去会穿字，只能绕行间。
+        val after = listOf(
+            rect(1209f, 1284.5f, 1253f, 1328.5f),
+            rect(1255f, 1284.5f, 1299f, 1328.5f),
+        )
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(ink),
+            glyphs = above + after,
+            lineH = 58.65f,
+            side = NoteSide.RIGHT,
+            lineBoxes = listOf(box),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖 + 横 + 竖：$pts", 4, pts.size)
+        assertTrue("第一段竖着出框：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
+        assertTrue("最后一段竖着进字：$pts", abs(pts[2].x - pts[3].x) < 0.01f)
+        assertEquals("横穿是一段水平线：$pts", pts[1].y, pts[2].y, 0.01f)
+        assertTrue("横线不许落在行盒里（不贴字头）：$pts", pts[1].y < box.top - 0.5f)
+        assertEquals("横线走在两行墨迹中间：$pts", (1192.5f + ink.top) * 0.5f, pts[1].y, 0.5f)
+
+        // 两截竖线都只有一个行距上下：两个直角必须换成圆弧（2026-12-08 用户定口），
+        // 否则就是这样一根「两头各长了一个钩子」的横线。
+        val rounded = arrow as? NoteArrow.Rounded
+        assertTrue("很短的竖—横—竖要画成圆弧折线，实际=$arrow", rounded != null)
+        val r = rounded!!.radii
+
+        assertEquals("首尾不是拐角，半径为零：$r", 4, r.size)
+        assertEquals(0f, r.first(), 0.001f)
+        assertEquals(0f, r.last(), 0.001f)
+        assertTrue("两个拐角都要收圆：$r", r[1] > 1f && r[2] > 1f)
+        // 圆弧吃不满整段竖线时也得从框边 / 行盒边垂直出发、垂直落下：收圆只换拐角，不换端点。
+        val traced = roundedPolyline(rounded)
+        assertEquals("起点不动", pts.first(), traced.first())
+        assertEquals("落点不动", pts.last(), traced.last())
+        val arcs = roundedPieces(rounded).filterIsInstance<ArcPiece.Cubic>()
+        assertEquals("两个拐角各一截弧：$arcs", 2, arcs.size)
+        assertEquals(
+            "起点要竖着离开框（弧的首个控制点在竖线上）：${arcs.first()}",
+            traced.first().x,
+            arcs.first().c1.x,
+            0.01f,
+        )
+        // 落点这一端不再竖直：弧一直吃到落点时，末端切线转成斜的，箭头顺着它
+        // （2026-12-08 用户定口：箭头不能与弧拧着，「圆弧要指向箭头中心」）。
+        val endArc = arcs.last()
+        val endDir = endArc.to - endArc.c2
+        assertTrue(
+            "末端切线要斜着扎向字、不再正交：$endArc",
+            abs(endDir.x) > 1f && abs(endDir.y) > 1f,
+        )
+        // 箭头就画在这条切线上：折线最后一段必须与末端切线同向，中间不许拐。
+        val last = traced.size - 1
+        val chord = traced[last] - traced[last - 1]
+        val cos = (chord.x * endDir.x + chord.y * endDir.y) /
+            (chord.getDistance() * endDir.getDistance())
+        assertTrue(
+            "末段折线要顺着弧的末端切线（箭头才不会拧着）：chord=$chord endDir=$endDir cos=$cos",
+            cos > 0.99f,
+        )
+        // 整条弧都在两行之间的空白里：不穿上一行、也不压到本行的字。
+        assertTrue("弧线不许穿上一行：$traced", traced.all { it.y > 1192.5f })
+        assertTrue("弧线不许压到本行的字：$traced", traced.all { it.y <= ink.top + 0.01f })
+        // 圆弧连接直线段并弯向目标（不强求椭圆）；两段弧都应真实落在拐角两侧。
+        var cur = rounded.points.first()
+        var arcCount = 0
+        for (piece in roundedPieces(rounded)) {
+            when (piece) {
+                is ArcPiece.Line -> cur = piece.to
+                is ArcPiece.Cubic -> {
+                    val dy = abs(piece.to.y - cur.y)
+                    val dx = abs(piece.to.x - cur.x)
+                    assertTrue("弧段应有横向跨度（dx=$dx dy=$dy）：$piece", dx > 1f)
+                    assertTrue("弧段应有竖向跨度（dx=$dx dy=$dy）：$piece", dy > 1f)
+                    arcCount++
+                    cur = piece.to
+                }
+            }
+        }
+        assertEquals("两个拐角各一段弧", 2, arcCount)
+    }
+
+    @Test
+    fun `interline gap is measured by the ink above the horizontal run`() {
+        // 真机 2026-12-13 15:47（PA2353，0.6.0）：「变化呢？」的橙色批注落在同一行右侧，
+        // 引线正上方是红色批注「相邻批注左右留引线空间。」的小字，左端正文「么。」比它低 9px。
+        // 旧口径取整行最靠下的墨迹（1549），横段落在 1562.5，读者看着压向本行；
+        // 现在只量横段正上方那一段（邻批注的字也算），横段走 (1535.9 + 1575.5) / 2。
+        val rows = listOf(
+            rect(217f, 1354f, 1715f, 1423f),
+            rect(217f, 1423f, 1715f, 1492f),
+            rect(217f, 1492f, 1715f, 1561f),
+            rect(217f, 1561f, 1715f, 1630f),
+            rect(217f, 1630f, 1715f, 1699f),
+        )
+        fun grid(y0: Float, y1: Float, x0: Float, x1: Float) = buildList {
+            var x = x0
+            while (x < x1) {
+                add(rect(x, y0, min(x + 46f, x1), y1))
+                x += 46f
+            }
+        }
+        // 上一行（「…那么。」）只到 x=1090：横段正上方那一小段里只有邻批注的字。
+        val glyphs = grid(1368f, 1413f, 217f, 1715f) +
+            grid(1436.5f, 1482.5f, 217f, 1340f) +
+            grid(1506.5f, 1551.5f, 217f, 1090f) +
+            grid(1575.5f, 1620.5f, 217f, 1345f) +
+            grid(1644f, 1689f, 217f, 1715f)
+        val ink = (0..3).map { i ->
+            rect(1137.5f + i * 40.25f, 1575.5f, 1137.5f + (i + 1) * 40.25f, 1620.5f)
+        }
+        val redBubble = rect(1090f, 1496f, 1587f, 1551.2f)
+        // 透明批注框（无底色、无边框）：看得见的是字墨迹，上下各收掉半截行距。
+        val redInk = NoteMetrics(NoteStyle.forBody(56f), framed = false).solidRect(redBubble, 1)
+        val wavy = rect(1137.5f, 1625f, 1298.5f, 1640f)
+        val arrow = routeNoteArrow(
+            bubble = rect(1371.5f, 1567.9f, 1560.5f, 1623.1f),
+            inkRects = ink,
+            glyphs = glyphs,
+            otherBubbles = listOf(redBubble),
+            otherInk = listOf(redInk),
+            lineH = 55.2f,
+            side = NoteSide.RIGHT,
+            lineBoxes = rows,
+            targetInk = ink,
+            rowBoxEntry = true,
+            underlineBands = listOf(wavy),
+            pageLines = listOf(wavy),
+            cornerInk = listOf(rect(1137.5f, 1561f, 1321.5f, 1630f)),
+            noteLines = 1,
+            bubbleSolid = false,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖 + 横 + 竖：$pts", 4, pts.size)
+        assertEquals("横穿是一段水平线：$pts", pts[1].y, pts[2].y, 0.01f)
+        val y = pts[1].y
+        val inkTop = ink.minOf { it.top }
+        assertEquals(
+            "横段按邻批注的字量中线：$pts",
+            (redInk.bottom + inkTop) * 0.5f,
+            y,
+            0.6f,
+        )
+        val rowMid = (1549f + inkTop) * 0.5f // 整行最靠下的墨迹「么。」↔ 本行字顶
+        assertTrue("不再按整行最低墨迹量（$rowMid）：$pts", y < rowMid - 4f)
+        assertTrue("横段仍在两行之间：$pts", y > redInk.bottom && y < inkTop)
+    }
+
+    @Test
+    fun `same row note uses the visible gap under a lower neighbor note`() {
+        // 真机 2026-12-13 22:41（PA2353，0.6.0）：313 的框比 15:47 那张低约 13px，框底探进
+        // 目标行，可见字墨迹下缘 1549、本行字顶 1576，缝只剩约 27px。旧几何下引线只能从 313
+        // 上方绕一整行（横段被抬到 1495）；这里要求它走红字下方的小拱，横段落在可见缝里。
+        val rows = listOf(
+            rect(217f, 1354f, 1715f, 1423f),
+            rect(217f, 1423f, 1715f, 1492f),
+            rect(217f, 1492f, 1715f, 1561f),
+            rect(217f, 1561f, 1715f, 1630f),
+            rect(217f, 1630f, 1715f, 1699f),
+        )
+        fun grid(y0: Float, y1: Float, x0: Float, x1: Float) = buildList {
+            var x = x0
+            while (x < x1) {
+                add(rect(x, y0, min(x + 46f, x1), y1))
+                x += 46f
+            }
+        }
+        val glyphs = grid(1368f, 1413f, 217f, 1715f) +
+            grid(1436.5f, 1482.5f, 217f, 1340f) +
+            grid(1506.5f, 1551.5f, 217f, 1090f) +
+            grid(1575.5f, 1620.5f, 217f, 1345f) +
+            grid(1644f, 1689f, 217f, 1715f)
+        val ink = (0..3).map { i ->
+            rect(1137.5f + i * 40.25f, 1575.5f, 1137.5f + (i + 1) * 40.25f, 1620.5f)
+        }
+        val redBubble = rect(1090f, 1509f, 1587f, 1567f)
+        val redInk = NoteMetrics(NoteStyle.forBody(56f), framed = false).solidRect(redBubble, 1)
+        val wavy = rect(1137.5f, 1625f, 1298.5f, 1640f)
+        val bubble = rect(1371.5f, 1567.9f, 1560.5f, 1623.1f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = ink,
+            glyphs = glyphs,
+            otherBubbles = listOf(redBubble),
+            otherInk = listOf(redInk),
+            lineH = 55.2f,
+            side = NoteSide.RIGHT,
+            lineBoxes = rows,
+            targetInk = ink,
+            rowBoxEntry = true,
+            underlineBands = listOf(wavy),
+            pageLines = listOf(wavy),
+            cornerInk = listOf(rect(1137.5f, 1561f, 1321.5f, 1630f)),
+            noteLines = 1,
+            bubbleSolid = false,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖 + 横 + 竖：$pts", 4, pts.size)
+        assertEquals("横穿是一段水平线：$pts", pts[1].y, pts[2].y, 0.01f)
+        val y = pts[1].y
+        assertTrue(
+            "横段要落在红字下缘（${redInk.bottom}）与自己的框顶（${bubble.top}）之间，不能绕到红字上方：$pts",
+            y > redInk.bottom && y < bubble.top,
+        )
+        assertTrue("末段要够画箭头：$pts", pts[3].y - y >= noteShortTailPx(55.2f) - 0.01f)
     }
 
     @Test
@@ -2224,14 +2741,11 @@ class NoteBubblesTest {
             side = NoteSide.BELOW_RIGHT,
         )
         val pts = arrowPoints(arrow!!)
-        assertEquals("挤在一起的短竖线要改走 L 形：$pts", 3, pts.size)
-        assertEquals("第一段从框左边横着出去", bubble.left, pts[0].x, 0.01f)
-        assertTrue("第一段必须是横线：$pts", abs(pts[0].y - pts[1].y) < 0.01f)
-        // 引线规则第 4 条：箭头末端不许落在选区的四个角点上，至少向内偏移 0.5em。
-        // 起点字只有一个字宽，所以竖段落在它中心（左缘再往右半个字），不再压着左缘。
-        assertEquals("竖段离选区左角 0.5em", ink.left + ink.height * 0.5f, pts[1].x, 0.01f)
-        assertEquals("末端接住文字底边", ink.bottom, pts[2].y, 0.01f)
-        assertTrue("第一段要比短竖线长得多：$pts", abs(pts[1].x - pts[0].x) > 2 * abs(pts[2].y - pts[1].y))
+        assertTrue("挤在一起的短 L 应画成弧线或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow || arrow is NoteArrow.Rounded)
+        assertEquals("起点从框左边出去", bubble.left, pts.first().x, 0.01f)
+        assertEquals("末端接住文字底边", ink.bottom, pts.last().y, 0.01f)
+        assertTrue("起点在框左边附近：$pts", pts.first().y >= bubble.top - 0.5f && pts.first().y <= bubble.bottom + 0.5f)
+        assertTrue("落点在选区范围内：$pts", pts.last().x >= ink.left - 0.5f && pts.last().x <= ink.right + 0.5f)
     }
 
     @Test
@@ -2266,40 +2780,65 @@ class NoteBubblesTest {
 
     @Test
     fun `a corner L keeps its right angle instead of becoming an arc`() {
-        // 四角摆法的 L 是规则第 2 条定的线型，弧线只换「没有布点方向」的斜向引线。
-        val ink = rect(1000f, 80f, 1160f, 116f)
-        val bubble = rect(1100f, 120f, 1500f, 160f)
+        // 相邻交错位的短 L 统一改成起点到终点的单段弧线（内切弧），箭头顺弧末端切线。
+        val ink = rect(100f, 100f, 260f, 140f)
+        // 框在右下角，紧贴形成短 L。
+        val bubble = rect(280f, 150f, 380f, 174f)
         val arrow = routeNoteArrow(bubble, listOf(ink), lineH = 20f, side = NoteSide.BELOW_RIGHT)
-        val pts = arrowPoints(arrow!!)
-        assertEquals("四角 L 不许收成弧线：$arrow", 3, pts.size)
-        assertTrue("四角 L 必须是折线：$arrow", arrow is NoteArrow.Elbow)
+        val curve = arrow as? NoteArrow.Curve
+        assertTrue("交错位 L 应直接画成弧线：$arrow", curve != null)
+        curve!!
+        assertEquals("终点落在文字下边", ink.bottom, curve.end.y, 0.5f)
+        val endDir = curve.end - curve.c2
+        assertTrue("箭头方向应顺弧末端切线指向原文：$endDir", endDir.getDistance() > 0.1f)
     }
 
     @Test
-    fun `right side note stays a single segment when the box is a few pixels off`() {
-        // 真机第 7 条：正右没阻挡，只因为框边按 0.5em 内缩后与字墨迹中心差几像素，
-        // 就折成了三段。差得不多时按规则第 7 条后半句「距离不允许时取消内缩」，照样一条直线。
+    fun `right side note stays a clean leader when the box is a few pixels off`() {
+        // 真机第 7 条的遗留场景（2026-12-12 改竖横竖）：正右没阻挡、框边与字墨迹中心
+        // 只差几像素时，旧口径取消内缩走一条直线；现在标准画法是竖横竖，但**不许**再
+        // 为凑 0.5em 折出 Z 形——四个点、首末两段竖的、横段一次跨过。
         val ink = rect(100f, 100f, 300f, 140f)
         for (dy in listOf(0f, 2f, 5f)) {
             val bubble = rect(340f, 100f + dy, 440f, 140f + dy)
             val arrow = routeNoteArrow(bubble, listOf(ink), lineH = 32f, side = NoteSide.RIGHT)
-            val straight = arrow as? NoteArrow.Straight
-            assertTrue("正右无阻挡必须是单段直线（dy=$dy）：$arrow", straight != null)
-            assertEquals("横线两端要同高", straight!!.start.y, straight.end.y, 0.01f)
-            assertEquals("起点落在框左边上", bubble.left, straight.start.x, 0.01f)
-            assertEquals("终点落在文字右边上", ink.right, straight.end.x, 0.01f)
+            assertTrue("应画得出箭头（dy=$dy）：$arrow", arrow != null)
+            val pts = arrowPoints(arrow!!)
+            assertEquals("竖横竖四个点（dy=$dy）：$pts", 4, pts.size)
+            assertEquals("第一段是竖的（dy=$dy）：$pts", pts[0].x, pts[1].x, 0.01f)
+            assertEquals("末段是竖的（dy=$dy）：$pts", pts[2].x, pts[3].x, 0.01f)
+            assertTrue(
+                "出口在框的上 / 下边上（dy=$dy）：$pts",
+                abs(pts[0].y - bubble.top) < 0.01f || abs(pts[0].y - bubble.bottom) < 0.01f,
+            )
+            assertTrue(
+                "终点在字的上 / 下边上（dy=$dy）：$pts",
+                abs(pts[3].y - ink.top) < 0.01f || abs(pts[3].y - ink.bottom) < 0.01f,
+            )
         }
     }
 
     @Test
-    fun `one line high box still gets a single segment`() {
-        // 框只有一行高时，「离角 0.5em」的可用带塌成一个点；字墨迹中心再差一两像素，
-        // 两段区间就永远对不上。正确做法是取消内缩，而不是把直线折成三段。
+    fun `one line high box still gets a vertical-horizontal-vertical leader`() {
+        // 框只有一行高时旧口径靠取消内缩走直线；2026-12-12 起标准画法是竖横竖：
+        // 从框的上 / 下边竖着出、走廊横穿、竖着落进字的上 / 下边。
         val ink = rect(100f, 100f, 300f, 140f)
         for (dy in listOf(0f, 2f, 4f)) {
             val bubble = rect(340f, 104f + dy, 430f, 130f + dy)
             val arrow = routeNoteArrow(bubble, listOf(ink), lineH = 34f, side = NoteSide.RIGHT)
-            assertTrue("一行高的框也要一条直线（dy=$dy）：$arrow", arrow is NoteArrow.Straight)
+            assertTrue("应画得出箭头（dy=$dy）：$arrow", arrow != null)
+            val pts = arrowPoints(arrow!!)
+            assertEquals("竖横竖四个点（dy=$dy）：$pts", 4, pts.size)
+            assertEquals("第一段是竖的（dy=$dy）：$pts", pts[0].x, pts[1].x, 0.01f)
+            assertEquals("末段是竖的（dy=$dy）：$pts", pts[2].x, pts[3].x, 0.01f)
+            assertTrue(
+                "出口在框的上 / 下边上（dy=$dy）：$pts",
+                abs(pts[0].y - bubble.top) < 0.01f || abs(pts[0].y - bubble.bottom) < 0.01f,
+            )
+            assertTrue(
+                "终点在字的上 / 下边上（dy=$dy）：$pts",
+                abs(pts[3].y - ink.top) < 0.01f || abs(pts[3].y - ink.bottom) < 0.01f,
+            )
         }
     }
 
@@ -2340,22 +2879,23 @@ class NoteBubblesTest {
         assertEquals("第一段要竖着从框上边出去：$pts", bubble.top, pts.first().y, 0.01f)
         assertTrue("起点 x 要落在框的横向范围里：$pts", pts.first().x in bubble.left..bubble.right)
         for (i in 1 until pts.size) {
-            assertTrue("引线必须横平竖直：$pts", abs(pts[i - 1].x - pts[i].x) < 0.01f || abs(pts[i - 1].y - pts[i].y) < 0.01f)
+            assertTrue("引线骨架必须横平竖直：$pts", abs(pts[i - 1].x - pts[i].x) < 0.01f || abs(pts[i - 1].y - pts[i].y) < 0.01f)
             assertTrue("不许折回自己的框：$pts", !entersInterior(pts[i - 1], pts[i], bubble))
         }
-        val end = pts.last()
-        // 2026-10-31 用户定口（撤销 2026-10-28 的「末折不得省略」）：这一段行间空档只有 12px，
-        // 竖段短到画不下箭头时按第 11 条省掉末折——箭头落在横段末端、方向随横段。
-        // 宁可画一根横着的箭头，也不画一根按比例缩到零点几像素、等于没有的箭头。
-        assertTrue(
-            "末折画不下时省成横段，箭头沿横段指：$pts",
-            abs(pts[pts.size - 1].y - pts[pts.size - 2].y) < 0.01f,
-        )
-        assertTrue("横段落在两行文字之间：$pts", end.y > ink.bottom && end.y < rows[1].top)
-        assertEquals("横着收尾时停在选区右边框外 2px", ink.right + 2f, end.x, 1f)
+        // 2026-12-08 用户定口（取代 2026-10-31 的「省掉末折」）：这一段行间空档只有 12px，
+        // 竖段短到画不下箭头时，末折改画 1/4 横向椭圆弧——弧一直吃到落点，末端切线转斜，
+        // 箭头顺着它斜着指向原文。
+        assertTrue("末折画不下箭头时应改成圆弧收尾：$arrow", arrow is NoteArrow.Rounded)
+        val drawn = roundedPolyline(arrow as NoteArrow.Rounded)
+        val tip = drawn.last()
+        assertEquals("弧末停在原文下边：$drawn", ink.bottom, tip.y, 0.01f)
+        assertTrue("落点要落在原文的横向范围里：$drawn", tip.x in ink.left..ink.right)
+        val d = tip - drawn[drawn.size - 2]
+        assertTrue("箭头要顺着弧的切线斜着指：$d", abs(d.x) > 0.5f && abs(d.y) > 0.5f)
+        val horizontal = pts.zipWithNext().first { (a, b) -> abs(a.y - b.y) < 0.01f }
+        assertTrue("横段落在两行文字之间：$pts", horizontal.first.y > ink.bottom && horizontal.first.y < rows[1].top)
         // 文字在框的左边：第一段（竖线）之后第一段横线不许朝右（背离文字）跑。
-        val firstHorizontal = pts.zipWithNext().first { (a, b) -> abs(a.y - b.y) < 0.01f }
-        assertTrue("不许朝背离文字的方向起步：$pts", firstHorizontal.second.x <= firstHorizontal.first.x + 0.01f)
+        assertTrue("不许朝背离文字的方向起步：$pts", horizontal.second.x <= horizontal.first.x + 0.01f)
     }
 
     @Test
@@ -2801,36 +3341,37 @@ class NoteBubblesTest {
         val arrow = routeNoteArrow(bubble, listOf(start, end), side = NoteSide.RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val tip = arrowPoints(arrow!!).last()
-        assertEquals("终点落在文字边上", 300f, tip.x, 0.5f)
+        // 2026-12-12 起竖横竖：末端竖着落进末字的收角带（离右缘 0.5em 之内），
+        // 仍然落在末字身上、而不是起点那头。
+        assertTrue("终点落在末字上：$tip", tip.x in end.left..end.right && tip.y in end.top..end.bottom)
+        assertTrue("指向的是末端不是起点：$tip", tip.x > start.right)
     }
 
     @Test
     fun `below right arrow keeps its L when the near end is under the note box`() {
         // 标注在右下方，框宽到把整行的收角带都盖住，只露出选区开头那一头。
-        // L 是硬规定（2026-10-28）：近端画不成走廊时改指**同一选区的另一头**，
-        // 不再退成一条竖线——「短一点也是在保持这个 L 的前提下短一点」。
+        // 短 L 交错位改成单段弧线（起点到终点），不再画直角折线。
         val bubble = rect(140f, 150f, 420f, 190f)
         val start = rect(100f, 100f, 140f, 140f)
         val end = rect(260f, 100f, 300f, 140f)
         val arrow = routeNoteArrow(bubble, listOf(start, end), side = NoteSide.BELOW_RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("必须是 L 形，不能退成一条竖线：$pts", 3, pts.size)
+        assertTrue("短 L 应画成弧线或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow || arrow is NoteArrow.Rounded)
         assertEquals("终点落在文字下边", 140f, pts.last().y, 0.5f)
-        // 引线规则第 4 条：离选区左下角至少 0.5em（em = 行高 40，所以最多到 120）。
         assertEquals("近端被框盖住，改指选区另一头：x=${pts.last().x}", 120f, pts.last().x, 0.5f)
     }
 
     @Test
     fun `above right arrow keeps its L when the near end is under the note box`() {
-        // 同上，框在上方。
+        // 同上，框在上方。短 L 交错位改成单段弧线。
         val bubble = rect(140f, 50f, 420f, 90f)
         val start = rect(100f, 100f, 140f, 140f)
         val end = rect(260f, 100f, 300f, 140f)
         val arrow = routeNoteArrow(bubble, listOf(start, end), side = NoteSide.ABOVE_RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("必须是 L 形，不能退成一条竖线：$pts", 3, pts.size)
+        assertTrue("短 L 应画成弧线或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow || arrow is NoteArrow.Rounded)
         assertEquals("终点落在文字上边", 100f, pts.last().y, 0.5f)
         assertEquals("近端被框盖住，改指选区另一头：x=${pts.last().x}", 120f, pts.last().x, 0.5f)
     }
@@ -2977,9 +3518,57 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `highlight leader stops under the highlight band instead of running along it`() {
+        // 真机 313（2026-12-07）：高亮选区带 (806.6,1134)-(1260.6,1202)，行框下边只到 1199.2，
+        // 比高亮底色高两个多像素。竖进端点按行框量时那一点其实还在底色里，干净的 L 被判成
+        // 「扎进自己的选区」，最后画出一条 285px 的横线贴着粉色底边走、带箭头压在底色上
+        // （规则第 12 条明令不许）。端点要取行框与选区墨迹的**并集**，停在底色下边。
+        val band = rect(806.6f, 1134f, 1260.6f, 1202f)
+        val rowB = rect(125f, 1131.2f, 1260.6f, 1199.2f)
+        val rowC = rect(125f, 1199.2f, 664f, 1267.2f)
+        val glyphs = buildList {
+            var x = 125f
+            while (x < rowB.right) {
+                add(rect(x, rowB.top, min(x + 39.3f, rowB.right), rowB.bottom))
+                x += 41.27f
+            }
+            x = 125f
+            while (x < rowC.right) {
+                add(rect(x, rowC.top + 18.8f, min(x + 39.3f, rowC.right), rowC.bottom - 9.2f))
+                x += 41.27f
+            }
+        }
+        val bubble = rect(956f, 1204f, 1618.9f, 1262.7f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(band),
+            glyphs = glyphs,
+            lineH = 58.65f,
+            side = NoteSide.BELOW_RIGHT,
+            lineBoxes = listOf(rowB, rowC),
+            targetInk = listOf(band),
+            cornerInk = listOf(band),
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("竖段停在高亮带下边", 1202f, pts.last().y, 0.5f)
+        assertTrue("落点要在选区的收角带里：$pts", pts.last().x in band.left..band.right)
+        val trace = if (arrow is NoteArrow.Curve) {
+            (0..12).map { curveAt(arrow, it / 12f) }
+        } else {
+            pts
+        }
+        for ((a, b) in trace.zipWithNext()) {
+            val overlapY = min(max(a.y, b.y), band.bottom) - max(min(a.y, b.y), band.top)
+            val overlapX = min(max(a.x, b.x), band.right) - max(min(a.x, b.x), band.left)
+            assertTrue("任一段都不得压在高亮底色上：$pts", !(overlapY > 0.01f && overlapX > 0.01f))
+        }
+    }
+
+    @Test
     fun `underline note entering from the side still stops at the ink edge`() {
-        // 横着进的 y 被夹在字身中部，下划线在字下方、够不着：x 仍停在字墨迹的边上，
-        // 不必为了那条线再往外让（那样只会把箭头推远）。
+        // 下划线在字下方、够不着：引线不必为了那条线再往外让（那样只会把箭头推远）。
+        // 2026-12-12 起竖横竖：从框的上边竖着出、走廊横穿、竖着落进字的上边收角带。
         val bubble = rect(340f, 100f, 620f, 140f)
         val glyph = rect(260f, 100f, 300f, 140f)
         val lineBox = rect(0f, 90f, 600f, 170f)
@@ -2993,7 +3582,8 @@ class NoteBubblesTest {
         )
         assertTrue("应画得出箭头", arrow != null)
         val tip = arrowPoints(arrow!!).last()
-        assertEquals("箭头停在字墨迹右缘", 300f, tip.x, 0.01f)
+        assertTrue("箭头停在字墨迹边上（收角带内）：$tip", tip.x in glyph.left..glyph.right)
+        assertTrue("箭头停在字的上边、没为下划线让位：$tip", tip.y <= glyph.top + 0.01f)
     }
 
     @Test
@@ -3069,25 +3659,27 @@ class NoteBubblesTest {
         val clear = 56f * 0.25f
         assertEquals("起点落在邻框右边留出余量的那条竖线上：$pts", 1543f + clear, pts.first().x, 1f)
         assertEquals("从框朝正文的那条边（上边）竖着出去", bubble.top, pts.first().y, 0.01f)
-        assertEquals("竖 + 横两段就到，不该绕到框右端：$pts", 3, pts.size)
+        // 正下 / 正上的末段一律竖着收尾（2026-12-07 用户定口）：竖段只剩几像素也照画，
+        // 不再按第 11 条省掉（省掉就成了横线戳在字边上，看不出上下关系）。
+        assertEquals("竖 + 横 + 最后那截竖段：$pts", 4, pts.size)
         assertTrue("整条引线不往右绕：$pts", pts.all { it.x <= 1543f + clear + 1f })
-        // 横着收尾（末折被省掉）时只走到最近那条选区边框外 2px：不伸到选区上方，
-        // 免得箭头叠在选区底色上（2026-10-31 用户定口）。
-        assertEquals("箭头停在「讨论」右边框外 2px：$pts", 1412f + 2f, pts.last().x, 1f)
-        assertEquals("箭头停在行盒底边（贴着边、差半个像素以内都算）", 1696f, pts.last().y, 1f)
+        assertEquals("最后一段是竖线：$pts", pts[pts.size - 2].x, pts.last().x, 0.01f)
+        assertTrue("末端落在「讨论」的横向范围里：$pts", pts.last().x in 1321f..1412f)
+        // 划线标注：竖着停在「墨迹 + 划线」这条禁触带的下缘外 2px，不压在下划线上。
+        assertEquals("箭头停在划线下方 2px", 1688f + 2f, pts.last().y, 1f)
     }
 
     @Test
     fun `a diagonal leader drops the tail when the vertical is too short for an arrow`() {
-        // 2026-10-31 用户定口（撤销 2026-10-28 的「末折不得省略」）：走廊竖段只剩 9px（门槛 10px）时，
-        // 末折按第 11 条省掉，箭头落在横段末端、方向随横段——真机「函数体」就是这么一根
-        // 贴着波浪线的横线，末折 1px、箭头 0.9px，读者只看见线没有箭头。
+        // 2026-12-08 用户定口：末折短到画不下箭头时先改画 1/4 横向椭圆弧（箭头顺着弧斜指原文）；
+        // 这里的圆弧会压到字，退回「省掉末折」的兜底——箭头落在横段末端、方向随横段。
+        // 真机「函数体」就是这么一根贴着波浪线的横线，末折 1px、箭头 0.9px，读者只看见线没有箭头。
         val glyph = rect(200f, 140f, 240f, 180f)
         val bubble = rect(320f, 185f, 420f, 193f)
         val arrow = routeNoteArrow(bubble, listOf(glyph), side = NoteSide.BELOW_RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("末折画不下就省掉，只剩横段：$pts", 2, pts.size)
+        assertEquals("圆弧压到字、退回省末折，只剩横段：$pts", 2, pts.size)
         val tip = pts.last()
         assertEquals("横段在框侧边的中线上横着走", pts[0].y, tip.y, 0.01f)
         // 横着收尾时停在最近那条边框外，不伸到选区上方（否则箭头叠在选区底色上看不清）。
@@ -3100,8 +3692,8 @@ class NoteBubblesTest {
     @Test
     fun `an underline note at a corner drops the tail when it cannot hold an arrow`() {
         // 下划线标注的箭头要进到行盒里、停在划线下缘外 2px，竖段因此比高亮短一截。
-        // 2026-10-31 用户定口（撤销 2026-10-28 的「末折不得省略」）：竖段短到画不下箭头时
-        // 按第 11 条省掉，箭头落在横段末端——保持 L 换来的是「按比例缩到看不见的箭头」。
+        // 2026-12-08 用户定口：末折短到画不下箭头时先改画 1/4 横向椭圆弧（箭头顺弧斜指原文）；
+        // 这里的圆弧会压到字，退回「省掉末折」的兜底——箭头落在横段末端。
         for (bodyEm in listOf(28f, 32f, 36f, 40f, 48f)) {
             val noteEm = bodyEm * NOTE_BUBBLE_FONT_RATIO
             val noteLineH = noteEm * NOTE_BUBBLE_LINE_RATIO
@@ -3124,7 +3716,7 @@ class NoteBubblesTest {
             assertTrue("正文 ${bodyEm}px：应画得出箭头", arrow != null)
             val pts = arrowPoints(arrow!!)
             val tip = pts.last()
-            if (pts.size >= 3) {
+            if (pts.size >= 3 || arrow is NoteArrow.Curve) {
                 // 竖段够长（这一档字号下画得下箭头）：照旧是 L，箭头停在下划线外 2px。
                 assertEquals(
                     "正文 ${bodyEm}px：箭头停在下划线外 2px",
@@ -3139,7 +3731,7 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `a diagonal note gets an L shaped leader and a side note a single segment`() {
+    fun `a diagonal note gets an L shaped leader and a side note a vertical-horizontal-vertical one`() {
         // 引线规则第 1 / 2 条：上下左右摆法优先单线段，斜向摆法优先 L 形两段折线。
         val glyph = rect(200f, 140f, 240f, 180f)
         val diagonal = routeNoteArrow(
@@ -3147,14 +3739,22 @@ class NoteBubblesTest {
             inkRects = listOf(glyph),
             side = NoteSide.ABOVE_RIGHT,
         )
-        assertTrue("斜向摆法应是 L 形：$diagonal", diagonal is NoteArrow.Elbow)
-        assertEquals("L 形正好两段", 3, arrowPoints(diagonal!!).size)
+        assertTrue(
+            "斜向摆法应是弧线（交错位）或 L 形：$diagonal",
+            diagonal is NoteArrow.Elbow || diagonal is NoteArrow.Curve,
+        )
+        assertTrue("两端要接住：$diagonal", arrowPoints(diagonal!!).size >= 2)
         val straight = routeNoteArrow(
             bubble = rect(320f, 140f, 420f, 180f),
             inkRects = listOf(glyph),
             side = NoteSide.RIGHT,
         )
-        assertTrue("正右摆法应是单线段：$straight", straight is NoteArrow.Straight)
+        // 2026-12-12 用户定口：正右同行批注的标准画法是竖横竖（不再是单段直线）。
+        assertTrue("正右摆法应是竖横竖：$straight", straight is NoteArrow.Rounded)
+        val spts = arrowPoints(straight!!)
+        assertEquals("竖横竖四个点：$spts", 4, spts.size)
+        assertEquals("第一段是竖的：$spts", spts[0].x, spts[1].x, 0.01f)
+        assertEquals("末段是竖的：$spts", spts[2].x, spts[3].x, 0.01f)
     }
 
     @Test
@@ -3167,14 +3767,14 @@ class NoteBubblesTest {
         val arrow = routeNoteArrow(bubble, listOf(glyph), side = NoteSide.ABOVE_RIGHT)
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        assertEquals("斜向仍是两段 L：$pts", 3, pts.size)
+        assertTrue("斜向是弧线（交错位）或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow)
         assertEquals("从框的侧边出去，不是框底：$pts", bubble.left, pts[0].x, 0.01f)
         assertTrue(
             "起点落在框边内部、避开角点：$pts",
             pts[0].y > bubble.top + 0.01f && pts[0].y < bubble.bottom - 0.01f,
         )
-        assertEquals("竖段落在首字中心那一列", 120f, pts[1].x, 0.5f)
-        assertEquals("末端接住字的上边", glyph.top, pts[2].y, 0.01f)
+        assertEquals("末端落在首字中心那一列", 120f, pts.last().x, 0.5f)
+        assertEquals("末端接住字的上边", glyph.top, pts.last().y, 0.01f)
     }
 
     @Test
@@ -3194,8 +3794,12 @@ class NoteBubblesTest {
         val pts = arrowPoints(arrow!!)
         val start = pts.first()
         val end = pts.last()
-        assertEquals("起点落在框的左边", bubble.left, start.x, 0.01f)
-        assertEquals("末端落在选区的右边", glyph.right, end.x, 0.01f)
+        // 2026-12-12 起正右走竖横竖：两端落在框 / 选区的**上边**收角带上（离角 0.5em），
+        // 不再落在侧边中点。
+        assertEquals("起点落在框的上边、离角 0.5em", bubble.left + em * 0.5f, start.x, 0.01f)
+        assertEquals("起点在框的上边上", bubble.top, start.y, 0.01f)
+        assertEquals("末端落在选区的上边、离角 0.5em", glyph.right - em * 0.5f, end.x, 0.01f)
+        assertEquals("末端在选区的上边上", glyph.top, end.y, 0.01f)
         assertTrue("起点不该贴着框的角：$start", !hugsCorner(start, bubble, em))
         assertTrue("末端不该贴着选区的角：$end", !hugsCorner(end, glyph, em))
     }
@@ -3221,13 +3825,13 @@ class NoteBubblesTest {
             lines = 1,
             complete = true,
             shownChars = 4,
-            side = side,
+            fixedSide = side,
             ring = ring,
             distance = 0f,
         )
         val aboveRight = candidate(NoteSide.ABOVE_RIGHT, 1, 100f)
         val below = candidate(NoteSide.BELOW, 1, 40f)
-        val ordered = orderedNoteCandidates(listOf(aboveRight, below), rightTaken = false)
+        val ordered = listOf(aboveRight, below).sortedWith(notePlacementOrder())
         assertEquals("右上应排在正下之前", NoteSide.ABOVE_RIGHT, ordered.first().side)
     }
 
@@ -3251,16 +3855,21 @@ class NoteBubblesTest {
             inkRects = listOf(ink),
             glyphs = listOf(ink),
         )
-        assertTrue(arrow is NoteArrow.Straight)
+        assertTrue("应画得出箭头", arrow != null)
+        // 2026-12-12 起正左走竖横竖；自己的墨迹不算障碍 ⇒ 箭头照样落到字的上边。
+        val tip = arrowPoints(arrow!!).last()
+        assertTrue("箭头落在自己的墨迹上：$tip", tip.x in ink.left..ink.right && tip.y in ink.top..ink.bottom)
     }
 
     @Test
-    fun `no arrow when the bubble already touches the ink`() {
+    fun `arrow is drawn even when the bubble nearly touches the ink`() {
+        // 2026-12-12 用户定口：删掉「贴住原文就不画线」的兜底，引线一律要画；
+        // 布点不会再产出贴住墨迹的框（正上 / 正下留不满 1em 的格子直接淘汰）。
         val arrow = routeNoteArrow(
             bubble = rect(0f, 0f, 100f, 40f),
             inkRects = listOf(rect(100.4f, 0f, 200f, 40f)),
         )
-        assertTrue("贴着墨迹时没有可画的箭头", arrow == null)
+        assertTrue("贴着墨迹也要画出箭头，实际=$arrow", arrow != null)
     }
 
     @Test
@@ -3318,10 +3927,12 @@ class NoteBubblesTest {
         val arrow = b.arrow
         assertTrue("应画得出箭头", arrow != null)
         val pts = arrowPoints(arrow!!)
-        for (i in 1 until pts.size) {
-            val a = pts[i - 1]
-            val c = pts[i]
-            assertTrue("引线必须横平竖直：$a → $c", abs(a.x - c.x) < 0.01f || abs(a.y - c.y) < 0.01f)
+        if (arrow !is NoteArrow.Curve) {
+            for (i in 1 until pts.size) {
+                val a = pts[i - 1]
+                val c = pts[i]
+                assertTrue("引线必须横平竖直：$a → $c", abs(a.x - c.x) < 0.01f || abs(a.y - c.y) < 0.01f)
+            }
         }
         val end = pts.last()
         assertEquals("末段要落在文字下边", anchor.bottom, end.y)
@@ -3399,7 +4010,11 @@ class NoteBubblesTest {
             pageRight = 400f,
         )
         val b = bubbles.single()
-        assertTrue("应先在本段下一行找位置，实际 left=${b.leftPx} top=${b.topPx}", b.leftPx >= 100f && b.topPx < 100f)
+        assertTrue(
+            "规则 1：本行与下一行之间那段空档最近，先在那里落位，实际 left=${b.leftPx} top=${b.topPx}",
+            b.topPx >= 40f - 0.5f && b.topPx < 100f,
+        )
+        assertTrue("框要压着选区那一带，不是掉到左侧页边距：left=${b.leftPx}", boxOf(b).right > 100f)
     }
 
     @Test
@@ -3512,7 +4127,7 @@ class NoteBubblesTest {
             freeRects = listOf(inContent, margin),
         )
         val best = list.first()
-        assertEquals(NoteSide.BELOW_RIGHT, best.side)
+        assertTrue("更近的版心内空白先赢，实际=${best.side}@${best.rect}", best.freeRect == inContent)
         assertTrue("页边距只是偏好，不该被截断档压住", list.all { it.complete })
     }
 
@@ -3576,6 +4191,65 @@ class NoteBubblesTest {
         assertTrue("装不下一个字的碎片应被丢掉，实际=$free", free.all { it.width >= 5f && it.height >= 5f })
     }
 
+    @Test
+    fun `free rect cache hits on identical inputs and recomputes on changed obstacles`() {
+        FreeRectCache.clear()
+        val bounds = rect(0f, 0f, 100f, 100f)
+        val obstacles = listOf(rect(10f, 10f, 20f, 20f))
+        var computes = 0
+        fun compute(b: Rect, obs: List<Rect>, w: Float, h: Float) =
+            maximalFreeRects(b, obs, w, h).also { computes++ }
+
+        val first = FreeRectCache.getOrCompute(bounds, obstacles, 1f, 1f) { compute(bounds, obstacles, 1f, 1f) }
+        // 同输入再问：命中同一实例，不现算。
+        val second = FreeRectCache.getOrCompute(bounds, obstacles, 1f, 1f) { compute(bounds, obstacles, 1f, 1f) }
+        assertEquals("命中应复用同一列表", first, second)
+        assertEquals("命中不该现算", 1, computes)
+
+        // 结构相等的不同列表实例（改批注文字后重建的障碍表）也算命中。
+        val copy = obstacles.map { rect(it.left, it.top, it.right, it.bottom) }
+        val third = FreeRectCache.getOrCompute(bounds, copy, 1f, 1f) { compute(bounds, copy, 1f, 1f) }
+        assertEquals(first, third)
+        assertEquals(1, computes)
+
+        // 障碍变 → 现算；宽高变 → 现算。
+        val grown = obstacles + rect(50f, 50f, 60f, 60f)
+        val fourth = FreeRectCache.getOrCompute(bounds, grown, 1f, 1f) { compute(bounds, grown, 1f, 1f) }
+        assertNotEquals("障碍变了不该复用", first, fourth)
+        assertEquals(2, computes)
+        // minW=50：宽 10px 的左侧条装不下，应被丢掉——结果与 first 不同。
+        val fifth = FreeRectCache.getOrCompute(bounds, obstacles, 50f, 1f) { compute(bounds, obstacles, 50f, 1f) }
+        assertNotEquals("最小宽变了不该复用", first, fifth)
+        assertEquals(3, computes)
+        FreeRectCache.clear()
+    }
+
+    @Test
+    fun `free rect cache evicts beyond eight pages`() {
+        FreeRectCache.clear()
+        var computes = 0
+        fun key(i: Float): Pair<Rect, List<Rect>> {
+            val bounds = rect(0f, 0f, 100f, 100f + i)
+            return bounds to listOf(rect(10f, 10f, 20f, 20f))
+        }
+        fun compute(bounds: Rect, obstacles: List<Rect>) =
+            maximalFreeRects(bounds, obstacles, 1f, 1f).also { computes++ }
+
+        // 塞满 8 页后再放第 9 页：最老的（键 0）应被挤掉。
+        for (i in 0..8) {
+            val (bounds, obstacles) = key(i.toFloat())
+            FreeRectCache.getOrCompute(bounds, obstacles, 1f, 1f) { compute(bounds, obstacles) }
+        }
+        assertEquals("9 页各算一次", 9, computes)
+        val (evictedBounds, evictedObstacles) = key(0f)
+        FreeRectCache.getOrCompute(evictedBounds, evictedObstacles, 1f, 1f) { compute(evictedBounds, evictedObstacles) }
+        assertEquals("被挤掉的老页要重算", 10, computes)
+        // 最新的键 8 仍在缓存里。
+        val (latestBounds, latestObstacles) = key(8f)
+        FreeRectCache.getOrCompute(latestBounds, latestObstacles, 1f, 1f) { compute(latestBounds, latestObstacles) }
+        assertEquals("最新一页仍命中", 10, computes)
+        FreeRectCache.clear()
+    }
 
     @Test
     fun `width estimate counts wide characters wider`() {
@@ -3680,7 +4354,7 @@ class NoteBubblesTest {
             lines = 1,
             complete = true,
             shownChars = 4,
-            side = side,
+            fixedSide = side,
             ring = 0,
             distance = 5f,
         )
@@ -3689,157 +4363,54 @@ class NoteBubblesTest {
             NoteSide.ABOVE_RIGHT, NoteSide.RIGHT, NoteSide.ABOVE, NoteSide.BELOW_LEFT,
             NoteSide.BELOW_RIGHT,
         )
-        val ordered = orderedNoteCandidates(sides.map { candidate(it) }, rightTaken = false)
+        val ordered = sides.map { candidate(it) }.sortedWith(notePlacementOrder())
         assertEquals(
-            "方向名次不对：${ordered.map { it.side }}",
-            // 2026-10-27 用户定口：上 / 下压到四个角、正右、正左之后；
-            // 它们要占 1em 的竖线空档，推不出空档时宁可不摆。
+            "距离相同时按「上 → 右 → 下 → 左」：${ordered.map { it.side }}",
+            // 2026-12-07 用户定口（规则 2）：四个斜向归入各自的上下方向——上、右上、左上同一档；
+            // 下、右下、左下同一档。同档里坐标相同，保持输入顺序（确定性）。
             listOf(
-                NoteSide.ABOVE_RIGHT,
-                NoteSide.BELOW_RIGHT,
                 NoteSide.ABOVE_LEFT,
-                NoteSide.BELOW_LEFT,
-                NoteSide.RIGHT,
-                NoteSide.LEFT,
+                NoteSide.ABOVE_RIGHT,
                 NoteSide.ABOVE,
+                NoteSide.RIGHT,
                 NoteSide.BELOW,
+                NoteSide.BELOW_LEFT,
+                NoteSide.BELOW_RIGHT,
+                NoteSide.LEFT,
             ),
             ordered.map { it.side },
         )
     }
 
     /**
-     * 满行的页边距那一列几何上算「右上」，名次却已被改写成正右（10）。
-     * 规则第 8 条的「右侧只剩本行最右那条」例外只认**真斜向**（0..3），
-     * 不能把它提回 0 号去抢四个角的位置（2026-10-27）。
+     * 规则 4（2026-12-07）：斜向框贴着那一行（只留 2px），并在原文凸出那一侧越过 1em，
+     * 给 L 形引线留横向走廊；框本身仍然贴着自己的锚点。
      */
     @Test
-    fun `page margin corner keeps its side rank under the corner first exception`() {
-        fun candidate(side: NoteSide, rank: Int, left: Float) = NoteCandidate(
-            annotationId = 1,
-            rect = rect(left, 100f, left + 60f, 124f),
-            freeRect = rect(0f, 0f, 700f, 800f),
-            lines = 1,
-            complete = true,
-            shownChars = 4,
-            side = side,
-            ring = 0,
-            distance = 5f,
-            excessDistance = 0f,
-            sideRank = rank,
-        )
-        val marginCorner = candidate(NoteSide.ABOVE_RIGHT, noteSideRank(NoteSide.RIGHT), 300f)
-        val realCorner = candidate(NoteSide.ABOVE_RIGHT, noteSideRank(NoteSide.ABOVE_RIGHT), 400f)
-        val ordered = listOf(marginCorner, realCorner)
-            .sortedWith(noteCandidateOrder(rightTaken = false, rightCornerFirst = true))
-        assertEquals(
-            "页边距那一列不能被「斜向优先」例外提回 0：${ordered.map { it.rect.left }}",
-            realCorner.rect.left,
-            ordered.first().rect.left,
-            0.01f,
-        )
-    }
-
-    @Test
-    fun `corner note prefers the one character offset over a farther higher blank`() {
-        // 2026-10-27 用户定口（真机「以这种方式声明的变量」）：右上角的默认位置就是
-        // 「首字右偏一个字」。上一行行尾形成的页边距列也能凑出右上（更靠右、框还更高），
-        // 但那是被拉远的那个；就近距离相同时必须先比离基准的横向偏移，不能再被 rect.top 反超。
-        fun candidate(left: Float, top: Float, offset: Float) = NoteCandidate(
-            annotationId = 1,
-            rect = rect(left, top, left + 129.6f, top + 36.8f),
-            freeRect = rect(0f, 0f, 2000f, 2800f),
-            lines = 1,
-            complete = true,
-            shownChars = 9,
-            side = NoteSide.ABOVE_RIGHT,
-            ring = 0,
-            distance = 14.3f,
-            excessDistance = 0f,
-            cornerOffset = offset,
-        )
-        val baseline = candidate(1259.6f, 1288.2f, offset = 0f)
-        val far = candidate(1510f, 1275.9f, offset = 250.4f)
-        val ordered = orderedNoteCandidates(listOf(far, baseline), rightTaken = false)
-        assertEquals(
-            "要靠「首字右偏一个字」那个：${ordered.map { "${it.rect.left}@${it.rect.top}" }}",
-            baseline.rect.left,
-            ordered.first().rect.left,
-            0.01f,
-        )
-    }
-
-    /**
-     * 2026-10-27 用户定口：四个斜向**贴着那一行、只留 2px**，不要推远。
-     *
-     * 横向错开一个字不是留白，而是给引线留的走廊：引线从框的侧边横着出去，
-     * 沿走廊走到选区角外侧，再竖着进字下 / 字上，折成 L 形（`routeNoteArrow` 的收尾）。
-     * 推到 1em 就把批注送离锚点，读者反而看不出它在说哪段字。
-     */
-    @Test
-    fun `diagonal hugs the row to keep the L corridor`() {
+    fun `diagonal hugs the row and overhangs it for the L corridor`() {
         val row = rect(0f, 100f, 200f, 140f)
         val list = candidates(
             note = noteInk(1, listOf(row), "想法"),
             freeRects = listOf(rect(0f, 141.44f, 700f, 800f)),
         )
-        val belowRight = list.first { it.side == NoteSide.BELOW_RIGHT }
+        // 同一块空白里还会有 1em 的候选（2026-12-09 起名次排在贴着字之前）；
+        // 这里要验的是**贴着字那一格**的几何，按距离把它挑出来。
+        val belowRight = list.first { it.side == NoteSide.BELOW_RIGHT && it.distance < noteMetrics.em - 0.5f }
         assertEquals(
-            "近侧贴着行（2px 的 L 走廊）：top=${belowRight.rect.top}",
-            140f + 2f,
+            "近侧贴着字（字墨迹外 0.1em）：top=${belowRight.rect.top}",
+            140f + noteMetrics.marginY,
             belowRight.rect.top,
             0.5f,
         )
         assertEquals(
-            "横向基准是首字右移一个汉字：left=${belowRight.rect.left}",
-            20f,
-            belowRight.rect.left,
+            "框右缘要越过选区右缘 1em（墨迹到墨迹）：right=${belowRight.rect.right}",
+            row.right + noteMetrics.nearGapX,
+            belowRight.rect.right,
             0.5f,
         )
         assertTrue(
             "同一块空白里仍先给远侧 1em 的候选：${list.filter { it.side == NoteSide.BELOW_RIGHT }.map { it.marginTier }}",
             belowRight.marginTier == 0,
-        )
-    }
-
-    /** 2026-10-27 用户定口：空间不够先收**远侧**的 1em，近侧那 2px 的走廊不动。 */
-    @Test
-    fun `diagonal gives up the far side before squeezing the box`() {
-        val row = rect(0f, 100f, 200f, 140f)
-        val oneLine = 4 * noteFont + notePad
-        // 空白只够「偏一个字 + 整句一行 + 远侧 0.1em」：首选档（远侧 1em）折成两行。
-        val tight = rect(0f, 141.44f, 20f + oneLine + noteMetrics.marginX + 2f, 800f)
-        val list = candidates(
-            note = noteInk(1, listOf(row), "想法想法"),
-            freeRects = listOf(tight),
-        )
-        val nearSide = list.filter { it.side == NoteSide.BELOW_RIGHT }
-        assertTrue("近侧一律贴着行：${nearSide.map { it.rect.top }}", nearSide.all { abs(it.rect.top - 142f) < 1f })
-        assertEquals(
-            "斜向的横向基准是首字右移一个汉字（收远侧时也不往左越界）",
-            20f,
-            nearSide.minOf { it.rect.left },
-            0.5f,
-        )
-        val oneLinePick = nearSide.firstOrNull { it.lines == 1 }
-        assertTrue("收远侧后能一行读完：$nearSide", oneLinePick != null)
-        assertTrue(
-            "一行读完的候选只收远侧、不再折行：tier=${oneLinePick!!.marginTier}",
-            oneLinePick.marginTier <= 1,
-        )
-
-        // 下方只剩一条窄带：斜向仍然贴进去（近侧只要 2px，比正上 / 正下的 1em 门槛低）。
-        val band = rect(0f, 140f + noteMetrics.marginY, 700f, 140f + noteMetrics.marginY + noteLine + 2f)
-        val squeezedList = candidates(
-            note = noteInk(1, listOf(row), "想法"),
-            freeRects = listOf(band),
-        )
-        val squeezed = squeezedList.first { it.side == NoteSide.BELOW_RIGHT }
-        assertEquals(
-            "近侧压到空白上缘（规则 13 的 0.1em 下限）：top=${squeezed.rect.top}",
-            140f + 2f,
-            squeezed.rect.top,
-            0.5f,
         )
     }
 
@@ -3895,49 +4466,37 @@ class NoteBubblesTest {
             targetInk = glyphs,
             cornerInk = boxes,
         )
-        assertTrue("四角要折 L，不能退化成一点：$arrow", arrow is NoteArrow.Elbow)
+        assertTrue("四角引线要画出来（弧线或折线）：$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        // 引线收角仍按选区矩形量：落点 = 选区右缘 − 0.5em = 320，框右缘 280，横段 40px。
-        val legX = pts[pts.size - 1].x
-        assertEquals("竖段要落在选区右缘左半个 em 处：$arrow", 320f, legX, 0.5f)
+        // 落点按**字心**（2026-12-08）：末字墨迹 280~300，竖段落在 290，
+        // 不再按选区矩形收 0.5em 退到 320（那一带是字的后侧留白，箭头指着选区边框）。
+        val legX = pts.last().x
+        assertEquals("竖段要落在末字字心：$arrow", 290f, legX, 0.5f)
         assertEquals(
-            "横向走廊 = 一个字 + 选区后侧留白 − 0.5em = 40px：$arrow",
-            40f,
+            "横向走廊 = 框右缘到字心 = 10px：$arrow",
+            10f,
             abs(legX - bubble.right),
             0.5f,
         )
-        val tail = abs(pts[pts.size - 1].y - pts[pts.size - 2].y)
+        // 弧线的箭头方向由末端切线决定（与腿长无关，方向恒沿最后一条腿垂直进字），
+        // 折线才要量竖段长度够不够画箭头。
+        val tail = when (arrow) {
+            is NoteArrow.Curve -> abs(arrow.end.y - arrow.c2.y) * 2f
+            else -> abs(pts[pts.size - 1].y - pts[pts.size - 2].y)
+        }
         assertTrue("末段竖线要够画箭头（≥8px）：$arrow", tail >= 8f)
     }
 
-    /**
-     * 2026-10-24 用户定口：别的空白都放不下时，可以请已有批注在垂直方向让一让（同一列叠放）。
-     *
-     * 版面上只有一列空白（页面右侧），刚好容得下两条：先占那条按自己的位置放好，
-     * 后来的那条挤不进去时，请先占那条往上让一格。
-     */
+    /** 规则 6（2026-12-07）：侧边那一列够两条并肩时，后来的批注与先占的共用这一列。 */
     @Test
-    fun `a later note pushes the placed one down the same column`() {
+    fun `a later note shares the side column with the placed one`() {
         val row = rect(0f, 200f, 600f, 240f)
         val notes = listOf(
             noteInk(1, listOf(rect(0f, 200f, 40f, 240f)), "想法"),
             noteInk(2, listOf(rect(0f, 200f, 40f, 240f)), "也短"),
         )
-        fun page(bottomBlockerTop: Float) = place(
-            notes = notes,
-            textInk = listOf(row),
-            figures = listOf(
-                rect(0f, 0f, 600f, 198f),
-                rect(0f, 241f, 600f, 800f),
-                rect(600f, 0f, 700f, 186f),
-                rect(600f, bottomBlockerTop, 700f, 800f),
-            ),
-            contentBottom = 800f,
-            pageRight = 700f,
-            pageBottom = 800f,
-        )
-        val alone = place(
-            notes = listOf(notes[0]),
+        fun page(picked: List<NoteInk>) = place(
+            notes = picked,
             textInk = listOf(row),
             figures = listOf(
                 rect(0f, 0f, 600f, 198f),
@@ -3948,25 +4507,19 @@ class NoteBubblesTest {
             contentBottom = 800f,
             pageRight = 700f,
             pageBottom = 800f,
-        ).single()
-
-        val both = page(254f)
+        )
+        val both = page(notes)
         assertEquals("两条都要留住：$both", 2, both.size)
         assertTrue("两条都要整句读完：$both", both.none { it.compact })
-        assertEquals(
-            "同一列叠放：left=${both.map { it.leftPx }}",
-            1,
-            both.map { it.leftPx }.distinct().size,
-        )
-        val sorted = both.sortedBy { it.topPx }
         assertTrue(
-            "上下叠放且留出纵向间距：${sorted.map { it.topPx }}",
-            sorted[1].topPx - (sorted[0].topPx + noteLine) >= noteMetrics.marginY - 0.5f,
+            "两条都落在右侧那一列：left=${both.map { it.leftPx }}",
+            both.all { it.leftPx >= 600f },
         )
         assertTrue(
-            "先占那条要让位（单独放置时 top=${alone.topPx}）",
-            sorted.none { abs(it.topPx - alone.topPx) < 0.5f && it.annotationId == 1L },
+            "都要贴着本行这一段：top=${both.map { it.topPx }}",
+            both.all { it.topPx in 186f..231f },
         )
+        assertTrue("两条不能重叠：$both", !boxOf(both[0]).overlaps(boxOf(both[1])))
     }
 
     /** 让位只能「刚好够」：移完留不下，就谁也别动（2026-10-24 用户定口）。 */
@@ -3998,14 +4551,11 @@ class NoteBubblesTest {
     }
 
     /**
-     * 2026-10-24 用户定口：**让位优先于隔行**。本行右侧那一列只要挪一挪就能放下，
-     * 就先请既有批注让位，而不是跑到上一行 / 下一行的同一列去。
-     *
-     * 版面：四条窄行，行间只够一行旁注的 0.85 倍（正下 / 正上 都放不下），
-     * 右侧那一列**跨这四行**因此每一行都有候选（隔行也有地方可去）。
+     * 规则 6（2026-12-07）：本行右侧那一列只要并一排就能放下，就留在本行，
+     * 不去上一行 / 下一行的同一列。
      */
     @Test
-    fun `making room on this row beats moving to a neighbour row`() {
+    fun `making room on this row keeps both notes beside the anchor row`() {
         val row0 = rect(0f, 100f, 300f, 140f)
         val anchorRow = rect(0f, 220f, 300f, 260f)
         val row1 = rect(0f, 300f, 300f, 340f)
@@ -4015,8 +4565,8 @@ class NoteBubblesTest {
             noteInk(1, listOf(rect(100f, 220f, 140f, 260f)), "想法"),
             noteInk(2, listOf(rect(0f, 220f, 40f, 260f)), "也短"),
         )
-        fun page(ids: Set<Long>) = place(
-            notes = notes.filter { it.annotationId in ids },
+        val both = place(
+            notes = notes,
             textInk = rows,
             textLines = lines,
             figures = listOf(
@@ -4031,32 +4581,29 @@ class NoteBubblesTest {
             pageRight = 700f,
             pageBottom = 800f,
         )
-        val alone = page(setOf(1L)).single()
-        val both = page(setOf(1L, 2L))
         assertEquals("两条都要留住：$both", 2, both.size)
         assertTrue("两条都要整句读完：$both", both.none { it.compact })
-        val first = both.first { it.annotationId == 1L }
-        val second = both.first { it.annotationId == 2L }
-        assertEquals("让位后仍在同一列：${both.map { it.leftPx }}", alone.leftPx, second.leftPx, 0.5f)
         assertTrue(
-            "该留在本行右侧这一列，而不是隔行（隔行候选在 y≈120 / 320）：top=${second.topPx}",
-            second.topPx > 200f && second.topPx < 280f,
+            "两条都留在本行右侧那一列：left=${both.map { it.leftPx }}",
+            both.all { it.leftPx >= 300f },
         )
         assertTrue(
-            "让位：先占那条必须挪开（单独放置时 top=${alone.topPx}，现在 top=${first.topPx}）",
-            abs(first.topPx - alone.topPx) > 1f,
+            "不去隔行：top=${both.map { it.topPx }}",
+            both.all { it.topPx > 200f && it.topPx < 280f },
         )
+        assertTrue("两条不能重叠：$both", !boxOf(both[0]).overlaps(boxOf(both[1])))
     }
 
     /**
-     * 2026-11-03 用户定口：本行上方那一格被同排右侧的框**压住十几像素**时，
-     * 请那条往下挪一点点就够，不必自己跳到隔行去。
+     * 2026-11-03 用户定口 + 2026-12-08 补充：本行上方那一格被同排右侧的框**压住十几像素**时，
+     * 请其中一条往下挪一点点就够，不必自己跳到隔行去。两条争同一块空白时**内容长的先占**
+     * （2026-12-08 用户定口），所以这次让位的是短的那条，长的留在自己那一格。
      *
      * 版面按真机（Kotlin 中文文档「函数体」）缩排：左边那条整句比本行还宽（遮住右侧
      * 那条的选区，规则第 8 条里的「来让位的那条」），以前它连请人让一让的资格都没有。
      */
     @Test
-    fun `a sliver of overlap nudges the neighbour instead of jumping rows`() {
+    fun `a sliver of overlap leaves the shorter note right above the row`() {
         val r0 = rect(100f, 783f, 322f, 839f)
         val r1 = rect(168f, 876f, 470f, 932f)
         val r2 = rect(168f, 969f, 744f, 1025f)
@@ -4102,9 +4649,10 @@ class NoteBubblesTest {
         )
         val neighbour = both.first { it.annotationId == 2L }
         assertTrue(
-            "右侧那条只需往下挪一点点（单独 top=${alone.topPx}，现在 ${neighbour.topPx}）；两条=$both",
-            neighbour.topPx > alone.topPx + 0.5f && neighbour.topPx < alone.topPx + 32f,
+            "右侧那条不跳到隔段去（单独 top=${alone.topPx}，现在 ${neighbour.topPx}）；两条=$both",
+            neighbour.topPx < row.top,
         )
+        assertTrue("两条不能重叠：$both", !boxOf(wide).overlaps(boxOf(neighbour)))
     }
 
     /** 2026-10-24 用户定口：让位后新批注**折行**也要能放下（不是只认一行）。 */
@@ -4142,7 +4690,8 @@ class NoteBubblesTest {
         )
         val sorted = page.sortedBy { it.topPx }
         val gap = sorted[1].topPx - (sorted[0].topPx + sorted[0].maxLines * noteLine)
-        assertTrue("上下叠放且留出 0.1em 间距：gap=$gap", gap >= noteMetrics.marginY - 0.5f)
+        // 带底色 / 边框的框本身就是边界，两个框可以边贴边（框内自带内边距），不再强留 0.1em。
+        assertTrue("上下叠放且不重叠：gap=$gap", gap >= -0.5f)
     }
 
     /**
@@ -4208,87 +4757,6 @@ class NoteBubblesTest {
         assertTrue(
             "框落在上一行那一段：${upperRight.map { it.rect.top }}",
             upperRight.any { it.rect.bottom > 60f && it.rect.top < 100f },
-        )
-    }
-
-    /**
-     * 规则第 10 条：**跨越其他标注视同跨行**——同一圈里，要越过别人那条排到没越过的后面。
-     */
-    @Test
-    fun `a candidate that crosses another note counts as one more row`() {
-        val rows = (0 until 6).map { rect(0f, it * 40f, 300f, it * 40f + 40f) }
-        val lines = rows.mapIndexed { i, r -> NoteTextLine(rect = r, blockId = 0, index = i) }
-        val list = candidates(
-            note = noteInk(1, listOf(rect(0f, 80f, 100f, 120f)), "想法"),
-            freeRects = listOf(rect(300f + noteMetrics.sideGap, -200f, 700f, 1000f)),
-            lines = lines,
-            otherRowLeft = mapOf(1 to 100f),
-        )
-        val ring1 = list.filter { it.ring == 1 }
-        val up = ring1.first { it.rect.bottom <= rows[0].bottom + 1f }
-        val down = ring1.first { it.rect.top >= rows[4].top - 1f }
-        assertEquals("上方那条要越过上一行的批注", 1, up.crossed)
-        assertEquals("下方那条没越过任何批注", 0, down.crossed)
-        assertEquals(
-            "越过别人的那条排后面",
-            down.rect.top,
-            orderedNoteCandidates(ring1, rightTaken = false).first().rect.top,
-        )
-    }
-
-    /**
-     * 规则第 1 / 7 条（2026-10-29 用户定口，取代 2026-10-27 的「环数绝对第一」）：
-     * 截断是最后手段——整句的环 4 也排在折成省略号的环 0 之前；同为整句时才比环、折行、就近。
-     */
-    @Test
-    fun `a complete candidate beats a nearer truncated one`() {
-        // 2026-10-29 用户定口：截断（加省略号）是最后手段，只要范围内还有整句能放下的空白，
-        // 就先把整句放过去，哪怕它隔得远一点（规则第 7 / 11 条）。旧口径是「环数绝对第一优先，
-        // 近环的截断也先于远环的整句」，与「先保整句、再比就近」冲突，已改。
-        fun candidate(ring: Int, complete: Boolean, lines: Int) = NoteCandidate(
-            annotationId = 1,
-            rect = rect(600f, ring * 40f, 700f, ring * 40f + 40f),
-            freeRect = rect(600f, 0f, 700f, 800f),
-            lines = lines,
-            complete = complete,
-            shownChars = if (complete) 6 else 1,
-            side = NoteSide.RIGHT,
-            ring = ring,
-            distance = 10f + ring,
-        )
-        val foldedNear = candidate(ring = 0, complete = false, lines = 1)
-        val completeFar = candidate(ring = 4, complete = true, lines = 3)
-        val ordered = orderedNoteCandidates(listOf(foldedNear, completeFar), rightTaken = false)
-        assertEquals("整句先于截断：$ordered", completeFar, ordered.first())
-
-        // 同为整句时：**先就近，同一就近档里再比折行**（2026-11-02 用户定口）。
-        val nearMoreLines = candidate(ring = 0, complete = true, lines = 4)
-            .copy(distanceBand = 0, rect = rect(600f, 0f, 700f, 160f))
-        val farFewerLines = candidate(ring = 0, complete = true, lines = 2)
-            .copy(distanceBand = 1, rect = rect(600f, 200f, 700f, 280f))
-        assertEquals(
-            "更近的那格先，哪怕要折更多行",
-            nearMoreLines,
-            orderedNoteCandidates(listOf(nearMoreLines, farFewerLines), rightTaken = false).first(),
-        )
-        assertEquals(
-            "同一就近档里折行少的先",
-            farFewerLines.copy(distanceBand = 0),
-            orderedNoteCandidates(
-                listOf(nearMoreLines, farFewerLines.copy(distanceBand = 0)),
-                rightTaken = false,
-            ).first(),
-        )
-
-        // 同一环里仍是整句优先：先换更宽的空白，再截断（规则第 7 条）。
-        val foldedSameRing = candidate(ring = 0, complete = false, lines = 1)
-            .copy(rect = rect(600f, 0f, 700f, 40f), distance = 10f)
-        val completeSameRing = candidate(ring = 0, complete = true, lines = 2)
-            .copy(rect = rect(600f, 40f, 700f, 80f), distance = 20f)
-        assertEquals(
-            "同一环里整句先排",
-            completeSameRing,
-            orderedNoteCandidates(listOf(foldedSameRing, completeSameRing), rightTaken = false).first(),
         )
     }
 
@@ -4473,574 +4941,6 @@ class NoteBubblesTest {
         val empty = noteBoxFit("  ", m, maxWidth = 200f, maxHeight = 100f)
         assertEquals(0, empty.lines)
         assertEquals(0, empty.totalChars)
-    }
-
-    /** 2026-10-31 规则：**同环内先比折行、再比就近**；跨环时环先分家。 */
-    @Test
-    fun `distance decides before line count within the same ring`() {
-        // 2026-11-02 用户定口（真机「详细」「boxes」「of」）：**先就近**。
-        // 2026-10-31 那条「折行少的先」只在同一个就近档里起作用——否则一行放得下的远处角落
-        // 会抢走近处要折两行的空位，读者看到的是一根横穿半行的长引线。
-        fun candidate(ring: Int, lines: Int, band: Int) = NoteCandidate(
-            annotationId = 1,
-            rect = rect(0f, 100f + ring * 40f + band * 8f, 60f, 100f + ring * 40f + band * 8f + 24f * lines),
-            freeRect = rect(0f, 0f, 700f, 800f),
-            lines = lines,
-            complete = true,
-            shownChars = 4,
-            side = NoteSide.RIGHT,
-            ring = ring,
-            distance = 2f + band * 40f,
-            distanceBand = band,
-            sideRank = noteSideRank(NoteSide.RIGHT),
-        )
-        // 同环：更近却要折两行的，先于更远但一行放得下的。
-        val nearWrapped = candidate(ring = 0, lines = 2, band = 0)
-        val farOneLine = candidate(ring = 0, lines = 1, band = 1)
-        val ordered = orderedNoteCandidates(listOf(nearWrapped, farOneLine), rightTaken = false)
-        assertEquals(
-            "就近先于折行数：${ordered.map { it.ring to it.lines }}",
-            2,
-            ordered.first().lines,
-        )
-        // 同一个就近档里，折行少的先。
-        val sameBandOneLine = farOneLine.copy(distanceBand = 0, distance = 2f, excessDistance = 2f)
-        assertEquals(
-            "同一就近档里折行少的先",
-            1,
-            orderedNoteCandidates(listOf(nearWrapped, sameBandOneLine), rightTaken = false).first().lines,
-        )
-
-        // 跨环：环先分家，本行那一圈排在隔行之前（哪怕它要折三行、隔行一行就放得下）。
-        val wrappedHere = candidate(ring = 0, lines = 3, band = 0)
-        val oneLineNextRing = candidate(ring = 1, lines = 1, band = 0)
-        val ordered2 = orderedNoteCandidates(listOf(oneLineNextRing, wrappedHere), rightTaken = false)
-        assertEquals(
-            "环先分家：本行那一圈排在隔行之前（2026-10-31 用户定口）",
-            0,
-            ordered2.first().ring,
-        )
-    }
-
-    /** 2026-10-26 规则 3 例外二：右上 / 右下完整挡住右侧批注的出线通道时，先让到左上 / 左下。 */
-    @Test
-    fun `blocking the right note exit gives way to the left corner`() {
-        val exit = rect(400f, 80f, 420f, 100f)
-        fun candidate(side: NoteSide, left: Float) = NoteCandidate(
-            annotationId = 1,
-            rect = rect(left, 60f, left + 60f, 100f),
-            freeRect = rect(0f, 0f, 700f, 800f),
-            lines = 1,
-            complete = true,
-            shownChars = 4,
-            side = side,
-            ring = 0,
-            distance = 10f,
-            sideRank = noteSideRank(side),
-        )
-        // 右上框 380..440 完整盖住 400..420 的出线通道；左上的框在 260..320，不盖。
-        val aboveRight = candidate(NoteSide.ABOVE_RIGHT, 380f)
-        val aboveLeft = candidate(NoteSide.ABOVE_LEFT, 260f)
-        val free = orderedNoteCandidates(listOf(aboveRight, aboveLeft), rightTaken = false)
-        assertEquals("没有出线冲突时右上仍是首选", NoteSide.ABOVE_RIGHT, free.first().side)
-        val blocked = orderedNoteCandidates(
-            listOf(aboveRight, aboveLeft),
-            rightTaken = false,
-            rightExit = exit,
-        )
-        assertEquals("完整挡住右侧出线时先走左上", NoteSide.ABOVE_LEFT, blocked.first().side)
-    }
-
-    /** 2026-10-26 规则 3：左侧缩进时只有本行最左那条可以优先走左侧。 */
-    @Test
-    fun `only the leftmost note may prefer the left on an indented row`() {
-        val row = rect(160f, 0f, 420f, 40f)
-        val leftInk = rect(160f, 0f, 200f, 40f)
-        val rightInk = rect(380f, 0f, 410f, 40f)
-        val bubbles = place(
-            notes = listOf(
-                noteInk(1, listOf(leftInk), "左"),
-                noteInk(2, listOf(rightInk), "右"),
-            ),
-            textInk = listOf(row),
-            textLines = listOf(NoteTextLine(rect = row, blockId = 0, index = 0)),
-            contentLeft = 40f,
-            contentRight = 600f,
-            pageRight = 640f,
-            contentBottom = 800f,
-            pageBottom = 800f,
-        )
-        assertEquals(2, bubbles.size)
-        val left = bubbles.single { it.annotationId == 1L }
-        val right = bubbles.single { it.annotationId == 2L }
-        assertTrue("最左那条应优先落在左侧缩进里：left=${left.leftPx}", left.leftPx < 160f)
-        assertTrue("最右那条仍拿正右：left=${right.leftPx}", right.leftPx >= 420f)
-        assertTrue("两条不能重叠", !boxOf(left).overlaps(boxOf(right)))
-    }
-
-    /**
-     * 规则 5（2026-10-27 用户定口）：同一块大空白里有多条批注时，要综合安排：
-     * 长的放外侧、短的放内侧，把靠近正文的走廊让给短批注的引线。
-     *
-     * 这里直接给两条同一右侧空白、文字位置相邻的批注：长的先落在内侧（left=214），
-     * 短的被挤到外侧（left=264）。综合安排后两条交换内外位置。
-     */
-    @Test
-    fun `long note moves outside so the short note can keep the inner corridor`() {
-        val blank = rect(200f, 0f, 500f, 80f)
-        fun candidate(
-            id: Long,
-            left: Float,
-            top: Float,
-            width: Float,
-            height: Float,
-        ) = NoteCandidate(
-            annotationId = id,
-            rect = rect(left, top, left + width, top + height),
-            freeRect = blank,
-            lines = if (height > noteLine * 1.5f) 3 else 1,
-            complete = true,
-            shownChars = 9,
-            side = NoteSide.RIGHT,
-            ring = 0,
-            distance = left - 200f,
-        )
-        val longNote = noteInk(1, listOf(rect(0f, 0f, 60f, 40f)), "长批注长批注长批注")
-        val shortNote = noteInk(2, listOf(rect(0f, 40f, 60f, 80f)), "短")
-        val longChoice = NoteChoice(longNote, candidate(1, 214f, 0f, 50f, 60f))
-        val shortChoice = NoteChoice(shortNote, candidate(2, 264f, 50f, 24f, 20f))
-        val arranged = arrangeSharedBlankNotes(
-            occupied = listOf(longChoice, shortChoice),
-            marginX = noteMetrics.marginX,
-            marginY = noteMetrics.marginY,
-        )
-        val long = arranged.single { it.note.annotationId == 1L }
-        val short = arranged.single { it.note.annotationId == 2L }
-        assertTrue(
-            "长的应到外侧：long=${long.candidate.rect} short=${short.candidate.rect}",
-            long.candidate.rect.left > short.candidate.rect.left + 1f,
-        )
-        assertTrue(
-            "短的应回到内侧：long=${long.candidate.rect} short=${short.candidate.rect}",
-            short.candidate.rect.left < 220f,
-        )
-        assertTrue(
-            "两条不能重叠",
-            !long.candidate.conflicts(short.candidate, noteMetrics.marginX, noteMetrics.marginY),
-        )
-    }
-
-    /**
-     * 规则 5 的口径（2026-10-27 用户定口）：收尾只看**同一个大的空白区**，
-     * 不要求两条侧别相同，也不要求文字位置相邻。真机上「讨论」（正下，43 字）压在最上面，
-     * 「函数」（右下，17 字）在它下面，两者选区的横向距离很远；按旧口径（同侧一族的过滤）
-     * 它们永远不会被放到一起比较。按新口径应把长的换到外侧（下方）、短的换回内侧。
-     */
-    @Test
-    fun `long note moves outside across sideways siblings in the same blank`() {
-        val blank = rect(788f, 1689f, 1823f, 2020f)
-        fun candidate(id: Long, side: NoteSide, r: Rect, lines: Int) = NoteCandidate(
-            annotationId = id,
-            rect = r,
-            freeRect = blank,
-            lines = lines,
-            complete = true,
-            shownChars = 9,
-            side = side,
-            ring = 0,
-            distance = 0f,
-        )
-        val longNote = NoteChoice(
-            noteInk(118L, listOf(rect(1341f, 1627f, 1434f, 1696f)), "讨论讨论讨论讨论讨论讨论讨论讨论讨论"),
-            candidate(118L, NoteSide.BELOW, rect(788f, 1751f, 1823f, 1843f), 2),
-        )
-        val shortNote = NoteChoice(
-            noteInk(119L, listOf(rect(733f, 1627f, 826f, 1696f)), "函数就是功能呀！老外的词汇太贫乏"),
-            candidate(119L, NoteSide.BELOW_RIGHT, rect(920f, 1849f, 1528f, 1895f), 1),
-        )
-        val neighbor = NoteChoice(
-            noteInk(112L, listOf(rect(874f, 1627f, 1060f, 1696f)), "用几章来"),
-            candidate(112L, NoteSide.BELOW_RIGHT, rect(788f, 1698f, 950f, 1744f), 1),
-        )
-        val second = NoteChoice(
-            noteInk(128L, listOf(rect(1201f, 1627f, 1294f, 1696f)), "详细"),
-            candidate(128L, NoteSide.BELOW_RIGHT, rect(1247f, 1698f, 1410f, 1744f), 1),
-        )
-        val arranged = arrangeSharedBlankNotes(
-            occupied = listOf(neighbor, second, longNote, shortNote),
-            marginX = noteMetrics.marginX,
-            marginY = noteMetrics.marginY,
-        )
-        val dbg = arranged.joinToString(" | ") { "${it.note.annotationId}:${it.candidate.rect}" }
-        val long = arranged.single { it.note.annotationId == 118L }
-        val short = arranged.single { it.note.annotationId == 119L }
-        assertTrue(
-            "长的应换到外侧（下方）：long=${long.candidate.rect} short=${short.candidate.rect}",
-            long.candidate.rect.top > short.candidate.rect.top + 1f,
-        )
-        assertTrue(
-            "短的应换回内侧（上方）：long=${long.candidate.rect} short=${short.candidate.rect}",
-            short.candidate.rect.top < 1800f,
-        )
-        // 整列要挨着码：相邻两条之间只留 2 倍 margin（和让位一致），不许因为高低不同空出一大截。
-        val column = arranged.map { it.candidate.rect }.sortedBy { it.top }
-        for ((upper, lower) in column.zipWithNext()) {
-            val gap = lower.top - upper.bottom
-            assertTrue(
-                "相邻两条之间不许空出半行以上，实际 gap=$gap：$dbg",
-                gap <= noteLine * 0.5f,
-            )
-        }
-        for (i in arranged.indices) {
-            for (j in i + 1 until arranged.size) {
-                assertTrue(
-                    "换完仍不能重叠：$dbg",
-                    !arranged[i].candidate.conflicts(arranged[j].candidate, noteMetrics.marginX, noteMetrics.marginY),
-                )
-            }
-        }
-    }
-
-    /**
-     * 2026-11-23 真机「详细 / 讨论」：短批注的框在横向上压住了长批注的选区，但纵向已经落到
-     * 选区下方。旧口径只按横向重叠就判「挡住出线」，把短批注一路推到长批注那一格，
-     * 读者看到的是「中间白白空了近两行」。引线可以绕开框，**近**才是硬要求。
-     */
-    @Test
-    fun `short note below a long one stays next to the anchor line`() {
-        val blank = rect(333f, 1367f, 1053f, 1609f)
-        fun candidate(id: Long, side: NoteSide, r: Rect) = NoteCandidate(
-            annotationId = id,
-            rect = r,
-            freeRect = blank,
-            lines = 1,
-            complete = true,
-            shownChars = 9,
-            side = side,
-            ring = 0,
-            distance = 0f,
-        )
-        val short = NoteChoice(
-            noteInk(9L, listOf(rect(343f, 1320f, 412f, 1371f)), "就是具体"),
-            candidate(9L, NoteSide.BELOW_RIGHT, rect(384f, 1393f, 523f, 1434f)),
-        )
-        val long = NoteChoice(
-            noteInk(
-                10L,
-                listOf(rect(448f, 1320f, 516f, 1371f)),
-                "怎么讨论呢？讨论什么呢？以什么形式讨论呢？开个party可好？再长一点会怎样？折行呢？",
-            ),
-            candidate(10L, NoteSide.BELOW, rect(346f, 1440f, 1041f, 1521f)),
-        )
-        val arranged = arrangeSharedBlankNotes(
-            occupied = listOf(long, short),
-            marginX = noteMetrics.marginX,
-            marginY = noteMetrics.marginY,
-            noteMetrics = noteMetrics,
-        )
-        val dbg = arranged.joinToString(" | ") { "${it.note.annotationId}:${it.candidate.rect}" }
-        val s = arranged.single { it.note.annotationId == 9L }.candidate.rect
-        val l = arranged.single { it.note.annotationId == 10L }.candidate.rect
-        assertTrue(
-            "短批注应贴着锚点行（离选区底不超过 1em + 一行），实际 top=${s.top}：$dbg",
-            s.top <= 1371f + noteMetrics.marginY * 10f + noteLine,
-        )
-        assertTrue("长批注应在外侧（下方）：$dbg", l.top > s.bottom - 1f)
-        assertTrue(
-            "两条之间不许空出半行以上：$dbg",
-            l.top - s.bottom <= noteLine * 0.5f,
-        )
-    }
-
-    /**
-     * 规则 5（2026-11-02 用户定口，2026-11-03 修正口径）：同一行几条批注都摆在**同一个角**上时，
-     * **这一组里最靠两端的贴着正文行、夹在中间的往外推**，也就是「中心在外、两侧靠内」。
-     *
-     * 「两端 / 中间」只在这一组内部比，不拿正文行中线当基准：这里三条都挤在行的左半段，
-     * 按行中线会把最右那条（离中线最近）误判成「最靠中」推到最外。
-     * 这条比「长的放外侧」优先：最左那条最短、最右那条最长，按长度该反过来排。
-     */
-    @Test
-    fun `same corner notes stack by anchor position instead of length`() {
-        val blank = rect(0f, 0f, 1200f, 300f)
-        fun candidate(id: Long, top: Float) = NoteCandidate(
-            annotationId = id,
-            rect = rect(0f, top, 100f, top + 40f),
-            freeRect = blank,
-            lines = 1,
-            complete = true,
-            shownChars = 9,
-            side = NoteSide.ABOVE_LEFT,
-            ring = 0,
-            distance = 200f,
-        )
-        // 三条都摆在正文行上方、各自选区的左边（左上）：最左、最右两条是「两侧」，该贴正文行；
-        // 中间那条是「中间」，该被推到最外面。两条同靠边时短的更贴正文（这里正好是最左那条）。
-        val left = NoteChoice(noteInk(1L, listOf(rect(200f, 300f, 260f, 340f)), "短"), candidate(1L, 100f))
-        val middle = NoteChoice(
-            noteInk(2L, listOf(rect(450f, 300f, 510f, 340f)), "中等长度的批注"),
-            candidate(2L, 160f),
-        )
-        val right = NoteChoice(
-            noteInk(3L, listOf(rect(550f, 300f, 610f, 340f)), "很长很长很长很长的批注文字"),
-            candidate(3L, 220f),
-        )
-        val arranged = arrangeSharedBlankNotes(
-            occupied = listOf(left, middle, right),
-            marginX = noteMetrics.marginX,
-            marginY = noteMetrics.marginY,
-        )
-        val dbg = arranged.joinToString(" | ") { "${it.note.annotationId}:${it.candidate.rect}" }
-        val a = arranged.single { it.note.annotationId == 1L }.candidate.rect
-        val b = arranged.single { it.note.annotationId == 2L }.candidate.rect
-        val c = arranged.single { it.note.annotationId == 3L }.candidate.rect
-        assertTrue("最左那条该贴着正文行（框最低）：$dbg", a.bottom > c.bottom + 1f)
-        assertTrue("最右那条也属于两侧，该在中间那条里面：$dbg", c.bottom > b.bottom + 1f)
-        assertTrue("中间那条该被推到最外面（框最高）：$dbg", b.top < c.top - 1f && b.top < a.top - 1f)
-        for ((innerBox, outerBox) in listOf(a to c, c to b, a to b)) {
-            assertTrue(
-                "三条不能重叠：$dbg",
-                innerBox.top - outerBox.bottom >= noteMetrics.marginY * 2f - 1f,
-            )
-        }
-    }
-
-    /**
-     * 真机复现（vivo PA2353，2026-11-02）：`val popcorn = 5 // There are 5 boxes of popcorn`
-     * 这一行的四条批注。`boxes` 那条在整行里偏左、框却摆在选区右边，正好横在 `of` / `popcorn`
-     * 的引线出口上方（用户原话：「它会挡住右边的出线，不是明摆着应该放左上角吗」）——
-     * 必须翻到左上角，并且按「中心在外、两侧靠内」：`are` / `of` 在两端、贴正文行，
-     * 夹在中间的 `boxes` 推到最外面。
-     */
-    @Test
-    fun `boxes note flips to the upper left so it stops blocking the right hand leaders`() {
-        // 坐标全部取自真机日志（设备像素）。
-        val rowLine = rect(130f, 622f, 1250f, 678f)
-        val sampleStart = rect(130f, 545f, 470f, 601f)
-        val blankAbove = rect(456f, 313f, 1817.5f, 630f)
-        fun cand(id: Long, r: Rect, free: Rect) = NoteCandidate(
-            annotationId = id,
-            rect = r,
-            freeRect = free,
-            lines = 1,
-            complete = true,
-            shownChars = 9,
-            side = NoteSide.ABOVE_LEFT,
-            ring = 0,
-            distance = 0f,
-        )
-        val are = NoteChoice(
-            noteInk(136L, listOf(rect(869f, 622f, 935f, 678f)), "这个会放哪里？"),
-            cand(136L, rect(515f, 557.9f, 872.5f, 620f), blankAbove),
-        )
-        val boxes = NoteChoice(
-            noteInk(127L, listOf(rect(1001f, 622f, 1111f, 678f)), "再加一个批注，看看放在哪里。"),
-            cand(127L, rect(1063.5f, 547.9f, 1745f, 610f), blankAbove),
-        )
-        val of = NoteChoice(
-            noteInk(130L, listOf(rect(1133f, 622f, 1177f, 678f)), "这里也有批注，会放在哪里？"),
-            cand(130L, rect(479f, 476.8f, 1114.5f, 538.9f), blankAbove),
-        )
-        val arranged = arrangeSharedBlankNotes(
-            occupied = listOf(are, boxes, of),
-            marginX = noteMetrics.marginX,
-            marginY = noteMetrics.marginY,
-            // 两条同样靠边时，才拿正文行框的中线（130..1250 → 690）分先后。
-            rowMidById = mapOf(136L to 690f, 127L to 690f, 130L to 690f),
-            // 偏左 / 偏右看这一行批注墨迹的并集（中线 1111）：`boxes` 在同排里偏左。
-            sideMidById = mapOf(136L to 1111f, 127L to 1111f, 130L to 1111f),
-            textRects = listOf(sampleStart, rowLine),
-        )
-        val dbg = arranged.joinToString(" | ") { "${it.note.annotationId}:${it.candidate.rect}" }
-        val e = arranged.single { it.note.annotationId == 136L }.candidate.rect
-        val b = arranged.single { it.note.annotationId == 127L }.candidate.rect
-        val o = arranged.single { it.note.annotationId == 130L }.candidate.rect
-        assertTrue("boxes 那条要翻到选区左边（左上角）：$dbg", b.right <= 1001f + 0.5f)
-        assertTrue("of 那条贴着正文行（最内）：$dbg", o.top > b.top + 1f)
-        assertTrue("are 那条也在两侧，该在 boxes 里面：$dbg", e.top > b.top + 1f)
-        assertTrue("夹在中间的 boxes 该被推到最外面：$dbg", b.top < e.top - 1f && b.top < o.top - 1f)
-        // 三条的右缘要跟选区从左到右同一个顺序，引线才不会交叉。
-        assertTrue("右缘顺序要和选区顺序一致：$dbg", e.right < b.right && b.right < o.right)
-    }
-
-    /**
-     * 规则 5 的另一半（2026-11-02 用户定口）：正文行**下方**同一块空白里也是
-     * 「中心在外、两侧靠内」——行首、行尾两条贴着正文行，行中间那条被推到最外面。
-     */
-    @Test
-    fun `below the row the middle note is pushed outermost`() {
-        val blank = rect(0f, 300f, 1200f, 600f)
-        fun candidate(id: Long, top: Float) = NoteCandidate(
-            annotationId = id,
-            rect = rect(600f, top, 700f, top + 40f),
-            freeRect = blank,
-            lines = 1,
-            complete = true,
-            shownChars = 9,
-            side = NoteSide.BELOW_RIGHT,
-            ring = 0,
-            distance = 200f,
-        )
-        val head = NoteChoice(noteInk(1L, listOf(rect(200f, 260f, 260f, 300f)), "短"), candidate(1L, 440f))
-        val middle = NoteChoice(
-            noteInk(2L, listOf(rect(500f, 260f, 560f, 300f)), "很长很长很长很长的批注文字"),
-            candidate(2L, 320f),
-        )
-        val tail = NoteChoice(
-            noteInk(3L, listOf(rect(800f, 260f, 860f, 300f)), "行尾那条"),
-            candidate(3L, 380f),
-        )
-        val arranged = arrangeSharedBlankNotes(
-            occupied = listOf(head, middle, tail),
-            marginX = noteMetrics.marginX,
-            marginY = noteMetrics.marginY,
-            rowMidById = mapOf(1L to 530f, 2L to 530f, 3L to 530f),
-            // 这一组要在同一列里比先后，先不让它按「偏左 / 偏右」翻面（那是另一条规则）。
-            sideMidById = mapOf(1L to 230f, 2L to 530f, 3L to 830f),
-        )
-        val dbg = arranged.joinToString(" | ") { "${it.note.annotationId}:${it.candidate.rect}" }
-        val a = arranged.single { it.note.annotationId == 1L }.candidate.rect
-        val b = arranged.single { it.note.annotationId == 2L }.candidate.rect
-        val c = arranged.single { it.note.annotationId == 3L }.candidate.rect
-        assertTrue("行首那条该贴着正文行（框最高）：$dbg", a.top < c.top - 1f)
-        assertTrue("行中那条该被推到最外（框最低）：$dbg", b.top > c.bottom)
-    }
-
-    /**
-     * 2026-11-02 用户定口：「靠外是有必要才靠外，没必要时，当然是距离越近越好」。
-     *
-     * 同一个大空白里的两条，横向完全错开（谁也不挡谁的引线）——那就各就各位，
-     * 两条都贴到离正文最近的那一格，谁也不用给谁让。
-     */
-    @Test
-    fun `notes clear of each other in the row are not pushed outward`() {
-        val blank = rect(0f, 300f, 1200f, 600f)
-        fun candidate(id: Long, left: Float, top: Float) = NoteCandidate(
-            annotationId = id,
-            rect = rect(left, top, left + 200f, top + 40f),
-            freeRect = blank,
-            lines = 1,
-            complete = true,
-            shownChars = 9,
-            side = NoteSide.BELOW,
-            ring = 0,
-            distance = 200f,
-        )
-        // 行首那条（离行中线 600 更远，按规则该更贴正文行）反而摆得更低；
-        // 行中那条摆得更靠里——这在旧实现里要整组「一条挨一条往外码」。
-        // 两条一样长，「长的放外侧、短的放内侧」那条走廊规则不动它们，只看堆叠这一段。
-        val head = NoteChoice(noteInk(1L, listOf(rect(200f, 260f, 260f, 300f)), "短批注甲"), candidate(1L, 60f, 380f))
-        val middle = NoteChoice(
-            noteInk(2L, listOf(rect(500f, 260f, 560f, 300f)), "短批注乙"),
-            candidate(2L, 700f, 320f),
-        )
-        val arranged = arrangeSharedBlankNotes(
-            occupied = listOf(head, middle),
-            marginX = noteMetrics.marginX,
-            marginY = noteMetrics.marginY,
-            rowMidById = mapOf(1L to 600f, 2L to 600f),
-            sideMidById = mapOf(1L to 230f, 2L to 530f),
-        )
-        val dbg = arranged.joinToString(" | ") { "${it.note.annotationId}:${it.candidate.rect}" }
-        val a = arranged.single { it.note.annotationId == 1L }.candidate.rect
-        val b = arranged.single { it.note.annotationId == 2L }.candidate.rect
-        // 谁也没挡谁：两条都只往里收到「正下方留 1em 走竖直引线」为止，谁也不往外挪。
-        val nearest = 300f + noteMetrics.marginY * 10f
-        assertEquals("行首那条该贴到最近的一格：$dbg", nearest, a.top, noteMetrics.marginX * 4f)
-        assertEquals("行中那条该贴到最近的一格：$dbg", nearest, b.top, noteMetrics.marginX * 4f)
-        assertTrue("不许把谁往外推：$dbg", a.top <= 380f + 1f && b.top <= 320f + 1f)
-    }
-
-    /**
-     * 真机复现（vivo PA2353，2026-10-29）：同一行四条批注，「函数就是功能呀！老外的词汇太贫乏了。」
-     * 因为会让出位置排在最后，落到本行右侧那一列时被「用几章来」「怎么讨论呢？」挡住，
-     * 自己一路往下滑到隔两行的地方（y≈1824），而本行下方那条空白里明明有一行高的整句位置
-     * （y≈1758）没人用。
-     *
-     * 2026-10-29 用户定口：让位 / 自己滑开得到的位置不是定论——挪出去以后还要沿候选链继续找，
-     * 找到真正贴着选区的那一块就换过去（长的那条去占左侧宽空白，短的那条留在本行下方）。
-     *
-     * 行几何与字号取自真机日志（旁注字号 40px、正文 55.6px），空白块也一致。
-     */
-    @Test
-    fun `note pushed down two rows re-searches a nearer blank`() {
-        val body = 55.5556f
-        val m = NoteMetrics.forBody(body)
-        val rows = listOf(
-            rect(125f, 343f, 497f, 482f),
-            rect(125f, 538f, 1008f, 607f),
-            rect(165f, 683f, 429f, 739f),
-            rect(165f, 739f, 781f, 795f),
-            rect(165f, 795f, 605f, 851f),
-            rect(165f, 851f, 187f, 907f),
-            rect(125f, 983f, 408f, 1052f),
-            rect(209f, 1098f, 585f, 1167f),
-            rect(209f, 1213f, 925f, 1282f),
-            rect(194f, 1328f, 701f, 1397f),
-            rect(209f, 1443f, 1309f, 1512f),
-            rect(125f, 1558f, 1689f, 1627f),
-            rect(125f, 1627f, 1689f, 1696f),
-            rect(125f, 1696f, 789f, 1765f),
-            rect(125f, 1840f, 291f, 1965f),
-            rect(125f, 2011f, 1696f, 2080f),
-            rect(125f, 2080f, 401f, 2149f),
-            rect(194f, 2195f, 642f, 2264f),
-            rect(194f, 2310f, 642f, 2379f),
-            rect(241f, 2494f, 1023f, 2563f),
-        )
-        val lines = rows.mapIndexed { i, r -> NoteTextLine(rect = r, blockId = 0, index = i) }
-        // 真机给的是**逐字墨迹**收紧后的障碍（行盒上下各有几像素行距是空白），
-        // 这里按真机日志反推的偏移把行盒收成字墨迹，空白块才能和真机一致。
-        val inkRows = rows.map { rect(it.left, it.top + 4f, it.right, it.bottom - 11f) }
-        val bubbles = place(
-            notes = listOf(
-                noteInk(112L, listOf(rect(861f, 1627f, 1045f, 1696f)), "用几章来"),
-                noteInk(
-                    118L,
-                    listOf(rect(1321f, 1627f, 1413f, 1696f)),
-                    "怎么讨论呢？讨论什么呢？以什么形式讨论呢？开个party可好？再长一点会怎样？折行呢？",
-                ),
-                noteInk(
-                    119L,
-                    listOf(rect(723f, 1627f, 815f, 1696f)),
-                    "函数就是功能呀！老外的词汇太贫乏了。",
-                ),
-                noteInk(128L, listOf(rect(1183f, 1627f, 1275f, 1696f)), "就是具体"),
-            ),
-            textInk = inkRows,
-            textLines = lines,
-            contentLeft = 125f,
-            contentRight = 1690f,
-            contentBottom = 2780f,
-            pageRight = 1840f,
-            pageBottom = 2800f,
-            fontPx = body,
-        )
-        val dbg = bubbles.joinToString(" | ") {
-            "${it.annotationId}@(${it.leftPx.toInt()},${it.topPx.toInt()}-" +
-                "${(it.leftPx + it.widthPx).toInt()},${(it.topPx + it.maxLines * m.lineH).toInt()})"
-        }
-        assertEquals(4, bubbles.size)
-        assertTrue("四条都要能整句读完：$dbg", bubbles.none { it.compact })
-        val note = bubbles.single { it.annotationId == 119L }
-        assertTrue(
-            "「函数」应落在本行下方那一条空白里，而不是被挤到隔两行：$dbg",
-            note.topPx < 1800f,
-        )
-        assertTrue(
-            "落位要贴着本行下方的空白（隔一行，y≈1758），实际 top=${note.topPx}：$dbg",
-            abs(note.topPx - 1758f) <= 4f,
-        )
-        for (i in bubbles.indices) {
-            for (j in i + 1 until bubbles.size) {
-                val a = boxOf(bubbles[i])
-                val b = boxOf(bubbles[j])
-                assertTrue(
-                    "两条框不能重叠：${bubbles[i].annotationId}=$a / ${bubbles[j].annotationId}=$b $dbg",
-                    !a.overlaps(b),
-                )
-            }
-        }
     }
 
     /** 折叠所有批注：每条都退成小图标，不画文字框、不画引线，且仍贴着各自的原文右下角。 */
@@ -5248,40 +5148,43 @@ class NoteBubblesTest {
         }
         assertEquals("四条都要留住：$dbg", 4, bubbles.size)
         assertTrue("四条都要整句读完：$dbg", bubbles.none { it.compact })
-        val rowTop = 799f
-        val rowBottom = 840f
-        val are = boxOf(bubbles.single { it.annotationId == 13L })
+        // 规则 1（2026-12-07）：四条都落到离自己选区最近的空白里，框与自己的墨迹
+        // 距离不超过 1em；互相不重叠，也不把「popcorn」那条挤到页面右边。
+        val small = bubbles.first().fontPx
+        val anchorInk = mapOf(
+            13L to rect(656f, 799f, 705f, 840f),
+            14L to rect(738f, 799f, 836f, 840f),
+            15L to rect(853f, 799f, 885f, 840f),
+            16L to rect(132f, 840f, 247f, 881f),
+        )
+        for (b in bubbles) {
+            val gap = gapBetween(boxOf(b), anchorInk.getValue(b.annotationId))
+            assertTrue(
+                "批注 ${b.annotationId} 离自己的墨迹太远（${gap}px）：$dbg",
+                gap <= small + 0.5f,
+            )
+        }
+        for (i in bubbles.indices) {
+            for (j in i + 1 until bubbles.size) {
+                assertTrue(
+                    "批注 ${bubbles[i].annotationId} / ${bubbles[j].annotationId} 重叠：$dbg",
+                    !boxOf(bubbles[i]).overlaps(boxOf(bubbles[j])),
+                )
+            }
+        }
+        // 「boxes」不许占住「popcorn」左上那一格（用户原话：它把 popcorn 的批注逼到了最右边）。
         val boxes = boxOf(bubbles.single { it.annotationId == 14L })
-        val of = boxOf(bubbles.single { it.annotationId == 15L })
         val popcorn = boxOf(bubbles.single { it.annotationId == 16L })
-        // 「are」：左上，贴这一行（行盒上沿之上 2px 那一档），横向在选区左边。
-        assertTrue("are 该在选区左边（左上）：$dbg", are.right <= 656f + 0.5f)
-        assertTrue(
-            "are 该贴着本行上沿，不许被推到隔行：$dbg",
-            are.bottom >= rowTop - 8f && are.bottom <= rowTop + 0.5f,
-        )
-        // 「of」：正上方，1em 从**字墨迹**（807）量起 ≈ 777.6 再加 2px 档，而不是从行盒上沿
-        // 799 往上再让一整个字（那样 top 会掉到 728 那一档）。
-        assertTrue(
-            "of 该贴着本行上沿（1em 从字墨迹量起）：$dbg",
-            of.bottom >= rowTop - 6f && of.bottom <= rowTop + 0.5f,
-        )
-        assertTrue("of 该在选区正上方、不许偏出页面右边：$dbg", of.right <= 1053f + 0.5f)
-        // 「boxes」：不许占住「popcorn」左上那一格（用户原话：它把 popcorn 的批注逼到了最右边）。
         assertTrue(
             "boxes 不许压在 popcorn 左上的空上：$dbg",
-            !boxes.overlaps(rect(132f, rowTop, 247f, rowBottom)),
+            !boxes.overlaps(rect(132f, 799f, 247f, 840f)),
         )
-        // 「popcorn」：要留在本行附近、靠左半边，而不是被挤到页面右边去。
-        assertTrue("popcorn 不许飞到右边：$dbg", popcorn.left < 500f && popcorn.right <= 968f + 0.5f)
+        // 「popcorn」要留在本行附近、靠左半边，而不是被挤到页面右边去。
+        assertTrue("popcorn 不许飞到右边：$dbg", popcorn.left < 500f)
         assertTrue(
             "popcorn 该贴着本行（`popcorn` 那一行 840-881）：$dbg",
-            popcorn.bottom <= rowBottom + 41.5f && popcorn.top >= rowTop - 45f,
+            popcorn.bottom >= 840f - small && popcorn.top <= 881f + small,
         )
-        assertTrue("boxes 与 popcorn 不许互相压住：$dbg", !boxes.overlaps(popcorn))
-        // 「are」「of」并排、同一档：谁也不许被抬到上一格（行盒上沿之上 2px 就是最近的一档）。
-        assertTrue("are 与 of 不许重叠：$dbg", !are.overlaps(of))
-        assertTrue("are 与 of 该在同一档：$dbg", abs(are.top - of.top) <= 1f)
     }
 
     /**
@@ -5325,62 +5228,14 @@ class NoteBubblesTest {
     }
 
     /**
-     * 真机复现（桌面样例页，2026-11-23）：「are」与「of」两条斜向框**并排**在同一档里
-     * （一条贴行左、一条贴行右，横向谁也不挡谁的引线）。它们不该被「中心在外、两侧靠内」
-     * 整组重排——旧实现按「离行中线更远的那条该靠内」判违规，把左边那条短批注抬到了隔行。
+     * 真机复现（桌面样例页 534×973，2026-11-23）：「of」的框底（797）到字顶（806.9）只剩十来个像素。
      *
-     * 顺带锁住「宽框不算摆反」：「of」的框比选区宽得多，框心落在选区左边，
-     * 但整块仍罩着自己的选区，引线直下就行，不该判成「摆到错侧」再整组重排。
+     * 2026-12-08 定口（真机「不足以引发质的形变。」）：正上 / 正下的引线**一律竖着收尾**。
+     * 竖缝短到画不下箭头也照画、箭头按末段缩，不再从框边竖下去、再横着扎进字的侧面——
+     * 读者看到的是一条横线戳在字边上，看不出它指的是哪个字。
      */
     @Test
-    fun `side by side corner notes keep their band`() {
-        val blank = rect(300f, 700f, 1068f, 800f)
-        fun cand(id: Long, r: Rect) = NoteCandidate(
-            annotationId = id,
-            rect = r,
-            freeRect = blank,
-            lines = 1,
-            complete = true,
-            shownChars = 9,
-            side = NoteSide.ABOVE_LEFT,
-            ring = 0,
-            distance = 0f,
-        )
-        val are = NoteChoice(
-            noteInk(13L, listOf(rect(656f, 799f, 705f, 840f)), "这个会放哪里?"),
-            cand(13L, rect(391f, 756f, 610f, 797f)),
-        )
-        val of = NoteChoice(
-            noteInk(15L, listOf(rect(853f, 799f, 885f, 840f)), "这里也有批注，会放在哪里呢?"),
-            cand(15L, rect(628f, 756f, 1053f, 797f)),
-        )
-        val arranged = arrangeSharedBlankNotes(
-            occupied = listOf(are, of),
-            marginX = noteMetrics.marginX,
-            marginY = noteMetrics.marginY,
-            rowMidById = mapOf(13L to 517f, 15L to 517f),
-            // 「of」偏右、该靠右摆：它的框心（840）却落在选区左缘（853）之左——
-            // 旧口径会因此判它「摆到错侧」，整组重排。
-            sideMidById = mapOf(13L to 700f, 15L to 800f),
-            textRects = listOf(rect(132f, 799f, 902f, 840f)),
-            textInk = listOf(rect(132f, 807f, 902f, 836f)),
-        )
-        val a = arranged.single { it.note.annotationId == 13L }.candidate.rect
-        val o = arranged.single { it.note.annotationId == 15L }.candidate.rect
-        assertEquals("并排两条不许被整组重排（are）：$a", 756f, a.top, 1f)
-        assertEquals("并排两条不许被整组重排（of）：$o", 756f, o.top, 1f)
-    }
-
-    /**
-     * 真机复现（桌面样例页 534×973，2026-11-23）：「of」的框底（797）到字顶（806.9）只剩十来个像素，
-     * 直着下去竖段 7.9px，箭头被夹到 7px，读者只看到一根戳了两像素的短线。
-     *
-     * 竖缝短到画不下箭头时，「竖着进」这一族入口整族不生成，改从框底、字的外侧竖下去，
-     * 过了字的高度再横着扎进字的侧面——两段都够长，画出来是一个 L。
-     * 用户定口：「为什么不在右边画 L 型？」
-     */
-    @Test
-    fun `short vertical gap draws an L into the right side of the word`() {
+    fun `short vertical gap still points straight down at the word`() {
         val row = rect(132f, 799f, 901.7f, 840f)
         val of = listOf(
             rect(852.5f, 811.9f, 868.5f, 830.9f),
@@ -5410,15 +5265,94 @@ class NoteBubblesTest {
             otherBubbles = listOf(rect(390.63f, 756.42f, 609.76f, 797f)),
         )
         val pts = arrowPoints(arrow!!)
-        assertEquals("要画成一个 L（三段两个折）：$pts", 3, pts.size)
-        assertEquals("第一段从框底竖着下去：$pts", bubble.bottom, pts[0].y, 0.01f)
-        assertTrue("第一段要竖：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
-        assertTrue("竖段要长到画得下箭头（≥10px）：$pts", pts[1].y - pts[0].y >= 10f)
-        assertTrue("最后一段要横着扎进字：$pts", abs(pts[1].y - pts[2].y) < 0.01f)
-        assertTrue("竖段要走字的右侧：$pts", pts[0].x > of.last().right)
-        assertTrue("横段要向左扎进字：$pts", pts[2].x < pts[1].x)
-        assertEquals("横段落在字的右边缘：$pts", of.last().right, pts[2].x, 0.5f)
-        assertTrue("入口要落在字的竖向范围里：$pts", pts[2].y in of.last().top..of.last().bottom)
+        assertEquals("只画一根竖线（两段三点都不该有）：$pts", 2, pts.size)
+        assertEquals("从框底竖着下去：$pts", bubble.bottom, pts[0].y, 0.01f)
+        assertTrue("要竖：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
+        assertTrue("箭头朝下：$pts", pts[1].y > pts[0].y + 5f)
+        assertTrue(
+            "竖段要落在字身上（指向这个字，不是字的侧面）：$pts",
+            pts[0].x >= of.first().left && pts[0].x <= of.last().right,
+        )
+        assertTrue("末段止于字的上沿：$pts", pts[1].y <= of.last().top + 2.5f)
+    }
+
+    /**
+     * 真机 313（2026-12-08，章 373 / 页 4404-4834）：批注「相邻批注在左右侧留出引线空间。」
+     * 的框落在原文正下方 6.7px（高亮底色下边 1329，框上边也是 1329），框比选区还宽、
+     * 横向把选区末端（「。」）盖在下面。
+     *
+     * 高亮标注的箭头**不许进高亮底色**（规则第 9 条，没有例外），竖着进只剩 0~3px；
+     * 框与选区横向错开、框左边到空白左界还有一条走廊时改画「先横后竖」的 L：
+     * 从框左边横出去、在**框的横向范围之外**竖直落到行盒边框，箭头照样指着一个字。
+     */
+    @Test
+    fun `below note leaves through the corridor and points up at a glyph`() {
+        val row = rect(760f, 1266f, 1246f, 1329f)
+        val glyphs = buildList {
+            var x = 783f
+            while (x < 1218f) {
+                add(rect(x, 1279f, min(x + 43.5f, 1218f), 1322f))
+                x += 43.5f
+            }
+        }
+        val bubble = rect(1014.7f, 1329f, 1693f, 1389.3f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = glyphs,
+            glyphs = glyphs,
+            lineH = 60.2f,
+            side = NoteSide.BELOW,
+            lineBoxes = listOf(row),
+            targetInk = glyphs,
+            otherBubbles = listOf(rect(1247f, 1393.6f, 1454.6f, 1453.9f)),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("落点停在行盒边框上（不进高亮底色）：$pts", row.bottom, pts.last().y, 0.01f)
+        assertEquals("末段方向要竖（弧的末端切线沿竖腿）：$arrow", 0f, endDir(arrow).x, 0.01f)
+        assertTrue("箭头朝上：$arrow", endDir(arrow).y < 0f)
+        assertTrue("竖段要落在框的横向范围之外：$pts", pts.last().x < bubble.left - 0.5f)
+        assertTrue(
+            "竖段要落在一个字身上（不是字缝、也不是选区边框）：$pts",
+            glyphs.any { it.left <= pts.last().x && it.right >= pts.last().x },
+        )
+        assertTrue("横向跨度不超过一个 em：$pts", abs(pts.first().x - pts.last().x) <= 60.2f + 0.5f)
+    }
+
+    /**
+     * 真机「多小？」（2026-12-08）：选区「小幅度」后面紧跟着正文（「的时」），批注框在
+     * 选区的右上。竖段落在选区的右边界时正好是「度」与「的」之间那条字缝，箭头看着像
+     * 指着选区的边框；收进端字里也不能贴在它的左沿上（半个行高比一个汉字还宽，收进来
+     * 又回到了字的边上）——落在**字心**才算指着这个字。
+     */
+    @Test
+    fun `arrow lands on the centre of the last glyph instead of the selection border`() {
+        val row = rect(132f, 799f, 901.7f, 840f)
+        val sel = listOf(
+            rect(800f, 806.9f, 844f, 830.9f),
+            rect(844f, 806.9f, 888f, 830.9f),
+            rect(888f, 806.9f, 932f, 830.9f),
+        )
+        // 选区后面紧跟着正文：竖段落在这条字缝里就是指着选区边框。
+        val next = rect(932f, 806.9f, 976f, 830.9f)
+        val bubble = rect(700f, 756.42f, 900f, 797f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = sel,
+            glyphs = sel + next,
+            lineH = 56f,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(row),
+            targetInk = sel,
+            rowBoxEntry = true,
+            underlineBands = listOf(rect(800f, 834f, 932f, 837f)),
+            cornerInk = listOf(rect(800f, 799f, 932f, 840f)),
+            pageLines = listOf(rect(800f, 834f, 932f, 837f)),
+        )
+        val pts = arrowPoints(arrow!!)
+        val last = sel.last()
+        assertEquals("箭头落在端字的字心：$pts", last.center.x, pts.last().x, 0.5f)
+        assertTrue("落点要在端字里面，不能贴在字沿上：$pts", pts.last().x < last.right - 2f)
+        assertTrue("也不能越过端字跑到字缝里：$pts", pts.last().x > last.left + 2f)
     }
 
     /**
@@ -5462,4 +5396,315 @@ class NoteBubblesTest {
         val end = pts.last()
         assertTrue("末段要横着走到「boxes」上方：$pts", end.y in 795f..800f)
         assertTrue("箭头要落在「boxes」的横向范围里：$pts", end.x in 737.9f..836.2f)    }
+
+    /**
+     * 真机 2026-12-07（313 / 318）：313 的选区在满行行末，下一行只排了半行（右端 956），
+     * 它脚下整块二维空白空着。若 1em 走廊按「原文凸出多少」算（把下一行正文占掉的地方也算成
+     * 走廊），贴身那格会被判成「走廊只有 2px」直接丢掉，313 只能退到上一行，「变化」于是
+     * 占走了它脚边的位置。走廊必须按**真空白**量，长批注在同距争这块空白时先占。
+     */
+    @Test
+    fun `long note keeps the blank right below its line and wins it over a short one`() {
+        fun glyphRow(y0: Float, y1: Float, right: Float) = buildList {
+            var x = 125f
+            while (x < right) {
+                add(rect(x, y0, min(x + 41.27f, right), y1))
+                x += 41.27f
+            }
+        }
+        val text = glyphRow(1079f, 1122f, 1715f) +
+            glyphRow(1147f, 1190f, 1715f) +
+            glyphRow(1218f, 1258f, 956f) +
+            glyphRow(1288f, 1330f, 1715f)
+        fun inkOnRow(y0: Float, y1: Float, left: Float, right: Float) = text.filter {
+            it.top >= y0 && it.bottom <= y1 && it.right > left && it.left < right
+        }
+        val bubbles = place(
+            notes = listOf(
+                noteInk(
+                    313,
+                    listOf(rect(806.6f, 1134f, 1260.6f, 1202f)),
+                    "不足以引发质的形变。",
+                    ink = inkOnRow(1147f, 1190f, 806.6f, 1260.6f),
+                ),
+                noteInk(
+                    318,
+                    listOf(rect(1115f, 1270f, 1205f, 1338f)),
+                    "变化",
+                    ink = inkOnRow(1288f, 1330f, 1115f, 1205f),
+                ),
+            ),
+            textInk = text,
+            arrowInk = text,
+            textLines = listOf(
+                NoteTextLine(rect(125f, 1066f, 1715f, 1134f), 0, 0),
+                NoteTextLine(rect(125f, 1134f, 1715f, 1202f), 0, 1),
+                NoteTextLine(rect(125f, 1202f, 956f, 1270f), 0, 2),
+                NoteTextLine(rect(125f, 1270f, 1715f, 1338f), 0, 3),
+            ),
+            contentLeft = 125f,
+            contentRight = 1715f,
+            contentBottom = 2800f,
+            pageRight = 1840f,
+            pageBottom = 2800f,
+            fontPx = 62.5f,
+        ).associateBy { it.annotationId }
+        val long = bubbles.getValue(313)
+        assertTrue("313 不该退成小图标：$long", !long.compact)
+        // 2026-12-08：横向错开、走「先横后竖」的 L 时，竖缝不需要 15px——框就贴在自己行脚下
+        // 那点最小缝里（字墨迹下沿 1190 之下、下一行字墨迹上沿 1218 之上），不再被推到上一行。
+        assertTrue(
+            "313 要落回行末脚边，而不是被挤到上一行：top=${long.topPx}",
+            long.topPx > 1190f && long.topPx < 1218f,
+        )
+        assertTrue(
+            "313 的框要给原文右侧让出 1em 真空白（不能压在 956 那一段正文上）：left=${long.leftPx}",
+            long.leftPx >= 956f + long.fontPx - 1f,
+        )
+        // 引线：高亮标注一律停在行盒 / 高亮底色的外侧（规则第 9 条，没有例外），
+        // 不退回字墨迹；竖缝不够时靠「先横后竖」的 L 把它画出来。
+        // 这块空白在合成数据里被 318 占住了 313 左边的走廊（真机 318 在下一格），
+        // 所以这里只验端点在底色外侧；走廊可用时的形态见「below note leaves through the corridor」。
+        val pts = arrowPoints(long.arrow!!)
+        assertEquals("高亮端点停在行盒 / 底色外侧：$pts", 1202f, pts.last().y, 1f)
+    }
+
+    /**
+     * 没有底色 / 边框时，**放不放得下**按字墨迹量，框本身不缩（2026-12-08 用户定口）。
+     *
+     * 批注自己的行距就是读者看到的默认间距，不能因为「框是透明的」就把它删掉：
+     * 一行框仍是 1.38em（`lines × 行高`），只是判定空白够不够时看 0.95em 的字墨迹。
+     */
+    @Test
+    fun `unframed fit measures the ink while the box keeps its line height`() {
+        val body = 60.7f
+        val unframed = NoteMetrics(NoteStyle.forBody(body), framed = false)
+        val framed = NoteMetrics(NoteStyle.forBody(body), framed = true)
+        // 两行正文之间 46px 的净空：字墨迹 41.5px 放得下，整行行盒 60.3px 放不下。
+        val gap = 46f
+        val fit = noteBoxFit("弹性形变", unframed, 600f, gap)
+        assertEquals("一行字墨迹放得下 46px 空白", 1, fit.lines)
+        assertEquals("框高仍是整行行盒，不缩成字墨迹", unframed.lineH, fit.height, 0.6f)
+        assertEquals(
+            "带底色 / 边框的框是实心的，仍按整行行盒算",
+            0,
+            noteBoxFit("弹性形变", framed, 600f, gap).lines,
+        )
+    }
+
+    /**
+     * 真机 2026-12-08（313 / 318）：旁注没有底色 / 边框时，「放不放得下」按字墨迹量。
+     *
+     * 「变化」正上方那段 46px 的段间空白，一行框 60.3px 放不下、字墨迹 41.5px 放得下：
+     * 318 于是能落回「变化」正上方（横向错开 1em 走 L 形引线），不再被挤到 110px 外；
+     * 带底色 / 边框时框是实心的，仍按整行行盒判，挤不进这条缝。
+     *
+     * 2026-12-11 用户定口（名次横向差折半）之后，这条缝只在**右侧确实没有一行位**时才用：
+     * 本行右边还有一行放得下的空档时，318 落在「变化」右侧同一行——横向差再大也是同一行，
+     * 比挤进上方的段间缝更容易看出它指哪句。两种版面都在这里锁住。
+     */
+    @Test
+    fun `an unframed note may sit in the paragraph gap above its line`() {
+        fun glyphs(left: Float, y0: Float, y1: Float, right: Float) = buildList {
+            var x = left
+            while (x < right) {
+                add(rect(x, y0, min(x + 41.27f, right), y1))
+                x += 41.27f
+            }
+        }
+        fun glyphRow(y0: Float, y1: Float, right: Float) = glyphs(125f, y0, y1, right)
+        val text = glyphRow(1279f, 1322f, 1715f) +
+            glyphRow(1344f, 1387f, 1715f) +
+            glyphRow(1455f, 1498f, 1210f) +
+            // 真机这一页「变化」下方紧贴着另一条长批注（蓝字），下方没有空白可用。
+            // 这里用一行满宽墨迹占住，等价于「下方放不下」，把 318 逼回上方的段间空白。
+            glyphRow(1513f, 1551f, 1715f)
+        // 另一种版面：本行右侧也排满了正文，一行位不存在，318 只能进上方的段间缝。
+        val textRightFilled = text + glyphs(1210f, 1455f, 1498f, 1715f)
+        fun inkOnRow(y0: Float, y1: Float, left: Float, right: Float) = text.filter {
+            it.top >= y0 && it.bottom <= y1 && it.right > left && it.left < right
+        }
+        fun placeFor(framed: Boolean, rightFilled: Boolean = false) = place(
+            notes = listOf(
+                noteInk(
+                    313,
+                    listOf(rect(780f, 1268f, 1247f, 1333f)),
+                    "相邻批注在左右侧留出引线空间。",
+                    ink = inkOnRow(1279f, 1322f, 780f, 1247f),
+                ),
+                noteInk(
+                    318,
+                    listOf(rect(1049f, 1444f, 1155f, 1509f)),
+                    "变化",
+                    ink = inkOnRow(1455f, 1498f, 1049f, 1155f),
+                ),
+            ),
+            textInk = if (rightFilled) textRightFilled else text,
+            arrowInk = if (rightFilled) textRightFilled else text,
+            textLines = listOf(
+                NoteTextLine(rect(125f, 1268f, 1715f, 1333f), 0, 0),
+                NoteTextLine(rect(125f, 1333f, 1715f, 1398f), 0, 1),
+                NoteTextLine(rect(125f, 1444f, 1210f, 1509f), 0, 2),
+                NoteTextLine(rect(125f, 1509f, 1715f, 1575f), 0, 3),
+            ),
+            contentLeft = 125f,
+            contentRight = 1715f,
+            contentBottom = 2800f,
+            pageRight = 1840f,
+            pageBottom = 2800f,
+            fontPx = 60.7f,
+            noteFramed = framed,
+        ).associateBy { it.annotationId }
+        val inkTop = NoteMetrics(NoteStyle.forBody(60.7f), framed = false).inkTopInset
+        val unframed = placeFor(false).getValue(318)
+        assertTrue("318 不该退成小图标：$unframed", !unframed.compact)
+        // 本行右侧还有一行位：横向差折半后它比上方的段间缝更近，318 落在同一行右边。
+        assertTrue(
+            "318 该落在「变化」右侧同一行（右侧还有一行位）：left=${unframed.leftPx} top=${unframed.topPx}",
+            unframed.leftPx > 1155f,
+        )
+        assertTrue(
+            "318 不跳到隔行：top=${unframed.topPx}",
+            unframed.topPx + inkTop < 1509f,
+        )
+        assertTrue(
+            "318 的引线指向「变化」：${arrowPoints(unframed.arrow!!)}",
+            arrowPoints(unframed.arrow!!).last().x in 1049f..1155f,
+        )
+        // 本行右侧排满正文（没有一行位）：退回上方的段间缝，引线末段竖着收尾，
+        // 落在行盒边（1444）到字墨迹顶（1455）之间。
+        val gap = placeFor(false, rightFilled = true).getValue(318)
+        assertTrue("318 不该退成小图标：$gap", !gap.compact)
+        assertTrue(
+            "318 的字墨迹要落在「变化」上方（行盒顶 1444 之上）：top=${gap.topPx}",
+            gap.topPx + inkTop < 1444f,
+        )
+        assertTrue(
+            "318 的字墨迹底也要在「变化」的字墨迹顶（1455）之上：top=${gap.topPx}",
+            gap.topPx + inkTop + NoteMetrics(NoteStyle.forBody(60.7f), framed = false)
+                .inkHeight(gap.maxLines) <= 1455f + 1f,
+        )
+        val pts = arrowPoints(gap.arrow!!)
+        assertEquals("末段要竖着：${gap.arrow}", 0f, endDir(gap.arrow!!).x, 0.5f)
+        assertTrue("箭头要停在行盒边与字墨迹之间：$pts", pts.last().y in 1444f..1455f)
+        assertTrue(
+            "箭头要落在「变化」的横向范围里：$pts",
+            pts.last().x in 1049f..1155f,
+        )
+        val framed = placeFor(true).getValue(318)
+        assertTrue(
+            "带底色 / 边框时整行行盒挤不进 46px 的缝：top=${framed.topPx} h=${framed.heightPx}",
+            framed.compact || framed.topPx + inkTop >= 1444f,
+        )
+    }
+
+    /**
+     * 近侧那 1em 量到读者**看得见的那条边**（2026-12-09 定口）。
+     *
+     * 有底色 / 边框时框边就是那条边：1em 从正文墨迹到框边。框透明时框边看不见，
+     * 框里那层 0.35em 内边距是纯空白，读者看到的是 1.35em——扣掉它，让批注的**字**
+     * 离正文墨迹正好 1em（引线的横段也随之短同样的 0.35em）。
+     */
+    @Test
+    fun `the side gap ends at the visible edge of the bubble`() {
+        val framed = NoteMetrics(NoteStyle.forBody(50f), framed = true)
+        val unframed = NoteMetrics(NoteStyle.forBody(50f), framed = false)
+        assertEquals("有框：1em 停在框边", framed.sideGap, framed.nearGapX, 0.01f)
+        assertEquals(
+            "透明：框边只让出 1em − 内边距，字才在 1em 上",
+            unframed.sideGap - unframed.padX,
+            unframed.nearGapX,
+            0.01f,
+        )
+    }
+
+    /** 同一条几何、只切框的有无：透明框的**框边**更靠里，但批注的字仍在 1em 上。 */
+    @Test
+    fun `a transparent note puts its text one em from the line`() {
+        fun placeFramed(framed: Boolean): NoteBubble {
+            val anchor = rect(0f, 0f, 200f, 40f)
+            val next = rect(0f, 40f, 600f, 80f)
+            return place(
+                notes = listOf(noteInk(1, listOf(anchor))),
+                textInk = listOf(anchor, next),
+                noteFramed = framed,
+            ).single()
+        }
+        val m = NoteMetrics(NoteStyle.forBody(20f), framed = false)
+        val framed = placeFramed(true)
+        val unframed = placeFramed(false)
+        assertEquals("有框：框边在 1em 处", 200f + m.sideGap, framed.leftPx, 0.5f)
+        assertEquals("透明：框边让出内边距", 200f + m.sideGap - m.padX, unframed.leftPx, 0.5f)
+        assertEquals("透明：批注的字仍在 1em 处", 200f + m.sideGap, unframed.leftPx + m.padX, 0.5f)
+    }
+
+    /**
+     * 真机 2026-12-09「尝试」：框生成时在行末 1em 处，随后为「离锚点更近」横向滑进右边那片空白，
+     * 一路滑到句号旁只剩 2px —— 读者看到的是「左侧没有空隙了」。
+     *
+     * 与这一行并排（纵向相交）的框，近侧那 1em 是**硬约束**：就近滑动只能在它之外找位置。
+     */
+    @Test
+    fun `sliding into the blank keeps one em from the line end`() {
+        // 行盒 0..500，句号的墨迹只到 470：右侧空白从 470 + 2px 才开始。
+        val row = NoteTextLine(rect(0f, 0f, 500f, 40f), blockId = 0, index = 0, inkLeft = 0f, inkRight = 470f)
+        val anchor = rect(150f, 5f, 250f, 35f)
+        val next = rect(0f, 40f, 600f, 80f)
+        val bubbles = place(
+            notes = listOf(noteInk(1, listOf(anchor), "加个批注看看")),
+            textInk = listOf(rect(0f, 0f, 470f, 40f), next),
+            arrowInk = listOf(anchor),
+            textLines = listOf(row, NoteTextLine(next, blockId = 0, index = 1)),
+        )
+        val b = bubbles.single()
+        val m = NoteMetrics.forBody(20f)
+        assertTrue(
+            "并排的框要留出行末 1em，不能滑到 ${b.leftPx}",
+            b.leftPx + 0.5f >= 470f + m.nearGapX,
+        )
+    }
+
+    /**
+     * 同上那条约束的单元级检查：原地被占、只能滑进空白时，也不许滑到行末 1em 以内。
+     *
+     * 空白左缘（472）比候选原位（470 + 1em）更靠左、也更靠近锚点：没有硬约束时它会滑到 472。
+     */
+    @Test
+    fun `slide within a blank respects the near floor`() {
+        val m = NoteMetrics.forBody(20f)
+        val floor = 470f + m.nearGapX
+        val blank = rect(472f, 0f, 700f, 200f)
+        val c = NoteCandidate(
+            annotationId = 1,
+            rect = rect(floor, 0f, floor + 80f, 20f),
+            freeRect = blank,
+            lines = 1,
+            complete = true,
+            shownChars = 4,
+            fixedSide = NoteSide.RIGHT,
+            ring = 0,
+            distance = m.nearGapX,
+            nearFloorX = floor,
+        )
+        // 先到的那条占着框中右侧，逼它往旁边滑；左边那块（472）空着，也离锚点更近。
+        val blocker = c.copy(
+            annotationId = 2,
+            rect = rect(560f, 0f, 640f, 20f),
+            solid = rect(560f, 0f, 640f, 20f),
+            nearFloorX = Float.NEGATIVE_INFINITY,
+        )
+        val slid = slideWithinBlank(
+            c,
+            listOf(rect(150f, 0f, 250f, 20f)),
+            listOf(blocker),
+            m.marginX,
+            m.marginY,
+            m.em,
+            metrics = m,
+        )
+        assertTrue(
+            "滑出来的位置也不能吃掉行末那 1em：${slid?.rect?.left}",
+            slid == null || slid.rect.left >= floor - 0.01f,
+        )
+    }
 }

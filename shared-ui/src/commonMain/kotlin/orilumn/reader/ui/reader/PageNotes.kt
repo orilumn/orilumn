@@ -27,17 +27,20 @@ import kotlin.time.TimeSource
  * 布点是本页最贵的一笔（实测 100~900ms，冷启动能到 4s 量级），而一页在一次翻页里会被
  * 求两遍：起手时它先当「目标槽」，落地又变成「当前槽」。留几页结果，同一页就只算一次。
  *
+ * **失效按页指纹判**（见 [pageAnnotationFingerprint]）：批注不影响正文版面，只有与本页
+ * 字符区间重叠的标注才影响本页布点——改一条批注只作废落在它身上的那一页（跨章界时
+ * 另一侧那页），同章其他页与邻章的缓存原样保住。
  * 键由调用方给（页身份），失效由 [PageNoteMemo] 的持有者负责：`remember` 的键一变就整只换新。
  * **只在主线程读写**（后台车道算完交回主线程再写，见 [PageNoteLane]）。
  */
 internal class PageNoteMemo(
     private val capacity: Int = 6,
-    /** 章 → 标注代数（[AnnotationState.generationOf]）：判条目还有没有效。 */
-    private val generationOf: (chapter: Int) -> Int = { 0 },
+    /** 章 → 当前标注列表（[AnnotationState.annotationsFor]）：页有效性按指纹判。 */
+    private val annotationsOf: (chapter: Int) -> List<Annotation>?,
 ) {
 
-    /** 一条布点结果 + 它算出来时那一章的标注代数。 */
-    private data class Entry(val generation: Int, val bubbles: List<NoteBubble>)
+    /** 一条布点结果 + 它算出来时那一页的指纹。 */
+    private data class Entry(val fingerprint: Long, val bubbles: List<NoteBubble>)
 
     private val entries = LinkedHashMap<String, Entry>()
 
@@ -65,29 +68,86 @@ internal class PageNoteMemo(
     /**
      * 取一页的结果；取到就算「刚用过」（挪到队尾，少被挤掉）。
      *
-     * 有效性按**这一章自己的标注代数**判，而不是「全局修订号一变就把整只缓存换新」：
-     * 换章时标注状态会连续两次 bump（清空 + 读回），整只换新会让刚看过的上一章一起作废，
-     * 翻回去只能重算——那正是「回翻比正翻慢」的来源。
+     * 有效性按**页指纹**判：与本页字符区间重叠的标注变了才算变——改别页的批注、改别章的
+     * 批注都不动本页指纹，缓存保住（旧口径按「章代数」一刀切，改一条整章作废，回翻与
+     * 预热都要白算）。指纹取不到（标注还没读回来）同样按未命中处理：空结果不能存。
      */
-    fun get(key: String, chapter: Int): List<NoteBubble>? {
+    fun get(chapter: Int, charStart: Int, charEnd: Int): List<NoteBubble>? {
+        val fp = fingerprint(chapter, charStart, charEnd) ?: return null
+        val key = pageNoteKey(chapter, charStart, charEnd)
         val value = entries.remove(key) ?: return null
-        if (value.generation != generationOf(chapter)) return null
+        if (value.fingerprint != fp) return null
         entries[key] = value
         return value.bubbles
     }
 
     /** 只问「有没有」，**不动**最近使用序（预热前判重，不该把冷页顶成热页）。 */
-    fun contains(key: String, chapter: Int): Boolean =
-        entries[key]?.generation == generationOf(chapter)
+    fun contains(chapter: Int, charStart: Int, charEnd: Int): Boolean {
+        val fp = fingerprint(chapter, charStart, charEnd) ?: return false
+        return entries[pageNoteKey(chapter, charStart, charEnd)]?.fingerprint == fp
+    }
 
-    fun put(key: String, chapter: Int, value: List<NoteBubble>) {
+    /**
+     * 存一页的结果。[fingerprint] 由调用方给、**起算前捕获**（见 [pageAnnotationFingerprint]）：
+     * 车道在算的途中标注又变了，存下的也是旧指纹，下次查询自然未命中——按新指纹缓存旧列表
+     * 算出来的结果，会把旧气泡一直端下去。
+     */
+    fun put(
+        chapter: Int,
+        charStart: Int,
+        charEnd: Int,
+        value: List<NoteBubble>,
+        fingerprint: Long,
+    ) {
+        val key = pageNoteKey(chapter, charStart, charEnd)
         entries.remove(key)
         if (entries.size >= capacity) {
             entries.keys.firstOrNull()?.let { entries.remove(it) }
         }
-        entries[key] = Entry(generationOf(chapter), value)
+        entries[key] = Entry(fingerprint, value)
+    }
+
+    /** 这一页当前的指纹；`null` = 本章标注还没读回来（判不了有效性，按未命中处理）。 */
+    fun fingerprint(chapter: Int, charStart: Int, charEnd: Int): Long? {
+        val all = annotationsOf(chapter) ?: return null
+        return pageAnnotationFingerprint(all, charStart, charEnd)
     }
 }
+
+/**
+ * 页指纹：与本页字符区间**重叠**的标注的合并哈希（FNV-1a，64 位）。
+ *
+ * 只有这些标注能影响本页布点——墨迹、障碍、高亮带、划线带、引线走廊都从它们来；
+ * 与本页不重叠的标注怎么变都不动指纹，那一页的缓存就继续有效。这是「改一条批注
+ * 只重算它落在的那一页」的判据（批注是纯覆盖层，不进正文版面，页与页之间互不牵连；
+ * 唯一例外是跨章界的标注，它两页都沾，两页指纹都会变）。
+ *
+ * 进指纹的字段 = 布点会读的：id（排序与命中身份）、区间、类别、线型、颜色、批注文字；
+ * 不读的不进（摘录、时间戳）——回填摘录不该引发白算。
+ */
+internal fun pageAnnotationFingerprint(all: List<Annotation>, charStart: Int, charEnd: Int): Long {
+    var h = FNV_OFFSET_BASIS
+    for (a in all) {
+        if (a.charEnd <= charStart || a.charStart >= charEnd) continue
+        h = fnvMix(h, a.id)
+        h = fnvMix(h, a.charStart.toLong())
+        h = fnvMix(h, a.charEnd.toLong())
+        h = fnvMix(h, a.kind.ordinal.toLong())
+        h = fnvMix(h, a.lineStyle.ordinal.toLong())
+        h = fnvMix(h, (a.color ?: 0).toLong())
+        val note = a.note
+        h = fnvMix(h, if (note == null) -1L else note.length.toLong())
+        if (note != null) {
+            for (c in note) h = fnvMix(h, c.code.toLong())
+        }
+    }
+    return h
+}
+
+private const val FNV_OFFSET_BASIS: Long = -3750763034362895579L // 0xcbf29ce484222325
+private const val FNV_PRIME: Long = 1099511628211L
+
+private fun fnvMix(h: Long, v: Long): Long = (h xor v) * FNV_PRIME
 
 /**
  * 旁注布点的**后台车道**（用户层）。
@@ -136,6 +196,8 @@ internal class PageNoteLane(
         collapseAll: Boolean,
         /** 小图标的 em（物理像素）：固定大小，见 [NOTE_ICON_FONT_DP]。 */
         iconEmPx: Float,
+        /** 框有没有看得见的底 / 边框（见 [noteBubblePlacements] 的 `noteFramed`）。 */
+        noteFramed: Boolean,
     ): List<NoteBubble> = computePageNotes(
         content = content,
         chapter = chapter,
@@ -154,6 +216,7 @@ internal class PageNoteLane(
         fontScale = fontScale,
         collapseAll = collapseAll,
         iconEmPx = iconEmPx,
+        noteFramed = noteFramed,
     )
 }
 
@@ -200,6 +263,11 @@ internal fun rememberPageNotes(
     fontScale: Float,
     /** 读者打开了「折叠所有批注」（`ReaderSettings.noteCollapseAll`）：整页只留小图标。 */
     collapseAll: Boolean,
+    /**
+     * 框有没有看得见的底 / 边框（`ReaderSettings.noteBackground || noteBorder`）。
+     * 没有时布点只按字墨迹占位，行距那一段不白占（见 [noteBubblePlacements]）。
+     */
+    noteFramed: Boolean,
     lane: PageNoteLane,
     memo: PageNoteMemo,
     /** 标注修订号（[AnnotationState.revision]）：只当「这一页要重算一遍」的触发键，不进缓存判据。 */
@@ -224,7 +292,7 @@ internal fun rememberPageNotes(
     var bubbles by remember(pageKey) {
         // 命中缓存的那一页直接有结果（翻页的当前页、落地后的新页都走这里）：
         // 首帧就有旁注，不会先空一帧再冒出来。
-        mutableStateOf(memo.get(pageKey, chapter).orEmpty())
+        mutableStateOf(memo.get(chapter, charStart, charEnd).orEmpty())
     }
     // 输入一律走 `rememberUpdatedState`，**不进 effect 的键**：见下面的 KDoc。
     val contentNow by rememberUpdatedState(content)
@@ -238,14 +306,15 @@ internal fun rememberPageNotes(
     // 写进缓存 ⇒ 下一轮又从头算，同一页连算三遍还一直「没算完」（真机 2026-11-01：
     // 同一页 3 秒内 NOTE-LAYOUT 三次，翻页进去旁注仍然晚到）。
     LaunchedEffect(
-        pageKey, memo, lane, content != null, bodyFontPx, fontScale, decorRevision, notesReady,
+        pageKey, memo, lane, content != null, bodyFontPx, fontScale, collapseAll, noteFramed,
+        decorRevision, notesReady,
     ) {
         val c = contentNow ?: run {
             bubbles = emptyList()
             return@LaunchedEffect
         }
         // 缓存里有就直接用（含「这一章的标注还没读回来、但之前算过」的情形：那时算的才作数）。
-        val cached = memo.get(pageKey, chapter)
+        val cached = memo.get(chapter, charStart, charEnd)
         if (cached != null) {
             bubbles = cached
             return@LaunchedEffect
@@ -256,6 +325,10 @@ internal fun rememberPageNotes(
             bubbles = emptyList()
             return@LaunchedEffect
         }
+        // 这次计算用的列表与它的指纹**同一时刻取同一份**：指纹在起算前捕获，算完按它入缓存
+        //（见 [PageNoteMemo.put]）——计算途中标注再变，旧结果下次自然未命中，不会端出旧气泡。
+        val notes = annotationsNow
+        val fingerprint = pageAnnotationFingerprint(notes, charStart, charEnd)
         // 算完就写缓存，**不受取消影响**：快翻/重组打断这一轮时，这一页的结果照样留下，
         // 下次进来是命中而不是重算（布点几百毫秒，白算一次就是肉眼可见的晚到）。
         // 但**表已经换掉**（改字号 / 改版式）时结果没人要：起算前就退出，别占住单线程车道
@@ -272,7 +345,7 @@ internal fun rememberPageNotes(
                         chapter = chapter,
                         charStart = charStart,
                         charEnd = charEnd,
-                        annotations = annotationsNow,
+                        annotations = notes,
                         contentLeft = geom.left,
                         contentTop = geom.top,
                         contentRight = geom.right,
@@ -283,13 +356,14 @@ internal fun rememberPageNotes(
                         fontScale = fontScale,
                         collapseAll = collapseAll,
                         iconEmPx = iconEmPx,
+                        noteFramed = noteFramed,
                     )
                 }
             } ?: return@withContext
             // 结果只写回还活着的那张表：旧的算完时表已经换掉，它的结果不能盖到新结果上
             //（`bubbles` 这个状态跨表保留，见上面 remember 的注释）。
             if (!memo.alive) return@withContext
-            memo.put(pageKey, chapter, computed)
+            memo.put(chapter, charStart, charEnd, computed, fingerprint)
             bubbles = computed
         }
     }
@@ -306,8 +380,13 @@ private data class NoteGeom(
     val pageHeight: Float,
 )
 
-/** [rememberPageNotes] 的实体：只在缓存未命中时跑一次（开一次 NOTE-LAYOUT 计时）。 */
-private fun computePageNotes(
+/**
+ * [rememberPageNotes] 的实体：只在缓存未命中时跑一次（开一次 NOTE-LAYOUT 计时）。
+ *
+ * `internal` 只为性能探针（`NoteBubblesPerfProbe`）能直接量**生产同一份整页计算**；
+ * 组合路径仍只经 [rememberPageNotes] 进入。
+ */
+internal fun computePageNotes(
     content: PageContent,
     chapter: Int,
     charStart: Int,
@@ -326,6 +405,8 @@ private fun computePageNotes(
     collapseAll: Boolean,
     /** 小图标的 em（物理像素，[NOTE_ICON_FONT_DP] × 密度）：固定大小，与批注字号 / 正文字号无关。 */
     iconEmPx: Float,
+    /** 框有没有看得见的底 / 边框：没有时布点只按字墨迹占位（见 [noteBubblePlacements]）。 */
+    noteFramed: Boolean,
 ): List<NoteBubble> {
     val lines = content.lines.orEmpty()
     val shift = if (lines.isEmpty()) {
@@ -451,6 +532,29 @@ private fun computePageNotes(
             arrowLines = annotationLines,
         )
     }
+    // 高亮底色铺满整行行盒：布点把本页所有高亮带都当障碍（不只是有批注文字的那些），
+    // 批注的字墨迹才不会落在读者的高亮色里（2026-12-11 真机「拉动弹簧」）。
+    // 划线标注不算：它只画一条线，行盒其余部分仍是空白。
+    val highlightBands = if (collapseAll) {
+        emptyList()
+    } else {
+        annotations
+            .filter { it.chapter == chapter && it.kind == AnnotationKind.Highlight }
+            .flatMap { a ->
+                pageInkRects(
+                    drawer = drawer,
+                    lines = lines,
+                    chapter = chapter,
+                    charStart = a.charStart,
+                    charEnd = a.charEnd,
+                    pageImages = content.pageImages,
+                    pageBackgrounds = content.pageBackgrounds,
+                    frameLead = content.pageFrameLead,
+                    contentLeft = contentLeft,
+                    contentTop = contentTop,
+                )
+            }
+    }
     val noteLayoutMark = TimeSource.Monotonic.markNow()
     val noteInkList = notes.mapNotNull { a ->
             val rects = pageInkRects(
@@ -527,6 +631,8 @@ private fun computePageNotes(
         collapseAll = collapseAll,
         // 小图标是固定大小的记号（约 16.5 号）：批注字号、正文字号怎么调都不变。
         iconEmPx = iconEmPx,
+        noteFramed = noteFramed,
+        highlightBands = highlightBands,
     )
     // 真机计时留档（P5）：只在按页缓存失效时打一行，翻页 / 改批注才出现。
     // geo = 本页整页几何（行 / 逐字墨迹 / 圆点），ink = 各条批注自己的墨迹，
@@ -604,6 +710,8 @@ internal fun WarmAdjacentPageNotes(
     fontScale: Float,
     /** 折叠所有批注（同 [rememberPageNotes]）：预热出来的也是小图标，翻过去直接命中。 */
     collapseAll: Boolean,
+    /** 框有没有看得见的底 / 边框（同 [rememberPageNotes]）：预热与翻页那次必须同一个口径。 */
+    noteFramed: Boolean,
     lane: PageNoteLane,
     memo: PageNoteMemo,
     /** 最近翻页方向（+1 前 / -1 后 / 0 无）：预热先排需求最大的一侧。 */
@@ -617,7 +725,7 @@ internal fun WarmAdjacentPageNotes(
     LaunchedEffect(
         pos, host, memo, lane, dataVersion,
         contentLeft, contentTop, contentRight, contentBottom, pageWidth, pageHeight,
-        bodyFontPx, fontScale, collapseAll,
+        bodyFontPx, fontScale, collapseAll, noteFramed,
     ) {
         val anchor = pos ?: return@LaunchedEffect
         val hostNow = hostRef.value
@@ -643,7 +751,7 @@ internal fun WarmAdjacentPageNotes(
                 continue
             }
             val key = pageNoteKey(target.chapter, target.slice.charStart, target.slice.charEnd)
-            if (memo.contains(key, target.chapter)) {
+            if (memo.contains(target.chapter, target.slice.charStart, target.slice.charEnd)) {
                 Logger.d("Orilumn.NOTE", "NOTE-WARM skip d=$d key=$key reason=cached")
                 continue
             }
@@ -665,6 +773,10 @@ internal fun WarmAdjacentPageNotes(
                 bgImages = emptyMap(),
                 rasterKey = null,
                 pageFrameLead = runCatching { hostNow.pageFrameLead(target) }.getOrDefault(0),
+            )
+            // 指纹与布点列表同源（见 [PageNoteMemo.put]）：起算前捕获，算完按它入缓存。
+            val fingerprint = pageAnnotationFingerprint(
+                chapterAnnotations, target.slice.charStart, target.slice.charEnd,
             )
             withContext(NonCancellable) {
                 // 表已被换掉（改字号 / 改版式）：这份预热结果没人要，别占车道（见 PageNoteMemo.alive）。
@@ -689,13 +801,17 @@ internal fun WarmAdjacentPageNotes(
                             fontScale = fontScale,
                             collapseAll = collapseAll,
                             iconEmPx = iconEmPx,
+                            noteFramed = noteFramed,
                         )
                     }
                 } ?: return@withContext
                 if (!memo.alive) return@withContext
                 // 写回也在 NonCancellable 里：否则「刚算完就被下一次翻页取消」，
                 // 结果算完却写不进缓存，白算一遍（快翻时每一页都重算）。
-                memo.put(key, target.chapter, bubbles)
+                memo.put(
+                    target.chapter, target.slice.charStart, target.slice.charEnd,
+                    bubbles, fingerprint,
+                )
                 Logger.d(
                     "Orilumn.NOTE",
                     "NOTE-WARM done d=$d key=$key n=${bubbles.size} " +

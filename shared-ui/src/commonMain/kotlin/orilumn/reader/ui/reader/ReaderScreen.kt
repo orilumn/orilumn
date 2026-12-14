@@ -4169,16 +4169,22 @@ fun ReaderScreen(
             }
             // 布点结果按页留几页：同一次翻页里，目标页起手先当目标槽、落地又变成当前槽；
             // 留一份就不必算两遍（布点是本页最贵的一笔，几百毫秒量级）。
-            // 有效性按「那一章的标注代数」判（见 PageNoteMemo），所以这里**不用**拿标注修订号
-            // 当键：修订号在换章时会连续 bump，整只换新会让刚看过的上一章一起作废。
+            // 有效性按「页指纹」判（见 PageNoteMemo）：只有与页字符区间重叠的标注影响这一页，
+            // 改一条批注只重算它落在的那一页。所以这里**不用**拿标注修订号当键：修订号在
+            // 换章时会连续 bump，整只换新会让刚看过的上一章一起作废。
             val noteMemo = remember(
                 noteTextSizer, profile.bodyPx, settings.noteFontScale, settings.noteCollapseAll,
+                // 有没有底 / 边框决定框按行盒还是字墨迹占位：换了就得重排（缓存里的框高不同）。
+                settings.noteBackground, settings.noteBorder,
                 hostRevision, displayRevision, contentLeft, contentTop, contentRight, contentBottom,
                 pxWidth, pxHeight, annotationState,
-            ) { PageNoteMemo(generationOf = annotationState::generationOf) }
+            ) { PageNoteMemo(annotationsOf = annotationState::annotationsFor) }
             // 换新表就把旧表作废：拖批注字号时每挪一格都会换表，旧表排队的布点请求若照跑，
             // 会把单线程车道堵住几十秒（2026-11-02 真机：拖 6 秒堵 94 秒，当前页批注久不出来）。
             DisposableEffect(noteMemo) { onDispose { noteMemo.dispose() } }
+            // 有底 / 有边框时框铺满整行行盒（可见的框就是它）；两者都关掉时框只由字墨迹占地，
+            // 布点与绘制同用这一个口径（见 `noteBubblePlacements` 的 `noteFramed`）。
+            val noteFramed = settings.noteBackground || settings.noteBorder
             // 落定后预热前后邻页的旁注：车道是异步的，不预热的话冷页要等算完才出现
             //（真机 600~1600ms 的「页面先空着，旁注后冒出来」）。预热后翻过去是缓存命中，
             // 旁注跟着目标页一起滑进来。
@@ -4197,6 +4203,7 @@ fun ReaderScreen(
                 bodyFontPx = profile.bodyPx,
                 fontScale = settings.noteFontScale,
                 collapseAll = settings.noteCollapseAll,
+                noteFramed = noteFramed,
                 lane = noteLane,
                 memo = noteMemo,
                 directionProvider = { ctl.session.direction },
@@ -4216,6 +4223,7 @@ fun ReaderScreen(
                 bodyFontPx = profile.bodyPx,
                 fontScale = settings.noteFontScale,
                 collapseAll = settings.noteCollapseAll,
+                noteFramed = noteFramed,
                 lane = noteLane,
                 memo = noteMemo,
                 decorRevision = annotationState.revision,
@@ -4240,6 +4248,7 @@ fun ReaderScreen(
                 bodyFontPx = profile.bodyPx,
                 fontScale = settings.noteFontScale,
                 collapseAll = settings.noteCollapseAll,
+                noteFramed = noteFramed,
                 lane = noteLane,
                 memo = noteMemo,
                 decorRevision = annotationState.revision,

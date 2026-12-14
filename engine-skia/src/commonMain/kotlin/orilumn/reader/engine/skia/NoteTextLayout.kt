@@ -47,7 +47,7 @@ data class NoteTextSpec(
  *
  * [lines] 的区间一律以 [text] 为坐标系：截断时 [text] 是「原文前缀 + 省略号」，
  * 于是绘制侧判定末行的条件（`range.last` 是否到文本末尾）无需任何特判。
- * 多段文本按 `\n` 分段的**段末行同样不拉伸**（判据是全仓唯一的 `isLastLineOf`）。
+ * 批注文字**一律左对齐、不拉伸**（2026-12-10 用户定口，见 [breakText]）。
  *
  * @property text 实际要画的文本（未截断时 == 原文；截断时末尾是 [ELLIPSIS]）
  * @property lines 逐行字符区间与行高（不含 Y 坐标，由调用方按行序堆叠）
@@ -129,8 +129,11 @@ object NoteTextLayout {
         }
         val width = widthPx.coerceAtLeast(1)
         val breaker = spec.breaker()
+        // 对齐恒为左对齐（2026-12-10 用户定口）：批注是便签不是正文，窄框里两端对齐会把
+        // slack 摊进十来条 CJK 字缝、字距被明显撑开。断行器收 alignment 但不参与断点
+        // （断点纯按宽度算），这里传 LEFT 只是把口径写诚实。
         val natural = breaker.breakLines(
-            text, fontPx, lineHeightRatio, width, TextAlign.JUSTIFY, null,
+            text, fontPx, lineHeightRatio, width, TextAlign.LEFT, null,
             spec.families, spec.weight, spec.italic, spec.monospace, 0f,
         )
         if (natural.size <= maxLines) {
@@ -165,7 +168,10 @@ object NoteTextLayout {
         }
         val rendered = text.substring(0, cut) + ELLIPSIS
         // 渲染文本 = 原文前缀 + 省略号 ⇒ 省略号的坐标就是 cut（也是渲染文本的末字）。
-        kept.add(BrokenLine(cut..cut, last.heightPx))
+        // 末行保留的是原文 `lineStart..cut-1` 这一段**再加上**末尾的省略号；区间必须从
+        // lineStart 起，只写 `cut..cut` 会把这一行原有的字全丢掉、只剩一个省略号
+        // （2026-12-11 真机：两行批注第二行只显示「…」）。
+        kept.add(BrokenLine(lineStart..cut, last.heightPx))
         val shown = totalChars - text.substring(cut).count { it != '\n' }
         return NoteTextBreak(rendered, kept, natural.size, shown, totalChars)
     }
@@ -199,7 +205,8 @@ object NoteTextLayout {
                     range = line.range,
                     yTop = y,
                     yBottom = y + line.heightPx,
-                    alignment = TextAlign.JUSTIFY,
+                    // 与断行侧同口径：左对齐，不拉伸（2026-12-10 用户定口，见 [breakText]）。
+                    alignment = TextAlign.LEFT,
                     fontSizePx = fontPx,
                     lineHeightRatio = lineHeightRatio,
                     tag = null,

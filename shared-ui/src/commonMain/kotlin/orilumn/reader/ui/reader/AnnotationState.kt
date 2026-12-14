@@ -65,43 +65,6 @@ class AnnotationState(private val host: ReaderHost) {
     /** 预读在途的章：同一章不重复读（快速翻章时 effect 会连着起两次）。 */
     private val prefetching = mutableSetOf<Int>()
 
-    /**
-     * 章 → 标注代数：**这一章的标注内容**每变一次 +1。
-     *
-     * 与 [revision] 的区别：进出章时 [revision] 会连续 bump（清空 + 读回），代数只在内容
-     * 真的变了时才变。旁注缓存（`PageNoteMemo`）按它判有效性——否则翻到下一章再翻回来，
-     * 上一章刚算好的旁注全部作废，只能重算（真机 2026-11-01：回翻的那一页旁注晚到近一秒）。
-     */
-    private val generations = mutableMapOf<Int, Int>()
-    /** 每章上一次见到的标注内容（判「真的变了没有」）。 */
-    private val snapshots = mutableMapOf<Int, List<Annotation>>()
-
-    /** [chapter] 这一章当前的标注代数（没变过就是 0）。 */
-    fun generationOf(chapter: Int): Int = generations[chapter] ?: 0
-
-    /** 记一笔：这一章的标注内容若与上次不同，代数 +1（进出章时是同一份，不白作废缓存）。 */
-    private fun noteContentChanged() {
-        val ch = chapter
-        if (ch < 0) return
-        if (snapshots[ch] == annotations) return
-        snapshots[ch] = annotations
-        generations[ch] = (generations[ch] ?: 0) + 1
-    }
-
-    /**
-     * 预读回来的内容记成 [chapter] 的内容基线：进章时摆的是同一份 ⇒ [noteContentChanged] 认为
-     * 「没变」，代数不动，按当前代数存下的布点结果继续有效。
-     *
-     * 之前见过这一章、且这次读回的内容不同 ⇒ 代数 +1（旧布点结果作废，翻过去重算）。
-     * 从没见过（基线为空）时**不** +1：那时还没有任何结果按别的代数存过。
-     */
-    private fun adoptBaseline(chapter: Int, list: List<Annotation>) {
-        val old = snapshots[chapter]
-        if (old == list) return
-        snapshots[chapter] = list
-        if (old != null) generations[chapter] = (generations[chapter] ?: 0) + 1
-    }
-
     /** 放进预读表并按最近使用淘汰（容量见 [PREFETCH_CAPACITY]）。 */
     private fun putPrefetched(
         current: Map<Int, List<Annotation>>,
@@ -138,8 +101,6 @@ class AnnotationState(private val host: ReaderHost) {
             annotations = warm
             loaded = true
             revision++
-            // 预读时已记过基线，同一份内容不算变 ⇒ 代数不 +1，预热好的旁注继续有效。
-            noteContentChanged()
             backfillQuotes(chapter)
             return
         }
@@ -158,7 +119,6 @@ class AnnotationState(private val host: ReaderHost) {
         annotations = sort(read)
         loaded = true
         revision++
-        noteContentChanged()
         backfillQuotes(chapter)
     }
 
@@ -185,7 +145,6 @@ class AnnotationState(private val host: ReaderHost) {
         if (chapter == this.chapter) return
         val list = sort(read)
         prefetched = putPrefetched(prefetched, chapter, list)
-        adoptBaseline(chapter, list)
     }
 
     /** 预读 [chapter] 的前后两章（先备前向，翻页方向以向前为常态）。 */
@@ -225,7 +184,6 @@ class AnnotationState(private val host: ReaderHost) {
         annotations = sort(read)
         loaded = true
         revision++
-        noteContentChanged()
     }
 
     /** 长按命中：包含 [charOffset] 的最后一条（同起点后加的优先），不查库。 */
@@ -241,7 +199,6 @@ class AnnotationState(private val host: ReaderHost) {
         val pending = annotation.copy(id = nextTempId())
         annotations = sort(annotations + pending)
         revision++
-        noteContentChanged()
         val saved = try {
             host.addAnnotation(annotation)
         } catch (c: kotlinx.coroutines.CancellationException) {
@@ -252,19 +209,16 @@ class AnnotationState(private val host: ReaderHost) {
         if (saved == null) {
             annotations = annotations.filterNot { it.id == pending.id }
             revision++
-            noteContentChanged()
             return null
         }
         // 落库期间可能已经换章（或离开阅读面）：旧章的记录不能混进新章列表。
         if (chapter != pending.chapter) {
             annotations = annotations.filterNot { it.id == pending.id }
             revision++
-            noteContentChanged()
             return saved
         }
         annotations = sort(annotations.filterNot { it.id == pending.id } + saved)
         revision++
-        noteContentChanged()
         return saved
     }
 
@@ -273,7 +227,6 @@ class AnnotationState(private val host: ReaderHost) {
         val old = annotations.firstOrNull { it.id == annotation.id } ?: return false
         annotations = sort(annotations.map { if (it.id == annotation.id) annotation else it })
         revision++
-        noteContentChanged()
         val ok = try {
             host.updateAnnotation(annotation)
         } catch (c: kotlinx.coroutines.CancellationException) {
@@ -284,7 +237,6 @@ class AnnotationState(private val host: ReaderHost) {
         if (!ok) {
             annotations = sort(annotations.map { if (it.id == old.id) old else it })
             revision++
-            noteContentChanged()
         }
         return ok
     }
@@ -294,7 +246,6 @@ class AnnotationState(private val host: ReaderHost) {
         val old = annotations.firstOrNull { it.id == id } ?: return false
         annotations = annotations.filterNot { it.id == id }
         revision++
-        noteContentChanged()
         val ok = try {
             host.deleteAnnotation(id)
         } catch (c: kotlinx.coroutines.CancellationException) {
@@ -305,7 +256,6 @@ class AnnotationState(private val host: ReaderHost) {
         if (!ok) {
             annotations = sort(annotations + old)
             revision++
-            noteContentChanged()
         }
         return ok
     }
@@ -344,7 +294,6 @@ class AnnotationState(private val host: ReaderHost) {
             if (this.chapter != chapter) return
             annotations = sort(annotations.map { if (it.id == filled.id) filled else it })
             revision++
-            noteContentChanged()
         }
     }
 

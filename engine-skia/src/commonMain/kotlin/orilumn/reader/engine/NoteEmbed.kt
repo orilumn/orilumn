@@ -313,7 +313,7 @@ fun noteComputedStyle(
  */
 class NoteDisplayMap private constructor(private val entries: List<Entry>) {
     /** @property anchor 渲染空间插入点（被标注原文的末端，之后才是批注）。 */
-    class Entry(val anchor: Int, val length: Int, val spanStart: Int) {
+    class Entry(val key: Long, val anchor: Int, val length: Int, val spanStart: Int) {
         val spanEnd: Int get() = spanStart + length
     }
 
@@ -353,6 +353,20 @@ class NoteDisplayMap private constructor(private val entries: List<Entry>) {
         return (display - add).coerceAtLeast(0)
     }
 
+    /**
+     * 展示偏移落在哪条批注的**嵌入文字**里（`spanStart <= display < spanEnd`）；不是批注字回 null。
+     *
+     * 批注字排在原标注区间**之后**（锚点是原文末端），按字符区间命中原标注是打不到它的；
+     * 点按开卡先问这里，再回落到普通区间命中（见 `AnnotationState.annotationAtOrNote`）。
+     */
+    fun keyAt(display: Int): Long? {
+        for (e in entries) {
+            if (display < e.spanStart) break
+            if (display < e.spanEnd) return e.key
+        }
+        return null
+    }
+
     /** 全部批注字符在展示空间的偏移（升序，供复制 / 摘录摘字）。 */
     fun displayOffsets(): IntArray {
         var n = 0
@@ -383,7 +397,7 @@ class NoteDisplayMap private constructor(private val entries: List<Entry>) {
             for ((spec, anchor) in ordered) {
                 val len = spec.text.length
                 val start = anchor + at
-                out.add(Entry(anchor, len, start))
+                out.add(Entry(spec.key, anchor, len, start))
                 at += len
             }
             return if (out.isEmpty()) null else NoteDisplayMap(out)

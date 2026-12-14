@@ -264,6 +264,10 @@ class DesktopReaderHost(
     override fun renderedRangeOf(chapter: Int, start: Int, endExclusive: Int): IntRange =
         controller.renderedRange(chapter, start, endExclusive)
 
+    /** 点按嵌入批注文字开卡用：这一展示偏移属于哪条批注。 */
+    override fun noteKeyAt(chapter: Int, displayOffset: Int): Long? =
+        controller.noteKeyAtDisplay(chapter, displayOffset)
+
     /** 选区上的行内结构（渲染空间，相对选区起点）：卡片回显标记文字用。 */
     override fun textEditSpans(chapter: Int, start: Int, endExclusive: Int): List<InlineMarkup.StyleSpan>? =
         controller.textEditSpans(chapter, start, endExclusive)

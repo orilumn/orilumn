@@ -24,6 +24,8 @@ class AnnotationStateTest {
         var failDelete = false
         var addGate: CompletableDeferred<Unit>? = null
         val addStarted = CompletableDeferred<Unit>()
+        /** 展示偏移 → 嵌入批注 id（模拟引擎的 `NoteDisplayMap.keyAt`）。 */
+        val noteKeys = HashMap<Pair<Int, Int>, Long>()
         private var nextId = 100L
 
         override fun title(): String = "book"
@@ -44,6 +46,9 @@ class AnnotationStateTest {
             chapterReads += chapter
             return stored.filter { it.chapter == chapter }
         }
+
+        override fun noteKeyAt(chapter: Int, displayOffset: Int): Long? =
+            noteKeys[chapter to displayOffset]
 
         override suspend fun addAnnotation(annotation: Annotation): Annotation? {
             addStarted.complete(Unit)
@@ -98,6 +103,21 @@ class AnnotationStateTest {
         host.stored += annotation(id = 9, chapter = 2)
         state.load(2)
         assertEquals(1, state.annotations.size)
+    }
+
+    @Test
+    fun `点按嵌入批注文字命中那条批注`() = runBlocking {
+        val host = FakeHost()
+        host.stored += annotation(id = 7, chapter = 2, start = 3, end = 7)
+        val state = AnnotationState(host)
+        state.load(2)
+        // 原字区间之外（例如紧跟在原文后面的批注字）默认不命中。
+        assertNull(state.annotationAtOrNote(9))
+        // 引擎说展示偏移 9 属于 id=7 的嵌入批注文字。
+        host.noteKeys[2 to 9] = 7L
+        assertEquals(7L, state.annotationAtOrNote(9)?.id)
+        // 原字区间命中照旧。
+        assertEquals(7L, state.annotationAtOrNote(4)?.id)
     }
 
     @Test

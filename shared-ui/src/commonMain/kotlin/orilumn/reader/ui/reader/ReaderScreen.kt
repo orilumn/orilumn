@@ -1519,7 +1519,7 @@ fun ReaderScreen(
         val pageY = pageYFromScreen(yPx)
         if (xPx < left || xPx > right || pageY < top || pageY > bottom) return false
         val offset = charOffsetAt(p, xPx, yPx) ?: return false
-        val hit = annotationState.annotationAt(offset) ?: return false
+        val hit = annotationState.annotationAtOrNote(offset) ?: return false
         openAnnotationEdit(hit)
         return true
     }
@@ -2073,7 +2073,7 @@ fun ReaderScreen(
         // 只看字符区间（与长按同一套命中），页边距上按不到任何行，自然也不会误开。
         val tappedAnnotation = openPos?.let { p ->
             if (annotationState.chapter != p.chapter) return@let null
-            charOffsetAt(p, xPx, yPx)?.let { annotationState.annotationAt(it) }
+            charOffsetAt(p, xPx, yPx)?.let { annotationState.annotationAtOrNote(it) }
         }
         if (tappedAnnotation != null) {
             openAnnotationEdit(tappedAnnotation)

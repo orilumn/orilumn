@@ -82,6 +82,24 @@ class NoteEmbedTest {
     }
 
     @Test
+    fun `嵌入批注文字按展示偏移认出所属批注`() {
+        val specs = listOf(
+            NoteSpec(key = 7, text = "批注甲", charStart = 8, charEnd = 10, style = style()),
+            NoteSpec(key = 9, text = "乙", charStart = 0, charEnd = 4, style = style()),
+        )
+        val map = NoteDisplayMap.build(specs) { it }!!
+        // 锚点 4 的「乙」占展示 [4,5)
+        assertEquals(9L, map.keyAt(4))
+        // 原字 4 之后、第二条批注之前不是批注字
+        assertNull(map.keyAt(5))
+        // 锚点 10 前面已有一条 1 字批注 →「批注甲」占展示 [11,14)
+        assertEquals(7L, map.keyAt(11))
+        assertEquals(7L, map.keyAt(13))
+        assertNull(map.keyAt(14))
+        assertNull(map.keyAt(-1))
+    }
+
+    @Test
     fun `锚点按渲染叶起点落位`() {
         val p1 = node("p", listOf(text("abcdef")))
         val p2 = node("p", listOf(text("ghij")))

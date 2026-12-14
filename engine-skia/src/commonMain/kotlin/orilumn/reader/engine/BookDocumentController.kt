@@ -212,6 +212,150 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     )
     private var reviewSwitchAnchor: ReviewSwitchAnchor? = null
 
+    // ── 批注嵌入段落（方案 docs/批注嵌入段落-实施方案.md）────────────────────────
+    //
+    // 三件事：① 宿主推来的本章批注文字（原书锚点）；② 渲染 ↔ 展示 的插入映射；
+    // ③ 章节内容版本里混入批注指纹（分页表/页数/快照随批注变化作废）。
+    // 关闭嵌入时三者恒为中性值 ⇒ 版本号与旧行为逐字相同。
+
+    /** 批注嵌入总开关（读者设置 `noteEmbed && !noteCollapseAll`）。关闭 = 覆盖层旧路径。 */
+    private var noteEmbedOn: Boolean = false
+
+    /** 章号 → 本章待嵌入的批注（原书空间锚点 + 已派生的样式输入）。 */
+    private var noteSpecs: Map<Int, List<NoteSpec>> = emptyMap()
+
+    /** 章号 → (内容版本, 渲染→展示插入表)。内容版本随修订/审阅/批注变化 ⇒ 键变即重算。 */
+    private val noteDisplayMaps = HashMap<Int, Pair<Long, NoteDisplayMap?>>()
+
+    /**
+     * 设置批注嵌入总开关；返回 true 表示状态真的变了（调用方必须重排）。
+     *
+     * 关闭 → 打开：有批注的章全部作废（文字变了）。打开 → 关闭：同。
+     */
+    fun setNoteEmbedEnabled(on: Boolean): Boolean {
+        if (noteEmbedOn == on) return false
+        noteEmbedOn = on
+        noteDisplayMaps.clear()
+        for (ch in noteSpecs.keys) invalidateChapterContent(ch)
+        bookContentRev = computeBookContentRev()
+        Logger.w(logTag, "note embed -> $on chapters=${noteSpecs.size}")
+        return true
+    }
+
+    /**
+     * 推送/替换一章的批注嵌入表（方案 §5.2）。批注增删改、颜色/字体设置变化、切换审阅视图后
+     * 由宿主重推；内容与上次相同则**零失效**。
+     *
+     * 分成两级失效：文字 / 锚点 / 字号字族变了（[noteEmbedFingerprint] 变）才作废本章内容与
+     * 磁盘表（要重新分页）；只换底色 / 描边 / 字色时页界不动（方案 §8.4），只丢内存版式，
+     * 下一帧按同一张分页表重新塑形即可。
+     *
+     * @return 推送的后果（[NotePush]）：[NotePush.RELAYOUT] = 版式真变了（调用方要按原书锚点
+     *   重排本章）；[NotePush.REPAINT] = 只有颜色变（调用方刷一次页面即可）；[NotePush.NONE] =
+     *   完全没变，或嵌入关着（表留着，下次打开直接用）。
+     */
+    fun setChapterNotes(chapter: Int, notes: List<NoteSpec>): NotePush {
+        val old = noteSpecs[chapter].orEmpty()
+        if (old == notes) return NotePush.NONE
+        noteSpecs = if (notes.isEmpty()) noteSpecs - chapter else noteSpecs + (chapter to notes)
+        noteDisplayMaps.remove(chapter)
+        if (!noteEmbedOn) return NotePush.NONE
+        val layoutChanged =
+            noteEmbedFingerprint(true, old) != noteEmbedFingerprint(true, notes)
+        if (layoutChanged) {
+            Logger.w(logTag, "NOTE-PUSH ch=$chapter old=${old.size} new=${notes.size} " +
+                "oldSpec=${old.map { "${it.key}:${it.charStart}-${it.charEnd}/${it.text.length}" }} " +
+                "newSpec=${notes.map { "${it.key}:${it.charStart}-${it.charEnd}/${it.text.length}" }}")
+            invalidateChapterContent(chapter)
+            bookContentRev = computeBookContentRev()
+            return NotePush.RELAYOUT
+        }
+        // 纯颜色变化：页界与字符偏移一个字节都没变（横向内缩恒定），只把本章的内存版式
+        // 丢掉重塑，磁盘分页表照旧可用（内容版本不含颜色，见方案 §5.1）。
+        unitAt(chapter)?.invalidateLayout()
+        return NotePush.REPAINT
+    }
+
+    /** 交给 layouter 的本章批注表：关闭嵌入时恒空（旧路径零成本）。 */
+    private fun notesForLayout(chapter: Int): List<NoteSpec> =
+        if (noteEmbedOn) noteSpecs[chapter].orEmpty() else emptyList()
+
+    /**
+     * 渲染 ↔ 展示 的插入表（方案 §2.2）：同一锚点的批注按 (原书起点, id) 稳定排序、首尾相接。
+     *
+     * 关闭嵌入 / 无批注 / 无修订空间时返回 null（所有换算是恒等）。
+     */
+    private fun noteDisplayMap(chapter: Int): NoteDisplayMap? {
+        if (!noteEmbedOn) return null
+        val specs = noteSpecs[chapter].orEmpty()
+        if (specs.isEmpty()) return null
+        val key = chapterContentRev(chapter)
+        noteDisplayMaps[chapter]?.let { if (it.first == key) return it.second }
+        val cache = unitAt(chapter)?.structureCache
+        val anchorsReady = cache != null && cache.leaves.isNotEmpty() &&
+            cache.globalCharStarts.size == cache.leaves.size
+        val map = NoteDisplayMap.build(embeddableNotes(chapter, specs)) { renderOffsetOf(chapter, it) }
+        // 结构未就绪时「哪些批注真的进版面」还判不出来（表格行叶要跳过）：这种表不缓存，
+        // 等结构建好（= 本章真正排过）后再算一遍，避免把带表格批注的偏移固定下来。
+        if (anchorsReady) noteDisplayMaps[chapter] = key to map
+        return map
+    }
+
+    /**
+     * 本章**真正会进版面**的批注（方案 §10）：表格行叶里的首版不嵌入（行字符流由格内块拼出，
+     * 注入点不同），既不注入、也不算进展示偏移——两处必须同一份，否则偏移整体错位。
+     *
+     * 结构缓存还没算出来时返回原表：那时本章还没有版面可对，等首次 prepare 建好结构后
+     * 这里会重算（插入表按内容版本缓存，版本随结构就绪的首次排版一起变）。
+     */
+    private fun embeddableNotes(chapter: Int, specs: List<NoteSpec>): List<NoteSpec> {
+        if (specs.isEmpty()) return specs
+        val cache = unitAt(chapter)?.structureCache ?: return specs
+        if (cache.leaves.isEmpty() || cache.globalCharStarts.size != cache.leaves.size) return specs
+        val resolved = resolveNoteAnchors(specs, cache.leaves, cache.globalCharStarts) {
+            renderOffsetOf(chapter, it)
+        }
+        if (resolved.size == specs.size) return specs
+        val kept = HashSet<Long>(resolved.size * 2)
+        for (r in resolved) kept.add(r.key)
+        return specs.filter { it.key in kept }
+    }
+
+    /**
+     * 本章**已嵌入正文**的批注 id（覆盖层据此让位，方案 §7）。
+     *
+     * 只回答引擎真的注入了的：表格里的批注首版不嵌入，覆盖层照旧画框。
+     */
+    fun embeddedNoteIds(chapter: Int): Set<Long> {
+        if (!noteEmbedOn) return emptySet()
+        val specs = noteSpecs[chapter].orEmpty()
+        if (specs.isEmpty()) return emptySet()
+        return embeddableNotes(chapter, specs).mapTo(HashSet()) { it.key }
+    }
+
+    /**
+     * 本章批注字符在**展示空间**的偏移（升序）：复制 / 摘录要按它把批注字摘掉（方案 §9.2）。
+     * 未嵌入 / 无批注 → 空表。
+     */
+    fun noteEmbedOffsets(chapter: Int): IntArray {
+        val map = noteDisplayMap(chapter) ?: return IntArray(0)
+        return map.displayOffsets()
+    }
+
+    /**
+     * 批注嵌入变化后按**原书锚点**重排本章当前页（方案 §5.2）。
+     *
+     * [originalAnchor] 是读者眼前这一页页首的原书偏移（调用方在推新批注表**之前**取好）：
+     * 展示偏移随插入变化，数字平移会把读者带偏，所以这里按新插入表重新换算展示锚点。
+     */
+    suspend fun relayoutAfterNoteChange(chapter: Int, originalAnchor: Int): Pair<Int, PageSlice>? {
+        if (unitAt(chapter) == null) return null
+        val display = renderedOffset(chapter, originalAnchor)
+        Logger.w(logTag, "NOTE-RELAYOUT ch=$chapter anchor=$originalAnchor display=$display")
+        invalidateChapterContent(chapter)
+        return relayoutTo(chapter, display, nearestPageStart = false, tailBackfill = false)
+    }
+
     /**
      * 切换审阅视图；返回 true 表示真的变了（调用方必须重排并重新落位）。
      *
@@ -250,8 +394,25 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
      */
     private fun chapterContentRev(chapter: Int): Long {
         val base = revisionMaps[chapter]?.contentRev ?: 0L
-        if (!reviewMode || base == 0L) return base
-        return mixReviewSpace(base)
+        var rev = if (!reviewMode || base == 0L) base else mixReviewSpace(base)
+        // 批注嵌入（方案 §5.1）：锚点/长度/决定性样式进本章版本；无批注或关闭时恒 0，不动旧版本号。
+        val notes = noteEmbedFingerprint(noteEmbedOn, noteSpecs[chapter].orEmpty())
+        if (notes != 0L) rev = mixNoteSpace(rev, notes)
+        return rev
+    }
+
+    /** 把批注嵌入的指纹混进内容版本号（与修订版本号不会互相撞车）。 */
+    private fun mixNoteSpace(base: Long, notes: Long): Long {
+        var h = base
+        var x = notes
+        repeat(8) {
+            h = (h xor (x and 0xFF)) * 1099511628211L
+            x = x ushr 8
+        }
+        for (c in "note-embed") {
+            h = (h xor c.code.toLong()) * 1099511628211L
+        }
+        return if (h == 0L) 1L else h
     }
 
     /** 把审阅空间的盐混进内容版本号（FNV 一次性混入，稳定且不与任何真实版本号撞车）。 */
@@ -467,6 +628,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
      * 调用前宿主必须已经 `reloadTextRevisions()`（或至少让数据库里能读到新表）。
      */
     fun invalidateChapterContent(chapter: Int) {
+        noteDisplayMaps.remove(chapter)
         dropChapterContentCaches(chapter)
         val unit = unitAt(chapter)
         unit?.evictParsedState()
@@ -609,6 +771,8 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
                 onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
                 href = chapterHrefOf(unit),
+                notes = notesForLayout(unit.chapterIndex),
+                toRendered = { renderOffsetOf(unit.chapterIndex, it) },
             )
             // 段数变了（并段 / 拆段）⇒ 块下标整体错位，表一个字符偏移都不能按「平移」算。
             if (prepare.totalBlocks != table.totalBlocks) {
@@ -1384,22 +1548,55 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     private fun revisionSpaceMissing(chapter: Int): Boolean =
         revisionMaps[chapter]?.isEmpty == false && !revisionSpaceActive(chapter)
 
-    /** 原书偏移 → 渲染偏移（无修订时原样返回；审阅视图下换到审阅空间）。 */
+    /**
+     * 原书偏移 → **展示**偏移（章内）。
+     *
+     * ⚠ 命名债（方案 §2.1）：函数名里的 `rendered` 现在指「屏幕/展示」这一侧 —— UI、选区、命中、
+     * `PageSlice`、`DrawLine` 都是展示空间，所以对外必须给展示坐标；内部先原书→渲染，再渲染→展示。
+     */
     fun renderedOffset(chapter: Int, original: Int): Int {
+        val r = renderOffsetOf(chapter, original)
+        val map = noteDisplayMap(chapter) ?: return r
+        return map.toDisplay(r)
+    }
+
+    /** 展示偏移 → 原书偏移（先展示→渲染，再渲染→原书）；落在批注内部的点钳到锚点。 */
+    fun originalOffset(chapter: Int, rendered: Int): Int {
+        val r = noteDisplayMap(chapter)?.toRender(rendered) ?: rendered
+        return originalOffsetOfRendered(chapter, r)
+    }
+
+    /** 原书区间 → **展示**区间（区间起点不吞掉锚在它上面的批注，末端不含锚在同一处的批注）。 */
+    fun renderedRange(chapter: Int, start: Int, endExclusive: Int): IntRange {
+        val rr = renderRangeOf(chapter, start, endExclusive)
+        val map = noteDisplayMap(chapter) ?: return rr
+        val s = map.toDisplayStart(rr.first)
+        val e = map.toDisplay(rr.last + 1)
+        return s until maxOf(s, e)
+    }
+
+    /** 展示区间 → 原书区间。 */
+    fun originalRange(chapter: Int, start: Int, endExclusive: Int): IntRange {
+        val map = noteDisplayMap(chapter) ?: return originalRangeOfRendered(chapter, start, endExclusive)
+        val s = map.toRender(start)
+        val e = map.toRender(endExclusive)
+        return originalRangeOfRendered(chapter, s, e)
+    }
+
+    /** 原书偏移 → 渲染偏移（修订空间；批注嵌入之前的正典口径，方案里的「渲染空间」）。 */
+    private fun renderOffsetOf(chapter: Int, original: Int): Int {
         if (!revisionSpaceActive(chapter)) return original
         val map = revisionMaps[chapter] ?: return original
         return if (reviewMode) map.toReview(original) else map.toRendered(original)
     }
 
-    /** 渲染偏移 → 原书偏移（无修订时原样返回；审阅视图下从审阅空间换算）。 */
-    fun originalOffset(chapter: Int, rendered: Int): Int {
+    private fun originalOffsetOfRendered(chapter: Int, rendered: Int): Int {
         if (!revisionSpaceActive(chapter)) return rendered
         val map = revisionMaps[chapter] ?: return rendered
         return if (reviewMode) map.toOriginalFromReview(rendered) else map.toOriginal(rendered)
     }
 
-    /** 原书区间 → 渲染区间（无修订时原样返回；审阅视图下换到审阅空间）。 */
-    fun renderedRange(chapter: Int, start: Int, endExclusive: Int): IntRange {
+    private fun renderRangeOf(chapter: Int, start: Int, endExclusive: Int): IntRange {
         if (!revisionSpaceActive(chapter)) return start until endExclusive
         val map = revisionMaps[chapter] ?: return start until endExclusive
         if (!reviewMode) return map.toRenderedRange(start, endExclusive)
@@ -1408,8 +1605,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         return s until maxOf(s, e)
     }
 
-    /** 渲染区间 → 原书区间（无修订时原样返回；审阅视图下从审阅空间换算）。 */
-    fun originalRange(chapter: Int, start: Int, endExclusive: Int): IntRange {
+    private fun originalRangeOfRendered(chapter: Int, start: Int, endExclusive: Int): IntRange {
         if (!revisionSpaceActive(chapter)) return start until endExclusive
         val map = revisionMaps[chapter] ?: return start until endExclusive
         if (!reviewMode) return map.toOriginalRange(start, endExclusive)
@@ -3390,7 +3586,11 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 val bundle = unit.cssBundle
                 val bc = layouter as? BoxChapterLayouter ?: return@launch
                 val t0 = platformNowMs()
-                val light = bc.prepareLight(markup, bundle, profile, contentW, unit.structureCache, contentH, href = chapterHrefOf(unit))
+                val light = bc.prepareLight(
+                    markup, bundle, profile, contentW, unit.structureCache, contentH, href = chapterHrefOf(unit),
+                    notes = notesForLayout(unit.chapterIndex),
+                    toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                )
                 val projection = light.chapterTextProjection()
                 if (unit.layoutEpoch == epoch && unit.chapterTextCache == null) unit.putTextProjection(projection)
                 Logger.d(logTag, "text projection bg ch=${unit.chapterIndex} t=${platformNowMs() - t0}ms chars=${projection.text.length}")
@@ -3526,7 +3726,12 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
         val t0 = platformNowMs()
-        val prepare = boxLayouter.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+        val prepare = boxLayouter.prepareLight(
+            unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+            onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit),
+            notes = notesForLayout(unit.chapterIndex),
+            toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+        )
         // 结构与分页表必须同源：正典分页表的块号按**写表时的叶序**记下，而结构缓存走另一道
         // 手工版本闸门（`ChapterStructureCodec.STRUCTURE_VERSION`）。闸门漏 bump 会留下叶数不同
         // 的旧结构（2026-12-06 真书：`<br>` 单独成段开始算叶后，旧结构 9 叶 vs 新表 13 块）：
@@ -3627,6 +3832,9 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 boxLayouter.prepareLight(
                     markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
                     onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                    href = chapterHrefOf(unit),
+                    notes = notesForLayout(unit.chapterIndex),
+                    toRendered = { renderOffsetOf(unit.chapterIndex, it) },
                 )
             } else null
             val forceTempLarge = probe != null && probe.totalBlocks > SMALL_CHAPTER_BLOCKS
@@ -3690,7 +3898,12 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     }
                     // Light prepare only (box tree, no shaping) — the table tells us which blocks to shape.
                     // 审阅切换（短章）已经量过章大小（probe），直接复用，不重复建盒树。
-                    val prep = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+                    val prep = probe ?: boxLayouter.prepareLight(
+                        markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+                        onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit),
+                        notes = notesForLayout(unit.chapterIndex),
+                        toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                    )
                     val sp = platformNowMs()
                     val product = boxLayouter.incrementalLayoutForPage(
                         prepare = prep,
@@ -3727,7 +3940,12 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     // shaping). A large chapter's foreground threads only the current page's blocks
                     // through the temp table — never a full-chapter line-level layout.
                     // 审阅切换已经量过章大小（probe），直接复用，不重复建盒树。
-                    val light = probe ?: boxLayouter.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+                    val light = probe ?: boxLayouter.prepareLight(
+                        markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+                        onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit),
+                        notes = notesForLayout(unit.chapterIndex),
+                        toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                    )
                     // 选区用的整章文本投影转后台（见 scheduleChapterTextProjection）：此刻最要紧的是
                     // 锚页流，整章级联（大章 ~5s）不该挡在这里。临时表在途用的是 `light` 自己的懒缓存，
                     // 后台另建一个轻 prepare 算，互不共享。
@@ -3750,8 +3968,19 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 // PaginationMode.LINE_DISK: small chapters line-level full-layout in foreground, then persist
                 // straight to the disk CFI table.
                 // Full layout, then persist the pagination table (small chapter / legacy layouter).
-                val product = layouter.layout(markup, unit.cssBundle, profile, contentWidth, contentHeight)
-                    ?: error("layout failed")
+                // 批注嵌入必须走同一条通道：`layouter.layout()` 是旧的一次性入口（内部按无批注 prepare），
+                // 用它排出来的页界比正文投影少掉批注字，页表与屏幕就对不上（批注「没嵌入」即此）。
+                val product = if (boxLayouter != null) {
+                    boxLayouter.prepare(
+                        markup, unit.cssBundle, profile, contentWidth, contentHeight,
+                        genStrings = boundGenStrings(unit), href = chapterHrefOf(unit),
+                        notes = notesForLayout(unit.chapterIndex),
+                        toRendered = { renderOffsetOf(unit.chapterIndex, it) },
+                        structureCache = unit.structureCache,
+                    ).let { boxLayouter.fullLayout(it, profile, contentWidth, contentHeight) }
+                } else {
+                    layouter.layout(markup, unit.cssBundle, profile, contentWidth, contentHeight)
+                } ?: error("layout failed")
                 val layout = product.layout
                 val slices = product.slices
                 unit.bindFull(layout, slices)
@@ -4122,7 +4351,15 @@ private fun dispatchB1(
         // observe this task's cancellation even inside the nested runCatching/inner lambdas.
         val ctx = currentCoroutineContext()
         runCatching {
-            val heavy = unit.markup?.let { bc.prepare(it, unit.cssBundle, profile, contentW, contentH, genStrings = boundGenStrings(unit), href = chapterHrefOf(unit)) }
+            val heavy = unit.markup?.let {
+                bc.prepare(
+                    it, unit.cssBundle, profile, contentW, contentH,
+                    genStrings = boundGenStrings(unit), href = chapterHrefOf(unit),
+                    notes = notesForLayout(unit.chapterIndex),
+                    toRendered = { o -> renderOffsetOf(unit.chapterIndex, o) },
+                    structureCache = unit.structureCache,
+                )
+            }
             // P1: chunk workers deleted (P13) — background canonical shapes sequentially;
             // per-block P7 checkpoints keep abandonment at block granularity, and the
             // scheduler pool (not intra-task fan-out) owns all parallelism now.
@@ -4499,7 +4736,13 @@ private fun prepareFor(
     paramHash: Long,
 ): ChapterPrepareResult {
     unit.prepareResult?.let { if (unit.paramHash == paramHash) return it }
-    return box.prepare(markup, unit.cssBundle, profile, contentWidth, contentHeight, genStrings = boundGenStrings(unit), href = chapterHrefOf(unit)).also { unit.bindPrepare(it, paramHash) }
+    return box.prepare(
+        markup, unit.cssBundle, profile, contentWidth, contentHeight,
+        genStrings = boundGenStrings(unit), href = chapterHrefOf(unit),
+        notes = notesForLayout(unit.chapterIndex),
+        toRendered = { o -> renderOffsetOf(unit.chapterIndex, o) },
+        structureCache = unit.structureCache,
+    ).also { unit.bindPrepare(it, paramHash) }
 }
 
 /** P3: already-bound generated-content strings for heavy-prepare reuse. Valid only while the CSS
@@ -5302,11 +5545,23 @@ private suspend fun prefillPageTask(
     // 组装用的第二次 prepareLight 与此处同参，一并复用（原代码重复计算）。
     val prepKey = WindowPrepKey(chapterIdx, hash, chapterContentRev(chapterIdx), profileSnap)
     val lp = if (isolated) {
-        bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) }, href = chapterHrefOf(u0))
+        bc.prepareLight(
+            markup, css, profileSnap, cw, u0.structureCache, chh,
+            onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) },
+            href = chapterHrefOf(u0),
+            // 批注嵌入：页表与页首字符都是**展示空间**，装配窗口必须用同一份注入表塑形。
+            notes = notesForLayout(chapterIdx),
+            toRendered = { renderOffsetOf(chapterIdx, it) },
+        )
     } else {
         windowPrepCache?.takeIf { it.first == prepKey }?.second
-            ?: bc.prepareLight(markup, css, profileSnap, cw, u0.structureCache, chh, onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) }, href = chapterHrefOf(u0))
-                .also { windowPrepCache = prepKey to it }
+            ?: bc.prepareLight(
+                markup, css, profileSnap, cw, u0.structureCache, chh,
+                onStructureComputed = { h, cw, chh -> saveUnitStructure(u0, h, cw, chh) },
+                href = chapterHrefOf(u0),
+                notes = notesForLayout(chapterIdx),
+                toRendered = { renderOffsetOf(chapterIdx, it) },
+            ).also { windowPrepCache = prepKey to it }
     }
     val local = HashMap<Int, ParagraphShapeRef>()
     for (b in lo until rec.blockEndExclusive) {
@@ -6163,7 +6418,14 @@ private fun finishCanonicalBackground(
             val bc = layouter as? BoxChapterLayouter
             if (bc != null) {
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+                val light = bc.prepareLight(
+                    markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+                    onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                    href = chapterHrefOf(unit),
+                    // 批注嵌入：锚点与页首都是展示空间（方案 §3.4）。
+                    notes = notesForLayout(chapter),
+                    toRendered = { renderOffsetOf(chapter, it) },
+                )
                 val tLight = platformNowMs()
                 if (light.totalBlocks > SMALL_CHAPTER_BLOCKS) {
                     startAnchorStream(unit, anchorChar, light, bc, paramHash, contentWidth, contentHeight, headLift = false)
@@ -6232,7 +6494,14 @@ private fun finishCanonicalBackground(
             val bc = layouter as? BoxChapterLayouter
             if (bc != null) {
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val light = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+                val light = bc.prepareLight(
+                    markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+                    onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                    href = chapterHrefOf(unit),
+                    // 批注嵌入：锚点与页首都是展示空间（方案 §3.4）。
+                    notes = notesForLayout(chapter),
+                    toRendered = { renderOffsetOf(chapter, it) },
+                )
                 val tLight = platformNowMs()
                 if (light.totalBlocks > SMALL_CHAPTER_BLOCKS) {
                     // Large chapter (or any chapter above the threshold): anchor-anchored immediate
@@ -6728,7 +6997,14 @@ private fun finishCanonicalBackground(
                 val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
                 if (contentHeight <= 16) return // viewport not laid out yet — nothing meaningful to warm
                 val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
-                val prepLight = bc.prepareLight(unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+                val prepLight = bc.prepareLight(
+                    unit.markup!!, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+                    onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                    href = chapterHrefOf(unit),
+                    // 预热的页窗口要按展示空间塑形（页表是展示空间）。
+                    notes = notesForLayout(index),
+                    toRendered = { renderOffsetOf(index, it) },
+                )
                 preflightReadiness[index] = paramHash
                 // Disk table ready under the current params → bind + pre-shape the FIRST page window so
                 // the first screen is served without re-parsing/re-paginating (P10 "promote the full
@@ -8010,7 +8286,14 @@ private fun finishCanonicalBackground(
         if (viewW <= 0 || viewH <= 0) return null
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
-        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+        val prepare = bc.prepareLight(
+            markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+            onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+            href = chapterHrefOf(unit),
+            // 点按的 charOffset 是展示空间：块表与链接区间必须按同一份注入表算（方案 §3.4）。
+            notes = notesForLayout(chapter),
+            toRendered = { renderOffsetOf(chapter, it) },
+        )
         if (prepare.totalBlocks <= 0) return null
         val idx = prepare.blockIndexForChar(charOffset.coerceAtLeast(0))
         // 同一 prepare 的块表自查：blockIndexForChar 给出的 idx 必在 globalCharStarts 内；
@@ -8064,7 +8347,14 @@ private fun finishCanonicalBackground(
         if (viewW <= 0 || viewH <= 0) return null
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
-        val prepare = bc.prepareLight(markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight, onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) }, href = chapterHrefOf(unit))
+        val prepare = bc.prepareLight(
+            markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+            onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+            href = chapterHrefOf(unit),
+            // 目录 / 片段锚点最后要交给 relayoutTo（展示空间）：这里算出的字符偏移必须是展示空间。
+            notes = notesForLayout(chapter),
+            toRendered = { renderOffsetOf(chapter, it) },
+        )
         return prepare.takeIf { it.totalBlocks > 0 }
     }
 

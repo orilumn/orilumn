@@ -7,6 +7,8 @@ import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.TocItem
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.BookDocumentController
+import orilumn.reader.engine.NotePush
+import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.revision.InlineMarkup
 import orilumn.reader.engine.revision.ReviewOverlay
 import orilumn.reader.engine.revision.TableRowScope
@@ -483,6 +485,23 @@ class TabletReaderHost(
     override fun reviewBreakOffsets(chapter: Int): IntArray = controller.reviewBreakMarkers(chapter)
 
     override fun seamSpaceOffsets(chapter: Int): IntArray = controller.chapterTextSeamSpaces(chapter)
+
+    // ---- 批注嵌入段落：批注表与开关转手给引擎（用户层的样式派生在 `NoteEmbedSpecs.kt`）----
+
+    override fun setChapterNotes(chapter: Int, notes: List<NoteSpec>): NotePush =
+        controller.setChapterNotes(chapter, notes)
+
+    override fun setNoteEmbedEnabled(on: Boolean): Boolean = controller.setNoteEmbedEnabled(on)
+
+    override fun embeddedNoteIds(chapter: Int): Set<Long> = controller.embeddedNoteIds(chapter)
+
+    override fun noteEmbedOffsets(chapter: Int): IntArray = controller.noteEmbedOffsets(chapter)
+
+    override suspend fun noteEmbedRelayout(chapter: Int, originalAnchor: Int): ReaderPos? =
+        withContext(Dispatchers.Default) {
+            controller.relayoutAfterNoteChange(chapter, originalAnchor)
+                ?.let { ReaderPos(it.first, it.second, atCover = false) }
+        }
 
     // ---- 文本标注：转手给共享 BookRepository/LibraryDb（平台侧只做壳） ----
     //

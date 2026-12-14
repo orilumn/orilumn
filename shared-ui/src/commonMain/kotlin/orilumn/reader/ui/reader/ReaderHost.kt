@@ -6,6 +6,8 @@ import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.TocItem
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.LinkTarget
+import orilumn.reader.engine.NotePush
+import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
 import orilumn.reader.engine.paging.PageSlice
 import orilumn.reader.engine.revision.InlineMarkup
@@ -218,6 +220,40 @@ interface ReaderHost {
      * 所以凡是「读者要看 / 要带走」的文字（复制、摘录）都得按本表把它们摘掉。
      */
     fun seamSpaceOffsets(chapter: Int): IntArray = IntArray(0)
+
+    // ---- 批注嵌入段落（docs/批注嵌入段落-实施方案.md）----
+
+    /**
+     * 推送一章待嵌入正文的批注表（锚点是**原书空间**，样式已由用户层派生）。
+     *
+     * 读者增删改批注、换批注字体/字号/底色、进出审阅视图后由 `shared-ui` 重推；引擎按
+     * [NotePush] 决定「只换像素」还是「重新分页」。与批注列表本身一样，当前章读回前不推空表
+     * （空表 = 真的没有批注，会把已排好的批注抹掉）。
+     *
+     * 默认 [NotePush.NONE] = 宿主尚未支持，引擎按无批注排版（旧路径）。
+     */
+    fun setChapterNotes(chapter: Int, notes: List<NoteSpec>): NotePush = NotePush.NONE
+
+    /**
+     * 批注嵌入总开关（`noteEmbed && !noteCollapseAll`）。返回 true = 版式真的变了，调用方须重排。
+     *
+     * 关闭时引擎退回覆盖层旧路径：批注表仍留着，下次打开不必重推。
+     */
+    fun setNoteEmbedEnabled(on: Boolean): Boolean = false
+
+    /** 本章**已嵌入正文**的批注 id（覆盖层据此不再画文字框 / 图标，见方案 §7）。 */
+    fun embeddedNoteIds(chapter: Int): Set<Long> = emptySet()
+
+    /** 本章嵌入批注字符在**展示空间**的偏移（升序；复制 / 摘录按它摘掉，见方案 §9.2）。 */
+    fun noteEmbedOffsets(chapter: Int): IntArray = IntArray(0)
+
+    /**
+     * 批注嵌入变化后，按**原书锚点**重排本章当前页并返回新落位（方案 §5.2）。
+     *
+     * 锚点必须用原书坐标：批注插入会改变展示偏移，数字平移会把读者带偏。返回 null = 本章
+     * 尚未就绪或宿主未实现（调用方保持原页，等下一次正常排版）。
+     */
+    suspend fun noteEmbedRelayout(chapter: Int, originalAnchor: Int): ReaderPos? = null
 
     /**
      * 本章全部标注（D-19）：按起点、id 升序；读取失败返回空表。

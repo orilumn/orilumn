@@ -30,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +65,8 @@ import orilumn.reader.data.correction.CorrectionCandidate
 import orilumn.reader.data.correction.CorrectionRules
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.settings.ReaderSettings
+import orilumn.reader.engine.NotePush
+import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
 import orilumn.reader.engine.revision.BlockKind
 import orilumn.reader.engine.revision.FormatTraces
@@ -92,6 +95,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -494,6 +499,130 @@ fun ReaderScreen(
             // 清单删的可能是**别的章**的标注：reload 已把预读快照整批作废，这里顺手重备邻居。
             launch { annotationState.prefetchNeighbors(annotationState.chapter) }
         }
+    }
+    // ---- 批注嵌入段落（方案 §5.2 / §6）----
+    //
+    // 两件事：① 把「本章 + 预读邻章」的批注表推给引擎（样式由用户层派生，见 NoteEmbedSpecs.kt）；
+    // ② 开关变了按**原书锚点**重排本章当前页。批注表与开关都用「旧列表 → 新列表」这一组键，
+    // 引擎自己判断是「只换像素」还是「重新分页」（NotePush），这里只负责把结果落回阅读面。
+    val noteEmbedActive = settings.noteEmbed && !settings.noteCollapseAll
+    val noteSpecsByChapter = remember(
+        currentHost, noteEmbedActive, annotationState.chapter, annotationState.revision,
+        annotationState.prefetched, profile, noteTextSpec, density,
+        settings.noteFontScale, settings.noteBorder, settings.noteBackground, settings.noteTextSameColor,
+    ) {
+        if (!noteEmbedActive) {
+            emptyMap()
+        } else {
+            val chapters = LinkedHashSet<Int>()
+            if (annotationState.chapter >= 0) chapters.add(annotationState.chapter)
+            chapters.addAll(annotationState.prefetched.keys)
+            val out = HashMap<Int, List<NoteSpec>>(chapters.size)
+            for (ch in chapters) {
+                // 本章 / 邻章还没读回：不推空表（空表 = 真的没有批注，会把已排好的批注抹掉）。
+                val anns = annotationState.annotationsFor(ch) ?: continue
+                // 阅读面的标注是**展示空间**（与页面字符同尺）；嵌入表要原书锚点。
+                out[ch] = noteEmbedSpecsOf(anns, settings, profile, noteTextSpec, density) { a ->
+                    val r = currentHost.originalRangeOf(ch, a.charStart, a.charEnd)
+                    when {
+                        r == null -> a
+                        r.isEmpty() -> a.copy(charStart = r.first, charEnd = r.first)
+                        else -> a.copy(charStart = r.first, charEnd = r.last + 1)
+                    }
+                }
+            }
+            out
+        }
+    }
+    // 引擎侧上一次拿到的开关值：宿主可能在别处（如排版预览的 liveApply）先把它翻过去，
+    // 只看 `setNoteEmbedEnabled` 的返回值会漏掉「关闭嵌入」那一次重排。
+    var noteEmbedApplied by remember(currentHost) { mutableStateOf(false) }
+    // 批注嵌入后的重排请求（章 → 推表**之前**取好的原书锚点）。
+    //
+    // 必须放在独立 effect 里串行执行：上面这个 effect 的键含批注表与预读快照，进章后邻章
+    // 预读一回来它就重启；若重排挂在它的协程里，重启会把正排到一半的重排取消掉——本章内容
+    // 已作废、版式又没重建，`pageLines` 读不到任何东西，页面就停在空白页（真机 2026-12-14：
+    // `NOTE-RELAYOUT` 之后紧跟 `non-Readback layout ... blank content`，且没有下一次重排）。
+    var noteRelayoutRequest by remember(currentHost) { mutableStateOf<Pair<Int, Int>?>(null) }
+    LaunchedEffect(currentHost) {
+        while (true) {
+            val req = snapshotFlow { noteRelayoutRequest }.filterNotNull().first()
+            // 先取走再做：做的期间来的新请求留在槽里，这一轮结束后接上（旧的锚点已经过时）。
+            noteRelayoutRequest = null
+            val landed = currentHost.noteEmbedRelayout(req.first, req.second)
+            // 重排期间读者可能已经翻走：那份页位只属于当时那一章，不能把人拽回来。
+            if (landed != null && openPos?.chapter == req.first) {
+                openPos = landed
+                hostRevision++
+            }
+        }
+    }
+    LaunchedEffect(currentHost, noteEmbedActive, noteSpecsByChapter) {
+        val from = openPos
+        // 先按**旧**映射取原书锚点：批注表一换，展示偏移就整体平移，按数字平移会把读者带偏。
+        val anchor = from?.let {
+            currentHost.originalRangeOf(it.chapter, it.slice.charStart, it.slice.charEnd)?.first
+                ?: it.slice.charStart
+        }
+        currentHost.setNoteEmbedEnabled(noteEmbedActive)
+        val toggled = noteEmbedApplied != noteEmbedActive
+        noteEmbedApplied = noteEmbedActive
+        var push = NotePush.NONE
+        // 本章/邻章各推了什么：插入表变了（RELAYOUT）的章，内存里的展示坐标全部作废。
+        val relayoutChapters = HashSet<Int>()
+        if (noteEmbedActive) {
+            // 开关先落，再推表：`setChapterNotes` 只在嵌入开着时才算版式指纹。
+            for ((ch, specs) in noteSpecsByChapter) {
+                val r = currentHost.setChapterNotes(ch, specs)
+                if (r == NotePush.RELAYOUT) relayoutChapters.add(ch)
+                if (ch == from?.chapter && r != NotePush.NONE) push = r
+            }
+        }
+        // 开关整个翻过去时，**每一份**预读快照都是按旧的「有没有嵌入」读出来的（关掉嵌入时
+        // 根本不会调 `setChapterNotes`，RELAYOUT 也就无从得知），一并作废。
+        if (toggled) relayoutChapters.addAll(annotationState.prefetched.keys)
+        // 嵌入表一变（开关 / 批注文字 / 锚点），展示偏移整体平移：内存里的标注是**旧插入表**
+        // 读出的展示坐标（装饰 / 旁注 / 命中共用），不重读就会在正文里整体偏掉；邻章预读同理。
+        // 只换底色 / 描边 / 字色时偏移不变，不重读（方案 §8.4）。
+        fun reloadAnnotationsAfterNoteGeometry(chapter: Int?) {
+            if (chapter == null || chapter != annotationState.chapter) return
+            scope.launch {
+                // 进章那一拍可能正有一次首读在飞（它读回时按**当时**的插入表换算展示坐标）：
+                // 等它落地再重读一次，最后写入的必须是新插入表下的坐标。
+                withTimeoutOrNull(600) {
+                    while (annotationState.chapter == chapter && !annotationState.loaded) delay(16)
+                }
+                if (annotationState.chapter != chapter) return@launch
+                annotationState.reload()
+                annotationState.prefetchNeighbors(chapter)
+            }
+        }
+        val chapter = from?.chapter
+        val geometryChanged = toggled || push == NotePush.RELAYOUT
+        Logger.w(
+            "Orilumn.NOTE-TMP",
+            "effect active=$noteEmbedActive toggled=$toggled push=$push ch=$chapter anchor=$anchor " +
+                "specs=${noteSpecsByChapter.mapValues { it.value.size }} loaded=${annotationState.loaded} " +
+                "annCh=${annotationState.chapter} annN=${annotationState.annotationsFor(annotationState.chapter)?.size}",
+        )
+        if (geometryChanged) reloadAnnotationsAfterNoteGeometry(chapter)
+        // 重排交给上面那个独立 effect 串行做：本 effect 会随批注表 / 预读快照重启。
+        if (geometryChanged && chapter != null && anchor != null) {
+            noteRelayoutRequest = chapter to anchor
+        }
+        // 邻章的预读快照同理：它按**旧**插入表读出，表一变，翻过去时整章的高亮 / 划线 / 旁注
+        // 会整体偏掉。丢掉重读（重读发生在推表之后，换算用的是新表）。
+        for (ch in relayoutChapters) {
+            if (ch == chapter) continue
+            if (ch == annotationState.chapter) {
+                reloadAnnotationsAfterNoteGeometry(ch)
+            } else {
+                annotationState.dropPrefetched(ch)
+                scope.launch { annotationState.prefetch(ch) }
+            }
+        }
+        // 纯像素变化（底色 / 描边 / 字色）与开关本身：只需按新样式重取本页。
+        if (toggled || push != NotePush.NONE) hostRevision++
     }
     // 版式/参数变化后旧选区坐标不再成立（字符偏移没变，但端点所在行可能变），直接丢弃。
     LaunchedEffect(contentRevision, density) {
@@ -4178,13 +4307,27 @@ fun ReaderScreen(
                 settings.noteBackground, settings.noteBorder,
                 hostRevision, displayRevision, contentLeft, contentTop, contentRight, contentBottom,
                 pxWidth, pxHeight, annotationState,
-            ) { PageNoteMemo(annotationsOf = annotationState::annotationsFor) }
+            ) {
+                PageNoteMemo(annotationsOf = { ch ->
+                    // 已嵌入正文的批注不再是「覆盖层布点」的输入（方案 §7）：从指纹与列表里一起剔除，
+                    // 否则同一段落会同时出现「正文里一段 + 旁边一个框」。
+                    annotationState.annotationsFor(ch)?.let { list ->
+                        val embedded = currentHost.embeddedNoteIds(ch)
+                        if (embedded.isEmpty()) list else list.filter { it.id !in embedded }
+                    }
+                })
+            }
             // 换新表就把旧表作废：拖批注字号时每挪一格都会换表，旧表排队的布点请求若照跑，
             // 会把单线程车道堵住几十秒（2026-11-02 真机：拖 6 秒堵 94 秒，当前页批注久不出来）。
             DisposableEffect(noteMemo) { onDispose { noteMemo.dispose() } }
             // 有底 / 有边框时框铺满整行行盒（可见的框就是它）；两者都关掉时框只由字墨迹占地，
             // 布点与绘制同用这一个口径（见 `noteBubblePlacements` 的 `noteFramed`）。
             val noteFramed = settings.noteBackground || settings.noteBorder
+            // 已嵌入正文的批注 id（方案 §7）：**稳定引用**，否则每次重组都是一个新 lambda，
+            // 拿它当键的布点 effect 会被反复重启（边看边重组时批注一直算不完）。
+            val embeddedNoteIdsFor = remember(currentHost) {
+                { ch: Int -> currentHost.embeddedNoteIds(ch) }
+            }
             // 落定后预热前后邻页的旁注：车道是异步的，不预热的话冷页要等算完才出现
             //（真机 600~1600ms 的「页面先空着，旁注后冒出来」）。预热后翻过去是缓存命中，
             // 旁注跟着目标页一起滑进来。
@@ -4204,6 +4347,7 @@ fun ReaderScreen(
                 fontScale = settings.noteFontScale,
                 collapseAll = settings.noteCollapseAll,
                 noteFramed = noteFramed,
+                embeddedIdsFor = embeddedNoteIdsFor,
                 lane = noteLane,
                 memo = noteMemo,
                 directionProvider = { ctl.session.direction },
@@ -4224,6 +4368,7 @@ fun ReaderScreen(
                 fontScale = settings.noteFontScale,
                 collapseAll = settings.noteCollapseAll,
                 noteFramed = noteFramed,
+                embeddedIdsFor = embeddedNoteIdsFor,
                 lane = noteLane,
                 memo = noteMemo,
                 decorRevision = annotationState.revision,
@@ -4249,6 +4394,7 @@ fun ReaderScreen(
                 fontScale = settings.noteFontScale,
                 collapseAll = settings.noteCollapseAll,
                 noteFramed = noteFramed,
+                embeddedIdsFor = embeddedNoteIdsFor,
                 lane = noteLane,
                 memo = noteMemo,
                 decorRevision = annotationState.revision,

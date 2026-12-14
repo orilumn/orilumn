@@ -84,8 +84,14 @@ object LinkRanges {
             openHref = null
         }
         for (s in segs) {
-            val href = s.node?.let(::nearestHref)
             val len = s.text.length
+            // 批注嵌入的合成段不是书里的字：不继承宿主链接，也不点击跳转。
+            if (s.synthetic) {
+                close()
+                cursor += len
+                continue
+            }
+            val href = s.node?.let(::nearestHref)
             if (href != null) {
                 if (href != openHref) {
                     close()

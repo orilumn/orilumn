@@ -52,8 +52,9 @@ object SettingsScope {
         // 字体：代码槽 + 通用族（衬线 / 无衬线）替换（2026-11 起全局）。
         // 三个全局槽只挑字族，字重由排版主题按角色决定；正文 / 标题两槽仍按书私有，见 [PRIVATE]。
         "fontCode", "fontSerif", "fontSans",
-        // 旁注画法（折叠 / 描边 / 底色 / 文字用色）：只改覆盖层怎么画，不碰正文排版。
-        "noteCollapseAll", "noteBorder", "noteBackground", "noteTextSameColor",
+        // 旁注画法（折叠 / 描边 / 底色 / 文字用色）：只改覆盖层怎么画（嵌入激活时折叠态进版式）。
+        // 批注嵌入开关本身是全局读者偏好（换书沿用）；是否进版式见 `withoutNonLayout`。
+        "noteEmbed", "noteCollapseAll", "noteBorder", "noteBackground", "noteTextSameColor",
         // 持久化元数据（只增不改，见 ReaderSettings.schemaVersion KDoc）。
         "schemaVersion",
     )
@@ -179,6 +180,7 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     fontCode = next.fontCode,
     fontSerif = next.fontSerif,
     fontSans = next.fontSans,
+    noteEmbed = next.noteEmbed,
     noteCollapseAll = next.noteCollapseAll,
     noteBorder = next.noteBorder,
     noteBackground = next.noteBackground,

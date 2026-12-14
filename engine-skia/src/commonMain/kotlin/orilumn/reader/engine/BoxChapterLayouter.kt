@@ -282,6 +282,11 @@ class BoxChapterLayouter(
         /** 本章 spine href（相对图片地址的解析基准）。默认取可变字段只为兼容直调/测试；
          *  生产调用方必须显式传本章 href —— 字段会被后台预排改成别的章。 */
         href: String = chapterHref,
+        /** 批注嵌入（方案 §3.4）：本章待嵌入的批注 + 原书→渲染换算 + 结构缓存（叶集/渲染起点）。
+         *  空表 = 旧路径，零成本。 */
+        notes: List<NoteSpec> = emptyList(),
+        toRendered: (Int) -> Int = { it },
+        structureCache: ChapterStructureCache? = null,
     ): ChapterPrepareResult {
         // P2: 与轻路径同视口的 @media 求值，重轻规则恒一致。
         val authorSheets = parseAuthorSheets(cssBundle, orilumn.reader.engine.css.CssViewport(contentW.coerceAtLeast(1), contentH.coerceAtLeast(1)))
@@ -301,10 +306,17 @@ class BoxChapterLayouter(
         val hidden = orilumn.reader.engine.laying.HiddenCheck { styleMap[it]?.displayNone == true }
         // P3-c: 生成内容 phase-1（ gating 命中才整树求值；伪样式按需缓存，重轻同输入同输出）。
         // 已绑定字符串直接复用（P3），否则现算。
-        val genOf = genStrings
+        val baseGen = genStrings
             ?.takeIf { it.isNotEmpty() }
             ?.let { genOfFromStrings(authorSheets, it, engine) { styleMap[it] } }
             ?: genOfFor(markup, authorSheets, { styleMap[it] }, engine, hidden)
+        // 批注嵌入：合成段与 `::before/::after` 共用同一条 genStyle 通道（方案 §3.1/§3.5）。
+        val genOf = if (notes.isEmpty()) baseGen else {
+            orilumn.reader.engine.laying.notesGenOf(
+                baseGen,
+                noteInjectionsFor(notes, structureCache, markup, engine, { styleMap[it] }, toRendered, profile, cssBundle, contentW, contentH).byLeaf,
+            )
+        }
         // `::first-letter`：章节无该伪规则即 null（塑形与断行侧零开销）；命中则按叶根懒解＋缓存。
         val firstLetterOf = firstLetterOfFor(engine) { styleMap[it] }
         val structure = boxLayouter.layoutBoxes(markup, contentW, styleMap, classify, imageLoader, href, genOf = genOf, firstLetterOf = firstLetterOf, contentH = contentH)
@@ -400,6 +412,47 @@ class BoxChapterLayouter(
         genPhase1(markup, sheets, hidden, engine, styleOf).second
 
     /**
+     * 批注嵌入 → 叶注入表（方案 §3.2）：锚点落在**渲染空间**的叶集上（结构缓存口径，与排版
+     * 参数无关），样式由本次 prepare 的级联现场派生。
+     *
+     * 结构缓存没有叶集时（重路径可能先于轻路径，例如纯后台预排）就在临时缓存上跑一次
+     * [computeStructure]：那正是轻路径建结构的同一份代码，叶集/起点与重路径同源。
+     */
+    private fun noteInjectionsFor(
+        notes: List<NoteSpec>,
+        structureCache: ChapterStructureCache?,
+        markup: MarkupElement,
+        engine: StyleComputer,
+        styleOf: (MarkupElement) -> orilumn.reader.engine.css.ComputedStyle?,
+        toRendered: (Int) -> Int,
+        profile: TypographicProfile,
+        cssBundle: CssBundle?,
+        contentW: Int,
+        contentH: Int,
+    ): NoteInjections {
+        if (notes.isEmpty()) return NoteInjections.EMPTY
+        // 结构缓存按（作者 CSS 哈希, 版心）判新鲜：重路径可能先于轻路径跑（后台整章预排），
+        // 拿着一份旧视口的结构去落锚点会让批注插进错的叶。不新鲜就在临时缓存上现算一次
+        // （与轻路径同一段代码），不写回本章缓存（缓存的生命周期归 prepareLight）。
+        val cssHash = ChapterStructureCodec.cssHashOf(cssBundle?.cssTexts ?: emptyList())
+        val viewportKey = ChapterStructurePersist.viewportKeyOf(contentW, contentH)
+        val cache = structureCache
+        val build = {
+            val fresh = cache != null && cache.leaves.isNotEmpty() &&
+                cache.globalCharStarts.size == cache.leaves.size &&
+                (cache.boundCssHash == null || cache.boundCssHash == cssHash) &&
+                (cache.boundViewportKey == 0L || cache.boundViewportKey == viewportKey)
+            val st = if (fresh) cache!! else ChapterStructureCache().also { computeStructure(markup, engine, it) }
+            val resolved = resolveNoteAnchors(notes, st.leaves, st.globalCharStarts, toRendered)
+            buildNoteInjections(resolved, st.leaves, styleOf, profile)
+        }
+        // 重路径会与轻路径（`prepareLight` 正持这把锁）并发读同一份结构：叶集和字符起点是两次
+        // 独立写入，不持锁就可能读到「新叶集 + 旧起点」的撕裂组合，把批注插进错的叶。
+        // JVM/Android/Desktop 的 SyncLock 可重入，轻路径内再进一次无碍。
+        return cache?.lock?.withLock(build) ?: build()
+    }
+
+    /**
      * Cheap ("light") full-chapter pass: cascade + box **tree** (leaf ordering / styles / width), but
      *  **no per-block shaping** — leaf ranges/lineHeights are left empty and [ChapterPrepareResult.structure].lines
      * is empty. Feeds the large-chapter foreground: block-cut temp pages ([PaginationMode.BLOCK_TEMP])
@@ -422,6 +475,9 @@ class BoxChapterLayouter(
         /** 本章 spine href（相对图片地址的解析基准）。默认取可变字段只为兼容直调/测试；
          *  生产调用方必须显式传本章 href —— 字段会被后台预排改成别的章。 */
         href: String = chapterHref,
+        /** 批注嵌入（方案 §3.4）：本章待嵌入的批注 + 原书→渲染换算。空表 = 旧路径，零成本。 */
+        notes: List<NoteSpec> = emptyList(),
+        toRendered: (Int) -> Int = { it },
     ): LightPrepare = structure.lock.withLock {
         // prepareLight runs concurrently for the same chapter's cache: the open thread's DISK/ANCHOR
         // pass races prewarmForOpen (backgroundDispatcher) and the canonical pass. `key` and
@@ -473,7 +529,17 @@ class BoxChapterLayouter(
         // 字间距：读者没配时按书的正文段落（与重路径、面板读数同一边取样）。
         val letterStyleCache = HashMap<MarkupElement, orilumn.reader.engine.css.ComputedStyle>()
         val letterSpacingEm = chapterLetterSpacingEm(profile, markup) { engine.resolve(it, letterStyleCache) }
-        val prepare = LightPrepare(markup, profile, contentW, engine, structure.leaves, structure.globalCharStarts, hidden, imageLoader, href, structure.leafToBackgroundOwner, structure.leafToBreakInsideAvoidOwner, structure.genStrings, structure.anyFloat, breakerFor(profile, letterSpacingEm), contentH, letterSpacingEm = letterSpacingEm)
+        // 批注嵌入（方案 §3.2）：锚点按结构缓存的**渲染**叶起点落位；注入字符数把叶起点表抬成
+        // 展示空间（叶边界不变，只是每叶长度加上落在它内部的批注字数）。
+        val noteInj = if (notes.isEmpty()) NoteInjections.EMPTY else {
+            val resolved = resolveNoteAnchors(notes, structure.leaves, structure.globalCharStarts, toRendered)
+            buildNoteInjections(
+                resolved, structure.leaves,
+                { engine.resolve(it, letterStyleCache) }, profile,
+            )
+        }
+        val charStarts = noteInj.displayStarts(structure.globalCharStarts)
+        val prepare = LightPrepare(markup, profile, contentW, engine, structure.leaves, charStarts, hidden, imageLoader, href, structure.leafToBackgroundOwner, structure.leafToBreakInsideAvoidOwner, structure.genStrings, structure.anyFloat, breakerFor(profile, letterSpacingEm), contentH, letterSpacingEm = letterSpacingEm, noteInlines = noteInj.byLeaf)
         // P3：预算的测量回调（块自身 border-box 高）。预算定在塑形之前，故这里量出的自然尺寸
         // 不会被后续按预算的塑形污染（见 `LightPrepare.clusterBlockOwnHeight`）。
         prepare.clusterBlockOwnHeight = { i -> clusterBlockOwnHeight(prepare, i) }
@@ -4674,6 +4740,11 @@ class LightPrepare(
      * 由 [BoxChapterLayouter.prepareLight] 与重路径同一判据算出（读者没配 ⇒ 按书）。
      */
     val letterSpacingEm: Float = 0f,
+    /**
+     * 批注嵌入的叶注入表（方案 §3.1/§3.4）：叶 → 叶内合成段。与 [genOf] 同一条通道下发，
+     * 断行/塑形/绘制/命中四处的字符流因此不会各看各的。空表 = 旧路径零成本。
+     */
+    noteInlines: Map<MarkupElement, List<orilumn.reader.engine.laying.InlineInject>> = emptyMap(),
 ) {
     val totalBlocks: Int get() = markupLeaves.size
 
@@ -4740,7 +4811,7 @@ class LightPrepare(
      * 空表即 [EmptyGen] 零开销。
      */
     val genOf: orilumn.reader.engine.laying.GenOf by lazy {
-        if (genStrings.isEmpty()) orilumn.reader.engine.laying.EmptyGen
+        val base = if (genStrings.isEmpty()) orilumn.reader.engine.laying.EmptyGen
         else {
             val pseudoCache = HashMap<Pair<MarkupElement, String>, orilumn.reader.engine.css.ComputedStyle?>()
             orilumn.reader.engine.laying.GeneratedContent.genOf(genStrings) { el, p ->
@@ -4749,6 +4820,7 @@ class LightPrepare(
                 }
             }
         }
+        if (noteInlines.isEmpty()) base else orilumn.reader.engine.laying.notesGenOf(base, noteInlines)
     }
     /**
      * `::first-letter` 伪元素查找（与 [genOf] 同式：章节无该伪规则即 null ⇒ 塑形侧零开销；

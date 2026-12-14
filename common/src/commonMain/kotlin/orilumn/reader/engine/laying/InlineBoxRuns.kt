@@ -155,10 +155,21 @@ fun collectInlineBoxRuns(
 
     // 每个「带装饰的行内元素」累积其子树贡献的字符区间 [min, maxExclusive)。
     val extents = HashMap<MarkupElement, IntArray>()
+    // 批注嵌入的合成段：直接按 `genStyle` 发一个行内盒（节点为 null，走不到上面的祖先扫描）。
+    val direct = ArrayList<InlineBoxRun>()
     var pos = 0
     for (seg in segs) {
         val n = seg.text.length
         if (n <= 0) continue
+        if (seg.synthetic) {
+            val st = seg.genStyle
+            if (st != null) {
+                val box = boxRunOf(st, pos, pos + n)
+                if (box.visible || box.advancesHorizontally) direct.add(box)
+            }
+            pos += n
+            continue
+        }
         // 本段归属的**最内层元素**：生成内容是「原发元素自己」，文本/br/img 是「父元素」。
         val owner = if (seg.genStyle != null) seg.node else seg.node?.parent
         if (owner != null) {
@@ -181,9 +192,9 @@ fun collectInlineBoxRuns(
         }
         pos += n
     }
-    if (extents.isEmpty()) return emptyList()
+    if (extents.isEmpty() && direct.isEmpty()) return emptyList()
 
-    val out = ArrayList<InlineBoxRun>(extents.size)
+    val out = ArrayList<InlineBoxRun>(extents.size + direct.size)
     // E12：行内相对定位偏移 = 本元素 + 其**行内**祖先（到叶块为止）的自偏移之和。
     // 叶块自身及更上层块级祖先的偏移已由 [applyRelativeOffsets] 写进 `LayoutBox.relOffset*`
     // 整体平移整行（这里不再计一次，否则双算）。
@@ -199,37 +210,48 @@ fun collectInlineBoxRuns(
     for ((el, e) in extents) {
         val st = resolve(el) ?: continue
         val off = inlineOffsetOf(el)
-        out.add(
-            InlineBoxRun(
-                start = e[0],
-                endExclusive = e[1],
-                bgHex = st.backgroundColorHex,
-                padding = st.padding,
-                margin = st.margin,
-                border = st.border,
-                borderColors = st.borderColors,
-                borderStyles = st.borderStyles,
-                colorHex = st.colorHex,
-                fontSizePx = st.fontSizePx,
-                families = st.fontFamilies,
-                weight = st.fontWeight,
-                italic = st.italic,
-                monospace = st.monospace,
-                visibilityHidden = st.visibilityHidden,
-                borderRadius = st.borderRadius,
-                borderRadiusPct = st.borderRadiusPct,
-                relDx = off.x,
-                relDy = off.y,
-            ),
-        )
+        out.add(boxRunOf(st, e[0], e[1], relDx = off.x, relDy = off.y))
     }
     // 文档序；同起点时外层盒（end 大）在前 —— 绘制外层背景先落。
     out.sortWith(compareBy({ it.start }, { -it.endExclusive }))
     // 混排字距吃掉边界侧的 margin/padding（产品口径：间隙取代它们，有背景色的 padding 除外）。
     // ⚠ **只在这里改 run**：收集之后的一切消费方（[inlineBoxEdges] 的推进、断行器预留版心、
     //   绘制侧的背景/边框落墨、表格列宽测量）拿到的都是同一份，量画不会分叉。
-    return eatMixedBoundarySides(StyledSegments(segs).text, out)
+    val eaten = eatMixedBoundarySides(StyledSegments(segs).text, out)
+    if (direct.isEmpty()) return eaten
+    // 批注嵌入的行内盒:**不参与**上面那条「间隙吃掉内缩」——批注的横向内缩恒定（方案 §8.3/§8.4），
+    // 否则关掉底色时它会在中西接缝上时有时无，版面随开关抖动。追加在最后（内层，后画）。
+    return eaten + direct
 }
+
+/** 由 [ComputedStyle] 直接构造一个行内盒 run（批注合成段与普通行内元素同一套字段）。 */
+private fun boxRunOf(
+    st: ComputedStyle,
+    start: Int,
+    endExclusive: Int,
+    relDx: Int = 0,
+    relDy: Int = 0,
+): InlineBoxRun = InlineBoxRun(
+    start = start,
+    endExclusive = endExclusive,
+    bgHex = st.backgroundColorHex,
+    padding = st.padding,
+    margin = st.margin,
+    border = st.border,
+    borderColors = st.borderColors,
+    borderStyles = st.borderStyles,
+    colorHex = st.colorHex,
+    fontSizePx = st.fontSizePx,
+    families = st.fontFamilies,
+    weight = st.fontWeight,
+    italic = st.italic,
+    monospace = st.monospace,
+    visibilityHidden = st.visibilityHidden,
+    borderRadius = st.borderRadius,
+    borderRadiusPct = st.borderRadiusPct,
+    relDx = relDx,
+    relDy = relDy,
+)
 
 /**
  * 混排字距**吃掉**行内盒在 CJK↔Latin 边界那一侧的水平 `margin` / `padding`（产品口径 2026-11-10）。

@@ -264,6 +264,11 @@ internal fun rememberPageNotes(
     /** 读者打开了「折叠所有批注」（`ReaderSettings.noteCollapseAll`）：整页只留小图标。 */
     collapseAll: Boolean,
     /**
+     * 本章**已经嵌入正文**的批注 id（`ReaderHost.embeddedNoteIds`）：这些批注的文字已在正文
+     * 行流里，覆盖层不再为它们布点（方案 §7）。
+     */
+    embeddedIdsFor: (chapter: Int) -> Set<Long> = { emptySet() },
+    /**
      * 框有没有看得见的底 / 边框（`ReaderSettings.noteBackground || noteBorder`）。
      * 没有时布点只按字墨迹占位，行距那一段不白占（见 [noteBubblePlacements]）。
      */
@@ -297,6 +302,7 @@ internal fun rememberPageNotes(
     // 输入一律走 `rememberUpdatedState`，**不进 effect 的键**：见下面的 KDoc。
     val contentNow by rememberUpdatedState(content)
     val annotationsNow by rememberUpdatedState(annotations)
+    val embeddedIdsNow by rememberUpdatedState(embeddedIdsFor)
     val geomNow by rememberUpdatedState(
         NoteGeom(contentLeft, contentTop, contentRight, contentBottom, pageWidth, pageHeight),
     )
@@ -307,7 +313,7 @@ internal fun rememberPageNotes(
     // 同一页 3 秒内 NOTE-LAYOUT 三次，翻页进去旁注仍然晚到）。
     LaunchedEffect(
         pageKey, memo, lane, content != null, bodyFontPx, fontScale, collapseAll, noteFramed,
-        decorRevision, notesReady,
+        decorRevision, notesReady, embeddedIdsFor,
     ) {
         val c = contentNow ?: run {
             bubbles = emptyList()
@@ -327,7 +333,9 @@ internal fun rememberPageNotes(
         }
         // 这次计算用的列表与它的指纹**同一时刻取同一份**：指纹在起算前捕获，算完按它入缓存
         //（见 [PageNoteMemo.put]）——计算途中标注再变，旧结果下次自然未命中，不会端出旧气泡。
-        val notes = annotationsNow
+        // 已嵌入正文的批注不再布点（文字已在正文行流里，方案 §7）。
+        val embedded = embeddedIdsNow(chapter)
+        val notes = if (embedded.isEmpty()) annotationsNow else annotationsNow.filter { it.id !in embedded }
         val fingerprint = pageAnnotationFingerprint(notes, charStart, charEnd)
         // 算完就写缓存，**不受取消影响**：快翻/重组打断这一轮时，这一页的结果照样留下，
         // 下次进来是命中而不是重算（布点几百毫秒，白算一次就是肉眼可见的晚到）。
@@ -712,6 +720,8 @@ internal fun WarmAdjacentPageNotes(
     collapseAll: Boolean,
     /** 框有没有看得见的底 / 边框（同 [rememberPageNotes]）：预热与翻页那次必须同一个口径。 */
     noteFramed: Boolean,
+    /** 已嵌入正文的批注 id（同 [rememberPageNotes]）：预热也不给它们布点。 */
+    embeddedIdsFor: (chapter: Int) -> Set<Long> = { emptySet() },
     lane: PageNoteLane,
     memo: PageNoteMemo,
     /** 最近翻页方向（+1 前 / -1 后 / 0 无）：预热先排需求最大的一侧。 */
@@ -722,6 +732,7 @@ internal fun WarmAdjacentPageNotes(
     val hostRef = rememberUpdatedState(host)
     val dirRef = rememberUpdatedState(directionProvider)
     val annotationsRef = rememberUpdatedState(annotationsFor)
+    val embeddedIdsRef by rememberUpdatedState(embeddedIdsFor)
     LaunchedEffect(
         pos, host, memo, lane, dataVersion,
         contentLeft, contentTop, contentRight, contentBottom, pageWidth, pageHeight,
@@ -755,6 +766,13 @@ internal fun WarmAdjacentPageNotes(
                 Logger.d("Orilumn.NOTE", "NOTE-WARM skip d=$d key=$key reason=cached")
                 continue
             }
+            // 已嵌入正文的批注不再布点（方案 §7）；装饰投影仍用整表（高亮/划线照画）。
+            val embedded = embeddedIdsRef(target.chapter)
+            val bubbleAnnotations = if (embedded.isEmpty()) {
+                chapterAnnotations
+            } else {
+                chapterAnnotations.filter { it.id !in embedded }
+            }
             val rawLines = runCatching { hostNow.pageLines(target) }.getOrNull().orEmpty()
             if (rawLines.isEmpty()) {
                 Logger.d("Orilumn.NOTE", "NOTE-WARM skip d=$d key=$key reason=no-lines")
@@ -776,7 +794,7 @@ internal fun WarmAdjacentPageNotes(
             )
             // 指纹与布点列表同源（见 [PageNoteMemo.put]）：起算前捕获，算完按它入缓存。
             val fingerprint = pageAnnotationFingerprint(
-                chapterAnnotations, target.slice.charStart, target.slice.charEnd,
+                bubbleAnnotations, target.slice.charStart, target.slice.charEnd,
             )
             withContext(NonCancellable) {
                 // 表已被换掉（改字号 / 改版式）：这份预热结果没人要，别占车道（见 PageNoteMemo.alive）。
@@ -790,7 +808,7 @@ internal fun WarmAdjacentPageNotes(
                             chapter = target.chapter,
                             charStart = target.slice.charStart,
                             charEnd = target.slice.charEnd,
-                            annotations = chapterAnnotations,
+                            annotations = bubbleAnnotations,
                             contentLeft = contentLeft,
                             contentTop = contentTop,
                             contentRight = contentRight,

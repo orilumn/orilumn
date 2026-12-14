@@ -1,0 +1,204 @@
+package orilumn.reader.engine
+
+import orilumn.reader.data.settings.ReaderSettings
+import orilumn.reader.engine.css.ComputedStyle
+import orilumn.reader.engine.css.TextDecoration
+import orilumn.reader.engine.html.MarkupElement
+import orilumn.reader.engine.text.TypographicProfile
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 批注嵌入的**映射与样式契约**（`docs/批注嵌入段落-实施方案.md` §2.2/§3.2/§8）。
+ *
+ * ## 锁什么
+ *
+ * 1. **插入表**：`rendered → display` 是分段平移；点在批注内部钳回锚点；往返一致；
+ *    区间起点/末端对「锚在端点上的批注」归属正确（起点不吞掉相邻批注、末端不含自己的批注）；
+ * 2. **锚点落位**：原书锚点经结构缓存的**渲染**叶起点二分到叶 + 叶内偏移，越界钳到叶尾；
+ * 3. **合成样式**：批注不从锚点叶继承痕迹（下划线/缩进/外边距/可见性），字号/内缩/底色/描边
+ *    由宿主给的派生输入决定；无底色无描边时几何仍留横向内缩（方案 §8.4）。
+ */
+class NoteEmbedTest {
+
+    private val profile = TypographicProfile.build(ReaderSettings())
+
+    private fun text(t: String) = MarkupElement("#text", text = t)
+
+    private fun node(tag: String, children: List<MarkupElement> = emptyList()): MarkupElement {
+        val el = MarkupElement(tag, children = children)
+        for (c in children) c.parent = el
+        return el
+    }
+
+    private fun style(fontPx: Float = 7f) = NoteEmbedStyle(
+        fontPx = fontPx,
+        colorHex = "#ff0000",
+        backgroundHex = "#123456",
+        borderHex = "#654321",
+        borderWidthPx = 1f,
+        radiusPx = 3f,
+        padPx = 2.5f,
+    )
+
+    @Test
+    fun `插入表分段平移与钳位`() {
+        val specs = listOf(
+            NoteSpec(key = 2, text = "批注甲", charStart = 10, charEnd = 20, style = style()),
+            NoteSpec(key = 1, text = "乙", charStart = 0, charEnd = 5, style = style()),
+        )
+        val map = NoteDisplayMap.build(specs) { it }!!
+        // 锚点 5 之前不受影响
+        assertEquals(4, map.toDisplay(4))
+        // 锚点 5 的批注占 [5,6)：严格口径把它算在 5 之后
+        assertEquals(5, map.toDisplay(5))
+        // 批注占 [5,6)，渲染 6 落在它之后
+        assertEquals(7, map.toDisplay(6))
+        // 锚点 5 的批注算在起点 5 之前（区间起点不吞它）
+        assertEquals(6, map.toDisplayStart(5))
+        // 第二个锚点 20：前面已有一条 1 字批注
+        assertEquals(20 + 1, map.toDisplay(20))
+        assertEquals(21 + 1 + 3, map.toDisplay(21))
+        // 展示 → 渲染：批注内部钳回锚点
+        assertEquals(5, map.toRender(5))
+        assertEquals(5, map.toRender(6))
+        // 批注之后扣掉长度
+        assertEquals(19, map.toRender(20))
+        assertEquals(21, map.toRender(25))
+    }
+
+    @Test
+    fun `区间端点归属`() {
+        val specs = listOf(NoteSpec(7, "注", charStart = 8, charEnd = 10, style = style()))
+        val map = NoteDisplayMap.build(specs) { it }!!
+        val start = map.toDisplayStart(10)
+        val end = map.toDisplay(10)
+        assertEquals("自己的批注不进自己的区间", start - 1, end)
+    }
+
+    @Test
+    fun `锚点按渲染叶起点落位`() {
+        val p1 = node("p", listOf(text("abcdef")))
+        val p2 = node("p", listOf(text("ghij")))
+        val leaves = listOf(p1, p2)
+        val starts = longArrayOf(0, 6)
+        // 锚在第二叶第 2 个字之后
+        val resolved = resolveNoteAnchors(
+            listOf(NoteSpec(1, "注", charStart = 6, charEnd = 8, style = style())),
+            leaves, starts, { it },
+        )
+        assertEquals(p2, resolved.single().leaf)
+        assertEquals(2, resolved.single().localOffset)
+        // 锚在章末（= 叶尾）
+        val tail = resolveNoteAnchors(
+            listOf(NoteSpec(2, "尾", charStart = 9, charEnd = 10, style = style())),
+            leaves, starts, { it },
+        )
+        assertEquals(p2, tail.single().leaf)
+        assertEquals(4, tail.single().localOffset)
+    }
+
+    @Test
+    fun `注入表按叶分组且叶长度计数正确`() {
+        val p1 = node("p", listOf(text("abc")))
+        val p2 = node("p", listOf(text("de")))
+        val leaves = listOf(p1, p2)
+        val starts = longArrayOf(0, 3)
+        val notes = resolveNoteAnchors(
+            listOf(
+                NoteSpec(1, "甲", charStart = 1, charEnd = 2, style = style()),
+                NoteSpec(2, "乙丙", charStart = 3, charEnd = 4, style = style()),
+            ),
+            leaves, starts, { it },
+        )
+        val inj = buildNoteInjections(notes, leaves, { null }, profile)
+        assertEquals(1, inj.byLeaf.getValue(p1).size)
+        assertEquals(1, inj.byLeaf.getValue(p2).size)
+        assertEquals(1, inj.injectedPerLeaf[0])
+        assertEquals(2, inj.injectedPerLeaf[1])
+        // 展示起点 = 渲染起点 + 前面各叶注入量
+        val display = inj.displayStarts(starts)
+        assertEquals(0L, display[0])
+        assertEquals(4L, display[1])
+    }
+
+    @Test
+    fun `合成样式不继承宿主痕迹且保留横向内缩`() {
+        val base = ComputedStyle(
+            fontSizePx = 18f,
+            lineHeightRatio = 1.6f,
+            colorHex = "#111111",
+            decoration = TextDecoration.NONE.copy(lines = emptySet()),
+            textIndentPx = 32f,
+            visibilityHidden = true,
+        )
+        val st = noteComputedStyle(base, style(), profile)
+        assertEquals(7f, st.fontSizePx, 0.001f)
+        assertEquals("#ff0000", st.colorHex)
+        assertEquals("#123456", st.backgroundColorHex)
+        assertEquals("#654321", st.borderColors?.top)
+        assertEquals(1f, st.border.left, 0.001f)
+        assertEquals(2.5f, st.padding.left, 0.001f)
+        assertEquals(2.5f, st.padding.right, 0.001f)
+        assertEquals(0f, st.margin.horizontal, 0.001f)
+        assertEquals(0f, st.textIndentPx, 0.001f)
+        assertFalse(st.decoration.hasLines)
+        assertFalse(st.visibilityHidden)
+        assertNull(st.backgroundImageUrl)
+        assertFalse(st.displayBlock)
+    }
+
+    @Test
+    fun `关掉底色与描边时几何不抖`() {
+        val plain = NoteEmbedStyle(fontPx = 7f, padPx = 2.5f)
+        val st = noteComputedStyle(null, plain, profile)
+        assertNull(st.backgroundColorHex)
+        assertNull(st.borderColors)
+        assertEquals(0f, st.border.left, 0.001f)
+        assertEquals("内缩恒定，与底色/描边开关无关", 2.5f, st.padding.left, 0.001f)
+        assertEquals(2.5f, st.padding.right, 0.001f)
+    }
+
+    @Test
+    fun `同起点嵌套批注按锚点排序`() {
+        // [0,100] 与 [0,5]：原书起点相同、终点不同（嵌套标注）。插入表必须按**锚点**升序，
+        // 否则展示区间重叠，toDisplay/toRender 的前缀和会把后一条算错位置。
+        val specs = listOf(
+            NoteSpec(1, "长", charStart = 0, charEnd = 100, style = style()),
+            NoteSpec(2, "短", charStart = 0, charEnd = 5, style = style()),
+        )
+        val map = NoteDisplayMap.build(specs) { it }!!
+        // 锚点 5 的批注占 [5,6)，锚点 100 的占 [101,102)
+        assertEquals(5, map.toDisplay(5))
+        assertEquals(7, map.toDisplay(6))
+        assertEquals(101, map.toDisplay(100))
+        assertEquals(103, map.toDisplay(101))
+        assertEquals(6, map.toDisplayStart(5))
+        assertEquals(5, map.toRender(5))
+        assertEquals(100, map.toRender(101))
+        assertEquals(100, map.toRender(102))
+        assertEquals(101, map.toRender(103))
+        assertArrayEquals(intArrayOf(5, 101), map.displayOffsets())
+        // 注入落位也用同一把尺子：先短后长
+        val p = node("p", listOf(text("x".repeat(200))))
+        val resolved = resolveNoteAnchors(specs, listOf(p), longArrayOf(0), { it })
+        assertEquals(listOf(2L, 1L), resolved.map { it.key })
+        assertEquals(listOf(5, 100), resolved.map { it.localOffset })
+    }
+
+    @Test
+    fun `指纹只认版式字段`() {
+        assertEquals(0L, noteEmbedFingerprint(false, listOf(NoteSpec(1, "a", 0, 1, style()))))
+        assertEquals(0L, noteEmbedFingerprint(true, emptyList()))
+        val a = noteEmbedFingerprint(true, listOf(NoteSpec(1, "a", 0, 1, style())))
+        val b = noteEmbedFingerprint(true, listOf(NoteSpec(1, "a", 0, 1, style().copy(backgroundHex = null))))
+        assertTrue(a != 0L)
+        assertEquals("底色不进版式指纹", a, b)
+        val c = noteEmbedFingerprint(true, listOf(NoteSpec(1, "a", 0, 1, style(fontPx = 8f))))
+        assertTrue("字号变 ⇒ 版面变", a != c)
+    }
+}

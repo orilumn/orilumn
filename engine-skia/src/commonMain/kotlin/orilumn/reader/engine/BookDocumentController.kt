@@ -1941,6 +1941,8 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         if (!deferCanonicalForViewport) return
         deferCanonicalForViewport = false
         Logger.w(logTag, "viewport gesture end")
+        // 手势期间被抑制的页数补排 / B2 缺口在这里补派（版式没变时不会再有整书重排派发）。
+        resumeDeferredPageCounts("viewport-gesture-end")
     }
 
     /** Global layout epoch (P2): monotonically increasing; incremented on every [prepareRelayout].
@@ -2061,6 +2063,8 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         // B1 续跑看门狗活到共享池的 scope 上（不是 bgScope），键域取消清不到它——必须显式作废代号，
         // 否则控制器关掉之后它还会补派整章全量。清表即让所有在途看门狗下一轮自行退场。
         b1ResumeLock.withLock { b1ResumeTokens.clear() }
+        // 页数续跑看门狗同样活到共享池的 scope 上：换代号让在途那一轮退场。
+        pageCountIdleResumeLock.withLock { pageCountIdleResumeSeq += 1 }
         rollingLaneLock.withLock { rollingLanes.clear() }
         // 页数快照的防抖落盘可能还挂着：关书前补一次，别把这一轮学到的章页数丢掉。
         countsWriteJob?.cancel()
@@ -4222,6 +4226,16 @@ private val PAGE_COUNT_REPAIR_QUIET_MS = 500L
 
 /** 页数定点补排最多补几轮（理由同 [B2_RETRY_ROUNDS]：只兜「被前台抢占」这一种异常）。 */
 private val PAGE_COUNT_REPAIR_ROUNDS = 3
+
+/**
+ * 页数补排放手后，池真空续跑最多连续几轮**毫无进展且没被前台抢占**。
+ *
+ * 为什么还要续跑：B2 被面板/视口手势打断时可能只扫到一半；关面板/结束手势若版式没变，
+ * 不会再派整书，读者继续翻页时 `layoutEpoch` 也不变——没有这只真空看门狗，页码前缀就永远停在
+ * 缺的第一章（真机：2105 章从 00:47 一直缺到 01:05）。只要每轮还在补齐章节就不计数；
+ * 连续几轮一章都补不上（真排版失败）才停，等下一次自然派发。
+ */
+private val PAGE_COUNT_IDLE_RESUME_ATTEMPTS = 3
 
 /**
  * 当前页快照的写盘防抖（ms）：落位后静置这么久才写，读者连翻只写最后那一页。
@@ -6761,7 +6775,14 @@ private fun finishCanonicalBackground(
         b2DispatchJob?.cancel()
         b2DispatchJob = bgScope.launch {
             delay(B2_DISPATCH_QUIET_MS)
-            if (layoutEpoch != epoch || canonicalDeferred) return@launch
+            if (layoutEpoch != epoch) return@launch
+            if (canonicalDeferred) {
+                // 这一趟从未起跑：面板/视口手势把后台压住了。缺章不会自己回来，记账等
+                // [resumeDeferredPageCounts]（关面板 / 结束手势）补派。
+                pageCountRepairWanted = true
+                Logger.w(logTag, "whole-book B2 deferred by canonical gate epoch=$epoch")
+                return@launch
+            }
             Logger.w(logTag, "whole-book B2 start epoch=$epoch paramHash=$paramHash skipCh=$current order=${order.take(8)}…")
             var submitted = 0
             for (i in order) {
@@ -6814,6 +6835,15 @@ private fun finishCanonicalBackground(
                 scheduler.awaitIdle()
             }
             if (layoutEpoch == epoch) {
+                // 有界轮次用完了仍缺：本 epoch 内 requestWholeBookRelayout 已被 lastDispatchEpoch
+                // 挡回，没有第二次自然派发。挂真空看门狗补完，别让页码永久停在缺的第一章。
+                if (b2MissingPageCounts(
+                        if (displayedChapter >= 0) displayedChapter else current,
+                        paramHash,
+                    ).isNotEmpty()
+                ) {
+                    onPageCountsIncomplete("b2-exhausted")
+                }
                 Logger.w(logTag, "whole-book B2 pass drained epoch=$epoch submitted=$submitted rounds=$round")
                 logMemoryBreakdown("b2-drained")
             }
@@ -7013,8 +7043,11 @@ private fun finishCanonicalBackground(
         }
         val bc = layouter as? BoxChapterLayouter ?: return
         val hash = currentParamHash()
-        // 快照基线还没建立（这一版还没算过页码）：交给 [ensureDiskPageCounts] 那一趟整扫，别另起炉灶。
-        if (diskPageCountsHash != hash) return
+        // 快照基线还没建立（这一版还没算过页码）：让看门狗先建立基线再补缺章，别在这里丢请求。
+        if (diskPageCountsHash != hash) {
+            onPageCountsIncomplete(reason)
+            return
+        }
         val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
         val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
         // 后一次请求取代前一次：缺章集合由当前状态现算，旧的那趟再跑也只是同样的结论。
@@ -7023,12 +7056,21 @@ private fun finishCanonicalBackground(
             delay(PAGE_COUNT_REPAIR_QUIET_MS)
             var round = 0
             while (true) {
-                if (diskPageCountsHash != hash || canonicalDeferred) return@launch
+                // 补到一半面板又开 / 视口手势开始：这趟整章任务会被抑制，记账等解抑后补派。
+                if (canonicalDeferred) {
+                    pageCountRepairWanted = true
+                    Logger.w(logTag, "page-count repair deferred by panel reason=$reason round=$round")
+                    return@launch
+                }
+                // 参数换了：缺章集合与页数快照整体作废，交给新参数那一趟。
+                if (diskPageCountsHash != hash) return@launch
                 val current = if (displayedChapter >= 0) displayedChapter else activeChapter
                 val missing = b2MissingPageCounts(current, hash)
                 if (missing.isEmpty()) return@launch
                 if (round >= PAGE_COUNT_REPAIR_ROUNDS) {
                     Logger.w(logTag, "page-count repair give up reason=$reason rounds=$round missing=${missing.size}")
+                    // 有界轮次只兜「连续被抢」；仍缺就交给真空看门狗，绝不让页码永久停在半截。
+                    onPageCountsIncomplete(reason)
                     return@launch
                 }
                 val keep = missing.toHashSet()
@@ -7045,6 +7087,116 @@ private fun finishCanonicalBackground(
                 scheduler.awaitIdle()
                 round++
                 if (round < PAGE_COUNT_REPAIR_ROUNDS) delay(B2_RETRY_COOLDOWN_MS)
+            }
+        }
+    }
+
+    /**
+     * 页数仍缺时的统一收尾（B2 / 定点补排的有界轮次都用完之后调用）：面板或视口手势正在压
+     * 后台就记账等解抑，否则挂真空续跑看门狗。
+     */
+    internal fun onPageCountsIncomplete(reason: String) {
+        if (canonicalDeferred) {
+            pageCountRepairWanted = true
+            return
+        }
+        armPageCountIdleResume(reason)
+    }
+
+    /**
+     * 页数缺口的**真空续跑看门狗**（原则 `docs/线程调度原则.md` §3.6「让位后还得能回来」）。
+     *
+     * 什么时候挂：整书 B2 与 [repairMissingPageCounts] 各自的有界补派轮次都用完而页数仍缺。
+     * 这两条路都会被前台抢占（`cancelLowerThan` / `cancelForRaster` 把整章任务从队列或 running
+     * 里清掉），而同一 `layoutEpoch` 内 [requestWholeBookRelayout] 又被 `lastDispatchEpoch` 挡回，
+     * 于是没有补派路径。真机（vivo PA2353，3880 章）B2 于 00:31 放手、缺 3652 章，直到 01:05
+     * 读者偶然开关一次面板才补上——页码前缀整段停在缺的第一章。
+     *
+     * 怎么挂：`submitWhenIdle`（**不在队列里**，抢占清不到）。队列真空 = 读者此刻没在等后台，
+     * 把缺章按章距交错补一轮；仍缺就换新代号再挂。连续
+     * [PAGE_COUNT_IDLE_RESUME_ATTEMPTS] 轮**一章都没补上、且期间没有前台抢占**才收手——那是
+     * 真排版失败（坏章 / 解析异常），继续重试只是空转；只要还有进展就一直续，不受轮数限制。
+     */
+    private fun armPageCountIdleResume(reason: String) {
+        val token = pageCountIdleResumeLock.withLock { ++pageCountIdleResumeSeq }
+        armPageCountIdleResumeLoop(reason, token)
+    }
+
+    private fun armPageCountIdleResumeAlive(token: Long): Boolean =
+        pageCountIdleResumeLock.withLock { pageCountIdleResumeSeq == token }
+
+    private fun armPageCountIdleResumeLoop(reason: String, token: Long) {
+        scheduler.submitWhenIdle {
+            withContext(Dispatchers.Default) {
+                if (!armPageCountIdleResumeAlive(token)) return@withContext
+                // 面板 / 视口手势 / 开书闸门压着：记账，等对应的解抑钩子补派。
+                if (canonicalDeferred) {
+                    pageCountRepairWanted = true
+                    Logger.w(logTag, "page-count idle resume deferred by panel reason=$reason")
+                    return@withContext
+                }
+                if (openAnchorGate) {
+                    openGateWantsB2 = true
+                    Logger.w(logTag, "page-count idle resume deferred by open gate reason=$reason")
+                    return@withContext
+                }
+                val bc = layouter as? BoxChapterLayouter ?: return@withContext
+                val hash = currentParamHash()
+                // 快照基线还没建立 / 已换代：先让整扫把盘上已有结论收进快照（同步建立基线，
+                // 盘内逐章表头在后台补齐）。已经有表的章整章任务只会读表头记页数，不会重排。
+                if (diskPageCountsHash != hash) ensureDiskPageCounts(hash)
+                val current = if (displayedChapter >= 0) displayedChapter else activeChapter
+                val missing = b2MissingPageCounts(current, hash)
+                if (missing.isEmpty()) {
+                    pageCountIdleResumeLock.withLock {
+                        if (pageCountIdleResumeHash == hash) pageCountIdleResumeAttempts = 0
+                    }
+                    return@withContext
+                }
+                val attempts = pageCountIdleResumeLock.withLock {
+                    if (pageCountIdleResumeHash != hash) {
+                        pageCountIdleResumeHash = hash
+                        pageCountIdleResumeAttempts = 0
+                    }
+                    pageCountIdleResumeAttempts
+                }
+                if (attempts >= PAGE_COUNT_IDLE_RESUME_ATTEMPTS) {
+                    Logger.w(logTag, "page-count idle resume give up reason=$reason " +
+                        "attempts=$attempts missing=${missing.size}")
+                    return@withContext
+                }
+                val keep = missing.toHashSet()
+                val order = remainingScanOrder(current).filter { it in keep }
+                if (order.isEmpty()) return@withContext
+                val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
+                val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
+                // 被抢占（队列或 running 被清）不算失败：只要期间发生过一次前台抢占，这一轮
+                // 零进展也照常续挂，否则读者连翻几页就能把看门狗耗到收手，页码又停回半截。
+                val preemptBefore = scheduler.preemptGeneration
+                Logger.w(logTag, "page-count idle resume reason=$reason attempt=${attempts + 1} " +
+                    "missing=${order.size} ch=${order.take(8)}…")
+                for (i in order) {
+                    scheduler.submit(TaskScheduler.Task(
+                        key = scanKey(i),
+                        priority = TaskScheduler.PRIO_B2_CHAPTER,
+                        block = { b2ChapterTask(i, bc, contentWidth, contentHeight, hash) },
+                    ))
+                }
+                scheduler.awaitIdle()
+                if (!armPageCountIdleResumeAlive(token)) return@withContext
+                val fixed = order.count { chapterPageCountAt(it, hash) != null }
+                if (fixed > 0) {
+                    pageCountIdleResumeLock.withLock { pageCountIdleResumeAttempts = 0 }
+                } else if (scheduler.preemptGeneration == preemptBefore) {
+                    pageCountIdleResumeLock.withLock { pageCountIdleResumeAttempts += 1 }
+                }
+                delay(B2_RETRY_COOLDOWN_MS)
+                // 新一代看门狗只留一条：期间已有更新的挂单 ⇒ 本轮直接退场。
+                if (!armPageCountIdleResumeAlive(token)) return@withContext
+                val next = pageCountIdleResumeLock.withLock {
+                    if (pageCountIdleResumeSeq != token) Long.MIN_VALUE else ++pageCountIdleResumeSeq
+                }
+                if (next != Long.MIN_VALUE) armPageCountIdleResumeLoop(reason, next)
             }
         }
     }
@@ -7420,6 +7572,18 @@ private fun finishCanonicalBackground(
      * 关面板解抑后由 [resumeDeferredPageCounts] 补派。
      */
     private var pageCountRepairWanted = false
+
+    /** 真空续跑看门狗的代号：新的一轮换新代号，旧的下一轮自行退场，不叠加。 */
+    private var pageCountIdleResumeSeq = 0L
+
+    /** 上面那份看门狗状态（代号 / 连续无进展轮数 / 计数所属指纹）的锁，只在真空慢路径上碰。 */
+    private val pageCountIdleResumeLock = SyncLock()
+
+    /** 连续几轮续跑没有任何缺章被补上（见 [armPageCountIdleResume]）。 */
+    private var pageCountIdleResumeAttempts = 0
+
+    /** [pageCountIdleResumeAttempts] 属于哪个参数指纹：换参数后缺口本来就该重算，计数清零。 */
+    private var pageCountIdleResumeHash = Long.MIN_VALUE
 
     /**
      * 本参数下**排完是 0 页**的章（纯封面页 / 只有 svg / 全空白）。
@@ -7968,10 +8132,10 @@ private fun finishCanonicalBackground(
      * 因为面板开着被抑制；若不在这里补派，读者关掉面板后页脚会一直停在百分比。
      * 版式参数同时变了也不怕：[repairMissingPageCounts] 看到快照指纹对不上会直接交给整书重排。
      */
-    internal fun resumeDeferredPageCounts() {
+    internal fun resumeDeferredPageCounts(reason: String = "panel-closed") {
         if (!pageCountRepairWanted) return
         pageCountRepairWanted = false
-        repairMissingPageCounts("panel-closed")
+        repairMissingPageCounts(reason)
     }
 
     /**

@@ -112,6 +112,18 @@ class TaskScheduler(
     var runningKeys: Set<String> = emptySet()
         private set
 
+    /**
+     * **前台抢占代号**：每次 [cancelLowerThan] / [cancelForRaster] 真正执行时 +1（写侧在
+     * [mutex] 内，读侧无锁）。
+     *
+     * 用途：让「让位后回来」的看门狗区分两件事——产物没长出来是**被前台砍掉了**（下一轮照常
+     * 续跑），还是**任务跑了却失败**（有界收手）。只看「这轮有没有进展」会把读者连翻几页误判成
+     * 失败，看门狗几轮就被耗完（见 `BookDocumentController.armPageCountIdleResume`）。
+     */
+    @Volatile
+    var preemptGeneration: Long = 0L
+        private set
+
     /** Worker slot budget (P1: fixed at 2 from the P0 knee — light pages flat, heavy
      *  content-bound; tunable at runtime for future measurement). */
     @Volatile
@@ -183,6 +195,7 @@ class TaskScheduler(
     fun cancelLowerThan(threshold: Int) {
         scope.launch {
             mutex.withLock {
+                preemptGeneration += 1
                 queue.removeAll { it.priority > threshold }
                 for ((key, prio) in runningPrio.toMap()) {
                     if (prio > threshold) {
@@ -210,6 +223,7 @@ class TaskScheduler(
     fun cancelForRaster(threshold: Int) {
         scope.launch {
             mutex.withLock {
+                preemptGeneration += 1
                 queue.removeAll { it.priority > threshold && !isPlusMinusOnePrefill(it.key, it.priority) }
                 for ((key, prio) in runningPrio.toMap()) {
                     if (prio > threshold && !isPlusMinusOnePrefill(key, prio)) {

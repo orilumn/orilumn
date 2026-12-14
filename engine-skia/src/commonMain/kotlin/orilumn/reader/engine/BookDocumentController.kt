@@ -1684,6 +1684,14 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         return originalOffsetOfRendered(chapter, r)
     }
 
+    /**
+     * 展示偏移落在哪条**嵌入批注的文字**里（返回批注 id / `NoteSpec.key`）；不是批注字回 null。
+     *
+     * 点按开卡用：正文里的批注字排在原标注区间之后，按原标注区间命不中它。
+     */
+    fun noteKeyAtDisplay(chapter: Int, display: Int): Long? =
+        noteDisplayMap(chapter)?.keyAt(display)
+
     /** 原书区间 → **展示**区间（区间起点不吞掉锚在它上面的批注，末端不含锚在同一处的批注）。 */
     fun renderedRange(chapter: Int, start: Int, endExclusive: Int): IntRange {
         val rr = renderRangeOf(chapter, start, endExclusive)

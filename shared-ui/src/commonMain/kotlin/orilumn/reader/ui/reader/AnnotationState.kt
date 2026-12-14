@@ -225,6 +225,18 @@ class AnnotationState(private val host: ReaderHost) {
     fun annotationAt(charOffset: Int): Annotation? =
         annotations.lastOrNull { it.charStart <= charOffset && charOffset < it.charEnd }
 
+    /** 按 id 找本章标注（嵌入批注文字点按开卡用）。 */
+    fun annotationById(id: Long): Annotation? = annotations.firstOrNull { it.id == id }
+
+    /**
+     * 点按 / 长按命中：先看这一点是不是某条**嵌入批注的文字**（批注字排在原标注区间之后，
+     * 按区间命不中它），是就回那条批注；不是再按原标注区间命中。
+     */
+    fun annotationAtOrNote(charOffset: Int): Annotation? {
+        host.noteKeyAt(chapter, charOffset)?.let { id -> annotationById(id)?.let { return it } }
+        return annotationAt(charOffset)
+    }
+
     /**
      * 新增：先插入临时 id 的记录（立即出高亮/划线），落库成功后换成真实 id；失败回滚。
      * [annotation] 的 chapter 必须等于 [chapter]，否则返回 null（防止跨章串位）。

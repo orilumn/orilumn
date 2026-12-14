@@ -278,6 +278,14 @@ interface ReaderHost {
     suspend fun annotationsForChapter(chapter: Int): List<Annotation> = emptyList()
 
     /**
+     * 展示偏移落在哪条**嵌入批注的文字**里（返回批注 id）；没嵌 / 不是批注字回 null。
+     *
+     * 批注字排在原标注区间之后，点按开卡不能只按 `annotationAt` 的区间命中。
+     * 默认 null = 宿主没有嵌入引擎，行为与未实现前一致。
+     */
+    fun noteKeyAt(chapter: Int, displayOffset: Int): Long? = null
+
+    /**
      * 全书标注（标注清单用）：按章序、章内起点升序；读取失败返回空表。
      *
      * 清单只读库，不要求任何章的排版缓存就绪（原文摘录已随记录存快照，见 D-24）。

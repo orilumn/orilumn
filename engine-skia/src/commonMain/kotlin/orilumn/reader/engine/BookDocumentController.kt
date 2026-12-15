@@ -8133,9 +8133,37 @@ private fun finishCanonicalBackground(
      * 版式参数同时变了也不怕：[repairMissingPageCounts] 看到快照指纹对不上会直接交给整书重排。
      */
     internal fun resumeDeferredPageCounts(reason: String = "panel-closed") {
+        // 读者眼前这一章的正典表还没落、临时表还活着：补派它的 B1。`repairMissingPageCounts` 与
+        // 整书 B2 都**跳过当前章**（"B1 owns the active chapter"），而面板/视口手势期间被推迟的
+        // 恰恰是这一章的 B1——只靠补排，读者关掉面板后这一章的正典永远不来（页数/页码停住）。
+        resumeDisplayedChapterCanonical(reason)
         if (!pageCountRepairWanted) return
         pageCountRepairWanted = false
         repairMissingPageCounts(reason)
+    }
+
+    /**
+     * 补派「眼前这一章」被推迟的 B1（见 [resumeDeferredPageCounts]）。
+     *
+     * 判据只看这张表是否真的还没有：本章暂无表、会话仍在本参数周期、后台正典也还没产出。
+     * 队列里正在跑就交给它（同键补派会把在跑的整趟重启一遍，纯浪费）；派出去的那趟自己还有
+     * [armB1Resume] 看门狗，被前台抢占后会回来。
+     */
+    private fun resumeDisplayedChapterCanonical(reason: String) {
+        if (canonicalDeferred) return // 还没真正解抑：留给下一次解抑钩子
+        val chapter = displayedChapter
+        if (chapter < 0 || chapter !in chapters.indices) return
+        val unit = unitAt(chapter) ?: return
+        val ip = unit.inProgress ?: return // 没有临时会话：这一章不归这里管（B2 会扫它）
+        val hash = currentParamHash()
+        if (ip.paramHash != hash) return
+        if (unit.paginationTable?.paramHash == hash) return // 表已落：收工
+        if (ip.canonicalLayout != null && ip.canonicalSlices.isNotEmpty()) return // 正典已在会话上
+        if (scheduler.runningKeys.contains("b1:$chapter")) return // 正在跑：别重启它
+        val bc = layouter as? BoxChapterLayouter ?: return
+        val d = tempHeadDistancePages(ip)
+        Logger.w(logTag, "b1 resume displayed ch=$chapter reason=$reason headDist=${d ?: "?"}")
+        dispatchB1(unit, ip, layoutEpoch, bc, ip.contentW, ip.contentH, hash, d)
     }
 
     /**

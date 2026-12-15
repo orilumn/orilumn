@@ -367,6 +367,23 @@ class NoteDisplayMap private constructor(private val entries: List<Entry>) {
         return null
     }
 
+    /**
+     * 全部批注文字在展示空间占的区间（升序，`[start0, end0, start1, end1, …]`）。
+     *
+     * 审阅痕迹的红 / 绿区间换算到展示空间后要按它把批注字挖掉：修订标记只标书里的字，
+     * 读者自己嵌进来的批注不该跟着变红 / 变绿（见控制器 `reviewMarks`）。
+     */
+    fun spans(): IntArray {
+        if (entries.isEmpty()) return IntArray(0)
+        val out = IntArray(entries.size * 2)
+        var k = 0
+        for (e in entries) {
+            out[k++] = e.spanStart
+            out[k++] = e.spanEnd
+        }
+        return out
+    }
+
     /** 全部批注字符在展示空间的偏移（升序，供复制 / 摘录摘字）。 */
     fun displayOffsets(): IntArray {
         var n = 0

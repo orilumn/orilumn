@@ -213,6 +213,33 @@ class SettingsLayoutScopeTest {
         )
     }
 
+    /**
+     * 批注嵌入是**章级**版式：宿主拿 [ReaderSettings.withoutNoteEmbedLayout] 相等就跳过整书重排
+     * （平板 `commitSettings` / 桌面 `ReaderView` 的设置 effect）。判据必须只认这一族、且不漏别的
+     * 版式项——把别的版式项也吞掉，就变成「改字号不重排」。
+     */
+    @Test
+    fun `批注嵌入族归零后只剩其余版式项参与整书判定`() {
+        val embedOn = base.copy(noteEmbed = true, noteCollapseAll = false)
+        // 只动嵌入族：开/关、折叠、字体族 / 字重 / 字号 —— 整书判定必须相等（不排整书）。
+        for (f in conditionalFields + "noteEmbed") {
+            val changed = mutate(f, embedOn)
+            assertTrue("探针无效：$f 改成后与基线相等", changed != embedOn)
+            assertEquals(
+                "只动 [$f] 时整书判定必须相等（章级版式，引擎按章作废）",
+                embedOn.withoutNoteEmbedLayout(), changed.withoutNoteEmbedLayout(),
+            )
+        }
+        // 其余版式字段照旧进整书判定：吞掉它们就等于「改字号/页边距不重排」。
+        for (f in layoutFields) {
+            val changed = mutate(f)
+            assertFalse(
+                "版式字段 [$f] 变更必须让整书判定不等",
+                base.withoutNoteEmbedLayout() == changed.withoutNoteEmbedLayout(),
+            )
+        }
+    }
+
     @Test
     fun `亮度族仍被 withoutLight 覆盖`() {
         for (f in nonLayoutFields.filter { it.startsWith("brightness") || it.startsWith("eyeProtection") }) {

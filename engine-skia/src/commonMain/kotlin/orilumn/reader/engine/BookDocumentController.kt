@@ -2234,7 +2234,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     suspend fun open(
         bookId: Long,
         saved: orilumn.reader.data.book.BookReadingState?,
-        /** 开书即进审阅视图（「显示审阅模式」默认打开）：首屏直接按审阅空间排版落位，不必先排一遍正常视图再切。 */
+        /** 开书即进审阅视图（「审阅模式」默认打开）：首屏直接按审阅空间排版落位，不必先排一遍正常视图再切。 */
         reviewMode: Boolean = false,
     ): Boolean {
         clearFlipDir("open-book")
@@ -8128,7 +8128,7 @@ private fun finishCanonicalBackground(
     /**
      * 面板关掉、解除 canonical 抑制后补派被推迟的页数补排（见 [repairMissingPageCounts]）。
      *
-     * 典型场景：在笔记面板里切「显示审阅模式」——有修订的那几章在新空间里页数未知，切换当时
+     * 典型场景：在设置首页切「审阅模式」——有修订的那几章在新空间里页数未知，切换当时
      * 因为面板开着被抑制；若不在这里补派，读者关掉面板后页脚会一直停在百分比。
      * 版式参数同时变了也不怕：[repairMissingPageCounts] 看到快照指纹对不上会直接交给整书重排。
      */

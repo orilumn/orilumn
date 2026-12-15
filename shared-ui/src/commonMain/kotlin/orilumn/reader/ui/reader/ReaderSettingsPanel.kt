@@ -137,11 +137,11 @@ fun ReaderSettingsPanel(
      */
     onPreviewLight: (ReaderSettings) -> Unit = onCommitLight,
     /**
-     * 笔记面板「显示审阅模式」：与底栏「审阅」按钮**同一个状态**（壳自己持有，不进 [ReaderSettings]），
-     * 默认打开。null = 本宿主没有审阅视图（桌面），这一行不出现。
+     * 设置首页「审阅模式」：与底栏「审阅」按钮**同一个状态**（壳自己持有，不进 [ReaderSettings]），
+     * 默认打开。null = 本宿主没有审阅视图，这一行不出现。
      */
     onToggleReview: (() -> Unit)? = null,
-    /** 「显示审阅模式」的勾选态（与底栏「审阅」高亮同源）。 */
+    /** 「审阅模式」的勾选态（与底栏「审阅」高亮同源）。 */
     reviewActive: Boolean = false,
     customThemes: List<ThemePreset> = emptyList(),
     onSaveTheme: (ThemePreset) -> Unit = {},
@@ -328,6 +328,9 @@ fun ReaderSettingsPanel(
                 ItemKey(onEnter = { onCommitLight(s.copy(pageNum = !s.pageNum)) }),
                 // 工具栏按钮显隐（书签 / 笔记 / 修订 / 审阅 / 夜间）：纯 UI 开关，同样无重排。
                 ItemKey(onEnter = { stack.add(Sub.Toolbar) }),
+                // 审阅模式：不在 ReaderSettings 里（它与底栏「审阅」共用一个壳状态），按下去交给
+                // 壳的切换入口，勾选态由 reviewActive 回灌；没有这个入口的宿主就是一行灰置占位。
+                onToggleReview?.let { toggle -> ItemKey(onEnter = { toggle() }) } ?: ItemKey(enabled = false),
             )
             Sub.Text -> {
                 val px = s.fontSize * ReaderSettings.fontScaleToRatio(s.fontScale)
@@ -492,7 +495,7 @@ fun ReaderSettingsPanel(
                         onCommitLight(withDefaultAnnotationColorSlots(s))
                         colorPoolResetCount++
                     }),
-                    // 折叠所有批注：整页只留贴着划线的小图标。嵌入激活时它是版式字段（折叠会同时
+                    // 折叠批注：整页只留贴着划线的小图标。嵌入激活时它是版式字段（折叠会同时
                     // 关掉嵌入、正文行流随之变化）；未激活时才回到「纯像素开关」。
                     ItemKey(onEnter = {
                         val next = s.copy(noteCollapseAll = !s.noteCollapseAll)
@@ -539,11 +542,6 @@ fun ReaderSettingsPanel(
                         enabled = !s.noteCollapseAll,
                         onEnter = { onCommitLight(s.copy(noteTextSameColor = !s.noteTextSameColor)) },
                     ),
-                    // 显示审阅模式：不在 ReaderSettings 里（它与底栏「审阅」共用一个壳状态），
-                    // 按下去交给壳的切换入口，开关的勾选态由 reviewActive 回灌。
-                    onToggleReview?.let { toggle ->
-                        ItemKey(onEnter = { toggle() })
-                    },
                 )
             }
             // 工具栏按钮显隐：五项各一个开关，纯 UI（无重排提交）。
@@ -859,7 +857,10 @@ fun ReaderSettingsPanel(
             when (current) {
                             Sub.Home -> HomePage(
                                 s, keys, nav, onMove, listState, onCommitTypography, onCommitLight,
-                                customs, p, brightnessSupported,
+                                customs, p,
+                                reviewActive = reviewActive,
+                                onToggleReview = onToggleReview,
+                                showBrightness = brightnessSupported,
                             )
                             Sub.Text -> TextPage(s, keys, nav, onMove, listState, p, onPreview, onCommitTypography, fontDisplayByFamily)
                             Sub.TextFont -> FontLibraryPanel(
@@ -949,8 +950,6 @@ fun ReaderSettingsPanel(
                                 noteFontLabel = fieldOf(s, "noteFont").let {
                                     if (it.isEmpty()) followLabelOf("noteFont") else fontDisplayByFamily[it] ?: genericFamilyLabel(it)
                                 },
-                                reviewActive = reviewActive,
-                                onToggleReview = onToggleReview,
                                 p = p,
                             )
                         }
@@ -1015,6 +1014,10 @@ private fun HomePage(
     commitPlain: (ReaderSettings) -> Unit,
     customs: List<ThemePreset>,
     p: Palette,
+    /** 「审阅模式」的勾选态（与底栏「审阅」高亮同源，不进 [ReaderSettings]）。 */
+    reviewActive: Boolean = false,
+    /** 本宿主没有审阅视图时传 null：这一行不画（键位留一个不可用占位，其后各行不挪位）。 */
+    onToggleReview: (() -> Unit)? = null,
     /** 不能调亮度的平台（桌面）：不渲染「亮度」行。 */
     showBrightness: Boolean = true,
 ) {
@@ -1033,6 +1036,20 @@ private fun HomePage(
         item { SetSwitch("显示页码", s.pageNum, { commitPlain(s.copy(pageNum = it)) }, p, nav = nav, index = 9) }
         // 工具栏显隐：哪些按钮出现在底栏，读者自己定。
         item { SetRow("工具栏", onTap = keys[10].onEnter, p = p, nav = nav, index = 10) }
+        // 审阅模式：管的是阅读面（切换会重排有修订的章），不属于任何一个子页，放最后一行。
+        val toggleReview = onToggleReview
+        if (toggleReview != null) {
+            item {
+                SetSwitch(
+                    label = "审阅模式",
+                    checked = reviewActive,
+                    onChange = { toggleReview() },
+                    p = p,
+                    nav = nav,
+                    index = 11,
+                )
+            }
+        }
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
 }
@@ -1670,9 +1687,6 @@ private fun AnnotationColorPage(
     resetFlash: Boolean,
     /** 「批注字体」行右侧的展示名（空槽 = 采用正文字体；导入 / 系统族取本地化展示名）。 */
     noteFontLabel: String,
-    /** 「显示审阅模式」的勾选态；null 回调 = 本宿主没有审阅视图，这一行不画。 */
-    reviewActive: Boolean,
-    onToggleReview: (() -> Unit)?,
     p: Palette,
 ) {
     val slots = annotationColorSlots(s, kind)
@@ -1860,12 +1874,12 @@ private fun AnnotationColorPage(
                 index = 6,
             )
         }
-        // 折叠所有批注：整页退成贴着划线的小图标。嵌入激活时它是版式字段（折叠会关掉嵌入），
+        // 折叠批注：整页退成贴着划线的小图标。嵌入激活时它是版式字段（折叠会关掉嵌入），
         // 未激活时只改覆盖层像素。它是「要不要看见批注」的总闸：打开后下面的嵌入、字体、字号、
         // 描边、底色、同色字一律置灰。
         item {
             SetSwitch(
-                label = "折叠所有批注",
+                label = "折叠批注",
                 checked = s.noteCollapseAll,
                 onChange = {
                     val next = s.copy(noteCollapseAll = it)
@@ -1877,14 +1891,14 @@ private fun AnnotationColorPage(
             )
         }
         // 批注嵌入段落：批注文字并入正文行流（与高亮/划线在正文里同排）。打开必然改版面，
-        // 走重排提交；上面的「折叠所有批注」仍是总闸（折叠 = 不嵌入，整页只剩小图标）。
+        // 走重排提交；上面的「折叠批注」仍是总闸（折叠 = 不嵌入，整页只剩小图标）。
         item {
             SetSwitch(
-                label = "批注嵌入段落",
+                label = "嵌入批注",
                 checked = s.noteEmbed,
                 onChange = { commitTypography(s.copy(noteEmbed = it)) },
                 p = p,
-                // 折叠所有批注时嵌入本就不生效，开关随其余批注控件一起灰置（方案 §6.1）。
+                // 折叠批注时嵌入本就不生效，开关随其余批注控件一起灰置（方案 §6.1）。
                 enabled = !s.noteCollapseAll,
                 nav = nav,
                 index = 8,
@@ -1932,7 +1946,7 @@ private fun AnnotationColorPage(
         // 小图标不是文字、有自己的固定画法，这三项一并置灰。
         item {
             SetSwitch(
-                label = "显示批注边框",
+                label = "批注边框",
                 checked = s.noteBorder,
                 onChange = { commitLight(s.copy(noteBorder = it)) },
                 p = p,
@@ -1943,7 +1957,7 @@ private fun AnnotationColorPage(
         }
         item {
             SetSwitch(
-                label = "显示批注背景色",
+                label = "批注背景",
                 checked = s.noteBackground,
                 onChange = { commitLight(s.copy(noteBackground = it)) },
                 p = p,
@@ -1954,7 +1968,7 @@ private fun AnnotationColorPage(
         }
         item {
             SetSwitch(
-                label = "使用标注同色字体",
+                label = "批注与笔记同色",
                 checked = s.noteTextSameColor,
                 onChange = { commitLight(s.copy(noteTextSameColor = it)) },
                 p = p,
@@ -1962,21 +1976,6 @@ private fun AnnotationColorPage(
                 nav = nav,
                 index = 13,
             )
-        }
-        // 显示审阅模式：与底栏「审阅」是同一个状态（默认打开），切换会重排有修订的章，不是纯像素开关。
-        // 放在最后一行：它管的是阅读面，不属于上面那组批注样式。
-        val toggleReview = onToggleReview
-        if (toggleReview != null) {
-            item {
-                SetSwitch(
-                    label = "显示审阅模式",
-                    checked = reviewActive,
-                    onChange = { toggleReview() },
-                    p = p,
-                    nav = nav,
-                    index = 14,
-                )
-            }
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
@@ -2181,7 +2180,7 @@ private fun UiSlider(
             .alpha(if (enabled) 1f else 0.45f)
             .pointerInput(enabled) {
                 // `pointerInput(enabled)` 只是「enabled 变了就重开这个手势块」，**不会**关掉手势：
-                // 置灰的行以前照样能拖（真机反馈：折叠所有批注打开后，灰着的批注字号还被拖动）。
+                // 置灰的行以前照样能拖（真机反馈：折叠批注打开后，灰着的批注字号还被拖动）。
                 // 禁用时连手势都不挂，拖、点、滑一律不接。
                 if (!enabled) return@pointerInput
                 detectDragGestures(

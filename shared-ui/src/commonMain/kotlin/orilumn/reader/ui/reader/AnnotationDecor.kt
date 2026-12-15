@@ -59,7 +59,7 @@ internal const val REVIEW_INSERTED_ARGB: Int = 0xFF2E7D32.toInt()
  * 删除：整段原文换成**红字 + 红色删除线**（原文在审阅空间里仍排出来，所以划得着）；
  * 新增：新文字换成**绿字**。不画框 —— 痕迹只落在字上（字色 + 删除线），版面不多一圈墨。
  * 两条都走 [DecorKind.TEXT_COLOR]（改字色）/ [DecorKind.STRIKETHROUGH]（划线），不改字形与断行。
- * 区间由宿主给出，已经是审阅空间坐标。
+ * 区间由宿主给出，已经是**展示空间**坐标（与分页 / `DrawLine` 同尺，含嵌入批注字符）。
  */
 internal fun reviewDecorRanges(marks: List<ReviewMark>): List<DecorRange> {
     if (marks.isEmpty()) return emptyList()

@@ -1759,11 +1759,16 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     }
 
     /**
-     * 本章在审阅视图里的标记区间（审阅空间，章内偏移）。
+     * 本章在审阅视图里的标记区间（**展示空间**，章内偏移）。
      *
      * 只标**真正变了**的字：被删掉的字是红字 + 红色删除线，新写进去的字是绿字；原文里本来就有的字、
      * 以及被删段界 / 新插段界落成的 ¶ 都算进各自那一侧（¶ 是被删 / 新写的一个字符）。
      * 由 UI 层转成装饰区间；引擎只给区间，不碰颜色与画法（渲染层的事）。
+     *
+     * 区间由修订表算出时是**审阅空间**的，必须再按嵌入批注的插入表换成**展示空间**：屏幕上的行、
+     * `DrawLine.charBase` 与装饰都是展示坐标；嵌入批注之后还按审阅偏移给，红 / 绿就会整体左移一
+     * 截，落在批注字上（真机 2026-12-15：「了」后面补了句号再给「了」加嵌入批注，绿色涂到批注
+     * 头一个字上，句号反而不绿）。
      *
      * 只在**本章真的套上了审阅空间**时才给（`hasTextRevisions`）：没有持久化结构的章退回原文显示，
      * 这时按审阅空间给框会框错字，宁可一个框都不画。
@@ -1772,36 +1777,80 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         val map = revisionMaps[chapter] ?: return emptyList()
         if (!reviewMode || map.isEmpty) return emptyList()
         if (unitAt(chapter)?.hasTextRevisions != true) return emptyList()
+        val display = noteDisplayMap(chapter)
         val out = ArrayList<Pair<IntRange, Boolean>>(map.revisions.size * 2)
         for (r in map.revisions) {
             // 拿不到原书文字的那几条按渲染空间落的字（见 applyTextRevisions），没有红绿可画。
-            map.paintedDeleted[r]?.let { spans -> appendSpans(out, spans, deleted = true) }
-            map.paintedInserted[r]?.let { spans -> appendSpans(out, spans, deleted = false) }
+            map.paintedDeleted[r]?.let { spans -> appendSpans(out, spans, deleted = true, display) }
+            map.paintedInserted[r]?.let { spans -> appendSpans(out, spans, deleted = false, display) }
         }
         return out
     }
 
+    /**
+     * 审阅空间区间 → 展示空间区间：起点用 [NoteDisplayMap.toDisplayStart]（等于锚点的批注算在
+     * 起点之前，不吞掉紧挨着的批注），末端用 [NoteDisplayMap.toDisplay]（等于锚点的算在末端之后）。
+     * 与 [renderedRange] 同一口径。
+     */
     private fun appendSpans(
         out: MutableList<Pair<IntRange, Boolean>>,
         spans: IntArray,
         deleted: Boolean,
+        display: NoteDisplayMap?,
     ) {
+        // 批注字不是书里的字：痕迹区间换成展示空间后要把这些区间挖掉。批注锚点可以正好落在
+        // 被删的一段字里面（标注末端在删除区间中段），不挖就会把读者那段批注整段涂红。
+        val notes = display?.spans() ?: IntArray(0)
         var k = 0
         while (k + 1 < spans.size) {
-            if (spans[k + 1] > spans[k]) out += (spans[k] until spans[k + 1]) to deleted
+            val s = display?.toDisplayStart(spans[k]) ?: spans[k]
+            val e = display?.toDisplay(spans[k + 1]) ?: spans[k + 1]
+            if (e > s) appendExcludingNotes(out, s, e, notes, deleted)
             k += 2
         }
     }
 
+    /** 把 `[s, e)` 按批注区间 [notes]（升序位对）切开，只把书里的字交给审阅痕迹。 */
+    private fun appendExcludingNotes(
+        out: MutableList<Pair<IntRange, Boolean>>,
+        s: Int,
+        e: Int,
+        notes: IntArray,
+        deleted: Boolean,
+    ) {
+        var from = s
+        var i = 0
+        while (i + 1 < notes.size) {
+            val ns = notes[i]
+            val ne = notes[i + 1]
+            i += 2
+            if (ne <= from) continue
+            if (ns >= e) break
+            val cut = maxOf(from, minOf(ns, e))
+            if (cut > from) out += (from until cut) to deleted
+            from = maxOf(from, minOf(ne, e))
+            if (from >= e) return
+        }
+        if (from < e) out += (from until e) to deleted
+    }
+
     /**
-     * 审阅空间里「段界痕迹」¶ 的字符偏移（升序；本章没有段界改动也没有多段新文字时为空）。
+     * 审阅空间里「段界痕迹」¶ 的字符偏移（**展示空间**，升序；本章没有段界改动也没有多段新文字
+     * 时为空）。
      *
      * UI 取文字时（修改卡初值、复制、摘录）要跳过这些字符：¶ 是排版用的痕迹，不是书里的字。
      * 既含被删 / 新插段界处的那一个，也含新文字副本里每段末尾那个绿 ¶（[ChapterRevisionMap.reviewMarkOffsets]）。
+     *
+     * 修订表给的是审阅空间位置，嵌入批注之后要按插入表换成展示空间：跳过表拿去切的是
+     * `chapterText`（展示空间），不换算就会跳过批注里的字、漏掉真正的 ¶。
      */
     fun reviewBreakMarkers(chapter: Int): IntArray {
         if (!reviewMode) return IntArray(0)
-        return revisionMaps[chapter]?.reviewMarkOffsets ?: IntArray(0)
+        val marks = revisionMaps[chapter]?.reviewMarkOffsets ?: return IntArray(0)
+        if (marks.isEmpty()) return marks
+        val display = noteDisplayMap(chapter) ?: return marks
+        // 单字符位置：等于锚点的批注排在它之前（与 `spliceInjects` 的叶内插入同序）。
+        return IntArray(marks.size) { display.toDisplayStart(marks[it]) }
     }
 
 

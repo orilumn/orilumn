@@ -1301,10 +1301,23 @@ fun ReaderScreen(
                 action = "seek",
                 read = { resolveNavPos("seek") },
                 commit = ::markPositionChanged,
-            ) { currentHost.pageAtFraction(fraction.toDouble()) }
-            // 拉到头即进封面（与回翻进封面同口径）：落位首位即清已离开、封面就绪即展示；
-            // 只读，markPositionChanged 已记首位存档，不另存。bmp 未到时 effect 在 openPos
-            // 变化重跑后按新 dismissed 展示；已在首位且 bmp 未到是首开竞态，cover effect 自会收尾。
+            ) {
+                // 拉到头 = 进封面（与回翻进封面同口径）：封面是用户层前置页，不在排版层页表里，
+                // 不能落到书的第 1 页——那常是书内的封面 / 扉页插图章，会按正文页的样子（留页边距）
+                // 露出来，再翻一页也还是同一张插图（真机 2026-12-15）。有封面时落到首个正文章首页，
+                // 由封面层盖住；离开封面后接着看正文，与「从封面进正文」的阅读链一致。
+                val toCover = fraction <= 0f && coverBmp != null
+                val cur = openPos
+                if (toCover && isBookStart(cur)) {
+                    cur
+                } else if (toCover) {
+                    currentHost.bookStart() ?: currentHost.pageAtFraction(fraction.toDouble())
+                } else {
+                    currentHost.pageAtFraction(fraction.toDouble())
+                }
+            }
+            // 落位首位即清已离开、封面就绪即展示；只读，markPositionChanged 已记首位存档，
+            // 不另存。bmp / 首章号未到时 effect 在 openPos 变化重跑后按新的 dismissed 展示。
             if (fraction <= 0f) {
                 val p = openPos
                 if (p != null && coverStartChapter != null &&

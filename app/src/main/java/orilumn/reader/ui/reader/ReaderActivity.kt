@@ -163,7 +163,7 @@ class ReaderActivity : ComponentActivity() {
     private var layoutRevision by mutableStateOf(0)
 
     /**
-     * 审阅视图是否开着（底栏「审阅」按钮高亮 + 笔记面板「显示审阅模式」开关 + 阅读面投影改动痕迹）。
+     * 审阅视图是否开着（底栏「审阅」按钮高亮 + 设置首页「审阅模式」开关 + 阅读面投影改动痕迹）。
      *
      * 三个入口共用这一个状态；**按书记住**（2026-11-22 定口）：开书取这本书上次的选择
      * （本书私有设置 `reviewMode`），没切换过 = 普通阅读视图。读者切过一次就落进本书设置，
@@ -595,7 +595,7 @@ class ReaderActivity : ComponentActivity() {
                 onCommitLight = { commitSettings(it, typographyChanged = false) },
                 // 颜色滑条拖动中只应用不落盘：色槽与正文墨迹随手实时变，松手才写设置。
                 onPreviewLight = { liveApply(it) },
-                // 笔记面板「显示审阅模式」：与底栏「审阅」同一状态、同一个入口。
+                // 设置首页「审阅模式」：与底栏「审阅」同一状态、同一个入口。
                 reviewActive = reviewActive,
                 onToggleReview = { toggleReviewMode() },
                 customThemes = customThemes,
@@ -980,6 +980,21 @@ class ReaderActivity : ComponentActivity() {
             commitNoteFont(next)
             return
         }
+        // 批注嵌入这一族是**章级**版式：引擎只作废真有批注的那几章（`setNoteEmbedEnabled` /
+        // `setChapterNotes`），眼前这一章由阅读面的嵌入 effect 按原书锚点重排。走通用排版提交
+        // 会在收尾时请求整书 B2（关面板那一拍尤其容易撞上），七百多章挨个读表头，与改动范围
+        // 不成比例 ⇒ 这一族只应用设置，不排整书（其余版式项一个都没动）。
+        if (typographyChanged && next.withoutNoteEmbedLayout() == prev.withoutNoteEmbedLayout()) {
+            if (next.noteFont != prev.noteFont || next.noteFontWeight != prev.noteFontWeight) {
+                // 嵌入激活时的批注字体同样要先把面装进池，否则首绘按回退字形断行。
+                commitNoteFont(next)
+            } else {
+                liveApply(next)
+                applyPhysicalBrightness(next)
+                persistSettings(next)
+            }
+            return
+        }
         liveApply(next)
         // 排版提交先刷新字库池再重排：换选已导入字体只改槽，不断行也可能同分页，
         // 池不跟进则新族名无处解析、画出来只能回退（切字体无效的根因）。
@@ -1025,7 +1040,11 @@ class ReaderActivity : ComponentActivity() {
 
     /** 面板实时预览（排版项）：应用 + 防抖重排，不落盘。 */
     private fun previewLive(next: ReaderSettings) {
+        val prev = effective
         liveApply(next)
+        // 只动批注嵌入族（批注字号滑条在嵌入激活时走这条）：章级版式，引擎按章作废、
+        // 阅读面的嵌入 effect 按原书锚点重排本章。这里排整书只会把七百多章的表头白读一遍。
+        if (next.withoutNoteEmbedLayout() == prev.withoutNoteEmbedLayout()) return
         scheduleRelayout()
     }
 

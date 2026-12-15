@@ -54,7 +54,7 @@ class TabletReaderHost(
     private val controller: BookDocumentController,
     private val bookId: Long,
     private val repository: BookRepository,
-    /** 开书即进审阅视图（底栏「审阅」与笔记面板「显示审阅模式」同一状态，默认打开）。 */
+    /** 开书即进审阅视图（底栏「审阅」与设置首页「审阅模式」同一状态，默认打开）。 */
     private val initialReviewMode: Boolean = false,
 ) : ReaderHost {
 

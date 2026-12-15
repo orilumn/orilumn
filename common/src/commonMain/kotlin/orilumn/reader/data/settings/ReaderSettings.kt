@@ -283,18 +283,20 @@ data class ReaderSettings(
      */
     val noteFontScale: Float = 1f,
     /**
-     * **批注嵌入段落**（默认关）：批注文字并入正文行流、参与断行与分页，而不是画在页边。
+     * **嵌入批注**（默认关）：批注文字并入正文行流、参与断行与分页，而不是画在页边。
      *
-     * 与 [noteCollapseAll] 互斥语义：折叠所有批注打开时本开关在 UI 上灰置，实际排版按折叠态
+     * 与 [noteCollapseAll] 互斥语义：折叠批注打开时本开关在 UI 上灰置，实际排版按折叠态
      * （不嵌入、整页小图标）。见 `docs/批注嵌入段落-实施方案.md` §6。
      *
      * **是版式字段**：开关必然改版面；嵌入激活时 [noteFont] / [noteFontWeight] /
      * [noteFontScale] / [noteCollapseAll] 也随之成为版式字段（见 [withoutNonLayout]）。
+     * 但它是**章级**版式：只有真有批注的章会变，宿主用 [withoutNoteEmbedLayout] 认出「只动了
+     * 这一族」就跳过整书重排（引擎按章作废 + 定点页数补排）。
      * 纯全局、换书沿用；旧档缺键 = false（覆盖层旧路径，无需 schema 迁移）。
      */
     val noteEmbed: Boolean = false,
     /**
-     * **折叠所有批注**（默认关）：整页的批注都退成原文右下角的小图标，不显示文字框。
+     * **折叠批注**（默认关）：整页的批注都退成原文右下角的小图标，不显示文字框。
      *
      * 读者想安静读正文时打开。折叠态下旁注框的描边 / 底色 / 同色字三个开关都不起作用
      * （小图标不是文字，有自己的固定画法）。落盘口径同 [noteFont]（纯全局，换书沿用）。
@@ -498,6 +500,22 @@ data class ReaderSettings(
         probeLineSpacing = null,
         probeParagraphSpacing = null,
         probeLetterSpacing = null,
+    )
+
+    /**
+     * 「批注嵌入」这一族版式项归零后的视图（只用于比较）。
+     *
+     * 这一族是**章级**版式：嵌入让批注字进出正文行流，只影响真有批注的那几章（排版层按章作废：
+     * `setNoteEmbedEnabled` / `setChapterNotes`）。宿主拿两次 [withoutNoteEmbedLayout] 相等就能认出
+     * 「这次提交只动了批注嵌入」，从而**不排整书**——别的章这一版一个字都没变，整书重排只是把
+     * 七百多章的表头重读一遍（真机一次几秒）。
+     */
+    fun withoutNoteEmbedLayout(): ReaderSettings = withoutNonLayout().copy(
+        noteEmbed = false,
+        noteCollapseAll = false,
+        noteFont = "",
+        noteFontWeight = 0,
+        noteFontScale = 1f,
     )
 
     companion object {

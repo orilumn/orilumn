@@ -160,8 +160,8 @@ fun ReaderView(
     /**
      * 审阅视图开关（与平板同规则：**按书记住**，没切换过 = 普通阅读视图）。
      *
-     * 它是本书私有设置 `ReaderSettings.reviewMode` 的壳内镜像：底栏「审阅」、设置里
-     * 「显示审阅模式」共用这一个状态；真正的排版空间由宿主（共享控制器）持有，这里只记
+     * 它是本书私有设置 `ReaderSettings.reviewMode` 的壳内镜像：底栏「审阅」、设置首页的
+     * 「审阅模式」共用这一个状态；真正的排版空间由宿主（共享控制器）持有，这里只记
      * UI 侧的期望值，切换后以 `host.isReviewMode()` 回灌为准（重复点按 / 本章没修订可切时不动）。
      * 初值取本书生效设置（`Main.kt` 已保证建阅读面之前 overlay 到齐），开着时宿主直接落审阅空间。
      */
@@ -414,6 +414,19 @@ fun ReaderView(
                 appliedLayout = settings
                 return@LaunchedEffect
             }
+            // 批注嵌入这一族是**章级**版式：只影响真有批注的那几章（引擎按章作废，阅读面的嵌入
+            // effect 按原书锚点重排本章）。走下面的通用管线会再请求一趟整书 B2，与改动范围
+            // 不成比例（与平板 `commitSettings` 同一口径）。
+            if (settings.withoutNoteEmbedLayout() == layoutSnapshot.withoutNoteEmbedLayout()) {
+                if (settings.noteFont != appliedLayout.noteFont ||
+                    settings.noteFontWeight != appliedLayout.noteFontWeight
+                ) {
+                    desktopHost?.syncNoteFontPool(settings)
+                }
+                layoutSnapshot = settings
+                appliedLayout = settings
+                return@LaunchedEffect
+            }
             layoutSnapshot = settings
             val panelWasOpen = settingsOpen
             val host = desktopHost ?: return@LaunchedEffect
@@ -474,7 +487,7 @@ fun ReaderView(
             onNote = { panelPage = ReaderPanelPage.Annotations; panelLastPage = ReaderPanelPage.Annotations },
             // 工具栏「修订」按钮：修订清单与平板同一抽屉页（此前桌面只能从目录/标注抽屉切过去）。
             onRevision = { panelPage = ReaderPanelPage.Revisions; panelLastPage = ReaderPanelPage.Revisions },
-            // 工具栏「审阅」按钮：与设置页「显示审阅模式」共用同一个壳状态与切换入口。
+            // 工具栏「审阅」按钮：与设置首页「审阅模式」共用同一个壳状态与切换入口。
             onReview = { toggleReview() },
             reviewActive = reviewActive,
             onLightChange = { onSettingsChange(it) },
@@ -547,7 +560,7 @@ fun ReaderView(
             onPreview = { panelSettings = it; onSettingsChange(it) },
             onCommitTypography = { panelSettings = it; commit(it) },
             onCommitLight = { panelSettings = it; commit(it) },
-            // 笔记页「显示审阅模式」：与底栏「审阅」同一状态、同一切换入口（平板同调）。
+            // 设置首页「审阅模式」：与底栏「审阅」同一状态、同一切换入口（平板同调）。
             reviewActive = reviewActive,
             onToggleReview = { toggleReview() },
             customThemes = customs,

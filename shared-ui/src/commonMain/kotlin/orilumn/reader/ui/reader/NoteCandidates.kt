@@ -398,6 +398,24 @@ internal fun corridorOf(rect: Rect, corridor: Rect): NoteCorridor =
     }
 
 /**
+ * 角位方向按**框相对原文**的位置判，不按生成它的槽位（2026-12-16 用户定口）：
+ * 原文右缘比框右缘突出 ≥1em（框右侧比原文缩进 1em 以上）→ 左上 / 左下；
+ * 否则原文左缘比框左缘突出 ≥1em → 右上 / 右下；两侧都突出时按右侧突出记左上 / 左下。
+ * 横向 1em 与槽位生成同一把尺子（[NoteMetrics.nearGapX]，量到看得见的那条边）。
+ */
+private fun cornerSideOf(
+    rect: Rect,
+    x1: Float,
+    x2: Float,
+    gap: Float,
+    isAbove: Boolean,
+): NoteSide = if (rect.right <= x2 - gap + NOTE_GEOM_EPS) {
+    if (isAbove) NoteSide.ABOVE_LEFT else NoteSide.BELOW_LEFT
+} else {
+    if (isAbove) NoteSide.ABOVE_RIGHT else NoteSide.BELOW_RIGHT
+}
+
+/**
  * 竖直方向（上 / 下）的候选：先按四个斜角生成，错不开 1em 时才退成正上 / 正下；隔行只有正上 / 正下。
  */
 private fun addVertical(
@@ -431,9 +449,10 @@ private fun addVertical(
             val box = noteBoxFit(ink.text, metrics, maxW, maxH, sizer, completeOnly = true)
             if (box.complete) {
                 val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+                val rect = Rect(left, top, left + box.width, top + box.height)
                 cornerSlots += VerticalSlot(
-                    if (isAbove) NoteSide.ABOVE_RIGHT else NoteSide.BELOW_RIGHT,
-                    Rect(left, top, left + box.width, top + box.height),
+                    cornerSideOf(rect, x1, x2, gap, isAbove),
+                    rect,
                     box.lines,
                 )
             }
@@ -446,9 +465,10 @@ private fun addVertical(
             val box = noteBoxFit(ink.text, metrics, leftMaxW, maxH, sizer, completeOnly = true)
             if (box.complete) {
                 val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+                val rect = Rect(right - box.width, top, right, top + box.height)
                 cornerSlots += VerticalSlot(
-                    if (isAbove) NoteSide.ABOVE_LEFT else NoteSide.BELOW_LEFT,
-                    Rect(right - box.width, top, right, top + box.height),
+                    cornerSideOf(rect, x1, x2, gap, isAbove),
+                    rect,
                     box.lines,
                 )
             }

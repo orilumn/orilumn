@@ -8,7 +8,8 @@ import org.junit.Test
 /**
  * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4）的单元测试。
  *
- * 覆盖：长短混合谁先占、2 条 / 3 条的同时放下、竖排 / 横排互不重叠、1em 通道被占时少放一条、
+ * 覆盖：全部放得下时按原文位置分配（不按长短抢位）、放不下时先取最多条数再长优先、
+ * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠、1em 通道被占时少放一条、
  * 输的那条沿自己的候选链找次优位置。
  */
 class NoteCompetitionTest {
@@ -55,15 +56,26 @@ class NoteCompetitionTest {
         )
     }
 
-    private fun claim(id: Long, textLength: Int, c: NoteSlotCandidate) =
-        NoteRegionClaim(annotationId = id, textLength = textLength, candidate = c)
+    private fun claim(
+        id: Long,
+        textLength: Int,
+        c: NoteSlotCandidate,
+        sourceTop: Float = 0f,
+        sourceLeft: Float = 0f,
+    ) = NoteRegionClaim(
+        annotationId = id,
+        textLength = textLength,
+        candidate = c,
+        sourceTop = sourceTop,
+        sourceLeft = sourceLeft,
+    )
 
     private fun pack(region: NoteBlankRegion, vararg claims: NoteRegionClaim) =
         packNoteRegion(region, claims.toList(), metrics)
 
     @Test
-    fun `长短混合时长的先占，只放得下一条就短的不放`() {
-        val area = region(rect = Rect(200f, 0f, 600f, 40f))
+    fun `长短混合且放不下全部时长者先占，短的不放`() {
+        val area = region(rect = Rect(200f, 0f, 500f, 40f))
         val short = candidate(1L, Rect(216f, 5f, 300f, 25f))
         val long = candidate(2L, Rect(216f, 5f, 420f, 25f))
         val placed = pack(area, claim(1L, 2, short), claim(2L, 30, long))
@@ -73,12 +85,51 @@ class NoteCompetitionTest {
     }
 
     @Test
+    fun `全部放得下时按原文位置分配，短的不用给长的让位`() {
+        val area = region(rect = Rect(200f, 0f, 900f, 40f))
+        val short = candidate(1L, Rect(216f, 5f, 300f, 25f))
+        val long = candidate(2L, Rect(216f, 5f, 420f, 25f))
+        val placed = pack(
+            area,
+            claim(1L, 2, short, sourceTop = 0f, sourceLeft = 0f),
+            claim(2L, 30, long, sourceTop = 10f, sourceLeft = 100f),
+        )
+        assertEquals(2, placed.size)
+        val shortPlaced = placed.single { it.annotationId == 1L }
+        val longPlaced = placed.single { it.annotationId == 2L }
+        assertEquals("原文在前的短批注保留自己的首选位置", short.rect, shortPlaced.rect)
+        assertTrue("长的批注让到右边", longPlaced.rect.left >= shortPlaced.rect.right - 0.01f)
+        assertTrue("两条都在区里", longPlaced.rect.right <= area.rect.right + 0.01f)
+        assertTrue("两条不许重叠", !shortPlaced.rect.overlaps(longPlaced.rect))
+    }
+
+    @Test
+    fun `放不下全部时先求同时放下最多条数，再比长短`() {
+        val area = region(rect = Rect(200f, 0f, 380f, 40f))
+        val long = candidate(3L, Rect(216f, 5f, 366f, 25f))
+        val shortA = candidate(1L, Rect(216f, 5f, 286f, 25f))
+        val shortB = candidate(2L, Rect(216f, 5f, 286f, 25f))
+        val placed = pack(
+            area,
+            claim(1L, 2, shortA),
+            claim(2L, 3, shortB),
+            claim(3L, 30, long),
+        )
+        assertEquals("应选能同时放下两条短批注的方案", setOf(1L, 2L), placed.map { it.annotationId }.toSet())
+        assertTrue("两条短批注不重叠", !placed[0].rect.overlaps(placed[1].rect))
+    }
+
+    @Test
     fun `高的行侧区竖排放下两条，第二条在第一条下面`() {
         val area = region(rect = Rect(200f, 0f, 600f, 100f))
         val long = candidate(2L, Rect(216f, 0f, 400f, 20f))
         val short = candidate(1L, Rect(216f, 0f, 300f, 20f))
-        val placed = pack(area, claim(1L, 2, short), claim(2L, 30, long))
-        assertEquals(listOf(2L, 1L), placed.map { it.annotationId })
+        val placed = pack(
+            area,
+            claim(1L, 2, short, sourceTop = 0f),
+            claim(2L, 30, long, sourceTop = 10f),
+        )
+        assertEquals(listOf(1L, 2L), placed.map { it.annotationId })
         assertTrue("第二条应在第一条下面", placed[1].rect.top >= placed[0].rect.bottom - 0.01f)
         assertTrue("两条不许重叠", !placed[0].rect.overlaps(placed[1].rect))
         assertTrue("第二条不许出区", placed[1].rect.bottom <= area.rect.bottom + 0.01f)
@@ -98,7 +149,7 @@ class NoteCompetitionTest {
             claim(2L, 12, mid),
             claim(3L, 30, long),
         )
-        assertEquals(listOf(3L, 2L, 1L), placed.map { it.annotationId })
+        assertEquals(listOf(1L, 2L, 3L), placed.map { it.annotationId })
         for (i in 1 until placed.size) {
             assertTrue("第 ${i + 1} 条应在前面那条右边", placed[i].rect.left >= placed[i - 1].rect.right - 0.01f)
             assertTrue("两条不许重叠", !placed[i].rect.overlaps(placed[i - 1].rect))
@@ -140,7 +191,7 @@ class NoteCompetitionTest {
             claim(3L, 10, second),
         )
         assertEquals("三条都要放下，换行不能原地打转", 3, placed.size)
-        assertEquals(listOf(2L, 3L, 1L), placed.map { it.annotationId })
+        assertEquals(listOf(1L, 2L, 3L), placed.map { it.annotationId })
         // 前两条同一行，一左一右。
         assertEquals(placed[0].rect.top, placed[1].rect.top, 0.01f)
         assertTrue(placed[1].rect.left >= placed[0].rect.right - 0.01f)
@@ -157,7 +208,7 @@ class NoteCompetitionTest {
 
     @Test
     fun `输的那条沿自己的候选链找次优区`() {
-        val tight = region(id = 0, rect = Rect(200f, 0f, 600f, 40f))
+        val tight = region(id = 0, rect = Rect(200f, 0f, 460f, 40f))
         val roomy = region(id = 1, rect = Rect(200f, 100f, 600f, 160f))
         val long = candidate(1L, Rect(216f, 5f, 420f, 25f), regionId = 0)
         val shortFirst = candidate(2L, Rect(216f, 5f, 300f, 25f), regionId = 0)
@@ -184,7 +235,7 @@ class NoteCompetitionTest {
 
     @Test
     fun `候选链走完的批注不落位`() {
-        val area = region(id = 0, rect = Rect(200f, 0f, 600f, 40f))
+        val area = region(id = 0, rect = Rect(200f, 0f, 460f, 40f))
         val long = candidate(1L, Rect(216f, 5f, 420f, 25f), regionId = 0)
         val short = candidate(2L, Rect(216f, 5f, 300f, 25f), regionId = 0)
         val notes = listOf(

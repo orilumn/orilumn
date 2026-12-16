@@ -2,6 +2,7 @@ package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Rect
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -171,6 +172,15 @@ internal fun noteBubblePlacements(
             )
         }
     }
+    logNotePlacementDebug(
+        notes = ordered,
+        candidatesByNote = candidatesByNote,
+        placed = placed,
+        regions = regions,
+        metrics = metrics,
+        compactById = baseOut.associate { it.annotationId to it.compact },
+    )
+
     // 引线沿用《新版批注与引线规则》的 12 条：直线 / 折线 / 弧线与避障、行间中线、
     // 0.5em 收角带、页边距绕行都交给完整路由，不按框与原文的几何直连（会穿字、指错角）。
     val inkById = ordered.associateBy { it.annotationId }
@@ -263,4 +273,130 @@ internal fun noteBubblePlacements(
             " total=${startMark.elapsedNow().inWholeMilliseconds}",
     )
     return out
+}
+
+/**
+ * 批注定位调试日志（用户层，只观察不改结果）。
+ *
+ * 每条批注输出：选区、最终框、命中候选的名次与类别、空白区来源、竞争是否让位，
+ * 以及决定这个位置的排序规则；另输出整页空白区表，方便反查「为什么舍近求远」。
+ */
+private fun logNotePlacementDebug(
+    notes: List<NoteInk>,
+    candidatesByNote: Map<Long, List<NoteSlotCandidate>>,
+    placed: Map<Long, NoteSlotCandidate>,
+    regions: List<NoteBlankRegion>,
+    metrics: NoteMetrics,
+    compactById: Map<Long, Boolean>,
+) {
+    fun f(v: Float): String = ((v * 10f).roundToInt() / 10f).toString()
+    fun r(rect: Rect): String = "(${f(rect.left)},${f(rect.top)},${f(rect.right)},${f(rect.bottom)})"
+    fun text(v: String): String {
+        val one = v.trim().replace('\n', ' ')
+        return if (one.length <= 24) one else one.take(24) + "…"
+    }
+    fun regionText(region: NoteBlankRegion?): String =
+        if (region == null) "none" else
+            "${region.id}:${region.kind}/line=${region.lineIndex} rect=${r(region.rect)}"
+
+    for (region in regions) {
+        Logger.d(
+            "Orilumn.NOTE",
+            "NOTE-DBG-REGION id=${region.id} kind=${region.kind} line=${region.lineIndex}" +
+                " block=${region.blockId} rect=${r(region.rect)}" +
+                " w=${f(region.rect.width)} h=${f(region.rect.height)}",
+        )
+    }
+
+    for (note in notes) {
+        val id = note.annotationId
+        val chain = candidatesByNote[id].orEmpty()
+        val choice = placed[id]
+        val compact = compactById[id] == true
+        val inks = note.rects.joinToString(",") { r(it) }
+        if (choice == null || compact) {
+            val rule = if (chain.isEmpty()) {
+                "整页没有整句放得下的合法候选（空白区不足 / 分类不匹配）→ 退小图标"
+            } else {
+                "候选链 ${chain.size} 个都在单区竞争或合并避让中失败 → 退小图标"
+            }
+            Logger.d(
+                "Orilumn.NOTE",
+                "NOTE-DBG-NOTE id=$id text=\"${text(note.text)}\" inks=[$inks]" +
+                    " chosen=COMPACT reason=\"$rule\"" +
+                    (if (chain.isEmpty()) "" else " candidates=${chain.take(12).joinToString(" | ") { dbgCandidate(it, regions) }}"),
+            )
+            continue
+        }
+
+        // 在候选链里找回实际命中（或同区让位后的）那一个候选：字段相同，只有 rect 可能被竞争挪过。
+        val index = chain.indexOfFirst { sameCandidateSlot(it, choice) }.let { if (it < 0) -1 else it }
+        val baseCandidate = if (index >= 0) chain[index] else choice
+        val movedByPack = baseCandidate.rect != choice.rect
+        val chosenRegion = regions.getOrNull(choice.regionId)
+        val reason = buildString {
+            append("按排序规则命中第 ${if (index >= 0) index + 1 else 1} 个候选")
+            if (index > 0) append("（前 $index 个候选在竞争中未放下）")
+            if (movedByPack) {
+                append("；同区竞争：全放得下按原文位置（上→下、左→右）排位，" +
+                    "放不下才按最多条数→长优先→id；避让后位置调整为 ${r(choice.rect)}")
+            }
+            if (choice.segments.isNotEmpty()) append("；单区放不下，改用合并 L 形候选")
+        }
+        val rule = when {
+            choice.segments.isNotEmpty() ->
+                "单区候选放完/放不下 → 合并候选（同侧或整行向下接区，最多 ${NOTE_MAX_MERGE_BANDS} 段）；" +
+                    "只避让已放框与 1em 通道"
+            choice.slotClass == NoteSlotClass.SIDE ->
+                "${if (choice.side == NoteSide.LEFT) "左" else "右"}侧位优先于相邻/隔行；" +
+                    "距离按字数=${choice.charDistance}，同距右优先左；" +
+                    "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（1em 放不下整句的回退）" else "1em（透明框折算到可见字缘）"}"
+            choice.slotClass == NoteSlotClass.ADJACENT ->
+                "${if (choice.side.isAboveSlot) "上" else "下"}方相邻（首行基准行距=${choice.lineDistance}）压过隔行；" +
+                    "同距上优先下、右优先左、与原文 x 轴重叠大优先；" +
+                    "角位横向近侧从空白区可见边界留 1em"
+            else ->
+                "${if (choice.side.isAboveSlot) "上" else "下"}方隔行按首行基准行距=${choice.lineDistance}；" +
+                    "同距上优先下；横向与原文重叠大优先；留白从空白区可见边界量"
+        }
+        Logger.d(
+            "Orilumn.NOTE",
+            "NOTE-DBG-NOTE id=$id text=\"${text(note.text)}\" inks=[$inks]" +
+                " chosen=${choice.side}/${choice.slotClass}" +
+                " rect=${r(choice.rect)} corridor=${r(choice.corridor.at(choice.rect))}" +
+                " region=${regionText(chosenRegion)}" +
+                " charDist=${choice.charDistance} lineDist=${choice.lineDistance}" +
+                " overlapX=${f(choice.overlapX)} lines=${choice.lines} anchorLine=${choice.anchorLine}" +
+                " segments=${choice.segments.size}" +
+                " reason=\"$reason\" rule=\"$rule\"" +
+                " sameRegionRule=\"先尝试全部放下；放得下按原文位置（上→下、左→右）分配，" +
+                "放不下按最多条数→长优先→原文顺序→id，输的沿候选链找次优\"" +
+                " candidates=${chain.take(12).joinToString(" | ") { dbgCandidate(it, regions) }}",
+        )
+    }
+}
+
+/** 判断两个候选是不是同一个候选槽位（忽略被竞争平移过的 rect）：用于在候选链里找回名次。 */
+private fun sameCandidateSlot(a: NoteSlotCandidate, b: NoteSlotCandidate): Boolean =
+    a.annotationId == b.annotationId &&
+        a.regionId == b.regionId &&
+        a.side == b.side &&
+        a.slotClass == b.slotClass &&
+        a.charDistance == b.charDistance &&
+        a.lineDistance == b.lineDistance &&
+        a.sideLineRank == b.sideLineRank &&
+        a.lines == b.lines &&
+        a.segments.size == b.segments.size &&
+        a.rect.width == b.rect.width &&
+        a.rect.height == b.rect.height
+
+private fun dbgCandidate(c: NoteSlotCandidate, regions: List<NoteBlankRegion>): String {
+    fun f(v: Float): String = ((v * 10f).roundToInt() / 10f).toString()
+    fun r(rect: Rect): String = "(${f(rect.left)},${f(rect.top)},${f(rect.right)},${f(rect.bottom)})"
+    val region = regions.getOrNull(c.regionId)
+    val kind = region?.let { "${it.kind}/line=${it.lineIndex}" } ?: "?"
+    return "${c.side}/${c.slotClass} d=${c.charDistance}/${c.lineDistance}" +
+        " region=${c.regionId}:$kind${if (region != null) "(${r(region.rect)})" else ""}" +
+        " rect=${r(c.rect)} cor=${r(c.corridor.at(c.rect))}" +
+        if (c.segments.isNotEmpty()) " seg=${c.segments.size}" else ""
 }

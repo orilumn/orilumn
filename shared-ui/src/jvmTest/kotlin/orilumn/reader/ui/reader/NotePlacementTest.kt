@@ -299,6 +299,17 @@ class NotePlacementTest {
         glyphs = listOf(rect(80f, 100f, 240f, 130f)),
     )
 
+    @Test
+    fun `corner side prefers left when both sides can stagger one em`() {
+        val anchor = anchorBelow()
+        // 框下沿正好在原文上方，左右两侧都错得开 1em：按右侧突出记左上。
+        assertEquals(NoteSide.ABOVE_LEFT, anchor.sideOf(rect(130f, 70f, 190f, 100f)))
+        assertEquals(NoteSide.BELOW_LEFT, anchor.sideOf(rect(130f, 130f, 190f, 160f)))
+        // 只有右侧错得开 1em：右上 / 右下。
+        assertEquals(NoteSide.ABOVE_RIGHT, anchor.sideOf(rect(200f, 70f, 260f, 100f)))
+        assertEquals(NoteSide.BELOW_RIGHT, anchor.sideOf(rect(200f, 130f, 260f, 160f)))
+    }
+
     /**
      * 2026-12-12 用户定口：正上 / 正下留不满 1em 的格子直接淘汰。
      * 框比原文宽、原文没有 ≥1em 的凸出（画不出 L）时，12px 的缝（真机「弹簧」）不成立；

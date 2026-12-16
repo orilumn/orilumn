@@ -645,15 +645,16 @@ internal data class NoteAnchorGeometry(
     fun sideOf(rect: Rect): NoteSide {
         if (rect.bottom <= firstInkTop + NOTE_GEOM_EPS) {
             return when {
-                rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.ABOVE_RIGHT
+                // 2026-12-16 用户定口：两侧都能与原文横向错开 1em 时按右侧突出记左上。
                 rect.right <= cornerLeftX + NOTE_GEOM_EPS -> NoteSide.ABOVE_LEFT
+                rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.ABOVE_RIGHT
                 else -> NoteSide.ABOVE
             }
         }
         if (rect.top >= baseInkBottom - NOTE_GEOM_EPS) {
             return when {
-                rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.BELOW_RIGHT
                 rect.right <= cornerLeftX + NOTE_GEOM_EPS -> NoteSide.BELOW_LEFT
+                rect.left >= cornerRightX - NOTE_GEOM_EPS -> NoteSide.BELOW_RIGHT
                 else -> NoteSide.BELOW
             }
         }
@@ -5466,7 +5467,19 @@ internal fun routeNoteArrow(
             val rowLo = max(insetLo, t.own.left + minCorridor)
             val rowHi = min(insetHi, t.own.right - minCorridor)
             if (bestOfTarget == null && rowLo <= rowHi) {
-                for (x in floatArrayOf(bubble.left - turnGap, bubble.right + turnGap)) {
+                val exitRight = side == NoteSide.BELOW_LEFT || side == NoteSide.ABOVE_LEFT
+                val edgeX = if (exitRight) bubble.right else bubble.left
+                val dir = if (exitRight) 1f else -1f
+                // 除了「框边外侧半个字」那条常规改道，再从框边往走廊里依次取几个点：
+                // 透明框的 1em 走廊只到框边前 0.65em（扣掉内边距），固定半个字会越过
+                // 走廊边界、撞上前一行末字（2026-12-16 真机「晨曦」：引线被迫改从背面绕）。
+                val offsets = floatArrayOf(
+                    minCorridor + 1f,
+                    turnGap * 0.5f,
+                    turnGap,
+                )
+                for (gap in offsets) {
+                    val x = edgeX + dir * gap
                     if (x < rowLo - 0.01f || x > rowHi + 0.01f) continue
                     // 和近端 / 另一头本来就在同一个位置时，交给那两个标准落点，
                     // 免得同样的缩进因为框宽不同多偏出几像素。

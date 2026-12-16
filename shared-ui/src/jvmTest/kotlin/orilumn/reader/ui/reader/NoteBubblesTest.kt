@@ -1307,8 +1307,7 @@ class NoteBubblesTest {
 
     @Test
     fun `same line notes each find their own spot`() {
-        // 新口径（§3.2 / §4.1）：本行右侧的侧位先占（内容长的先占——这里「也短」比「短」长），
-        // 抢不到的那条按自己的候选链落到下方，不再被「统一排成一列」拽过去。
+        // 新口径（§4.1）：同一块行侧空白先尝试都放下；放得下就一起落在这里，不按长短抢位。
         val anchor = rect(0f, 0f, 300f, 40f)
         val bubbles = place(
             notes = listOf(
@@ -1322,13 +1321,13 @@ class NoteBubblesTest {
         )
         assertEquals(2, bubbles.size)
         assertTrue(
-            "应有一条落在本行右侧的侧位：${bubbles.map { "${it.leftPx},${it.topPx}" }}",
-            bubbles.any { it.leftPx >= anchor.right + noteMetrics.nearGapX - 0.5f && it.topPx < anchor.bottom + noteLine },
+            "两条都应落在本行右侧的侧位：${bubbles.map { "${it.leftPx},${it.topPx}" }}",
+            bubbles.all { it.leftPx >= anchor.right + noteMetrics.nearGapX - 0.5f && it.topPx < anchor.bottom + noteLine },
         )
         assertTrue("两条都要能整句读完", bubbles.none { it.compact })
         assertTrue(
-            "抢不到侧位的那条落到本行下方：${bubbles.map { "${it.leftPx},${it.topPx}" }}",
-            bubbles.any { it.topPx >= anchor.bottom - 0.5f },
+            "同行的两条都在同一行带里：${bubbles.map { it.topPx }}",
+            bubbles.all { it.topPx < anchor.bottom + noteLine },
         )
         assertTrue("同行的两条不该重叠", !boxOf(bubbles[0]).overlaps(boxOf(bubbles[1])))
         assertTrue(
@@ -1886,10 +1885,9 @@ class NoteBubblesTest {
     }
 
     @Test
-    fun `the longest note takes its own nearest slot in a shared blank`() {
-        // 旧的「最右那条预先占正右、放不下就作废」随预排一起作废（§0.1 九条，2026-12-07）。
-        // 现在同一块空白里按第 6 条「内容长的先占」：最长那条就直接落在自己正下方最近的
-        // 那一格，短的三条在左边排开，各自仍贴着本行下方。
+    fun `all notes fit in a shared blank and keep source order`() {
+        // 新口径（§4.1）：同一块空白先尝试把候选都放下；都放得下就按原文位置关系分配，
+        // 不再让最长那条先抢最近的一格把其余挤走。
         val above = rect(0f, 110f, 600f, 150f)
         val row = rect(0f, 170f, 600f, 210f)
         fun ink(id: Long, left: Float, right: Float, text: String) =
@@ -1908,14 +1906,14 @@ class NoteBubblesTest {
         )
         assertEquals(4, bubbles.size)
         assertTrue("四条都要能整句读完：$bubbles", bubbles.none { it.compact })
-        val longest = bubbles.single { it.annotationId == 4L }
-        assertTrue(
-            "最长那条落在本行下方最近的那一格：top=${longest.topPx}",
-            longest.topPx <= row.bottom + noteMetrics.em,
-        )
         assertTrue(
             "四条都还在本行下方这一带：${bubbles.map { it.topPx }}",
             bubbles.all { it.topPx >= row.bottom - 0.5f },
+        )
+        val byId = bubbles.sortedBy { it.annotationId }
+        assertTrue(
+            "原文从左到右的顺序与框的横向顺序一致：${byId.map { "${it.annotationId}@${it.leftPx}" }}",
+            byId.zipWithNext().all { (a, b) -> a.leftPx <= b.leftPx + 0.5f },
         )
         for (i in bubbles.indices) {
             for (j in i + 1 until bubbles.size) {

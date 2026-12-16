@@ -199,6 +199,28 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `两侧都能错开 1em 的角位按左上算`() {
+        // 2026-12-16 用户定口：原文右缘比框右缘突出 ≥1em（框右侧缩进 1em 以上）叫左上；
+        // 长选区正上方的窄框两侧都错得开，按左上算，走廊在框右侧。
+        val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
+        val note = ink(rect(100f, 80f, 300f, 120f), charStart = 5, charEnd = 20)
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 80f), lineIndex = 0)),
+        )
+        assertTrue("应生成角位候选：$list", list.isNotEmpty())
+        assertTrue("两侧都错得开时叫左上：${list.map { it.side }}", list.all { it.side == NoteSide.ABOVE_LEFT })
+        for (c in list) {
+            assertEquals(
+                "左上走廊在框右侧",
+                Rect(c.rect.right, c.rect.top, c.rect.right + metrics.nearGapX, c.rect.bottom),
+                c.corridor.at(c.rect),
+            )
+        }
+    }
+
+    @Test
     fun `相邻的右上右下留 1em，右优先左`() {
         val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
         val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10)

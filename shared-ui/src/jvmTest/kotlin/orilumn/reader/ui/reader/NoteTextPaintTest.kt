@@ -53,4 +53,54 @@ class NoteTextPaintTest {
         image.readPixels(pixels)
         assertTrue("旁注文字应当画出了墨迹", pixels.any { (it ushr 24) != 0 })
     }
+
+    /**
+     * 合并批注（方案 §3.5）：框是两段拼成的 L 形，文字按段续排——两段各自的框里都要有墨，
+     * 不能只画第一段、也不能把整句都挤在第一段的宽度里。
+     */
+    @Test
+    fun drawsBothSegmentsOfAMergedNote() {
+        val w = 240
+        val h = 120
+        val segments = listOf(
+            NoteSlotSegment(0, androidx.compose.ui.geometry.Rect(40f, 10f, 140f, 40f), lines = 1, chars = 3),
+            NoteSlotSegment(1, androidx.compose.ui.geometry.Rect(40f, 40f, 200f, 70f), lines = 1, chars = 3),
+        )
+        val bubble = NoteBubble(
+            annotationId = 1L,
+            text = "批注文字六个",
+            leftPx = 40f,
+            topPx = 10f,
+            widthPx = 160f,
+            maxLines = 2,
+            argb = 0xFF3366CC.toInt(),
+            fontPx = 20f,
+            heightPx = 60f,
+            segments = segments,
+        )
+        val style = PageOverlayStyle(
+            fgArgb = 0xFF000000.toInt(),
+            pageBgArgb = 0xFFFFFFFF.toInt(),
+            showBorder = false,
+            showBackground = false,
+            textSameColor = false,
+        )
+        val image = ImageBitmap(w, h, ImageBitmapConfig.Argb8888, hasAlpha = true)
+        CanvasDrawScope().draw(
+            density = Density(1f),
+            layoutDirection = LayoutDirection.Ltr,
+            canvas = Canvas(image),
+            size = Size(w.toFloat(), h.toFloat()),
+        ) {
+            drawNoteBubbles(listOf(bubble), style)
+        }
+        val pixels = IntArray(w * h)
+        image.readPixels(pixels)
+        fun inkIn(y0: Int, y1: Int): Int = (y0 until y1).sumOf { y ->
+            (40 until 200).count { x -> (pixels[y * w + x] ushr 24) != 0 }
+        }
+        assertTrue("第一段要落墨", inkIn(10, 40) > 0)
+        assertTrue("第二段也要落墨（文字续排下去）", inkIn(40, 70) > 0)
+        assertTrue("框外不该有墨", inkIn(70, h) == 0 && inkIn(0, 10) == 0)
+    }
 }

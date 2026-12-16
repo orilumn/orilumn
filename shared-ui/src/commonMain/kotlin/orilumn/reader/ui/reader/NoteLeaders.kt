@@ -47,6 +47,15 @@ internal fun noteLeaderFor(
     val targetIndex = when (candidate.side) {
         NoteSide.ABOVE, NoteSide.ABOVE_LEFT, NoteSide.ABOVE_RIGHT -> first
         NoteSide.BELOW, NoteSide.BELOW_LEFT, NoteSide.BELOW_RIGHT -> last
+        // 多行选区的侧位：位置可能由首行 / 末行任一圈定下来，引线按旧规则第 6 条
+        // 指离框更近的那一头（那一头线更短）；单行选区仍指自己锚定那一行。
+        NoteSide.LEFT, NoteSide.RIGHT ->
+            if (last > first) {
+                noteArrowRow(candidate.rect, ink.rects, lines, candidate.anchorLine)
+                    .takeIf { it in lines.indices } ?: first
+            } else {
+                candidate.anchorLine.takeIf { it in lines.indices } ?: first
+            }
         else -> candidate.anchorLine.takeIf { it in lines.indices } ?: first
     }
     val target = inkOnRow(ink.rects, lines[targetIndex])?.let(::unionOfRects) ?: selection

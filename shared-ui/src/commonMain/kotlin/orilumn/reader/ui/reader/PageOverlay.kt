@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -195,6 +196,10 @@ internal fun DrawScope.drawNoteBubbles(
             drawCompactNote(b, style)
             continue
         }
+        if (b.segments.isNotEmpty()) {
+            drawMergedNote(b, style)
+            continue
+        }
         val padLeft = b.fontPx * NOTE_BUBBLE_PAD_RATIO
         // 行宽与布点量宽同一个口径：框宽减两侧内缩，**取整像素**（见 `EngineNoteTextSizer`）。
         val textWidthPx = (b.widthPx - padLeft - b.padRightPx).roundToInt().coerceAtLeast(1)
@@ -243,6 +248,59 @@ internal fun DrawScope.drawNoteBubbles(
             heightPx = draw.heightPx,
         )
     }
+}
+
+/**
+ * 合并批注的框（方案 §3.5）：底色 / 描边按各段拼成的 **L 形外轮廓**画，文字按段续排。
+ *
+ * 各段的框只在横向重叠的那一截上相接（[noteOutlinePieces] 补连接带），所以轮廓是一块
+ * 正交多边形；点在各段哪一截都落在形状里。
+ */
+private fun DrawScope.drawMergedNote(b: NoteBubble, style: PageOverlayStyle) {
+    val path = noteOutlinePath(noteOutlinePolygon(b.segments.map { it.rect }))
+    val tint = Color(b.argb)
+    if (style.showBackground) {
+        drawPath(path, tint.copy(alpha = NOTE_BUBBLE_BG_ALPHA))
+    }
+    if (style.showBorder) {
+        drawPath(path, tint.copy(alpha = 0.5f), style = Stroke(width = 1.dp.toPx()))
+    }
+    val padLeft = b.fontPx * NOTE_BUBBLE_PAD_RATIO
+    var rest = b.text
+    for (seg in b.segments) {
+        if (seg.chars <= 0) continue
+        // 与合并时的分段同口径：每段先掐掉开头的空白，再按本段宽高断行。
+        rest = rest.trimStart()
+        if (rest.isEmpty()) break
+        val textWidthPx = (seg.rect.width - padLeft - b.padRightPx).roundToInt().coerceAtLeast(1)
+        val draw = NoteTextLayout.drawLines(
+            spec = style.noteSpec,
+            text = rest,
+            fontPx = b.fontPx,
+            lineHeightRatio = NOTE_BUBBLE_LINE_RATIO,
+            widthPx = textWidthPx,
+            maxLines = seg.lines,
+            inkArgb = noteInkArgb(b, style),
+        )
+        drawNoteTextLines(
+            lines = draw.lines,
+            leftPx = seg.rect.left + padLeft,
+            topPx = seg.rect.top,
+            widthPx = textWidthPx,
+            heightPx = draw.heightPx,
+        )
+        rest = advanceNoteChars(rest, seg.chars)
+    }
+}
+
+/** 正交多边形（[noteOutlinePolygon]）→ 闭合 [Path]。 */
+private fun noteOutlinePath(points: List<Offset>): Path {
+    val path = Path()
+    if (points.isEmpty()) return path
+    path.moveTo(points.first().x, points.first().y)
+    for (i in 1 until points.size) path.lineTo(points[i].x, points[i].y)
+    path.close()
+    return path
 }
 
 /**

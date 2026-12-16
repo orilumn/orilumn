@@ -93,19 +93,15 @@ internal fun noteBlankRegions(
     val inkByLine = textInkByLine(lines, textInk)
     val out = ArrayList<NoteBlankRegion>()
 
-    fun emit(kind: NoteRegionKind, top: Float, bottom: Float, lineIndex: Int, holes: List<Rect>) {
-        if (bottom - top < minH) return
-        val band = Rect(bounds.left, top, bounds.right, bottom)
-        for (piece in splitBlank(band, holes)) {
-            if (piece.width + NOTE_GEOM_EPS < minW || piece.height + NOTE_GEOM_EPS < minH) continue
-            out += NoteBlankRegion(
-                id = 0,
-                kind = kind,
-                rect = piece,
-                lineIndex = lineIndex,
-                blockId = lines[lineIndex].blockId,
-            )
-        }
+    fun push(kind: NoteRegionKind, piece: Rect, lineIndex: Int, blockId: Int) {
+        if (piece.width + NOTE_GEOM_EPS < minW || piece.height + NOTE_GEOM_EPS < minH) return
+        out += NoteBlankRegion(
+            id = 0,
+            kind = kind,
+            rect = piece,
+            lineIndex = lineIndex,
+            blockId = blockId,
+        )
     }
 
     for (i in lines.indices) {
@@ -124,17 +120,40 @@ internal fun noteBlankRegions(
         // 行带必须罩住本行墨迹：几何异常（墨迹越过邻行边界）时按本行墨迹兜底。
         val top = max(min(bandTop, line.inkTop), bounds.top)
         val bottom = min(max(bandBottom, line.inkBottom), bounds.bottom)
-        if (bottom > top) {
-            // 字墨迹按**整条行带**高算洞（§2.2）：行带上下那两段行距是给旁注伸进来的，
-            // 不是「本行墨迹之上的一块独立空白」——否则每行都会多出一条与段间距区重叠的横条。
-            // 空行一个字也没有（[NoteTextLine.blank]），整条行带都是空白，只扣实体障碍。
-            val holes = ArrayList<Rect>(inkByLine[i].size + solids.size)
-            if (!line.blank) {
-                for (ink in inkByLine[i]) holes += Rect(ink.left, top, ink.right, bottom)
+        if (bottom <= top) continue
+        if (line.blank) {
+            // 空行一个字也没有：整条行带都是空白，只扣实体障碍。
+            val band = Rect(bounds.left, top, bounds.right, bottom)
+            for (piece in splitBlank(band, solids)) {
+                push(NoteRegionKind.EMPTY_LINE, piece, i, line.blockId)
             }
-            holes += solids
-            val kind = if (line.blank) NoteRegionKind.EMPTY_LINE else NoteRegionKind.LINE_SIDE
-            emit(kind, top, bottom, i, holes)
+            continue
+        }
+        // 字墨迹按**整条行带**高算洞（§2.2）：行带上下那两段行距是给旁注伸进来的，
+        // 不是「本行墨迹之上的一块独立空白」——否则每行都会多出一条与段间距区重叠的横条。
+        //
+        // 两个例外（§2.1「首行上缘 / 末行下缘取版心」）：首行墨迹之上的版心空白、
+        // 末行墨迹之下的版心空白不是行距，是页内真实的空白，必须能在那里落位。
+        // 所以首行洞顶取墨迹上缘、末行洞底取墨迹下缘；只有一行的页面两头都取墨迹。
+        val holeTop = if (i == 0) line.inkTop else top
+        val holeBottom = if (i == lines.size - 1) line.inkBottom else bottom
+        val holes = ArrayList<Rect>(inkByLine[i].size + solids.size)
+        for (ink in inkByLine[i]) holes += Rect(ink.left, holeTop, ink.right, holeBottom)
+        holes += solids
+        val band = Rect(bounds.left, top, bounds.right, bottom)
+        for (piece in splitBlank(band, holes)) {
+            val aboveText = piece.bottom <= line.inkTop + NOTE_GEOM_EPS
+            val belowText = piece.top >= line.inkBottom - NOTE_GEOM_EPS
+            when {
+                // 首行上方 / 末行下方是版心到字的空白（§2.1），可以单独成区；
+                // 中间行的上下那两条是行间距，不单独建区（§1「单行区」）。
+                aboveText && i == 0 ->
+                    push(NoteRegionKind.PARAGRAPH_GAP, piece, -1, line.blockId)
+                belowText && i == lines.size - 1 ->
+                    push(NoteRegionKind.PARAGRAPH_GAP, piece, i, line.blockId)
+                aboveText || belowText -> Unit
+                else -> push(NoteRegionKind.LINE_SIDE, piece, i, line.blockId)
+            }
         }
     }
 
@@ -147,7 +166,11 @@ internal fun noteBlankRegions(
         // 两块之间真正空出来的那一段（§2.4）：上块末行墨迹下缘 → 下块首行墨迹上缘。
         val top = max(upper.inkBottom, bounds.top)
         val bottom = min(lower.inkTop, bounds.bottom)
-        emit(NoteRegionKind.PARAGRAPH_GAP, top, bottom, i, solids)
+        if (bottom - top < minH) continue
+        val band = Rect(bounds.left, top, bounds.right, bottom)
+        for (piece in splitBlank(band, solids)) {
+            push(NoteRegionKind.PARAGRAPH_GAP, piece, i, upper.blockId)
+        }
     }
 
     // 稳定序号：自上而下、自左而右。切分顺序与障碍顺序都不参与，结果只跟几何有关。

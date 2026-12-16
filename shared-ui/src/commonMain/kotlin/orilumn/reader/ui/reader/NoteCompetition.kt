@@ -44,12 +44,15 @@ private enum class NotePackAxis {
  *
  * @param region 竞争的空白区（所有候选都来自这个区）。
  * @param claims 想用这个区的批注（每条最多一个首选候选）。
+ * @param blockers 已经落在**其他区**的框：行带在行间空档处互相压着（§2.1），
+ *   同一块空间只能放一条，所以别的区放下的框也要避让。
  * @return 放下的批注，按名次排列；没放下的不在表里（调用方推进各自的候选链）。
  */
 internal fun packNoteRegion(
     region: NoteBlankRegion,
     claims: List<NoteRegionClaim>,
     metrics: NoteMetrics,
+    blockers: List<NoteSlotCandidate> = emptyList(),
 ): List<NoteSlotCandidate> {
     val area = region.rect
     if (claims.isEmpty() || area.width <= 0f || area.height <= 0f) return emptyList()
@@ -65,19 +68,32 @@ internal fun packNoteRegion(
         )
     val axis = packAxis(region)
     val placed = ArrayList<NoteSlotCandidate>(ordered.size)
+    // 别的区已经放下的框同样算「已占」，但不算这个区的战果。
+    val occupied = ArrayList<NoteSlotCandidate>(ordered.size + blockers.size)
+    occupied += blockers
     for (claim in ordered) {
         var rect = legalize(claim.candidate.rect, claim.candidate, area) ?: continue
         var fits = false
         var guard = 0
         while (guard++ < 64) {
-            val hit = placed.firstOrNull { conflicts(rect, claim.candidate, it, metrics) }
+            val hit = occupied.firstOrNull { conflicts(rect, claim.candidate, it, metrics) }
             if (hit == null) {
                 fits = true
                 break
             }
             val next = when (axis) {
-                NotePackAxis.VERTICAL -> pushDown(rect, claim.candidate, hit, area, metrics)
-                NotePackAxis.HORIZONTAL -> pushRight(rect, claim.candidate, hit, area, metrics)
+                // 行侧区优先竖排；竖排挤不下时，再在这条行带的横向余量里找位置
+                // （真机「让位后贴到挡路框右侧」就是这种情况，§4.2「所有落位按实际矩形避让」）。
+                NotePackAxis.VERTICAL ->
+                    pushDown(rect, claim.candidate, hit, area, metrics)
+                        ?: pushUp(rect, claim.candidate, hit, area, metrics)
+                        ?: pushRight(rect, claim.candidate, hit, area, metrics)
+                        ?: pushLeft(rect, claim.candidate, hit, area, metrics)
+                NotePackAxis.HORIZONTAL ->
+                    pushRight(rect, claim.candidate, hit, area, metrics)
+                        ?: pushLeft(rect, claim.candidate, hit, area, metrics)
+                        ?: pushDown(rect, claim.candidate, hit, area, metrics)
+                        ?: pushUp(rect, claim.candidate, hit, area, metrics)
                 NotePackAxis.SHELF -> {
                     val right = pushRight(rect, claim.candidate, hit, area, metrics)
                     if (right != null) {
@@ -86,10 +102,10 @@ internal fun packNoteRegion(
                         // 这一行放不下了：换到下一行，从区左缘重新起排。
                         // 上一行的 1em 通道可能探到本行来，所以新行的顶要越过所有已放框与通道的下缘，
                         // 否则每轮换行都落在同一高度、原地打转（通道横在行间时）。
-                        val rowBottom = placed.maxOfOrNull {
+                        val rowBottom = occupied.maxOfOrNull {
                             max(it.rect.bottom, it.corridor.at(it.rect).bottom)
                         } ?: area.top
-                        val top = max(rect.top, rowBottom + metrics.marginY)
+                        val top = max(rect.top, rowBottom + noteGapY(metrics))
                         if (top + rect.height > area.bottom + NOTE_GEOM_EPS) {
                             null
                         } else {
@@ -101,7 +117,9 @@ internal fun packNoteRegion(
             rect = legalize(next, claim.candidate, area) ?: break
         }
         if (!fits) continue
-        placed += claim.candidate.at(rect)
+        val slot = claim.candidate.at(rect)
+        placed += slot
+        occupied += slot
     }
     return placed
 }
@@ -136,11 +154,12 @@ internal fun assignNoteSlots(
         for (id in pending.sorted()) {
             val list = candidatesByNote[id].orEmpty()
             var next = cursor[id] ?: 0
+            // 合并候选（跨区 L 形）留给第二阶段：先在单区候选里竞争（§4.4）。
             while (next < list.size && list[next].segments.isNotEmpty()) next++
             cursor[id] = next
             val candidate = list.getOrNull(next)
             if (candidate == null) {
-                // 单区候选走完：合并候选留给第二阶段（它不参与单区装箱）。
+                // 单区候选走完：等第二阶段的合并候选。
                 pending.remove(id)
                 continue
             }
@@ -164,7 +183,7 @@ internal fun assignNoteSlots(
                     candidate = candidatesByNote.getValue(id)[index],
                 )
             }
-            val winners = packNoteRegion(region, claims, metrics)
+            val winners = packNoteRegion(region, claims, metrics, placed.values.toList())
             val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
             for (winner in winners) {
                 placed[winner.annotationId] = winner
@@ -187,8 +206,13 @@ internal fun assignNoteSlots(
         val list = candidatesByNote[id].orEmpty()
         for (candidate in list) {
             if (candidate.segments.isEmpty()) continue
-            val clash = placed.values.any {
-                noteRectsConflict(candidate.rect, it.rect, metrics.marginX, metrics.marginY)
+            // L 形按各段 + 连接带避让，不拿外接矩形（那个框把 L 的空角也占住了）。
+            val pieces = noteOutlinePieces(candidate.segments.map { it.rect })
+            val clash = placed.values.any { other ->
+                pieces.any { piece ->
+                    noteRectsConflict(piece, other.rect, metrics.marginX, noteGapY(metrics)) ||
+                        overlapsWithEps(piece, other.corridor.at(other.rect))
+                } || overlapsWithEps(candidate.corridor.at(candidate.rect), other.rect)
             }
             if (clash) continue
             placed[id] = candidate
@@ -197,6 +221,13 @@ internal fun assignNoteSlots(
     }
     return placed
 }
+
+/**
+ * 批注与批注的**纵向**最小间距：带底色 / 边框时框本身就是边界，两个框可以边贴边
+ * （框内自带内边距）；透明框仍按字墨迹留 [NoteMetrics.marginY]（两段字墨迹贴在一起会看成同一段）。
+ */
+private fun noteGapY(metrics: NoteMetrics): Float =
+    if (metrics.framed) 0f else metrics.marginY
 
 /** 区的排列方向（方案 §4.2）：行侧区总是竖排，其余按宽高比，接近方形时用货架式。 */
 private fun packAxis(region: NoteBlankRegion): NotePackAxis {
@@ -222,7 +253,7 @@ private fun conflicts(
     other: NoteSlotCandidate,
     metrics: NoteMetrics,
 ): Boolean {
-    if (noteRectsConflict(rect, other.rect, metrics.marginX, metrics.marginY)) return true
+    if (noteRectsConflict(rect, other.rect, metrics.marginX, noteGapY(metrics))) return true
     if (overlapsWithEps(rect, other.corridor.at(other.rect))) return true
     if (overlapsWithEps(candidate.corridor.at(rect), other.rect)) return true
     return false
@@ -244,9 +275,23 @@ private fun pushDown(
     metrics: NoteMetrics,
 ): Rect? {
     val bottom = conflictBottom(rect, candidate, hit, metrics)
-    val top = bottom + metrics.marginY
+    val top = max(rect.top, bottom + noteGapY(metrics))
     if (top + rect.height > area.bottom + NOTE_GEOM_EPS) return null
     return Rect(rect.left, top, rect.right, top + rect.height)
+}
+
+/** 竖向往上让：框底挪到冲突块上缘 − 最小间距；出区就返回 null。 */
+private fun pushUp(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    hit: NoteSlotCandidate,
+    area: Rect,
+    metrics: NoteMetrics,
+): Rect? {
+    val top = conflictTop(rect, candidate, hit, metrics)
+    val newTop = min(rect.top, top - noteGapY(metrics) - rect.height)
+    if (newTop < area.top - NOTE_GEOM_EPS) return null
+    return Rect(rect.left, newTop, rect.right, newTop + rect.height)
 }
 
 /** 横向推开：框左缘挪到冲突块右缘 + 最小间距；出区就返回 null。 */
@@ -258,10 +303,25 @@ private fun pushRight(
     metrics: NoteMetrics,
 ): Rect? {
     val right = conflictRight(rect, candidate, hit, metrics)
-    val left = right + metrics.marginX
+    val left = max(rect.left, right + metrics.marginX)
     val bounds = leftBounds(candidate, rect.width, area) ?: return null
     if (left > bounds.second + NOTE_GEOM_EPS) return null
     return Rect(left, rect.top, left + rect.width, rect.bottom)
+}
+
+/** 横向往左让：框右缘挪到冲突块左缘 − 最小间距；出区就返回 null。 */
+private fun pushLeft(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    hit: NoteSlotCandidate,
+    area: Rect,
+    metrics: NoteMetrics,
+): Rect? {
+    val left = conflictLeft(rect, candidate, hit, metrics)
+    val newLeft = min(rect.left, left - metrics.marginX - rect.width)
+    val bounds = leftBounds(candidate, rect.width, area) ?: return null
+    if (newLeft < bounds.first - NOTE_GEOM_EPS) return null
+    return Rect(newLeft, rect.top, newLeft + rect.width, rect.bottom)
 }
 
 /** 冲突块的下缘（矩形冲突 / 对方通道 / 自己的通道），推开时至少要越过它。 */
@@ -272,7 +332,7 @@ private fun conflictBottom(
     metrics: NoteMetrics,
 ): Float {
     var bottom = Float.NEGATIVE_INFINITY
-    if (noteRectsConflict(rect, hit.rect, metrics.marginX, metrics.marginY)) {
+    if (noteRectsConflict(rect, hit.rect, metrics.marginX, noteGapY(metrics))) {
         bottom = max(bottom, hit.rect.bottom)
     }
     val otherCorridor = hit.corridor.at(hit.rect)
@@ -289,13 +349,47 @@ private fun conflictRight(
     metrics: NoteMetrics,
 ): Float {
     var right = Float.NEGATIVE_INFINITY
-    if (noteRectsConflict(rect, hit.rect, metrics.marginX, metrics.marginY)) {
+    if (noteRectsConflict(rect, hit.rect, metrics.marginX, noteGapY(metrics))) {
         right = max(right, hit.rect.right)
     }
     val otherCorridor = hit.corridor.at(hit.rect)
     if (overlapsWithEps(rect, otherCorridor)) right = max(right, otherCorridor.right)
     if (overlapsWithEps(candidate.corridor.at(rect), hit.rect)) right = max(right, hit.rect.right)
     return right
+}
+
+/** 冲突块的上缘（矩形冲突 / 对方通道 / 自己的通道），往上让时至少要越过它。 */
+private fun conflictTop(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    hit: NoteSlotCandidate,
+    metrics: NoteMetrics,
+): Float {
+    var top = Float.POSITIVE_INFINITY
+    if (noteRectsConflict(rect, hit.rect, metrics.marginX, noteGapY(metrics))) {
+        top = min(top, hit.rect.top)
+    }
+    val otherCorridor = hit.corridor.at(hit.rect)
+    if (overlapsWithEps(rect, otherCorridor)) top = min(top, otherCorridor.top)
+    if (overlapsWithEps(candidate.corridor.at(rect), hit.rect)) top = min(top, hit.rect.top)
+    return top
+}
+
+/** 冲突块的左缘（同上三种冲突取最左）。 */
+private fun conflictLeft(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    hit: NoteSlotCandidate,
+    metrics: NoteMetrics,
+): Float {
+    var left = Float.POSITIVE_INFINITY
+    if (noteRectsConflict(rect, hit.rect, metrics.marginX, noteGapY(metrics))) {
+        left = min(left, hit.rect.left)
+    }
+    val otherCorridor = hit.corridor.at(hit.rect)
+    if (overlapsWithEps(rect, otherCorridor)) left = min(left, otherCorridor.left)
+    if (overlapsWithEps(candidate.corridor.at(rect), hit.rect)) left = min(left, hit.rect.left)
+    return left
 }
 
 /**

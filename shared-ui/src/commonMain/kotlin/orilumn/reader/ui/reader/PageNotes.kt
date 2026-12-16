@@ -536,6 +536,7 @@ internal fun computePageNotes(
                 contentLeft = contentLeft,
                 contentTop = contentTop,
                 glyphInk = pageGlyphs,
+                includeBlankLines = true,
             ),
             arrowLines = annotationLines,
         )
@@ -643,6 +644,7 @@ internal fun computePageNotes(
         iconEmPx = iconEmPx,
         noteFramed = noteFramed,
         highlightBands = highlightBands,
+        contentTop = contentTop,
     )
     // 真机计时留档（P5）：只在按页缓存失效时打一行，翻页 / 改批注才出现。
     // geo = 本页整页几何（行 / 逐字墨迹 / 圆点），ink = 各条批注自己的墨迹，

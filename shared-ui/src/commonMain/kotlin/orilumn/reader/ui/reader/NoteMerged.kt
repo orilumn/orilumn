@@ -42,11 +42,13 @@ internal const val NOTE_MAX_MERGE_BANDS: Int = 4
  * @param firstRect 第一段的框（已定位、已夹进区）。
  * @param firstBox 第一段的尺寸（**不完整**：整句没排下）。
  * @param corridor 第一段那条 1em 通道（绝对页坐标）。
+ * @param lines 本页正文行：两段之间隔着没有可用区的行带时，用它判断那一带在这一列有没有字。
  * @return 排完的合并候选；断链、凑不满或超过 4 个行带时返回 `null`（换下一个候选）。
  */
 internal fun mergeNoteDown(
     ink: NoteInk,
     regions: List<NoteBlankRegion>,
+    lines: List<NoteTextLine>,
     chainFrom: NoteBlankRegion,
     side: NoteSide,
     x1: Float,
@@ -58,6 +60,8 @@ internal fun mergeNoteDown(
     corridor: Rect,
     metrics: NoteMetrics,
     sizer: NoteTextSizer,
+    /** 侧位的行优先级（0 = 选区指定的那一行，见 [NoteSlotCandidate.sideLineRank]）。 */
+    lineRank: Int = 0,
 ): NoteSlotCandidate? {
     if (side != NoteSide.LEFT && side != NoteSide.RIGHT) return null
     if (firstBox.lines <= 0 || firstBox.shownChars <= 0) return null
@@ -76,27 +80,38 @@ internal fun mergeNoteDown(
     for (region in ordered) {
         if (segments.size >= NOTE_MAX_MERGE_BANDS) break
         if (region.rect.top < chainFrom.rect.top - NOTE_GEOM_EPS) continue
-        if (region.rect.top > bandBottom + NOTE_GEOM_EPS) break
+        // 上一段的框：并区的横向范围、空档里的字都按它判（段与段的连接带只在那一截里）。
+        val prev = segments.last().rect
+        // 两段之间隔着一条在这一列里没有可用区的行带时，看那一带有没有字：
+        // 没有字就照样算「上下连续」；有字就把下一段让过那点字，否则轮廓会把字涂掉。
+        val clear = if (region.rect.top > bandBottom + NOTE_GEOM_EPS) {
+            gapClearEdge(lines, bandBottom, region.rect.top, prev, side)
+        } else {
+            null
+        }
         val full = isFullWidthRegion(region, x1, x2)
         if (!full && !isSameSide(region, side, x1, x2)) continue
-        // 横向必须与已有段重叠，否则并集断开（§3.5 第 3 条）。
-        if (region.rect.left >= union.right - NOTE_GEOM_EPS ||
-            region.rect.right <= union.left + NOTE_GEOM_EPS
+        // 横向必须与**上一段**重叠，否则外轮廓在段与段之间断开（§3.5 第 3 条）。
+        if (region.rect.left >= prev.right - NOTE_GEOM_EPS ||
+            region.rect.right <= prev.left + NOTE_GEOM_EPS
         ) {
             continue
         }
-        val left: Float
-        val right: Float
+        var left: Float
+        var right: Float
         if (full) {
             // 整行的区（空行 / 段间距）两侧都到边：宽段就是 L 的那一横。
             left = region.rect.left
             right = region.rect.right
         } else if (side == NoteSide.RIGHT) {
-            left = max(region.rect.left, union.left)
+            left = max(region.rect.left, prev.left)
             right = region.rect.right
         } else {
             left = region.rect.left
-            right = min(region.rect.right, union.right)
+            right = min(region.rect.right, prev.right)
+        }
+        if (clear != null) {
+            if (side == NoteSide.RIGHT) left = max(left, clear) else right = min(right, clear)
         }
         val maxW = right - left
         // 接着上一段往下排；这一段的区比上一段下缘还低时，从区顶开始（两段之间留空档）。
@@ -114,7 +129,14 @@ internal fun mergeNoteDown(
             bandBottom = max(bandBottom, region.rect.bottom)
             continue
         }
-        val segLeft = if (side == NoteSide.RIGHT) left else right - box.width
+        var segLeft = if (side == NoteSide.RIGHT) left else right - box.width
+        // 整行区的宽段按区边起算，剩下的字很少时这一小段可能整段落在上一段旁边，
+        // 轮廓就断了：把它挪进上一段的横向范围（§3.5 第 3 条）。
+        if (segLeft + box.width <= prev.left + NOTE_GEOM_EPS) {
+            segLeft = min(prev.left, right - box.width)
+        } else if (segLeft >= prev.right - NOTE_GEOM_EPS) {
+            segLeft = max(prev.right - box.width, left)
+        }
         val seg = Rect(segLeft, segTop, segLeft + box.width, segTop + box.height)
         segments += NoteSlotSegment(region.id, seg, box.lines, box.shownChars)
         union = Rect(min(union.left, seg.left), union.top, max(union.right, seg.right), seg.bottom)
@@ -128,6 +150,7 @@ internal fun mergeNoteDown(
                 side = side,
                 slotClass = NoteSlotClass.SIDE,
                 charDistance = charDistance,
+                sideLineRank = lineRank,
                 anchorLine = anchorLine,
                 lines = segments.sumOf { it.lines },
                 segments = segments,
@@ -137,6 +160,29 @@ internal fun mergeNoteDown(
         rest = advanceNoteChars(rest, box.shownChars)
     }
     return null
+}
+
+/**
+ * 隔着一条**没有可用区**的行带并区时，下一段要让过多少。
+ *
+ * 那一带在上一段的横向范围里没有字 → `null`（照常接上）；有字 → 右侧位返回字墨迹的最右缘，
+ * 左侧位返回最左缘。下一段从字下面起排，让过这一点，轮廓的连接带就不会涂到字上。
+ */
+private fun gapClearEdge(
+    lines: List<NoteTextLine>,
+    gapTop: Float,
+    gapBottom: Float,
+    prev: Rect,
+    side: NoteSide,
+): Float? {
+    val intruding = lines.filter { l ->
+        l.inkBottom > gapTop + NOTE_GEOM_EPS &&
+            l.inkTop < gapBottom - NOTE_GEOM_EPS &&
+            l.inkRight > prev.left + NOTE_GEOM_EPS &&
+            l.inkLeft < prev.right - NOTE_GEOM_EPS
+    }
+    if (intruding.isEmpty()) return null
+    return if (side == NoteSide.RIGHT) intruding.maxOf { it.inkRight } else intruding.minOf { it.inkLeft }
 }
 
 /** 区是不是横跨整个选区（空行区 / 段间距区）：两侧都超出选区才算。 */
@@ -151,8 +197,8 @@ private fun isSameSide(region: NoteBlankRegion, side: NoteSide, x1: Float, x2: F
         else -> false
     }
 
-/** 吃掉前 [chars] 个字（不含换行符）后剩下的文字。 */
-private fun advanceNoteChars(text: String, chars: Int): String {
+/** 掐掉前 [chars] 个**非换行**字符（合并各段时按「这一段排了几个字」续排）。 */
+internal fun advanceNoteChars(text: String, chars: Int): String {
     if (chars <= 0) return text
     var seen = 0
     var i = 0

@@ -91,6 +91,16 @@ internal data class NoteBubble(
      * 默认 0 = 由调用方按 [maxLines] × 行高推算（旧调用不变）。
      */
     val heightPx: Float = 0f,
+    /**
+     * 跨区合并的各段（方案 §3.5）：空 = 单区框，按 [leftPx] / [topPx] / [widthPx] 画；
+     * 非空时框是各段拼成的 L 形外轮廓，文字按段续排（[maxLines] 是各段行数之和）。
+     */
+    val segments: List<NoteSlotSegment> = emptyList(),
+    /**
+     * 覆盖层热区（方案 §3.5 第 5 条）：合并批注的外轮廓由这几块矩形拼成，点在 L 形的哪一段都算点中；
+     * 空 = 只有框本身可点。**原文**的点击不走这里——正文命中（D-28）本来就认标注区间。
+     */
+    val hitRects: List<Rect> = emptyList(),
 )
 
 /** 旁注字号相对正文的比例：小一号看得清又不抢正文。 */
@@ -170,7 +180,7 @@ private const val MIN_SHOWN_CHARS: Int = 1
 internal const val NOTE_ICON_FONT_DP: Float = 16.5f
 
 /** 小图标高 / 宽（em）：扁椭圆，里面一个「…」。 */
-private const val NOTE_ICON_ASPECT: Float = 0.64f
+internal const val NOTE_ICON_ASPECT: Float = 0.64f
 
 /**
  * 小图标左缘比线尾再往左压进多少（以图标自身 em 计）：贴着线尾不等于「紧挨着线头」，
@@ -2737,7 +2747,7 @@ internal sealed interface NoteArrow {
  * @param fontPx 正文主字号（像素）：旁注按 [NOTE_BUBBLE_FONT_RATIO] 缩一号。
  * @param pageBottom 页面下边界（页高）：上下页边距也算空白（D-28），默认到内容区下缘。
  */
-internal fun noteBubblePlacements(
+internal fun noteBubblePlacementsLegacy(
     noteInk: List<NoteInk>,
     obstacles: NoteObstacles,
     contentLeft: Float,
@@ -3487,7 +3497,7 @@ internal fun visibleGap(
  * 那一行上，看上去就是从线尾长出来的。右端已经贴住页面右缘时依次退：线下方 → 原文右端内侧
  * 的下缘之下 → 线上方 → 线左端外侧；都不在页内才把候选夹回页面（此时只求有记号，不求不压）。
  */
-private fun noteIconRect(note: NoteInk, gap: Float, width: Float, height: Float, page: Rect): Rect {
+internal fun noteIconRect(note: NoteInk, gap: Float, width: Float, height: Float, page: Rect): Rect {
     val ink = rectUnion(note.rects)
     // 跨行标注的有好几段线：图标跟着最后一行那条走（同高时取最靠右的一段）。
     val line = note.underlineRects.maxWithOrNull(compareBy<Rect>({ it.top }, { it.right }))
@@ -8751,6 +8761,18 @@ internal fun NoteBubbleHitAreas(
                         .size(with(d) { hit.toDp() })
                         .clickable { onOpen(b.annotationId) },
                 )
+            } else if (b.hitRects.isNotEmpty()) {
+                // 合并批注的框是 L 形：外轮廓由几块矩形拼成，逐块铺热区，点在 L 形的哪一段都算
+                // （方案 §3.5 第 5 条；原文的点击仍由正文命中负责）。
+                b.hitRects.forEach { r ->
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
+                            .width(with(d) { r.width.toDp() })
+                            .height(with(d) { r.height.toDp() })
+                            .clickable { onOpen(b.annotationId) },
+                    )
+                }
             } else {
                 val h = if (b.heightPx > 0f) b.heightPx else b.maxLines * b.fontPx * NOTE_BUBBLE_LINE_RATIO
                 Box(

@@ -111,7 +111,8 @@ class NoteCompetitionTest {
     @Test
     fun `占住别人的 1em 通道不算同时放下`() {
         // 右侧那条的框伸进左侧那条的 1em 通道；左侧那条只能往左让，让不出去就淘汰。
-        val area = region(rect = Rect(200f, 0f, 310f, 40f))
+        // 区左缘就卡在「再往左让就出区」的位置上（§4.2：避让只能挪到区里）。
+        val area = region(rect = Rect(248f, 0f, 310f, 20f))
         val rightNote = candidate(2L, Rect(280f, 0f, 310f, 20f), side = NoteSide.RIGHT)
         val leftNote = candidate(
             1L,

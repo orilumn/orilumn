@@ -66,7 +66,18 @@ class NoteCandidatesTest {
 
     @Test
     fun `侧位压过相邻，哪怕字数远得多`() {
-        val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
+        // 这一行的字到 140 为止，150 之后才是空白区（区不会切在字里面）。
+        val lines = listOf(
+            line(0f, 40f, blockId = 0),
+            NoteTextLine(
+                Rect(0f, 80f, 600f, 120f),
+                blockId = 1,
+                index = 1,
+                charFirst = 0,
+                charLast = 14,
+                inkRight = 140f,
+            ),
+        )
         val note = ink(rect(100f, 80f, 140f, 120f), charStart = 0, charEnd = 15)
         val list = candidates(
             note,

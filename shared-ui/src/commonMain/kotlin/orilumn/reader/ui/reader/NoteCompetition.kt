@@ -1,0 +1,324 @@
+package orilumn.reader.ui.reader
+
+import androidx.compose.ui.geometry.Rect
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4.1～§4.3）。
+ *
+ * 同一个空白区里有多条批注要放时：
+ *
+ * 1. 按「批注内容长 → 原文位置（上 → 下、左 → 右）→ id」排出先后（§4.1）；
+ * 2. 依次贪心装箱：框先落在自己的首选位置，撞上已放的框（按 `marginX` / `marginY`）
+ *    或占住别人的 1em 通道时，沿区的排列方向推开；推不出区就淘汰（§4.3）；
+ * 3. 排列方向（§4.2）：行侧区竖排、空行区 / 段间距区横排，宽高比接近时按货架式
+ *    先横后竖；所有落位都按实际矩形避让，不按区的整块占位。
+ *
+ * 不做全局最优：按名次贪心，先放的占近位，后面的找剩余空间（方案 §9：按候选顺序贪心装箱）。
+ */
+
+/** 一条批注想在某个区里落位的请求（单区竞争的输入）。 */
+internal data class NoteRegionClaim(
+    val annotationId: Long,
+    /** 批注文字长度（去掉首尾空白），竞争时长的先占。 */
+    val textLength: Int,
+    /** 这条批注在该区里的首选候选（含自己的 1em 通道）。 */
+    val candidate: NoteSlotCandidate,
+)
+
+/** 区的排列方向（方案 §4.2）。 */
+private enum class NotePackAxis {
+    /** 行侧区：竖排，依次往下放。 */
+    VERTICAL,
+
+    /** 空行区 / 段间距区：横排，依次往右放。 */
+    HORIZONTAL,
+
+    /** 宽高比接近：货架式，先横后竖。 */
+    SHELF,
+}
+
+/**
+ * 把一个区的竞争结果排出来：谁能同时放下、各自的框落在哪。
+ *
+ * @param region 竞争的空白区（所有候选都来自这个区）。
+ * @param claims 想用这个区的批注（每条最多一个首选候选）。
+ * @return 放下的批注，按名次排列；没放下的不在表里（调用方推进各自的候选链）。
+ */
+internal fun packNoteRegion(
+    region: NoteBlankRegion,
+    claims: List<NoteRegionClaim>,
+    metrics: NoteMetrics,
+): List<NoteSlotCandidate> {
+    val area = region.rect
+    if (claims.isEmpty() || area.width <= 0f || area.height <= 0f) return emptyList()
+    val ordered = claims
+        .filter { it.candidate.rect.width <= area.width + NOTE_GEOM_EPS }
+        .filter { it.candidate.rect.height <= area.height + NOTE_GEOM_EPS }
+        .sortedWith(
+            compareByDescending<NoteRegionClaim> { it.textLength }
+                // 原文顺序：上 → 下、左 → 右；同位置再按 id，保证同一输入同一结果。
+                .thenBy { it.candidate.rect.top }
+                .thenBy { it.candidate.rect.left }
+                .thenBy { it.annotationId },
+        )
+    val axis = packAxis(region)
+    val placed = ArrayList<NoteSlotCandidate>(ordered.size)
+    for (claim in ordered) {
+        var rect = legalize(claim.candidate.rect, claim.candidate, area) ?: continue
+        var fits = false
+        var guard = 0
+        while (guard++ < 64) {
+            val hit = placed.firstOrNull { conflicts(rect, claim.candidate, it, metrics) }
+            if (hit == null) {
+                fits = true
+                break
+            }
+            val next = when (axis) {
+                NotePackAxis.VERTICAL -> pushDown(rect, claim.candidate, hit, area, metrics)
+                NotePackAxis.HORIZONTAL -> pushRight(rect, claim.candidate, hit, area, metrics)
+                NotePackAxis.SHELF -> {
+                    val right = pushRight(rect, claim.candidate, hit, area, metrics)
+                    if (right != null) {
+                        right
+                    } else {
+                        // 这一行放不下了：换到下一行，从区左缘重新起排。
+                        // 上一行的 1em 通道可能探到本行来，所以新行的顶要越过所有已放框与通道的下缘，
+                        // 否则每轮换行都落在同一高度、原地打转（通道横在行间时）。
+                        val rowBottom = placed.maxOfOrNull {
+                            max(it.rect.bottom, it.corridor.at(it.rect).bottom)
+                        } ?: area.top
+                        val top = max(rect.top, rowBottom + metrics.marginY)
+                        if (top + rect.height > area.bottom + NOTE_GEOM_EPS) {
+                            null
+                        } else {
+                            Rect(area.left, top, area.left + rect.width, top + rect.height)
+                        }
+                    }
+                }
+            } ?: break
+            rect = legalize(next, claim.candidate, area) ?: break
+        }
+        if (!fits) continue
+        placed += claim.candidate.copy(rect = rect)
+    }
+    return placed
+}
+
+/**
+ * 单区竞争接到候选链上：反复「每条的下一候选 → 按区竞争 → 赢的落位、输的推进候选」，
+ * 直到每条的候选用完（方案 §4.1「输的那条按自己的候选链找次优位置」）。
+ *
+ * 只做单区竞争；跨区合并（§3.5）与引线在后面的步骤里。
+ *
+ * @param candidatesByNote 每条批注的候选链（各自已按 [noteSlotOrder] 由好到差排好）。
+ * @return 放下的批注 → 最终落位；没放下的不在表里。
+ */
+internal fun assignNoteSlots(
+    notes: List<NoteInk>,
+    candidatesByNote: Map<Long, List<NoteSlotCandidate>>,
+    regions: List<NoteBlankRegion>,
+    metrics: NoteMetrics,
+): Map<Long, NoteSlotCandidate> {
+    if (notes.isEmpty() || regions.isEmpty()) return emptyMap()
+    val byId = notes.associateBy { it.annotationId }
+    val cursor = HashMap<Long, Int>(notes.size)
+    val placed = LinkedHashMap<Long, NoteSlotCandidate>(notes.size)
+    val pending = notes.mapTo(LinkedHashSet(notes.size)) { it.annotationId }
+
+    while (pending.isNotEmpty()) {
+        val groups = LinkedHashMap<Int, MutableList<Long>>()
+        for (id in pending.sorted()) {
+            val list = candidatesByNote[id].orEmpty()
+            val next = cursor[id] ?: 0
+            val candidate = list.getOrNull(next)
+            if (candidate == null) {
+                // 候选链走完还没放下：交给调用方退成小图标。
+                pending.remove(id)
+                continue
+            }
+            groups.getOrPut(candidate.regionId) { ArrayList() }.add(id)
+        }
+        if (groups.isEmpty()) break
+        var progressed = false
+        for ((regionId, ids) in groups) {
+            val region = regions.getOrNull(regionId)
+            if (region == null) {
+                // 候选指向了不存在的区（输入不一致）：这一格作废，继续往后走。
+                for (id in ids) cursor[id] = (cursor[id] ?: 0) + 1
+                progressed = true
+                continue
+            }
+            val claims = ids.map { id ->
+                val index = cursor[id] ?: 0
+                NoteRegionClaim(
+                    annotationId = id,
+                    textLength = byId[id]?.text?.trim()?.length ?: 0,
+                    candidate = candidatesByNote.getValue(id)[index],
+                )
+            }
+            val winners = packNoteRegion(region, claims, metrics)
+            val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
+            for (winner in winners) {
+                placed[winner.annotationId] = winner
+                pending.remove(winner.annotationId)
+            }
+            for (id in ids) {
+                if (id in won) continue
+                // 这一格输了：推进到自己的下一个候选（§4.1 第 5 条）。
+                cursor[id] = (cursor[id] ?: 0) + 1
+                progressed = true
+            }
+        }
+        if (!progressed) break
+    }
+    return placed
+}
+
+/** 区的排列方向（方案 §4.2）：行侧区总是竖排，其余按宽高比，接近方形时用货架式。 */
+private fun packAxis(region: NoteBlankRegion): NotePackAxis {
+    val w = region.rect.width
+    val h = region.rect.height
+    if (w <= 0f || h <= 0f) return NotePackAxis.VERTICAL
+    if (region.kind == NoteRegionKind.LINE_SIDE) return NotePackAxis.VERTICAL
+    val ratio = max(w, h) / min(w, h)
+    if (ratio <= NOTE_PACK_SHELF_RATIO) return NotePackAxis.SHELF
+    return if (w >= h) NotePackAxis.HORIZONTAL else NotePackAxis.VERTICAL
+}
+
+/** 宽高比小于这个值时算「接近方形」，改用货架式排列。 */
+private const val NOTE_PACK_SHELF_RATIO: Float = 1.25f
+
+/**
+ * 框与已放框会不会撞：矩形按 [NoteMetrics.marginX] / [NoteMetrics.marginY] 避让，
+ * 另加两条 1em 通道——占住别人的通道、或自己的通道被别人压住，都不算「同时放下」（§4.3）。
+ */
+private fun conflicts(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    other: NoteSlotCandidate,
+    metrics: NoteMetrics,
+): Boolean {
+    if (noteRectsConflict(rect, other.rect, metrics.marginX, metrics.marginY)) return true
+    if (overlapsWithEps(rect, other.corridor.at(other.rect))) return true
+    if (overlapsWithEps(candidate.corridor.at(rect), other.rect)) return true
+    return false
+}
+
+/** 两个矩形是否真的交叠（只碰边不算）。 */
+private fun overlapsWithEps(a: Rect, b: Rect): Boolean =
+    a.left < b.right - NOTE_GEOM_EPS &&
+        b.left < a.right - NOTE_GEOM_EPS &&
+        a.top < b.bottom - NOTE_GEOM_EPS &&
+        b.top < a.bottom - NOTE_GEOM_EPS
+
+/** 竖向推开：框顶挪到冲突块下缘 + 最小间距；出区就返回 null。 */
+private fun pushDown(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    hit: NoteSlotCandidate,
+    area: Rect,
+    metrics: NoteMetrics,
+): Rect? {
+    val bottom = conflictBottom(rect, candidate, hit, metrics)
+    val top = bottom + metrics.marginY
+    if (top + rect.height > area.bottom + NOTE_GEOM_EPS) return null
+    return Rect(rect.left, top, rect.right, top + rect.height)
+}
+
+/** 横向推开：框左缘挪到冲突块右缘 + 最小间距；出区就返回 null。 */
+private fun pushRight(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    hit: NoteSlotCandidate,
+    area: Rect,
+    metrics: NoteMetrics,
+): Rect? {
+    val right = conflictRight(rect, candidate, hit, metrics)
+    val left = right + metrics.marginX
+    val bounds = leftBounds(candidate, rect.width, area) ?: return null
+    if (left > bounds.second + NOTE_GEOM_EPS) return null
+    return Rect(left, rect.top, left + rect.width, rect.bottom)
+}
+
+/** 冲突块的下缘（矩形冲突 / 对方通道 / 自己的通道），推开时至少要越过它。 */
+private fun conflictBottom(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    hit: NoteSlotCandidate,
+    metrics: NoteMetrics,
+): Float {
+    var bottom = Float.NEGATIVE_INFINITY
+    if (noteRectsConflict(rect, hit.rect, metrics.marginX, metrics.marginY)) {
+        bottom = max(bottom, hit.rect.bottom)
+    }
+    val otherCorridor = hit.corridor.at(hit.rect)
+    if (overlapsWithEps(rect, otherCorridor)) bottom = max(bottom, otherCorridor.bottom)
+    if (overlapsWithEps(candidate.corridor.at(rect), hit.rect)) bottom = max(bottom, hit.rect.bottom)
+    return bottom
+}
+
+/** 冲突块的右缘（同上三种冲突取最右）。 */
+private fun conflictRight(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    hit: NoteSlotCandidate,
+    metrics: NoteMetrics,
+): Float {
+    var right = Float.NEGATIVE_INFINITY
+    if (noteRectsConflict(rect, hit.rect, metrics.marginX, metrics.marginY)) {
+        right = max(right, hit.rect.right)
+    }
+    val otherCorridor = hit.corridor.at(hit.rect)
+    if (overlapsWithEps(rect, otherCorridor)) right = max(right, otherCorridor.right)
+    if (overlapsWithEps(candidate.corridor.at(rect), hit.rect)) right = max(right, hit.rect.right)
+    return right
+}
+
+/**
+ * 横向可移动范围（方案 §3.3 的 1em 边界不许被推开破坏）：
+ *
+ * - 左 / 左上 / 左下：框右缘已经贴住 `x − 1em` 上界，只能往左让，不能往右；
+ * - 右 / 右上 / 右下：框左缘已经贴住 `x + 1em` 下界，只能往右让，不能往左；
+ * - 正上 / 正下 / 隔行：区里任意位置。
+ */
+private fun leftBounds(
+    candidate: NoteSlotCandidate,
+    width: Float,
+    area: Rect,
+): Pair<Float, Float>? {
+    val lo: Float
+    val hi: Float
+    when (candidate.side) {
+        NoteSide.LEFT, NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT -> {
+            lo = area.left
+            hi = min(area.right, candidate.rect.left)
+        }
+        NoteSide.RIGHT, NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT -> {
+            lo = max(area.left, candidate.rect.left)
+            hi = area.right - width
+        }
+        else -> {
+            lo = area.left
+            hi = area.right - width
+        }
+    }
+    if (hi + NOTE_GEOM_EPS < lo) return null
+    return lo to max(lo, hi)
+}
+
+/** 把框夹回区里，并守住该方向的 1em 边界；夹不进去返回 null。 */
+private fun legalize(
+    rect: Rect,
+    candidate: NoteSlotCandidate,
+    area: Rect,
+): Rect? {
+    val w = rect.width
+    val h = rect.height
+    if (w > area.width + NOTE_GEOM_EPS || h > area.height + NOTE_GEOM_EPS) return null
+    val (lo, hi) = leftBounds(candidate, w, area) ?: return null
+    val left = rect.left.coerceIn(lo, hi)
+    val top = rect.top.coerceIn(area.top, max(area.top, area.bottom - h))
+    return Rect(left, top, left + w, top + h)
+}

@@ -22,11 +22,34 @@ internal enum class NoteSlotClass {
 }
 
 /**
+ * 一条批注在候选框与原文之间的 **1em 通道**（方案 §4.3），存**相对框的偏移**：
+ *
+ * 通道是给引线留的走廊，不是批注之间的固定间隙。框在区内被挪动（竞争、排列）时，
+ * 通道跟着框一起走，所以只存相对坐标；用 [at] 取回绝对矩形。
+ *
+ * @property left 通道左缘 − 框左缘。
+ * @property top 通道上缘 − 框上缘。
+ * @property right 通道右缘 − 框左缘。
+ * @property bottom 通道下缘 − 框上缘。
+ */
+internal data class NoteCorridor(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 0f,
+    val bottom: Float = 0f,
+) {
+    /** 框落在 [rect] 时的通道（页坐标）。 */
+    fun at(rect: Rect): Rect =
+        Rect(rect.left + left, rect.top + top, rect.left + right, rect.top + bottom)
+}
+
+/**
  * 一条批注落在一个空白区的结果（纯几何，方案 §3）。
  *
- * 只服务**排序**与**落位**：真正的竞争（同区多条、合并 L 形、引线）在后面几步做，
- * 这里不挑赢家，只把所有「整句放得下」的位置按名次排好。
+ * 只服务**排序**与**落位**：单区竞争（§4.1）用 [corridor] 判断「这条框有没有占住别人的
+ * 1em 通道」；合并 L 形与引线在后面几步做。
  *
+ * @property annotationId 批注 id（竞争与回填用）。
  * @property regionId 来自哪个区（[NoteBlankRegion.id]）。
  * @property rect 批注框（已按行数定好高、按 1em 规则定好横向）。
  * @property side 框相对原文的方向。
@@ -35,8 +58,10 @@ internal enum class NoteSlotClass {
  * @property overlapX 框与原文在 x 轴上的重叠长度（0 = 没有重叠）。
  * @property anchorLine 基线对齐用的正文行下标；`-1` = 该区没有锚定行（空行区 / 段间距区）。
  * @property lines 批注排了几行。
+ * @property corridor 这条批注自己的 1em 通道（方案 §4.3）。
  */
 internal data class NoteSlotCandidate(
+    val annotationId: Long,
     val regionId: Int,
     val rect: Rect,
     val side: NoteSide,
@@ -46,6 +71,7 @@ internal data class NoteSlotCandidate(
     val overlapX: Float = 0f,
     val anchorLine: Int = -1,
     val lines: Int = 1,
+    val corridor: NoteCorridor = NoteCorridor(),
 )
 
 /** 竖直候选的中间结果：方向 + 框 + 行数。 */
@@ -128,11 +154,12 @@ internal fun noteSlotCandidates(
                     area,
                 )
                 out += slot(
-                    region, x1, x2, NoteSide.LEFT, NoteSlotClass.SIDE,
+                    region, ink.annotationId, x1, x2, NoteSide.LEFT, NoteSlotClass.SIDE,
                     Rect(right - box.width, top, right, top + box.height),
                     charDistance = charDistanceToStart(ink.charStart, line),
                     anchorLine = i,
                     boxLines = box.lines,
+                    corridor = Rect(inkLeft - em, top, inkLeft, top + box.height),
                 )
             } else if (area.left >= inkRight - NOTE_GEOM_EPS) {
                 // 右侧：框左缘贴住「字墨迹右缘 + 1em」。
@@ -147,11 +174,12 @@ internal fun noteSlotCandidates(
                     area,
                 )
                 out += slot(
-                    region, x1, x2, NoteSide.RIGHT, NoteSlotClass.SIDE,
+                    region, ink.annotationId, x1, x2, NoteSide.RIGHT, NoteSlotClass.SIDE,
                     Rect(left, top, left + box.width, top + box.height),
                     charDistance = charDistanceToEnd(ink.charEnd, line),
                     anchorLine = i,
                     boxLines = box.lines,
+                    corridor = Rect(inkRight, top, inkRight + em, top + box.height),
                 )
             }
         }
@@ -179,8 +207,20 @@ internal fun noteSlotCandidates(
         val aboveOk = above >= 1
         val belowOk = below >= 1
         if (!aboveOk && !belowOk) continue
-        if (aboveOk) addVertical(out, region, ink, lines, metrics, sizer, x1, x2, distance = above, isAbove = true, atLineEdge = atLineEdge)
-        if (belowOk) addVertical(out, region, ink, lines, metrics, sizer, x1, x2, distance = below, isAbove = false, atLineEdge = atLineEdge)
+        if (aboveOk) {
+            addVertical(
+                out, region, ink, lines, metrics, sizer, x1, x2,
+                distance = above, isAbove = true, atLineEdge = atLineEdge,
+                edge = lines[first].inkTop,
+            )
+        }
+        if (belowOk) {
+            addVertical(
+                out, region, ink, lines, metrics, sizer, x1, x2,
+                distance = below, isAbove = false, atLineEdge = atLineEdge,
+                edge = lines[last].inkBottom,
+            )
+        }
     }
 
     return out.sortedWith(noteSlotOrder())
@@ -188,6 +228,7 @@ internal fun noteSlotCandidates(
 
 private fun slot(
     region: NoteBlankRegion,
+    annotationId: Long,
     x1: Float,
     x2: Float,
     side: NoteSide,
@@ -197,9 +238,11 @@ private fun slot(
     lineDistance: Int = 0,
     anchorLine: Int = -1,
     boxLines: Int,
+    corridor: Rect,
 ): NoteSlotCandidate {
     val overlap = max(0f, min(rect.right, x2) - max(rect.left, x1))
     return NoteSlotCandidate(
+        annotationId = annotationId,
         regionId = region.id,
         rect = rect,
         side = side,
@@ -209,8 +252,22 @@ private fun slot(
         overlapX = overlap,
         anchorLine = anchorLine,
         lines = boxLines,
+        corridor = corridorOf(rect, corridor),
     )
 }
+
+/** 绝对通道矩形 → 相对框的偏移（竞争时框挪动，通道跟着走）。 */
+private fun corridorOf(rect: Rect, corridor: Rect): NoteCorridor =
+    if (corridor.width <= 0f && corridor.height <= 0f) {
+        NoteCorridor()
+    } else {
+        NoteCorridor(
+            left = corridor.left - rect.left,
+            top = corridor.top - rect.top,
+            right = corridor.right - rect.left,
+            bottom = corridor.bottom - rect.top,
+        )
+    }
 
 /**
  * 竖直方向（上 / 下）的候选：先按四个斜角生成，错不开 1em 时才退成正上 / 正下；隔行只有正上 / 正下。
@@ -227,6 +284,7 @@ private fun addVertical(
     distance: Int,
     isAbove: Boolean,
     atLineEdge: Boolean,
+    edge: Float,
 ) {
     val area = region.rect
     val em = metrics.em
@@ -282,7 +340,19 @@ private fun addVertical(
 
     for (v in cornerSlots) {
         val overlap = max(0f, min(v.rect.right, x2) - max(v.rect.left, x1))
+        // 1em 通道（方案 §4.3）：角位 / 侧位是横向，正上 / 正下是纵向。
+        val corridor = when (v.side) {
+            NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT ->
+                Rect(x1, v.rect.top, x1 + em, v.rect.bottom)
+            NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
+                Rect(x2 - em, v.rect.top, x2, v.rect.bottom)
+            NoteSide.ABOVE ->
+                Rect(v.rect.left, edge - em, v.rect.right, edge)
+            else ->
+                Rect(v.rect.left, edge, v.rect.right, edge + em)
+        }
         out += NoteSlotCandidate(
+            annotationId = ink.annotationId,
             regionId = region.id,
             rect = v.rect,
             side = v.side,
@@ -291,6 +361,7 @@ private fun addVertical(
             overlapX = overlap,
             anchorLine = anchor,
             lines = v.lines,
+            corridor = corridorOf(v.rect, corridor),
         )
     }
 }

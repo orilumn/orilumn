@@ -23,6 +23,8 @@ class NoteArrowFuzzProbe {
         is NoteArrow.Elbow -> arrow.points.joinToString(",", "E(", ")") { pt(it) }
         is NoteArrow.Curve ->
             "C(" + pt(arrow.start) + "->" + pt(arrow.c1) + "," + pt(arrow.c2) + "->" + pt(arrow.end) + ")"
+        is NoteArrow.Arc ->
+            "A(" + pt(arrow.start) + "->" + pt(arrow.end) + (if (arrow.startHorizontal) "/h" else "/v") + ")"
         is NoteArrow.Rounded ->
             arrow.points.indices.joinToString(",", "R(", ")") { i ->
                 pt(arrow.points[i]) + "/" + (arrow.radii.getOrElse(i) { 0f } * 100).toInt()

@@ -2656,6 +2656,22 @@ internal sealed interface NoteArrow {
 
     data class Straight(override val start: Offset, override val end: Offset) : NoteArrow
 
+    /**
+     * **1/4 椭圆弧**（`docs/批注空白区与定位-重构方案.md` §5.3）：从框边横着 / 竖着出去，
+     * 一路弯到落点，末端切线垂直于文字边。
+     *
+     * 形状由两点 + 起点切线方向唯一确定：起点切线水平（[startHorizontal]）时，椭圆心在
+     * `(start.x, end.y)`，横向半径 = 两点的横向距离、竖向半径 = 纵向距离；起点切线竖直时相反。
+     * 等于把「横段 + 竖段」的整个直角换成**一截**椭圆弧（横半径 = 横段长度，竖半径 = 竖段长度），
+     * 不再有折点，也不引入三次曲线形状。
+     */
+    data class Arc(
+        override val start: Offset,
+        override val end: Offset,
+        /** 起点切线是否水平（否则竖直）；终点切线取另一向。 */
+        val startHorizontal: Boolean,
+    ) : NoteArrow
+
     /** 正交折线：起点 → 拐点 → … → 终点（3～5 个点，相邻两点共享 x 或 y，最多三个拐点）。 */
     data class Elbow(val points: List<Offset>) : NoteArrow {
         override val start: Offset get() = points.first()
@@ -8356,6 +8372,7 @@ private fun arrowSegments(arrow: NoteArrow): List<Pair<Offset, Offset>> = when (
     is NoteArrow.Elbow -> arrow.points.zipWithNext()
     // 曲线没有折点，按弧长拉直成几条短弦：交叉判定 / 已画引线索引只认线段。
     is NoteArrow.Curve -> curvePoints(arrow).zipWithNext()
+    is NoteArrow.Arc -> arcPoints(arrow).zipWithNext()
     is NoteArrow.Rounded -> roundedPolyline(arrow).zipWithNext()
 }
 
@@ -8370,6 +8387,26 @@ internal sealed interface ArcPiece {
 
 /** 四分之一圆的三次贝塞尔系数：4/3·(√2 − 1)。 */
 private const val ARC_K: Float = 0.5522847f
+
+/**
+ * 1/4 椭圆弧的三次控制点：起点切线顺 [NoteArrow.Arc.startHorizontal] 指定的轴离开，
+ * 终点切线沿另一轴进入，控制点按 [ARC_K] 从两端各拉出一截，形状就是标准椭圆弧。
+ */
+private fun arcControlPoints(arc: NoteArrow.Arc): Pair<Offset, Offset> {
+    val dx = arc.end.x - arc.start.x
+    val dy = arc.end.y - arc.start.y
+    return if (arc.startHorizontal) {
+        Offset(arc.start.x + dx * ARC_K, arc.start.y) to Offset(arc.end.x, arc.end.y - dy * ARC_K)
+    } else {
+        Offset(arc.start.x, arc.start.y + dy * ARC_K) to Offset(arc.end.x - dx * ARC_K, arc.end.y)
+    }
+}
+
+/** 1/4 椭圆弧按 [samples] 等分取点（首尾都取，共 N+1 个）：量障碍 / 交叉判定只认线段。 */
+private fun arcPoints(arc: NoteArrow.Arc, samples: Int = ARROW_CURVE_SAMPLES): List<Offset> {
+    val (c1, c2) = arcControlPoints(arc)
+    return (0..samples).map { i -> cubicPoint(arc.start, c1, c2, arc.end, i / samples.toFloat()) }
+}
 
 /**
  * 圆弧拐角：两侧按各自半径切入/切出，弧顺着直线段弯向目标；不强求椭圆。
@@ -8830,6 +8867,13 @@ internal fun DrawScope.drawNoteArrow(arrow: NoteArrow, color: Color) {
             path.cubicTo(arrow.c1.x, arrow.c1.y, arrow.c2.x, arrow.c2.y, arrow.end.x, arrow.end.y)
             // 中轴取弧线末端那段弦，弧身从箭头夹角中间穿过，而不是只跟落点相切。
             arcAnchor = pointBeforeEnd(curvePoints(arrow, ARROW_HEAD_SAMPLES), headPx)
+            tail = arcAnchor
+        }
+        is NoteArrow.Arc -> {
+            val (c1, c2) = arcControlPoints(arrow)
+            path.moveTo(arrow.start.x, arrow.start.y)
+            path.cubicTo(c1.x, c1.y, c2.x, c2.y, arrow.end.x, arrow.end.y)
+            arcAnchor = pointBeforeEnd(arcPoints(arrow, ARROW_HEAD_SAMPLES), headPx)
             tail = arcAnchor
         }
         is NoteArrow.Rounded -> {

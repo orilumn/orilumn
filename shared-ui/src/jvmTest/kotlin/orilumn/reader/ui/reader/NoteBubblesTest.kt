@@ -114,6 +114,7 @@ class NoteBubblesTest {
         is NoteArrow.Straight -> listOf(arrow.start, arrow.end)
         is NoteArrow.Elbow -> arrow.points
         is NoteArrow.Curve -> listOf(arrow.start, arrow.end)
+        is NoteArrow.Arc -> listOf(arrow.start, arrow.end)
         // 圆弧折线量的是**骨架**：弧是往拐角里收的，骨架才是「从哪儿出、走哪条带子、落在哪」。
         is NoteArrow.Rounded -> arrow.points
     }

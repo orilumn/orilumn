@@ -131,10 +131,14 @@ internal fun pageTextLines(
             bottom = item.rect.bottom - shift,
         )
         val (inkLeft, inkRight) = lineInkX(glyphInk, rect) ?: (rect.left to rect.right)
+        val chars = lineChars(item.line)
         NoteTextLine(
             rect = rect,
             blockId = item.line.blockId,
             index = 0,
+            charFirst = chars.first,
+            charLast = chars.second,
+            baseline = drawer.lineBaseline(item.line) - shift,
             inkLeft = inkLeft,
             inkRight = inkRight,
         )
@@ -148,6 +152,7 @@ internal fun pageTextLines(
             if (!line.text.isBlank()) continue
             val left = contentLeft + line.xLeft
             val right = left + line.lineWidthPx.coerceAtLeast(0)
+            val chars = lineChars(line)
             out += NoteTextLine(
                 rect = Rect(
                     left,
@@ -157,6 +162,9 @@ internal fun pageTextLines(
                 ),
                 blockId = line.blockId,
                 index = 0,
+                charFirst = chars.first,
+                charLast = chars.second,
+                baseline = drawer.lineBaseline(line) - shift,
                 inkLeft = left,
                 inkRight = right,
                 blank = true,
@@ -165,6 +173,14 @@ internal fun pageTextLines(
         out.sortBy { it.rect.top }
     }
     return out.mapIndexed { index, line -> line.copy(index = index) }
+}
+
+/** 一行覆盖的章内字符区间（含首末）；`-1,-1` = 没有字符。 */
+private fun lineChars(line: DrawLine): Pair<Int, Int> {
+    val start = line.range.first.coerceIn(0, line.text.length)
+    val endExcl = (line.range.last + 1).coerceIn(start, line.text.length)
+    if (endExcl <= start) return -1 to -1
+    return (line.charBase + start) to (line.charBase + endExcl - 1)
 }
 
 /**

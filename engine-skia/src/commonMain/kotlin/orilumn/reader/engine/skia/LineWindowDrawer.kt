@@ -447,6 +447,15 @@ class LineWindowDrawer(
         decorLineRects(lines, chapter, range).map { it.rect }
 
     /**
+     * 本行**基线**（章节绝对 Y，与 [DrawLine.yTop] / [DrawLine.yBottom] 同一坐标系）。
+     *
+     * 只读几何，供用户层把批注按正文行基线对齐（`docs/批注空白区与定位-重构方案.md` §3.4）：
+     * 与绘制同源，行内大字号与注音抬高的行盒都算进同一个 offset，用户层不必自己猜 ascent。
+     */
+    fun lineBaseline(line: DrawLine): Float =
+        baselineY(line, rubyExtra(line, 0, line.text.length), 0, line.text.length)
+
+    /**
      * 与 [decorRects] 同一套几何，但**保留行身份**：旁注布点要按行分组、按块序号判段界（§1.5）。
      *
      * 顺序与 [lines] 一致（自上而下），所以调用方拿到的下标就是行序。

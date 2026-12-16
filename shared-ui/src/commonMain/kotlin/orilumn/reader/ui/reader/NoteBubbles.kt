@@ -2471,6 +2471,17 @@ internal data class NoteTextLine(
     val blockId: Int = 0,
     val index: Int = 0,
     /**
+     * 这一行覆盖的**章内字符区间**（含首末）；`-1` = 未知。
+     * 侧位的字数距离按它算（`docs/批注空白区与定位-重构方案.md` §3.2）。
+     */
+    val charFirst: Int = -1,
+    val charLast: Int = -1,
+    /**
+     * 本行**基线**（页坐标）：批注首 / 末行的字墨迹底边对齐到它（方案 §3.4）。
+     * 缺省 = 行盒底（拿不到渲染层基线时的退化口径）。
+     */
+    val baseline: Float = rect.bottom,
+    /**
      * 这一行**一个字也没有**（`<p><br></p>` 这类空行）。
      *
      * 空行没有墨迹可躲，整条行带都是空白，按 [NoteRegionKind.EMPTY_LINE] 出区；
@@ -2516,6 +2527,12 @@ internal data class NoteInk(
     val rowBoxEntry: Boolean = false,
     /** 划线本身在本页的落墨矩形（页坐标）：箭头进得行盒，但停在这条线外侧。空 = 只有墨迹要避。 */
     val underlineRects: List<Rect> = emptyList(),
+    /**
+     * 这条标注的**章内字符区间**（[charEnd] 开区间）；`-1` = 未知。
+     * 侧位的字数距离按它算（`docs/批注空白区与定位-重构方案.md` §3.2）。
+     */
+    val charStart: Int = -1,
+    val charEnd: Int = -1,
 ) {
     /** 箭头避让 / 指向用的墨迹：优先逐字，缺省回退布点墨迹。 */
     val arrowInk: List<Rect> get() = arrowRects.ifEmpty { rects }

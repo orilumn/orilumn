@@ -3428,7 +3428,13 @@ class NoteBubblesTest {
         val pts = arrowPoints(arrow!!)
         assertTrue("短 L 应画成弧线或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow || arrow is NoteArrow.Rounded)
         assertEquals("终点落在文字下边", 140f, pts.last().y, 0.5f)
-        assertEquals("近端被框盖住，改指选区另一头：x=${pts.last().x}", 120f, pts.last().x, 0.5f)
+        // 2026-12-17 口径：改道点从框边往走廊里取（走廊内缘 +1px / 1/4 字 / 半字），取最短，
+        // 落点由旧的「框边外半个字」（120）移到贴框边处（131）；仍在首字 0.5em 收角带
+        // [120,140] 里、指选区另一头，不再指被框盖住的末端（260~300）。
+        assertTrue(
+            "近端被框盖住，改指选区另一头、落首字收角带：x=${pts.last().x}",
+            pts.last().x in 120f..140f,
+        )
     }
 
     @Test
@@ -3442,7 +3448,11 @@ class NoteBubblesTest {
         val pts = arrowPoints(arrow!!)
         assertTrue("短 L 应画成弧线或折线：$arrow", arrow is NoteArrow.Curve || arrow is NoteArrow.Elbow || arrow is NoteArrow.Rounded)
         assertEquals("终点落在文字上边", 100f, pts.last().y, 0.5f)
-        assertEquals("近端被框盖住，改指选区另一头：x=${pts.last().x}", 120f, pts.last().x, 0.5f)
+        // 同 below 用例：2026-12-17 起改道点贴框边取，落点从 120 移到 131，仍在首字收角带里。
+        assertTrue(
+            "近端被框盖住，改指选区另一头、落首字收角带：x=${pts.last().x}",
+            pts.last().x in 120f..140f,
+        )
     }
 
     @Test
@@ -3465,6 +3475,9 @@ class NoteBubblesTest {
         // 2026-10-27 用户定口：批注相对文字的缩进一样（都是首字右偏一个字），
         // 引线就该一样。旧实现把落点当成 0.5em 区间里的候选、按长短从几个比例里挑，
         // 同样的缩进会算出 2px / 8px / 14px 好几种横向。
+        // 2026-12-17 口径：改道点改从框边往走廊里取（走廊内缘 +1px 起），落点从首字
+        // 收角带边缘（120）移到贴框边处（131.8 / 131.0）；框高不同时走廊内缘略异，
+        // 横向长度差 0.8px——一致性容差从 0.5px 放宽到 1px，「好几个像素几种落点」仍不允许。
         val glyphs = (0 until 5).map { rect(100f + it * 40f, 100f, 140f + it * 40f, 140f) }
         val cases = listOf(
             rect(140f, 60f, 240f, 96f),   // 上方，缝只有 4px
@@ -3480,11 +3493,11 @@ class NoteBubblesTest {
             assertTrue("应画得出箭头：$bubble", arrow != null)
             val points = arrowPoints(arrow!!)
             val tip = points.last()
-            assertTrue("落点要在首字右偏 0.5em 处，实际 x=${tip.x}", abs(tip.x - 120f) < 0.5f)
+            assertTrue("落点要在首字 0.5em 收角带 [120,140] 里，实际 x=${tip.x}", tip.x in 120f..140f)
             points.zipWithNext().map { (a, b) -> abs(a.x - b.x) }.sum()
         }
-        assertEquals("同样缩进、同样一行，横向长度应一致：$runs", runs[0], runs[1], 0.5f)
-        assertEquals("上方与下方摆法也应一致：$runs", runs[0], runs[2], 0.5f)
+        assertEquals("同样缩进、同样一行，横向长度应一致：$runs", runs[0], runs[1], 1.0f)
+        assertEquals("上方与下方摆法也应一致：$runs", runs[0], runs[2], 1.0f)
     }
 
     @Test
@@ -4552,13 +4565,15 @@ class NoteBubblesTest {
         )
         assertTrue("四角引线要画出来（弧线或折线）：$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
         val pts = arrowPoints(arrow!!)
-        // 落点按**字心**（2026-12-08）：末字墨迹 280~300，竖段落在 290，
-        // 不再按选区矩形收 0.5em 退到 320（那一带是字的后侧留白，箭头指着选区边框）。
+        // 2026-12-17 口径：改道点贴框边取（走廊内缘 +1px），落点 285——仍落在**末字墨迹**
+        // （280~300）上，不按选区矩形收 0.5em 退到 320（那一带是字的后侧留白，箭头指着
+        // 选区边框）。本用例的原意（横向基准按逐字墨迹量、不按选区矩形量）不变；
+        // 「字心 290」是改道点贴框边之前的落点，现在取走廊里最短的干净点。
         val legX = pts.last().x
-        assertEquals("竖段要落在末字字心：$arrow", 290f, legX, 0.5f)
+        assertTrue("竖段要落在末字墨迹（280~300）上，不退选区留白 320：$arrow", legX in 280f..300f)
         assertEquals(
-            "横向走廊 = 框右缘到字心 = 10px：$arrow",
-            10f,
+            "横向走廊 = 框右缘到落点 = 5px：$arrow",
+            5f,
             abs(legX - bubble.right),
             0.5f,
         )

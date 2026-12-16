@@ -2444,8 +2444,11 @@ internal fun noteRowMarginSide(
     val onRow = inRects.filter { nearestLineIndex(it, lines) == rowIndex }
     if (onRow.isEmpty()) return 0
     val tol = max(1f, charWidthPx * 0.08f)
-    val flushLeft = onRow.minOf { it.left } <= row.rect.left + tol
-    val flushRight = onRow.maxOf { it.right } >= row.rect.right - tol
+    // 贴行首 / 行末的尺子 = 该行**自己的字墨迹缘**，不是行盒（2026-12-17）：原书断行的
+    // 字停不到版心宽，按行盒量会把实际贴行末的选区判成「不贴」，页边距 L 永远没机会试。
+    // inkLeft / inkRight 缺省 = 行盒时退化回旧口径。
+    val flushLeft = onRow.minOf { it.left } <= row.inkLeft + tol
+    val flushRight = onRow.maxOf { it.right } >= row.inkRight - tol
     return when {
         flushRight -> 1
         flushLeft -> -1
@@ -4419,6 +4422,11 @@ internal fun routeNoteArrow(
      * `0` = 调用方没给（单测 / 纯几何场景）：退回旧口径，不启用多行规则。
      */
     noteLines: Int = 0,
+    /**
+     * 调试跟踪（只观察不改结果）：调用方给一个列表时，逐条记录选路依据——
+     * 输入关系、页边距 L 为什么没走、最终命中哪条路。单测 / 生产默认 null。
+     */
+    trace: MutableList<String>? = null,
 ): NoteArrow? {
     if (inkRects.isEmpty() || bubble.width <= 0f || bubble.height <= 0f) return null
     val anchor = rectUnion(inkRects)
@@ -4568,10 +4576,21 @@ internal fun routeNoteArrow(
     // 目标：右侧摆法指向**要指那一行**的终点（最右那个字），左侧摆法指向起点；
     // 正下 / 正上 / 退化调用才回到「最近的几个字」。
     val targetPool = arrowTargetGlyphs(arrowSide, inkRects, bubble, targetInk)
-    val targets = targetPool
         .sortedBy { rectDistance(bubble, it) }
         .take(ARROW_TARGET_LIMIT)
-        .map { glyph ->
+    // 行首 / 行末例外（2026-12-16 折行选区补充）：页边距 L 要从**端字**的侧面横着扎进去——
+    // 右边距走行末字、左边距走行首字；「最近的几个字」未必含端字（框压在第一行中段时，
+    // 行末字离框远）。只补给 [marginLegRoute] 用，不进共享 targets——快路径与全量枚举
+    // 照旧按原口径跑。
+    val marginEndGlyph = if (marginSide == 0) null else {
+        val row = targetInk.ifEmpty { inkRects }
+        val end = if (marginSide > 0) row.maxByOrNull { it.right } else row.minByOrNull { it.left }
+        end?.takeIf { e -> targetPool.none { it == e } }
+    }
+
+    /** 给一批字建量测目标：近旁障碍、行间折点、入口盒、本行墨迹等都按它量。 */
+    fun buildTargets(glyphs: List<Rect>): List<ArrowTarget> =
+        glyphs.map { glyph ->
             val near = Rect(
                 min(bubble.left, glyph.left) - window,
                 min(bubble.top, glyph.top) - window,
@@ -4785,6 +4804,10 @@ internal fun routeNoteArrow(
                 noTouch = noTouch,
             )
         }
+
+    val targets = buildTargets(targetPool)
+    // 端字（行末 / 行首字）目标只给 [marginLegRoute]：页边距 L 从它的侧面横着扎进去。
+    val marginEndTarget = marginEndGlyph?.let { buildTargets(listOf(it)).first() }
 
     var order = 0
     var fallback: ArrowPath? = null
@@ -5177,45 +5200,62 @@ internal fun routeNoteArrow(
     }
 
     /**
-     * 「页边距里的 L」的四角版（行首 / 行末例外，2026-11-23 用户定口）。
+     * 「页边距里的 L」的四角版（行首 / 行末例外，2026-11-23 用户定口；2026-12-16 折行选区补充）。
      *
      * 布点把框摆进页边空白那一列（[NoteSide.ABOVE_LEFT] / `BELOW_LEFT` / 右上 / 右下），
      * 且框整体在目标字的上方 / 下方时，引线就该顺着那条空白走：从框朝字那条边竖下来
      * （上去），贴着页边空白走到字的中线高度，再横着扎进首字（末字）的**侧面**。
      *
+     * 框允许**横跨字列**：折行选区的批注压着锚行的选中部分（2026-12-16 用户定口），
+     * 不再要求整块在页边列里；但竖段必须落在字缘**朝页边距的一侧之外**、横段画得下箭头，
+     * 否则竖段切字、横段扎进字侧，一律不认。于是右侧的框右缘伸进页边空白就走右边距；
+     * 左侧的框只有本身就在最左时走左边距，其余退回枚举直着走字缝。
+     *
      * 这条不能交给 [cornerRoute]：四角的横段从框的**侧边**横出去、落点在选区的收角带里
      * （离角 0.5em），框贴着页边距时那一竖正好落在两个字中间——真机「在几章中」的引线
      * 就是 x≈134.3 夹在「在」(右缘 133) 与「几」(左缘 134.8) 之间切下去的。
      *
-     * 找不到干净的两段（框越过了字的近边、横段短到画不下箭头、竖段被邻框堵住、
-     * 或与已画引线交叉）时返回 `null`，调用方照旧按四角走廊枚举。
+     * 找不到干净的两段（横段短到画不下箭头、竖段被邻框堵住、或与已画引线交叉）时返回
+     * `null`，调用方照旧按四角走廊枚举。
      */
     fun marginLegRoute(): ArrowPath? {
-        if (marginSide == 0) return null
+        if (marginSide == 0) {
+            trace?.add("marginLeg: 没试（marginSide=0：锚行选区不贴行首 / 行末）")
+            return null
+        }
         val pad = max(bubbleEm * 0.5f, NOTE_GEOM_EPS)
         val bandLo = bubble.left + pad
         val bandHi = bubble.right - pad
-        if (bandHi <= bandLo) return null
+        if (bandHi <= bandLo) {
+            trace?.add("marginLeg: 没试（框宽放不下竖段带）")
+            return null
+        }
         var out: ArrowPath? = null
-        for (t in targets) {
+        // 端字（行末 / 行首字）不在共享 targets 里，这里补上：页边距 L 从它的侧面横着扎进去。
+        for (t in targets + listOfNotNull(marginEndTarget)) {
             val g = t.glyph
             val above = bubble.bottom <= g.top + NOTE_GEOM_EPS
             val below = bubble.top >= g.bottom - NOTE_GEOM_EPS
-            if (!above && !below) continue
-            // 框要**整块**在页边空白那一列（不越过目标字的近边）：越过去了就是「正上 / 正下」，
-            // 由 arrowBelowEntries 那条 L 管，这里不抢。
-            if (marginSide < 0) {
-                if (bubble.right > g.left + NOTE_GEOM_EPS) continue
-            } else {
-                if (bubble.left < g.right - NOTE_GEOM_EPS) continue
+            if (!above && !below) {
+                trace?.add("marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 不在框正上 / 正下，跳过")
+                continue
             }
             val xEntry = if (marginSide < 0) g.left else g.right
             val yEntry = clampInset(g.top, g.bottom, g.center.y)
             // 竖段的 x：从字缘往页边那一侧退「画得下箭头」的长度，再夹进框边的 0.5em 内缩带。
             val reach = max(shortTail, bubbleEm * 0.5f)
             val xExit = clampInset(bandLo, bandHi, xEntry + marginSide * reach)
-            // 横段短到画不下箭头就退回四角走廊（第 11 条的另一半：末折要看得见）。
-            if (abs(xEntry - xExit) < shortTail) continue
+            // 竖段要落在字缘**朝页边距的一侧之外**，横段才画得下箭头（第 11 条的另一半：
+            // 末折要看得见）。竖段落进字列里就是切字、横段横着扎进字侧面——框只有页边
+            // 那一头真的伸进页边空白时才放行（2026-12-16 用户定口，折行选区）。
+            val outward = (xExit - xEntry) * marginSide
+            if (outward < shortTail - NOTE_GEOM_EPS) {
+                trace?.add(
+                    "marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 竖段外向=$outward" +
+                        " < 画箭头长=$shortTail（框的页边距那头没伸进空白），拒",
+                )
+                continue
+            }
             rawX[0] = xExit
             rawY[0] = if (above) bubble.bottom else bubble.top
             rawX[1] = xExit
@@ -5223,15 +5263,31 @@ internal fun routeNoteArrow(
             rawX[2] = xEntry
             rawY[2] = yEntry
             val m = simplifyInto(rawX, rawY, 3, ptsX, ptsY)
-            if (m < 3) continue
+            if (m < 3) {
+                trace?.add("marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 三点收成直线，拒")
+                continue
+            }
             val route = measureArrowRoute(
                 ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, scan, hugDistance,
                 side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.headBand,
-            ) ?: continue
-            if (!route.clear || route.crosses > 0) continue
+            )
+            if (route == null) {
+                trace?.add("marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 量路失败（被挡 / 画不下箭头），拒")
+                continue
+            }
+            if (!route.clear || route.crosses > 0) {
+                trace?.add(
+                    "marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 不通" +
+                        "(clear=${route.clear} crosses=${route.crosses})，拒",
+                )
+                continue
+            }
             val leg = route.copy(marginLeg = true)
             if (leg.betterThan(out)) out = leg
         }
+        trace?.add(
+            if (out == null) "marginLeg: 没有可用路径" else "marginLeg: 命中页边距 L",
+        )
         return out
     }
 
@@ -5581,6 +5637,11 @@ internal fun routeNoteArrow(
      * 顺序仍然是先定线型再处理末折：`cornerRoute()` 先按走廊挑出 L，再把末折换成圆弧。
      */
     fun finish(path: ArrowPath, target: ArrowTarget?): NoteArrow {
+        trace?.add(
+            "finish form=${path.form} bends=${path.bends} clear=${path.clear}" +
+                " crosses=${path.crosses} drawable=${path.drawable}" +
+                " marginLeg=${path.marginLeg} target=${target?.index}",
+        )
         // 四角 L 不再无条件强制：框被推远（与选区之间隔了一行）且横向罩住选区时，
         // 一条竖直直线本来就更短、也照样指到字上（2026-11-01 用户定口，真机「函数」）。
         // 斜向近侧只留 2px 的那种竖段画不下箭头，仍旧走 L。
@@ -5667,6 +5728,12 @@ internal fun routeNoteArrow(
     // 先找「一条直线走得通」的那一对（2026-10-24 用户定口：最短优先）。
     val belowFamily = verticalArrow
     val sideAware = arrowSide != null && arrowSide != NoteSide.OTHER && !belowFamily
+
+    trace?.add(
+        "in relation=$relation arrowSide=$arrowSide belowFamily=$belowFamily" +
+            " sideAware=$sideAware corner=$cornerFamily marginSide=$marginSide" +
+            " targets=${targets.size} noteLines=$noteLines singleRow=$singleRowSelection",
+    )
 
     /**
      * 正上 / 正下竖缝短到画不下箭头时的折线（规则第 11 条，2026-11-23 用户定口「of」）。
@@ -5903,6 +5970,11 @@ internal fun routeNoteArrow(
             best = null
             bestTarget = null
             fallback = null
+            // 行首 / 行末（含折行选区，2026-12-16 用户定口）：框与目标行之间隔着别的行、
+            // 直上直下走不通时，先试「页边距里的 L」——右侧的框走右边距（框与行末原文同在
+            // 一侧，页边距是一整条长空白，竖段隔多少行都不切字）；左侧的框只有本身就在
+            // 最左时才走左边距，其余落回枚举（直着走字缝 / 行间绕行）。
+            marginLegRoute()?.let { return finish(it, null) }
             for (t in targets) {
                 for (entry in arrowBelowEntries(
                     bubble, t.glyph, anchor, t.box, below,
@@ -5932,8 +6004,9 @@ internal fun routeNoteArrow(
                     if (corner.clear && corner.crosses == 0) return finish(corner, null)
                 }
             }
-            // 行首 / 行末例外的四角版：框整块在页边空白里、整体在字上方 / 下方、四角走廊
-            // 又画不出干净的两段时，改走「页边距里的 L」。
+            // 行首 / 行末例外的四角版：框整体在字上方 / 下方、四角走廊又画不出干净的两段时，
+            // 改走「页边距里的 L」——竖段必须落在字缘朝页边距的一侧之外：右侧的框右缘伸进
+            // 页边空白就走右边距，左侧的框只有本身就在最左才走左边距，其余落回枚举。
             marginLegRoute()?.let { return finish(it, null) }
             // ①③ 快路径（2026-12-12 用户定口）：纯左 / 纯右 + 同一行的确定画法
             // （行末 / 行首字 → 横线；其余 → 竖横竖）直接构造量一次；画不出就清空

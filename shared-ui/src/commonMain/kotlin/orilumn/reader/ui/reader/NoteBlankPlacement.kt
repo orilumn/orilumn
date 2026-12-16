@@ -1,5 +1,6 @@
 package orilumn.reader.ui.reader
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -177,6 +178,7 @@ internal fun noteBubblePlacements(
         candidatesByNote = candidatesByNote,
         placed = placed,
         regions = regions,
+        lines = lines,
         metrics = metrics,
         compactById = baseOut.associate { it.annotationId to it.compact },
     )
@@ -236,6 +238,7 @@ internal fun noteBubblePlacements(
             .filter { it.annotationId != b.annotationId && !it.compact }
             .mapNotNull { bubbleInks[it.annotationId] }
             .toList()
+        val arrowTrace = mutableListOf<String>()
         val arrow = routeNoteArrow(
             bubble = self,
             inkRects = ink,
@@ -255,9 +258,16 @@ internal fun noteBubblePlacements(
             cornerInk = cornerInk,
             marginSide = marginSide,
             bubbleSolid = noteFramed,
+            trace = arrowTrace,
         )
         if (arrow != null) drawn += arrow
         arrowById[b.annotationId] = arrow
+        Logger.d(
+            "Orilumn.NOTE",
+            "NOTE-DBG-ARROW id=${b.annotationId} anchorRow=$anchorRow marginSide=$marginSide" +
+                " arrow=${if (arrow == null) "none" else noteArrowSummary(arrow)}" +
+                " trace=[${arrowTrace.joinToString("; ")}]",
+        )
     }
     val out = baseOut.map { b ->
         if (b.compact) b else b.copy(arrow = arrowById[b.annotationId])
@@ -279,13 +289,17 @@ internal fun noteBubblePlacements(
  * 批注定位调试日志（用户层，只观察不改结果）。
  *
  * 每条批注输出：选区、最终框、命中候选的名次与类别、空白区来源、竞争是否让位，
- * 以及决定这个位置的排序规则；另输出整页空白区表，方便反查「为什么舍近求远」。
+ * 以及**为什么是这个位置**的显式比较：距离基准（上=首行−区行 / 下=区行−末行）、
+ * 胜者与次位候选逐键比较的第一个分歧键、最近的上 / 下候选、锚行压框跨度与重叠、
+ * 锚行贴边判定；另输出整页空白区表与选区带的行盒 / 墨迹缘，方便反查
+ * 「为什么舍近求远」「为什么没走页边距」。
  */
 private fun logNotePlacementDebug(
     notes: List<NoteInk>,
     candidatesByNote: Map<Long, List<NoteSlotCandidate>>,
     placed: Map<Long, NoteSlotCandidate>,
     regions: List<NoteBlankRegion>,
+    lines: List<NoteTextLine>,
     metrics: NoteMetrics,
     compactById: Map<Long, Boolean>,
 ) {
@@ -306,6 +320,29 @@ private fun logNotePlacementDebug(
                 " block=${region.blockId} rect=${r(region.rect)}" +
                 " w=${f(region.rect.width)} h=${f(region.rect.height)}",
         )
+    }
+
+    // 正文行带：选区落到的行上下各多印一行，给「贴不贴行首 / 行末」与行数距离当依据。
+    var bandLo = Int.MAX_VALUE
+    var bandHi = Int.MIN_VALUE
+    for (note in notes) {
+        for (i in lines.indices) {
+            val l = lines[i].rect
+            if (note.rects.any { it.center.y >= l.top && it.center.y <= l.bottom }) {
+                bandLo = minOf(bandLo, i)
+                bandHi = maxOf(bandHi, i)
+            }
+        }
+    }
+    if (bandLo <= bandHi) {
+        for (i in (bandLo - 1)..(bandHi + 1)) {
+            val l = lines.getOrNull(i) ?: continue
+            Logger.d(
+                "Orilumn.NOTE",
+                "NOTE-DBG-LINE i=$i blank=${l.blank} rect=${r(l.rect)}" +
+                    " inkL=${f(l.inkLeft)} inkR=${f(l.inkRight)} baseline=${f(l.baseline)}",
+            )
+        }
     }
 
     for (note in notes) {
@@ -334,6 +371,95 @@ private fun logNotePlacementDebug(
         val baseCandidate = if (index >= 0) chain[index] else choice
         val movedByPack = baseCandidate.rect != choice.rect
         val chosenRegion = regions.getOrNull(choice.regionId)
+
+        // 为什么是这个位置：距离基准（上=首行−区行 / 下=区行−末行）、与次位候选的
+        // 逐键比较、最近的上 / 下候选、锚行压框跨度与重叠、锚行贴边判定。
+        val selLines = lines.indices.filter { i ->
+            val l = lines[i].rect
+            note.rects.any { it.center.y >= l.top && it.center.y <= l.bottom }
+        }
+        val first = selLines.firstOrNull() ?: -1
+        val last = selLines.lastOrNull() ?: -1
+        val aboveSpan = if (first in lines.indices) inkSpanOn(note, lines, first) else null
+        val belowSpan = if (last in lines.indices) inkSpanOn(note, lines, last) else null
+        fun spanText(s: Pair<Float, Float>?) =
+            if (s == null) "none" else "(${f(s.first)},${f(s.second)})"
+        fun vertKey(c: NoteSlotCandidate): Int =
+            if (c.slotClass == NoteSlotClass.SIDE) 0 else c.lineDistance
+        fun distBasis(c: NoteSlotCandidate): String = when {
+            c.slotClass == NoteSlotClass.SIDE -> "字数距"
+            c.side.isAboveSlot ->
+                "上隔行数=首行$first−区行${regions.getOrNull(c.regionId)?.lineIndex}−1"
+            else ->
+                "下隔行数=区行${regions.getOrNull(c.regionId)?.lineIndex}−首行$first−1"
+        }
+        fun orderDiff(a: NoteSlotCandidate, b: NoteSlotCandidate): String = when {
+            a.slotClass != b.slotClass -> "类别 ${a.slotClass} vs ${b.slotClass}"
+            vertKey(a) != vertKey(b) -> "纵向隔行数 ${vertKey(a)} vs ${vertKey(b)}"
+            a.horizontalEm != b.horizontalEm -> "横向整em ${a.horizontalEm} vs ${b.horizontalEm}"
+            a.sideLineRank != b.sideLineRank -> "指定行名次"
+            a.side.isAboveSlot != b.side.isAboveSlot -> "上优先"
+            a.side.isRightSlot != b.side.isRightSlot -> "右优先"
+            a.segments.isEmpty() != b.segments.isEmpty() -> "单区 vs 合并"
+            a.regionId != b.regionId -> "区序"
+            else -> "全平"
+        }
+        fun nearestOf(isAbove: Boolean): String {
+            val c = chain.firstOrNull {
+                if (isAbove) {
+                    it.side.isAboveSlot
+                } else {
+                    it.side == NoteSide.BELOW || it.side == NoteSide.BELOW_LEFT ||
+                        it.side == NoteSide.BELOW_RIGHT
+                }
+            } ?: return "无"
+            return "区${c.regionId}(行=${regions.getOrNull(c.regionId)?.lineIndex})" +
+                " ${c.side}/${c.slotClass} 隔行=${c.lineDistance}" +
+                " 横向em=${c.horizontalEm}"
+        }
+        val belowFam = baseCandidate.side == NoteSide.BELOW ||
+            baseCandidate.side == NoteSide.BELOW_LEFT ||
+            baseCandidate.side == NoteSide.BELOW_RIGHT
+        val press = if (baseCandidate.side.isAboveSlot) {
+            aboveSpan
+        } else if (belowFam) {
+            belowSpan
+        } else {
+            note.rects.minOf { it.left } to note.rects.maxOf { it.right }
+        }
+        val runnerUp = chain.getOrNull((if (index >= 0) index else -1) + 1)
+        val why = buildString {
+            append(
+                "胜者 ${baseCandidate.side}/${baseCandidate.slotClass} " +
+                    "${distBasis(baseCandidate)}=${vertKey(baseCandidate)}",
+            )
+            if (runnerUp != null) {
+                append(
+                    "；次位 ${runnerUp.side}/${runnerUp.slotClass} " +
+                        "${distBasis(runnerUp)}=${vertKey(runnerUp)}；" +
+                        "首个分歧键=${orderDiff(baseCandidate, runnerUp)}",
+                )
+            } else {
+                append("；无次位")
+            }
+            append("；最近上=${nearestOf(true)}；最近下=${nearestOf(false)}")
+            append("；锚行压框跨度=${spanText(press)} 横向em隔=${baseCandidate.horizontalEm}")
+        }
+        val basis = buildString {
+            append("首行=$first 末行=$last")
+            append(" 上跨度=${spanText(aboveSpan)} 下跨度=${spanText(belowSpan)}")
+            append(
+                " atLineEdge=" +
+                    (if (first in lines.indices && last in lines.indices) {
+                        atLineEdge(note, lines, first, last)
+                    } else {
+                        false
+                    }),
+            )
+            append(" 贴边:首行=${noteRowMarginSide(note.rects, lines, first, metrics.em)}")
+            append(" 贴边:末行=${noteRowMarginSide(note.rects, lines, last, metrics.em)}")
+        }
+
         val reason = buildString {
             append("按排序规则命中第 ${if (index >= 0) index + 1 else 1} 个候选")
             if (index > 0) append("（前 $index 个候选在竞争中未放下）")
@@ -366,15 +492,27 @@ private fun logNotePlacementDebug(
                 " rect=${r(choice.rect)} corridor=${r(choice.corridor.at(choice.rect))}" +
                 " region=${regionText(chosenRegion)}" +
                 " charDist=${choice.charDistance} lineDist=${choice.lineDistance}" +
-                " overlapX=${f(choice.overlapX)} lines=${choice.lines} anchorLine=${choice.anchorLine}" +
+                " horizontalEm=${choice.horizontalEm} lines=${choice.lines} anchorLine=${choice.anchorLine}" +
                 " segments=${choice.segments.size}" +
                 " reason=\"$reason\" rule=\"$rule\"" +
+                " basis=\"$basis\" why=\"$why\"" +
                 " sameRegionRule=\"先尝试全部放下；放得下按原文位置（上→下、左→右）分配，" +
                 "放不下按最多条数→长优先→原文顺序→id，输的沿候选链找次优\"" +
                 " candidates=${chain.take(12).joinToString(" | ") { dbgCandidate(it, regions) }}",
         )
     }
 }
+
+/** 引线形状摘要（调试日志）：变体 + 起终点 / 折线顶点。 */
+private fun noteArrowSummary(a: NoteArrow): String = when (a) {
+    is NoteArrow.Straight -> "Straight ${pt(a.start)}→${pt(a.end)}"
+    is NoteArrow.Arc -> "Arc ${pt(a.start)}→${pt(a.end)} 横起=${a.startHorizontal}"
+    is NoteArrow.Elbow -> "Elbow ${a.points.joinToString(",") { pt(it) }}"
+    is NoteArrow.Curve -> "Curve ${pt(a.start)}→${pt(a.end)}"
+    is NoteArrow.Rounded -> "Rounded ${a.points.joinToString(",") { pt(it) }}"
+}
+
+private fun pt(o: Offset): String = "(${o.x.toInt()},${o.y.toInt()})"
 
 /** 判断两个候选是不是同一个候选槽位（忽略被竞争平移过的 rect）：用于在候选链里找回名次。 */
 private fun sameCandidateSlot(a: NoteSlotCandidate, b: NoteSlotCandidate): Boolean =

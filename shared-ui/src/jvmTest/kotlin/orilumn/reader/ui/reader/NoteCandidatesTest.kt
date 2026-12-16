@@ -155,7 +155,9 @@ class NoteCandidatesTest {
         assertTrue("第一条应是上方", first.side.isAboveSlot)
         assertTrue("第二条应是下方", !second.side.isAboveSlot)
         assertEquals(NoteSlotClass.ADJACENT, first.slotClass)
-        assertEquals(1, first.lineDistance)
+        // 2026-12-17 口径：相邻 = 隔行数 0（旧口径是行距 1）。
+        assertEquals(0, first.lineDistance)
+        assertEquals(0, second.lineDistance)
     }
 
     @Test
@@ -166,15 +168,16 @@ class NoteCandidatesTest {
             note,
             lines,
             listOf(
-                // 选区在第 2 行：上面隔 2 行（第 0 行），下面隔 3 行（第 5 行）。
+                // 选区在第 2 行：上面的区夹着第 1 行 = 隔 1 行，下面的区夹着第 3、4 行 = 隔 2 行
+                // （2026-12-17 口径：隔行数 = 区与选区之间夹着的正文行数）。
                 region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 600f, 40f), lineIndex = 0),
                 region(1, NoteRegionKind.LINE_SIDE, rect(0f, 200f, 600f, 240f), lineIndex = 5),
             ),
         )
         assertEquals(NoteSlotClass.SKIP_LINE, list[0].slotClass)
-        assertEquals(2, list[0].lineDistance)
+        assertEquals(1, list[0].lineDistance)
         assertTrue(list[0].side.isAboveSlot)
-        assertEquals(3, list[1].lineDistance)
+        assertEquals(2, list[1].lineDistance)
     }
 
     @Test
@@ -237,21 +240,20 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `错不开 1em 时原文贴行首才允许正上`() {
+    fun `相邻位置一律不生成正上正下，贴行首也不例外`() {
         val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
         val gap = region(0, NoteRegionKind.PARAGRAPH_GAP, rect(100f, 40f, 140f, 80f), lineIndex = 0)
 
-        // 贴行首（charStart == 行首字）：四个斜角都放不下，退成正上。
+        // 贴行首（charStart == 行首字）：四个斜角都放不下，相邻位置也不退成正上
+        // （2026-12-17 用户定口：正上 / 正下只属于隔行，贴行首 / 行末没有例外）。
         val atStart = candidates(
             ink(rect(100f, 80f, 140f, 120f), charStart = 0, charEnd = 5),
             lines,
             listOf(gap),
         )
-        assertEquals(1, atStart.size)
-        assertEquals(NoteSide.ABOVE, atStart[0].side)
-        assertEquals(100f, atStart[0].rect.left, 0.01f)
+        assertTrue("相邻错不开角位就不用这个区，实际：$atStart", atStart.isEmpty())
 
-        // 不在行首 / 行末：不许正上，宁可不生成候选。
+        // 不在行首 / 行末：同样不生成。
         val middle = candidates(
             ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10),
             lines,
@@ -309,20 +311,22 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `隔行的上下午位置比与原文的 x 轴重叠`() {
+    fun `隔行的上下位置比与原文的横向整 em`() {
         val lines = (0 until 4).map { i -> line(i * 40f, i * 40f + 40f, blockId = i, index = i) }
         val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10)
         val list = candidates(
             note,
             lines,
             listOf(
-                region(0, NoteRegionKind.LINE_SIDE, rect(90f, 0f, 300f, 40f), lineIndex = 0),
-                region(1, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 120f, 40f), lineIndex = 0),
+                region(0, NoteRegionKind.LINE_SIDE, rect(400f, 0f, 600f, 40f), lineIndex = 0),
+                region(1, NoteRegionKind.LINE_SIDE, rect(90f, 0f, 300f, 40f), lineIndex = 0),
             ),
         )
         assertEquals(2, list.size)
-        assertTrue(list[0].overlapX > list[1].overlapX)
-        assertEquals(0, list[0].regionId)
+        // 2026-12-17 口径：横向距离 = 隔开的字数换算整 em；压住锚行（0 em）的排前面。
+        assertEquals(1, list[0].regionId)
+        assertEquals(0, list[0].horizontalEm)
+        assertTrue(list[1].horizontalEm > list[0].horizontalEm)
     }
 
     @Test
@@ -420,9 +424,9 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `跨行选区上下都以首行为基准，同距时上方优先`() {
+    fun `跨行选区隔行数两个方向都以首行为尺，同距上方优先`() {
         val lines = (0 until 5).map { i -> line(i * 40f, i * 40f + 40f, blockId = i, index = i) }
-        // 选区跨第 2、3 行；上方区在第 0 行（隔一行），下方区在第 4 行（旧口径只隔 1 行）。
+        // 选区跨第 2、3 行；上方有第 1 行的相邻区与第 0 行的隔行区，下方有第 4 行的区。
         val note = NoteInk(
             annotationId = 1L,
             text = "想法",
@@ -436,13 +440,55 @@ class NoteCandidatesTest {
             lines,
             listOf(
                 region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 600f, 40f), lineIndex = 0),
-                region(1, NoteRegionKind.LINE_SIDE, rect(0f, 160f, 600f, 200f), lineIndex = 4),
+                region(1, NoteRegionKind.LINE_SIDE, rect(0f, 40f, 600f, 80f), lineIndex = 1),
+                region(2, NoteRegionKind.LINE_SIDE, rect(0f, 160f, 600f, 200f), lineIndex = 4),
             ),
         )
-        val above = list.first { it.side.isAboveSlot }
-        val below = list.first { !it.side.isAboveSlot }
-        assertEquals("上方按首行算隔 2 行", 2, above.lineDistance)
-        assertEquals("下方也按首行算隔 2 行，不能按末行算成相邻", 2, below.lineDistance)
-        assertTrue("同距时上方排在前", list.indexOf(above) < list.indexOf(below))
+        val aboveAdj = list.first { it.regionId == 1 }
+        val belowSkip = list.first { it.regionId == 2 }
+        val aboveSkip = list.first { it.regionId == 0 }
+        // 2026-12-17 口径：两个方向都以首行（第 2 行）为同一把尺，夹在中间的选区行也算。
+        assertEquals("首行上一行 = 隔 0 行", 0, aboveAdj.lineDistance)
+        assertEquals(NoteSlotClass.ADJACENT, aboveAdj.slotClass)
+        assertEquals("再往上一行 = 隔 1 行", 1, aboveSkip.lineDistance)
+        assertEquals("下方的区在第 4 行，夹着选区的第 3 行 = 隔 1 行（不按末行算成 0）", 1, belowSkip.lineDistance)
+        assertEquals(NoteSlotClass.SKIP_LINE, belowSkip.slotClass)
+        assertTrue("同隔一行时上方排在前", list.indexOf(aboveSkip) < list.indexOf(belowSkip))
+        assertTrue("相邻压过隔行", list.indexOf(aboveAdj) < list.indexOf(aboveSkip))
+    }
+
+    @Test
+    fun `竖直候选横向压住锚行选区，不用整段并集`() {
+        val lines = (0 until 4).map { i -> line(i * 40f, i * 40f + 40f, blockId = i, index = i) }
+        // 折行选区：首行（第 1 行）选中部分在右 [300,500]，末行（第 2 行）选中部分在左
+        // [100,300]；整段并集 [100,500] 比任何一条锚行都宽，横向对齐只认锚行。
+        val note = NoteInk(
+            annotationId = 1L,
+            text = "想法",
+            argb = 0,
+            rects = listOf(rect(300f, 40f, 500f, 80f), rect(100f, 80f, 300f, 120f)),
+            charStart = 5,
+            charEnd = 10,
+        )
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 600f, 40f), lineIndex = 0),
+                region(1, NoteRegionKind.PARAGRAPH_GAP, rect(0f, -40f, 600f, 0f), lineIndex = -1),
+                region(2, NoteRegionKind.LINE_SIDE, rect(0f, 120f, 600f, 160f), lineIndex = 3),
+            ),
+        )
+        val gap = metrics.nearGapX
+        // 上方相邻（区 0）：框左缘 = 首行选区左缘 300 + 1em，不被末行行首 100 拉走。
+        val above = list.first { it.regionId == 0 }
+        assertEquals(300f + gap, above.rect.left, 0.01f)
+        // 隔行正上（区 1，隔 1 行）：框左缘 = 首行选区左缘 300，不是并集左缘 100。
+        val aboveSkip = list.first { it.regionId == 1 }
+        assertEquals(300f, aboveSkip.rect.left, 0.01f)
+        // 隔行正下（区 2，隔 1 行，只有正下没有角位）：压**末行**选区左缘 100，不是并集右缘 500。
+        val below = list.first { it.regionId == 2 }
+        assertEquals(NoteSide.BELOW, below.side)
+        assertEquals(100f, below.rect.left, 0.01f)
     }
 }

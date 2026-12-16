@@ -150,6 +150,8 @@ internal fun mergeNoteDown(
                 side = side,
                 slotClass = NoteSlotClass.SIDE,
                 charDistance = charDistance,
+                // 侧位（含合并）的横向距离 = 字距（整 em，汉字一字一 em）。
+                horizontalEm = charDistance,
                 sideLineRank = lineRank,
                 anchorLine = anchorLine,
                 lines = segments.sumOf { it.lines },

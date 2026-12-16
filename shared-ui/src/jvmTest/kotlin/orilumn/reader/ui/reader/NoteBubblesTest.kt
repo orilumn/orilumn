@@ -994,6 +994,47 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `wrapped selection note skips a middle line through the right margin`() {
+        // 2026-12-16 用户定口（折行选区）：批注与锚行（折行选区的首行）之间隔着正文、
+        // 直上走不通时，框与行末原文同在右侧、右页边是一整条空白：引线先顺着页边距竖下去
+        // （隔多少行都不切字），再横着扎进行末字的右侧面——与行首 / 行末例外同一画法。
+        // 左侧不对称：框不在最左时竖段会落进字列、outward 不成立，落回枚举直着走字缝。
+        val glyphs = listOf(
+            rect(400f, 200f, 440f, 240f),
+            rect(444f, 200f, 476f, 240f),
+            rect(476f, 200f, 508f, 240f),
+        )
+        val row = rect(400f, 200f, 508f, 240f)
+        val targetLine = rect(0f, 200f, 600f, 240f)
+        // 中间隔着一行正文：竖段直着下去会切它，只能走页边距。
+        val midGlyph = rect(380f, 130f, 500f, 170f)
+        val midLine = rect(0f, 126f, 600f, 174f)
+        val leg = noteMarginLegPx(noteLine)
+        val box = rect(420f, 60f, row.right + leg, 104f)
+        val arrow = routeNoteArrow(
+            bubble = box,
+            inkRects = listOf(row),
+            glyphs = glyphs + midGlyph,
+            lineH = noteLine,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(targetLine, midLine),
+            targetInk = glyphs,
+            marginSide = 1,
+        )
+        assertTrue(
+            "贴行末的正上隔一行也要画出来（弧线或折线），实际=$arrow",
+            arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve,
+        )
+        val pts = arrowPoints(arrow!!)
+        assertTrue(
+            "竖段要落在「}」右侧的页边空白里、从中间那行右边绕过去，实际=$pts（选区右缘 ${row.right}）",
+            pts.first().x > row.right + 1f && abs(startDir(arrow).x) < 0.5f,
+        )
+        assertEquals("末段横着扎进行末字的右侧面", row.right, pts.last().x, 0.5f)
+        assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
+    }
+
+    @Test
     fun `top note above a short gap goes right then down at the selection end`() {
         // 真机「使用 val」（2026-11-24 用户第二次定口，实测坐标）：框贴在行上方，缝只有 2~3px，
         // 竖着进的末段画不出箭头。旧画法从框底下顺页边竖下去、再横着扎进首字左侧，读者说形状

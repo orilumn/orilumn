@@ -2404,7 +2404,7 @@ private fun noteRowsBottomUp(rects: List<Rect>, lines: List<NoteTextLine>): List
         .distinct()
         .sortedDescending()
 
-private fun nearestLineIndex(ink: Rect, lines: List<NoteTextLine>): Int? {
+internal fun nearestLineIndex(ink: Rect, lines: List<NoteTextLine>): Int? {
     var best: Int? = null
     var bestDy = Float.MAX_VALUE
     for (i in lines.indices) {
@@ -4449,7 +4449,7 @@ internal fun routeNoteArrow(
     val hugInk = if (targetInk.isEmpty()) anchor else rectUnion(targetInk)
     // 2026-12-12 用户定口：删掉「贴住原文就不画线」的兜底——引线一律要画。
     // 布点已保证正上 / 正下留满 1em，框不会再贴住墨迹，这里不再提前返回 null。
-    val relation = noteArrowRelation(bubble, anchor)
+    val relation = noteArrowRelation(bubble, hugInk)
     // 布点的 `side` 说的是「框落在**生成它的那一行**的哪一侧」；箭头要指的却可能是另一行。
     // 真机「弹簧」：框落在上一行的右侧空白 ⇒ side=RIGHT，但原文在下面两行、横向还重叠，
     // 按 side 走右侧入口，线就会横着扎进字边（读者要的是竖着从上面扎下来）。
@@ -5644,7 +5644,10 @@ internal fun routeNoteArrow(
     // （2026-10-25 用户第 7 / 8 条）：入口是先横后竖地枚举的，横着进的那一组先找到能通的
     // 折线就返回，竖着进的那一组根本轮不到。
     fun optimal(): Boolean = best?.let {
-        it.clear && it.bends == 0 && it.drawable && (it.crosses == 0 || !anyDrawn)
+        // 末折短到按第 11 条被省掉时 `bends` 也是 0，但模板里仍有一折（箭头落在倒数第二段
+        // 末端、够不到目标行）。这时不能当成「一条直线的首选」提前收手：同入口后面更短的
+        // 「先横后竖」还该参与择优（真机：框底贴目标行顶时，先枚举的远端落点一路横穿全行）。
+        it.clear && it.bends == 0 && it.rawBends == 0 && it.drawable && (it.crosses == 0 || !anyDrawn)
     } == true
 
     // 按布点方向摆放的批注：两端都不再固定在中心点，出口可以沿框边挪、入口可以沿字边挪，

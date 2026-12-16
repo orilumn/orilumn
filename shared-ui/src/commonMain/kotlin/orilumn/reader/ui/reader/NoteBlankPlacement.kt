@@ -145,7 +145,7 @@ internal fun noteBubblePlacements(
     val assignMs = startMark.elapsedNow().inWholeMilliseconds - regionsMs - candMs
 
     val routeMark = TimeSource.Monotonic.markNow()
-    val out = ordered.map { note ->
+    val baseOut = ordered.map { note ->
         val choice = placed[note.annotationId]
         if (choice == null) {
             iconBubble(note)
@@ -161,7 +161,6 @@ internal fun noteBubblePlacements(
                 argb = note.argb,
                 fontPx = small,
                 padRightPx = metrics.rightPadFor(note.text),
-                arrow = noteLeaderFor(choice, note, lines, metrics, blankBounds),
                 segments = choice.segments,
                 // 合并批注：热区沿外轮廓的每一块铺（原文的点击由正文命中负责）。
                 hitRects = if (choice.segments.isEmpty()) {
@@ -171,6 +170,87 @@ internal fun noteBubblePlacements(
                 },
             )
         }
+    }
+    // 引线沿用《新版批注与引线规则》的 12 条：直线 / 折线 / 弧线与避障、行间中线、
+    // 0.5em 收角带、页边距绕行都交给完整路由，不按框与原文的几何直连（会穿字、指错角）。
+    val inkById = ordered.associateBy { it.annotationId }
+    val bubbleRects = HashMap<Long, Rect>(ordered.size)
+    val bubbleInks = HashMap<Long, Rect>(ordered.size)
+    for (b in baseOut) {
+        if (b.compact) continue
+        val choice = placed[b.annotationId] ?: continue
+        bubbleRects[b.annotationId] = choice.rect
+        bubbleInks[b.annotationId] = metrics.solidRect(choice.rect, b.maxLines)
+    }
+    val arrowGlyphs = obstacles.arrowInk.ifEmpty { obstacles.textInk }
+    val lineBoxes = lines.map { it.rect }
+    val arrowSolids = obstacles.figures + obstacles.tables + obstacles.strokes
+    val routeOrder = baseOut.sortedBy { b ->
+        if (placed[b.annotationId]?.side.isAboveFamily) 0 else 1
+    }
+    val drawn = ArrayList<NoteArrow>(baseOut.size)
+    val arrowById = HashMap<Long, NoteArrow?>(baseOut.size)
+    for (b in routeOrder) {
+        if (b.compact) continue
+        val choice = placed[b.annotationId] ?: continue
+        val noteInk = inkById[b.annotationId] ?: continue
+        val ink = noteInk.arrowInk
+        val self = bubbleRects.getValue(b.annotationId)
+        val anchorRow = noteArrowRow(
+            bubble = self,
+            ink = ink,
+            lines = lines,
+            fallbackRow = choice.anchorLine,
+        )
+        val targetInk = if (anchorRow in lines.indices) {
+            ink.filter { nearestLineIndex(it, lines) == anchorRow }
+        } else {
+            emptyList()
+        }
+        val inkRects = noteInk.rects
+        val cornerInk = if (anchorRow in lines.indices) {
+            inkRects.filter { nearestLineIndex(it, lines) == anchorRow }
+        } else {
+            emptyList()
+        }
+        val marginSide = if (anchorRow in lines.indices) {
+            noteRowMarginSide(inkRects, lines, anchorRow, body)
+        } else {
+            0
+        }
+        val others = baseOut.asSequence()
+            .filter { it.annotationId != b.annotationId && !it.compact }
+            .mapNotNull { bubbleRects[it.annotationId] }
+            .toList()
+        val otherInks = baseOut.asSequence()
+            .filter { it.annotationId != b.annotationId && !it.compact }
+            .mapNotNull { bubbleInks[it.annotationId] }
+            .toList()
+        val arrow = routeNoteArrow(
+            bubble = self,
+            inkRects = ink,
+            glyphs = arrowGlyphs,
+            solids = arrowSolids,
+            otherBubbles = others,
+            otherInk = otherInks,
+            drawnArrows = drawn,
+            lineH = lineH,
+            noteLines = b.maxLines,
+            side = choice.side,
+            lineBoxes = lineBoxes,
+            targetInk = targetInk,
+            rowBoxEntry = noteInk.rowBoxEntry,
+            underlineBands = noteInk.underlineRects,
+            pageLines = obstacles.arrowLines,
+            cornerInk = cornerInk,
+            marginSide = marginSide,
+            bubbleSolid = noteFramed,
+        )
+        if (arrow != null) drawn += arrow
+        arrowById[b.annotationId] = arrow
+    }
+    val out = baseOut.map { b ->
+        if (b.compact) b else b.copy(arrow = arrowById[b.annotationId])
     }
     val routeMs = routeMark.elapsedNow().inWholeMilliseconds
 

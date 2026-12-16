@@ -42,9 +42,9 @@ class NoteMergedTest {
         charEnd = 14,
     )
 
-    /** 右侧窄区：框左缘 = 字墨迹右缘 + 1em，再扣两侧内缩后一行放得下几个字。 */
-    private fun charsPerLine(regionWidth: Float, text: String): Int {
-        val maxW = regionWidth - metrics.em
+    /** 右侧窄区：框左缘从区左界留 [gap]（默认 1em），再扣两侧内缩后一行放得下几个字。 */
+    private fun charsPerLine(regionWidth: Float, text: String, gap: Float = metrics.em): Int {
+        val maxW = regionWidth - gap
         val inner = maxW - metrics.padX - metrics.rightPadFor(text)
         return (inner / metrics.em).toInt()
     }
@@ -69,7 +69,8 @@ class NoteMergedTest {
         val lines = lines(4)
         val regions = rightStrips(4)
         val seed = "批".repeat(10)
-        val need = charsPerLine(60f, seed) * perBand(40f) + 2
+        // 超过单区按最小留白（2px）也能放下的字数，才会真正需要向下并区。
+        val need = charsPerLine(60f, seed, NOTE_MIN_MARGIN_PX) * perBand(40f) + 2
         val text = "批".repeat(need)
         val list = noteSlotCandidates(ink(text), lines, regions, metrics, sizer)
 
@@ -149,7 +150,7 @@ class NoteMergedTest {
         val lines = lines(6)
         val regions = rightStrips(6)
         val seed = "批".repeat(10)
-        val over = charsPerLine(60f, seed) * perBand(40f) * NOTE_MAX_MERGE_BANDS + 1
+        val over = charsPerLine(60f, seed, NOTE_MIN_MARGIN_PX) * perBand(40f) * NOTE_MAX_MERGE_BANDS + 1
         val text = "批".repeat(over)
         val list = noteSlotCandidates(ink(text), lines, regions, metrics, sizer)
         assertTrue("链条有上限，凑不满就不生成合并候选", list.none { it.segments.isNotEmpty() })

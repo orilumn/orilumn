@@ -2506,8 +2506,8 @@ internal data class NoteTextLine(
     val inkBottom: Float = rect.bottom,
     /**
      * 这一行首字 / 末字墨迹的左右缘（缺省 = 行盒）：
-     * 行盒端点是字的 advance 盒，正文以「。」结尾时末半格是空的——正右 / 正左的 1em
-     * 从墨迹缘量起，批注才不会白空一截（2026-11-29 用户定口）。
+     * 行盒端点是字的 advance 盒，正文以「。」结尾时末半格是空的；旧管道按墨迹缘量留白，
+     * 新空白区管道从区可见边界量（见 `NoteCandidates.kt`），这里保留给区域生成与行窗使用。
      */
     val inkLeft: Float = rect.left,
     val inkRight: Float = rect.right,

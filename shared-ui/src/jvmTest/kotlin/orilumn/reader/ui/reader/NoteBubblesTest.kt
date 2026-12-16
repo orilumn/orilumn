@@ -3959,7 +3959,7 @@ class NoteBubblesTest {
             freeRects = listOf(slit, margin),
         )
         assertTrue("窄缝的截断候选也应在列表里，实际=$list", list.any { !it.complete })
-        // 排序里近处截断排在前面，但分配时先跑完整句档：整句候选必须存在且落在页边距。
+        // 排序里近处的折叠候选排在前面，但分配只认整句候选：整句候选必须存在且落在页边距。
         // 规则 5 的顺序里右上在右下之前，所以这里拿到的是右上。
         val best = list.first { it.complete }
         assertEquals(NoteSide.ABOVE_RIGHT, best.side)
@@ -4118,7 +4118,7 @@ class NoteBubblesTest {
 
     @Test
     fun `nearer in-content blank beats the farther page margin`() {
-        // 同为完整候选：版心内下方的距离更近（侧别 2 + 距离 0），压过远处页边距（侧别 0 + 距离）。
+        // 同为整句候选：版心内下方那块贴着原文（名次距离 0），压过横向差 400px 的页边距。
         val anchor = rect(0f, 0f, 200f, 40f)
         val inContent = rect(0f, 40f, 600f, 100f)
         val margin = rect(600f, 0f, 700f, 100f)
@@ -4128,7 +4128,7 @@ class NoteBubblesTest {
         )
         val best = list.first()
         assertTrue("更近的版心内空白先赢，实际=${best.side}@${best.rect}", best.freeRect == inContent)
-        assertTrue("页边距只是偏好，不该被截断档压住", list.all { it.complete })
+        assertTrue("页边距只是偏好，候选仍应都是整句放得下的", list.all { it.complete })
     }
 
     @Test
@@ -4619,7 +4619,7 @@ class NoteBubblesTest {
                 listOf(rect(156f, 1062f, 267f, 1118f)),
                 "英文只用个 body，中文光说“体”怎么感觉都不对！",
             ),
-            // 选区离行末还差十几个像素（不是规则第 13 条的行首 / 行末例外），
+            // 选区离行末还差十几个像素（不是行首 / 行末的页边距例外），
             // 这条用例才谈得上「差一条缝就请对方让一让」——贴到行末时按例外走正上 / 正下，
             // 那条路不在本例的口径里。
             noteInk(

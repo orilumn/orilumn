@@ -262,7 +262,7 @@ private const val NOTE_SIDE_GAP_EM: Float = 1f
 private const val NOTE_MARGIN_TIER_PREFERRED: Int = 0
 private const val NOTE_MARGIN_TIER_FAR_MIN: Int = 1
 
-/** 留白压缩的下限（规则第 13 条：压到 2px 才算这个方向不可用）。 */
+/** 留白压缩的下限（压到 2px 才算这个方向不可用）。 */
 internal const val NOTE_MIN_MARGIN_PX: Float = 2f
 
 /**
@@ -1074,11 +1074,11 @@ internal fun noteBoxFit(
     maxHeight: Float,
     sizer: NoteTextSizer = EstimatedNoteTextSizer,
     /**
-     * 只保留「有可能整句放下」的候选（方案 §5 第 1 档）。
+     * 只保留「有可能整句放下」的候选（§5.1 的候选表只收整句折行放得下的位置）。
      *
      * 便宜的必要条件：整句字宽总和超过「每行可用宽 × 行数」时，怎么断行都装不下
-     * （断行只会浪费，不会省宽）。这种候选连排版都不必做——整句档永远不会用它，
-     * 留到截断档真要它时再量。真机上一页十条批注就是被这些候选的实测拖慢的。
+     * （断行只会浪费，不会省宽）。这种候选连排版都不必做。真机上一页十条批注就是
+     * 被这些候选的实测拖慢的。
      */
     completeOnly: Boolean = false,
     /** 右侧内缩；默认按句末标点自动收紧（见 [NoteMetrics.rightPadFor]）。 */
@@ -1093,7 +1093,7 @@ internal fun noteBoxFit(
     val innerW = maxWidth - padTotal
     // 2026-10-26 用户定口：**一行放不下几个字时，不许再往竖里叠**——折出来的行数
     // 不得超过这一行能放下的字数（否则就成了又窄又高的竖条，读者要歪头看）。
-    // 整句档会因此直接放弃这种窄缝，改去更宽的空白；只有实在没地方时才截断到这条上限。
+    // 调用方只传整句候选，这种窄缝因此直接被放弃，改去更宽的空白。
     val charsPerLine = max(1, (innerW / metrics.em).toInt())
     val capacity = min(metrics.lineCapacity(maxHeight), charsPerLine)
     if (innerW <= 0f || capacity < 1) return NoteBoxSize(0f, 0, 0f, 0, total)
@@ -1211,7 +1211,7 @@ internal fun noteCandidates(
     scope: NoteCandidateScope = NoteCandidateScope.ALL,
     ringFrom: Int = 1,
     ringTo: Int = Int.MAX_VALUE,
-    /** 只生成「有可能整句放下」的候选（整句档用）；截断档要重跑一遍取剩下的。 */
+    /** 只生成「有可能整句放下」的候选：整句放不下的位置不进候选表。 */
     completeOnly: Boolean = false,
     /**
      * 每页共享的格子索引（见 [FreeRectIndex]）：布点时一页建一次、各批注的生成调用
@@ -1405,7 +1405,7 @@ internal fun noteCandidates(
     }
 
     /**
-     * 这条批注在 [rowIndex] 这一行是否贴行首 / 行末（规则第 13 条的上下例外，2026-11-23 用户定口）。
+     * 这条批注在 [rowIndex] 这一行是否贴行首 / 行末（2026-11-23 用户定口：行首 / 行末的上下例外）。
      *
      * 只有**选区自己覆盖的行**才认：别的行是「隔行」的空白，框本来就不贴正文，
      * 那里也不需要这条例外。逐行缓存，一份候选里同一条批注会问好几次。
@@ -1421,7 +1421,7 @@ internal fun noteCandidates(
         note.rects.filter { nearestLineIndex(it, lines) == rowIndex }
 
     /**
-     * 这块空白伸得到页边距那条走廊吗（规则第 13 条的上下例外，2026-11-23 用户定口）。
+     * 这块空白伸得到页边距那条走廊吗（2026-11-23 用户定口：行首 / 行末的上下例外）。
      *
      * 伸不到就不认这条例外：近侧仍旧外推 1em，这个方向宁可不用，也不留一条画不出箭头的
      * 两像素竖缝。**只管「空白够不够深」，不管框多宽**——框宽要等量完字才知道，
@@ -1514,7 +1514,7 @@ internal fun noteCandidates(
     }
 
     /**
-     * 规则第 6 条：左右**只剩页边距**那一列时最多折两行——那一列本来就窄，再多折会折成竖条。
+     * 左右**只剩页边距**那一列时最多折两行——那一列本来就窄，再多折会折成竖条。
      *
      * 判据看框自己落在哪儿（不是看空白矩形）：框整个在版心右缘之外（或左缘之外）才算页边距列。
      * 短行尾部的空白、缩进让出的空白都不算页边距，那里可以放心折行。
@@ -1604,9 +1604,9 @@ internal fun noteCandidates(
     }
 
     /**
-     * 方向按**框最终落在哪儿**判，不按「从哪个口子生成」判（规则第 5 条，2026-10-25 用户定口）。
+     * 方向按**框最终落在哪儿**判，不按「从哪个口子生成」判（2026-10-25 用户定口）。
      *
-     * 生成端有几处会把「上一行右侧那一列」标成右上 / 右下（规则第 5 条：上一行、下一行的左右两侧
+     * 生成端有几处会把「上一行右侧那一列」标成右上 / 右下（上一行、下一行的左右两侧
      * 属于本行相邻空间）——那一列对锚点来说其实落在**左边**，标成右下就会凭「离得更近」抢走
      * 真正右下角的位置（真机上就是「用几章来」明明有右下角，却摆到了左下）。
      *
@@ -1692,7 +1692,7 @@ internal fun noteCandidates(
         // 贴近的那几像素缝里画不下箭头，引线只能横着从字上方抹过去（真机「变化」）。
         //   1) 原文在任何一侧凸出框外 ≥ 1em ⇒ 算错开：L 的竖段落在框外、原文凸出的那一侧；
         //   2) 原文贴行首 / 行末 ⇒ 允许贴着放：那一侧是页边距走廊，引线从旁边竖下去再横着扎进
-        //      字的侧面（规则第 13 条例外）；
+        //      字的侧面（行首 / 行末例外）；
         //   3) 其余（包含关系、凸出不足 1em）⇒ 贴着放不要，改由外推 1em 的那格参选。
         // 规则 4 量的是**字墨迹**，不是行盒（2026-12-08 真机）：行盒上下各带半段行距，
         // 框落在行距里时 `rect.bottom` 已经越过行盒上边，会被当成「压住行盒」而整条规则被绕过。
@@ -1932,7 +1932,7 @@ internal fun noteCandidates(
     /**
      * 正右 / 正左这一列的**竖坐标**。
      *
-     * 本行就是垂直居中于本行。规则第 5 条的「上一行 / 下一行的左右两侧」不是那一行自己的位置，
+     * 本行就是垂直居中于本行。「上一行 / 下一行的左右两侧」不是那一行自己的位置，
      * 而是本行相邻空间里的**同一块空白**——这一列要从**靠近锚点的那一端**用起，不能居中于那一行：
      * 行距一大，框就被摆到离锚点一整行远（真机「使用 val」：上一行行尾短、右边整块空白，
      * 批注却贴到了上一行文字旁边）。竖直近侧与四个斜向同口径，留 [NOTE_MIN_MARGIN_PX]。
@@ -1962,7 +1962,7 @@ internal fun noteCandidates(
      * 上下两条边不是「与正文的间距」，沿用空白自带的纵向 0.1em 最小缝即可——
      * 留白档只管**摆放方向横向**那两侧。
      *
-     * 规则第 6 条：左右两侧**只剩页边距**时最多折两行——那一列窄，再多折会折出竖条。
+     * 左右两侧**只剩页边距**时最多折两行——那一列窄，再多折会折出竖条。
      *
      * 落点由 [add] 按最终几何判方向：别的行右侧那一列对本行来说可能是右上 / 右下，
      * 也可能整个落在锚点左边（那就不是「右」）。
@@ -1987,7 +1987,7 @@ internal fun noteCandidates(
         add(rowIndex, ring, tier, f, left, top, size)
         // 上一行 / 下一行的右侧往往是一整块空白：框不必永远贴在那一行文字旁边。
         // 对锚点来说，这块空白里离它最近的地方可能靠右（真机「函数」：上一行只有「出」一个字，
-        // 若仍从「出」后面起排，框被拉到左边，就近档输给下方空白）。再补一个横向对准锚点的候选，
+        // 若仍从「出」后面起排，框被拉到左边，离锚点反而比下方那块空白更远）。再补一个横向对准锚点的候选，
         // 让「就近」真的量到最近的落点。
         if (rowIndex != base) {
             val hi = f.right - far - size.width
@@ -2001,7 +2001,7 @@ internal fun noteCandidates(
         }
     }
 
-    /** 正左：与正右对称（1em 从首字墨迹左缘量起、透明框扣掉看不见的内缩，含规则第 6 条：页边距那一列最多折两行）。 */
+    /** 正左：与正右对称（1em 从首字墨迹左缘量起、透明框扣掉看不见的内缩，含页边距那一列最多折两行）。 */
     fun emitLeft(f: Rect, rowIndex: Int, row: NoteTextLine, ring: Int, tier: Int) {
         val x = visibleLeft(row, rowIndex) - metrics.nearGapX
         val far = farExtraX(tier)
@@ -2051,7 +2051,7 @@ internal fun noteCandidates(
      * （否则右侧列空白一高，就会冒出「横向在页边距、却叫正下」的候选，把让位挤掉）。
      *
      * 选区贴在这行的**行首 / 行末**、且这块空白伸得到那一侧的页边距走廊时，补一个「近侧贴到 2px、
-     * 把框伸进页边空白」的候选：引线改走页边空白画 L（规则第 13 条，2026-11-23 用户定口）。
+     * 把框伸进页边空白」的候选：引线改走页边空白画 L（2026-11-23 用户定口）。
      * 常规候选仍然保留：规则 4 要求错不开 x 时往外推 1em，两条都参与比距离。
      */
     fun emitUpDown(
@@ -2237,7 +2237,7 @@ internal fun noteCandidates(
      * 同一行左侧还有批注时，框左缘要让过它首字那一格（给它留引线空档）。
      * 正下（2026-10-27 用户定口）：近侧固定 1em、只压远侧——那 1em 是竖线引线的空档，
      * 收掉它箭头就只剩几像素。真推不出这段空档时这个方向宁可不用，改由下一环 / 页边距承接。
-     * **例外**（规则第 13 条，2026-11-23 用户定口）：选区贴在这行的行首 / 行末时，
+     * **例外**（2026-11-23 用户定口）：选区贴在这行的行首 / 行末时，
      * 引线改走那一侧的页边空白（L 形），这段竖直空档不再需要，近侧只留 [NOTE_MIN_MARGIN_PX]。
      * 正上同理。四个斜向（规则 4）：纵向近侧只留 2px、不推远——横向让出的那一段
      * 就是 L 形引线的走廊（先横后竖），推远反而看不出这条批注在说哪段字。
@@ -2310,7 +2310,7 @@ internal fun noteCandidates(
         emitLeftFamily(base, 0)
         emitUpDownFamily(base, 0, above = false)
         emitUpDownFamily(first, 0, above = true)
-        // 规则第 5 条：**上一行和下一行的左右两侧属于本行相邻空间，不算隔行**。
+        // **上一行和下一行的左右两侧属于本行相邻空间，不算隔行**。
         if (first != base) {
             emitRightFamily(first, 0)
             emitLeftFamily(first, 0)
@@ -2329,7 +2329,7 @@ internal fun noteCandidates(
         // 跨行：范围内由近到远（往下一条、上一条地数），每一圈都带上那一行自己的
         // 左右两侧（上一行右侧对下一行就是右上角，2026-10-24 用户定口）。
         // 分批时只算 `ringFrom..ringTo` 这几圈，调用方拿到够用的位置就不再往下要。
-        // 第 k 圈 = 距基准行 **k + 1** 行：相邻行已经算在第 0 圈（规则第 5 条）。
+        // 第 k 圈 = 距基准行 **k + 1** 行：相邻行已经算在第 0 圈。
         val lastRing = min(ringTo, lines.size)
         var k = max(1, ringFrom)
         while (k <= lastRing) {
@@ -2479,7 +2479,7 @@ internal data class NoteTextLine(
     /**
      * 这一行首字 / 末字墨迹的左右缘（缺省 = 行盒）：
      * 行盒端点是字的 advance 盒，正文以「。」结尾时末半格是空的——正右 / 正左的 1em
-     * 从墨迹缘量起，批注才不会白空一截（2026-11-29 用户定口，见规则第 13 条）。
+     * 从墨迹缘量起，批注才不会白空一截（2026-11-29 用户定口）。
      */
     val inkLeft: Float = rect.left,
     val inkRight: Float = rect.right,
@@ -3601,7 +3601,7 @@ private data class ArrowPath(
      */
     val rawBends: Int = bends,
     /**
-     * 这条 L 是「页边距里的 L」（规则第 13 条例外）：框在页边空白那一侧、整体在目标字
+     * 这条 L 是「页边距里的 L」（行首 / 行末例外）：框在页边空白那一侧、整体在目标字
      * 上方 / 下方，引线从框边竖下去（上来）再从页边空白横着扎进字的侧面。
      *
      * 收尾时四角一律换成 [routeNoteArrow] 里的 `cornerRoute()`（规则第 2 条）。这一条不能换：
@@ -5126,7 +5126,7 @@ internal fun routeNoteArrow(
     }
 
     /**
-     * 「页边距里的 L」的四角版（规则第 13 条例外，2026-11-23 用户定口）。
+     * 「页边距里的 L」的四角版（行首 / 行末例外，2026-11-23 用户定口）。
      *
      * 布点把框摆进页边空白那一列（[NoteSide.ABOVE_LEFT] / `BELOW_LEFT` / 右上 / 右下），
      * 且框整体在目标字的上方 / 下方时，引线就该顺着那条空白走：从框朝字那条边竖下来
@@ -5524,7 +5524,7 @@ internal fun routeNoteArrow(
         val straightDown = path.points.size == 2 &&
             abs(path.points[0].x - path.points[1].x) < 0.5f &&
             abs(path.points[0].y - path.points[1].y) >= bubbleEm
-        // 「页边距里的 L」（规则第 13 条例外）不能被四角走廊换掉：它就是为了避开
+        // 「页边距里的 L」（行首 / 行末例外）不能被四角走廊换掉：它就是为了避开
         // cornerRoute 那条「从字缝里竖下去」的落点才生成的（见 [marginLegRoute]）。
         val chosen = if (path.clear && cornerFamily && !straightDown && !path.marginLeg) {
             cornerRoute(preferSideY) ?: path
@@ -5712,7 +5712,7 @@ internal fun routeNoteArrow(
         }
         out?.let { return it }
         // ② 其余：两端各试一次。不贴页边距时两侧都试「先横后竖」；「先竖后横」只是后备，
-        // 且只走页边那一侧（规则第 13 条例外）：那一侧是一条长空白，竖段放在那里才整段落在
+        // 且只走页边那一侧（行首 / 行末例外）：那一侧是一条长空白，竖段放在那里才整段落在
         // 选区之外。另一侧是正文里的字缝，从那儿竖下去竖段就夹在两个字中间（真机「内 {}」：
         // 选区在行末，竖段却画进「内」与「{}」中间），这一档一律不试。
         val marginOnly = marginSide != 0
@@ -5866,7 +5866,7 @@ internal fun routeNoteArrow(
                     if (corner.clear && corner.crosses == 0) return finish(corner, null)
                 }
             }
-            // 规则第 13 条例外的四角版：框整块在页边空白里、整体在字上方 / 下方、四角走廊
+            // 行首 / 行末例外的四角版：框整块在页边空白里、整体在字上方 / 下方、四角走廊
             // 又画不出干净的两段时，改走「页边距里的 L」。
             marginLegRoute()?.let { return finish(it, null) }
             // ①③ 快路径（2026-12-12 用户定口）：纯左 / 纯右 + 同一行的确定画法
@@ -6048,7 +6048,7 @@ private fun arrowTargetGlyphs(
     }
     val rowAnchor = pool.minByOrNull { gapY(it) } ?: return emptyList()
     val rowGlyphs = rowOfGlyph(rowAnchor, pool)
-    // 规则第 6 条「近哪头指哪头」：框中心落在这一行的左半就指行首那个字，右半就指行尾那个字。
+    // 「近哪头指哪头」：框中心落在这一行的左半就指行首那个字，右半就指行尾那个字。
     // 单行选区同样要比——右上角的横基准是「首字右偏一个字」，框本来就贴着头一个字，
     // 再去指行尾只会横着拉一条长引线（真机「以这种方式声明的变量」277px）。
     // 正右贴着行尾、正左贴着行首，按这条规则自然还是原来那一头。

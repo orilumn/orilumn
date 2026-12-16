@@ -365,7 +365,7 @@ class NotePlacementTest {
         )
     }
 
-    /** 原文贴行首 / 行末的页边距例外（规则第 13 条）本来就是 2px 近侧，不受这道门槛约束。 */
+    /** 原文贴行首 / 行末的页边距例外本来就是 2px 近侧，不受这道门槛约束。 */
     @Test
     fun `margin exception keeps the two pixel placement`() {
         val src = rect(80f, 100f, 240f, 130f)

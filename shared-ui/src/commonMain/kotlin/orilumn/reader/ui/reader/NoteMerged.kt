@@ -1,5 +1,6 @@
 package orilumn.reader.ui.reader
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import kotlin.math.max
 import kotlin.math.min
@@ -166,3 +167,111 @@ private fun advanceNoteChars(text: String, chars: Int): String {
     }
     return text.substring(min(i, text.length))
 }
+
+/**
+ * 外轮廓由哪些矩形拼成（方案 §3.5 第 3～5 条）：各段的框，加上两段之间**横向重叠范围内**
+ * 的连接带。连接带只补在重叠的那一截上，所以相邻两段横向不重叠时轮廓自然断开（那种情况
+ * 本来就不许合并）。
+ */
+internal fun noteOutlinePieces(segments: List<Rect>): List<Rect> {
+    if (segments.isEmpty()) return emptyList()
+    val ordered = segments.sortedWith(compareBy({ it.top }, { it.left }))
+    val out = ArrayList<Rect>(ordered.size * 2)
+    out += ordered.first()
+    for (i in 1 until ordered.size) {
+        val prev = ordered[i - 1]
+        val cur = ordered[i]
+        if (cur.top > prev.bottom + NOTE_GEOM_EPS) {
+            val left = max(prev.left, cur.left)
+            val right = min(prev.right, cur.right)
+            if (right > left + NOTE_GEOM_EPS) {
+                out += Rect(left, prev.bottom, right, cur.top)
+            }
+        }
+        out += cur
+    }
+    return out
+}
+
+/**
+ * 外轮廓的正交多边形（页坐标，顺时针，首尾不重复）。
+ *
+ * 段与段之间横移时在连接带的高度上走一步，所以 L 形会在变宽 / 变窄处多出几个角点；
+ * 共线的点会删掉，同一段宽度不变时就是四个角。
+ */
+internal fun noteOutlinePolygon(segments: List<Rect>): List<Offset> {
+    val pieces = noteOutlinePieces(segments)
+    if (pieces.isEmpty()) return emptyList()
+    val first = pieces.first()
+    val points = ArrayList<Offset>(pieces.size * 2 + 4)
+    points += Offset(first.left, first.top)
+    points += Offset(first.right, first.top)
+    for (i in 1 until pieces.size) {
+        val prev = pieces[i - 1]
+        val cur = pieces[i]
+        points += Offset(prev.right, cur.top)
+        points += Offset(cur.right, cur.top)
+    }
+    val last = pieces.last()
+    points += Offset(last.right, last.bottom)
+    points += Offset(last.left, last.bottom)
+    for (i in pieces.size - 1 downTo 1) {
+        val cur = pieces[i]
+        val prev = pieces[i - 1]
+        points += Offset(cur.left, cur.top)
+        points += Offset(prev.left, cur.top)
+    }
+    return simplifyOrthogonal(points)
+}
+
+/** 去掉重复点与共线点（正交多边形只有横竖两向，同 x 或同 y 连着三点就是多余的中间点）。 */
+private fun simplifyOrthogonal(points: List<Offset>): List<Offset> {
+    val out = ArrayList<Offset>(points.size)
+    for (p in points) {
+        if (out.isNotEmpty() && near(out.last(), p)) continue
+        out += p
+    }
+    while (out.size > 1 && near(out.first(), out.last())) out.removeAt(out.size - 1)
+    var changed = true
+    while (changed && out.size > 2) {
+        changed = false
+        for (i in out.indices) {
+            val a = out[(i - 1 + out.size) % out.size]
+            val b = out[i]
+            val c = out[(i + 1) % out.size]
+            val vertical = near(a.x, b.x) && near(b.x, c.x)
+            val horizontal = near(a.y, b.y) && near(b.y, c.y)
+            if (vertical || horizontal) {
+                out.removeAt(i)
+                changed = true
+                break
+            }
+        }
+    }
+    return out
+}
+
+private fun near(a: Offset, b: Offset): Boolean = near(a.x, b.x) && near(a.y, b.y)
+
+private fun near(a: Float, b: Float): Boolean = kotlin.math.abs(a - b) <= NOTE_GEOM_EPS
+
+/**
+ * 点击区 = 原文墨迹 + 外轮廓以内（方案 §3.5 第 5 条）：外轮廓就是 [noteOutlinePieces] 那些矩形
+ * 的并集，所以落在任何一块里都算点中。
+ */
+internal fun noteClickRects(candidate: NoteSlotCandidate, inkRects: List<Rect>): List<Rect> {
+    val shape = if (candidate.segments.isEmpty()) {
+        listOf(candidate.rect)
+    } else {
+        noteOutlinePieces(candidate.segments.map { it.rect })
+    }
+    return inkRects + shape
+}
+
+/** 点是不是落在「原文墨迹 + 外轮廓以内」。 */
+internal fun noteClickContains(
+    candidate: NoteSlotCandidate,
+    inkRects: List<Rect>,
+    point: Offset,
+): Boolean = noteClickRects(candidate, inkRects).any { it.contains(point) }
+

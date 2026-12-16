@@ -101,7 +101,7 @@ internal fun packNoteRegion(
             rect = legalize(next, claim.candidate, area) ?: break
         }
         if (!fits) continue
-        placed += claim.candidate.copy(rect = rect)
+        placed += claim.candidate.at(rect)
     }
     return placed
 }
@@ -110,7 +110,10 @@ internal fun packNoteRegion(
  * 单区竞争接到候选链上：反复「每条的下一候选 → 按区竞争 → 赢的落位、输的推进候选」，
  * 直到每条的候选用完（方案 §4.1「输的那条按自己的候选链找次优位置」）。
  *
- * 只做单区竞争；跨区合并（§3.5）与引线在后面的步骤里。
+ * 分两个阶段（§4.4）：先把**单区候选**放完，再放**合并候选**（跨区 L 形）。合并框不参与
+ * 单区装箱（它跨好几个区），只按已放好的框避让。
+ *
+ * 跨区合并（§3.5）的引线在后面的步骤里。
  *
  * @param candidatesByNote 每条批注的候选链（各自已按 [noteSlotOrder] 由好到差排好）。
  * @return 放下的批注 → 最终落位；没放下的不在表里。
@@ -127,14 +130,17 @@ internal fun assignNoteSlots(
     val placed = LinkedHashMap<Long, NoteSlotCandidate>(notes.size)
     val pending = notes.mapTo(LinkedHashSet(notes.size)) { it.annotationId }
 
+    // ── 第一阶段：单区候选之间按区竞争（合并候选先跳过）。
     while (pending.isNotEmpty()) {
         val groups = LinkedHashMap<Int, MutableList<Long>>()
         for (id in pending.sorted()) {
             val list = candidatesByNote[id].orEmpty()
-            val next = cursor[id] ?: 0
+            var next = cursor[id] ?: 0
+            while (next < list.size && list[next].segments.isNotEmpty()) next++
+            cursor[id] = next
             val candidate = list.getOrNull(next)
             if (candidate == null) {
-                // 候选链走完还没放下：交给调用方退成小图标。
+                // 单区候选走完：合并候选留给第二阶段（它不参与单区装箱）。
                 pending.remove(id)
                 continue
             }
@@ -172,6 +178,22 @@ internal fun assignNoteSlots(
             }
         }
         if (!progressed) break
+    }
+
+    // ── 第二阶段：合并候选按剩余空间落位，不挤掉已放好的单区批注（§4.4）。
+    for (note in notes) {
+        val id = note.annotationId
+        if (id in placed) continue
+        val list = candidatesByNote[id].orEmpty()
+        for (candidate in list) {
+            if (candidate.segments.isEmpty()) continue
+            val clash = placed.values.any {
+                noteRectsConflict(candidate.rect, it.rect, metrics.marginX, metrics.marginY)
+            }
+            if (clash) continue
+            placed[id] = candidate
+            break
+        }
     }
     return placed
 }

@@ -2471,6 +2471,13 @@ internal data class NoteTextLine(
     val blockId: Int = 0,
     val index: Int = 0,
     /**
+     * 这一行**一个字也没有**（`<p><br></p>` 这类空行）。
+     *
+     * 空行没有墨迹可躲，整条行带都是空白，按 [NoteRegionKind.EMPTY_LINE] 出区；
+     * 段落间距也不跨它另算一段（那一整块已经由空行区覆盖）。
+     */
+    val blank: Boolean = false,
+    /**
      * 这一行**字墨迹**的上下缘（缺省 = 行盒）：
      * 行盒上下各有半段行距，那一段是空白，批注可以贴进来（2026-10-24 用户定口，见 §2.1）。
      */

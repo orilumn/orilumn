@@ -14,7 +14,7 @@ internal enum class NoteRegionKind {
     /** 一条正文行的**行带**里、被字与图形切出来的空档。 */
     LINE_SIDE,
 
-    /** 空行整行一个区（**当前拿不到空行几何**，见 [noteBlankRegions] 的说明）。 */
+    /** 空行整行一个区（行表由 `pageTextLines(includeBlankLines = true)` 提供）。 */
     EMPTY_LINE,
 
     /** 相邻两块之间合并后的段间距，可以放多行批注。 */
@@ -54,12 +54,15 @@ internal const val NOTE_REGION_MIN_CHARS: Float = 3f
  * （图形 / 表格 / 线条 / 高亮带 / 划线带）。行带把行距算进来了，所以批注可以贴着字旁边、
  * 纵向伸进上下行距，只要不碰上下行的墨迹。
  *
- * 段间距区：相邻两行 `blockId` 不同时，两块之间那一段（上块末行墨迹下缘 → 下块首行墨迹上缘）
- * 单独成区。两块的 margin 已在排版层合并过，这里只认实际空档，不再拆。
+ * 空行区：`<p><br></p>` 这类一个字也没有的行按 [NoteTextLine.blank] 认（行表要由调用方开口，
+ * 见 `pageTextLines(includeBlankLines = true)`），整条行带就是一个区，只扣实体障碍。
  *
- * **空行暂时拿不到**：渲染层的 `DrawLineBuilder` 对 `text.isEmpty()` 的叶直接 `continue`，
- * 空行根本不进 [lines]，所以 [NoteRegionKind.EMPTY_LINE] 目前不会产出。空行要等排版层补只读几何
- * （方案 §2.8）再接上。同一原因，表格目前只能靠 [solids] 里的整体矩形挡，拿不到单元格几何。
+ * 段间距区：相邻两行 `blockId` 不同时，两块之间那一段（上块末行墨迹下缘 → 下块首行墨迹上缘）
+ * 单独成区。两块的 margin 已在排版层合并过，这里只认实际空档，不再拆；空行旁边不再另算，
+ * 那一整块由空行区覆盖。
+ *
+ * 表格：单元格文本与表线已经随行窗和背景下发——单元格是行、表线在 [solids] 里，
+ * 不再需要单独的表格几何入口（方案 §2.8 的「表格整体」这一条不成立）。
  *
  * 区按「最上、同高取最左」递归切分：取一块还没切完的矩形，找出与它相交的那块墨迹，
  * 按它把矩形切成上 / 下（整宽）与中段左 / 右四块继续切，因此结果是**互不重叠**的矩形分区
@@ -124,10 +127,14 @@ internal fun noteBlankRegions(
         if (bottom > top) {
             // 字墨迹按**整条行带**高算洞（§2.2）：行带上下那两段行距是给旁注伸进来的，
             // 不是「本行墨迹之上的一块独立空白」——否则每行都会多出一条与段间距区重叠的横条。
+            // 空行一个字也没有（[NoteTextLine.blank]），整条行带都是空白，只扣实体障碍。
             val holes = ArrayList<Rect>(inkByLine[i].size + solids.size)
-            for (ink in inkByLine[i]) holes += Rect(ink.left, top, ink.right, bottom)
+            if (!line.blank) {
+                for (ink in inkByLine[i]) holes += Rect(ink.left, top, ink.right, bottom)
+            }
             holes += solids
-            emit(NoteRegionKind.LINE_SIDE, top, bottom, i, holes)
+            val kind = if (line.blank) NoteRegionKind.EMPTY_LINE else NoteRegionKind.LINE_SIDE
+            emit(kind, top, bottom, i, holes)
         }
     }
 
@@ -135,6 +142,8 @@ internal fun noteBlankRegions(
         val upper = lines[i]
         val lower = lines[i + 1]
         if (upper.blockId == lower.blockId) continue
+        // 空行那一整块已经由空行区覆盖（它自己的行带跨到相邻正文墨迹），不再拆出段间距区。
+        if (upper.blank || lower.blank) continue
         // 两块之间真正空出来的那一段（§2.4）：上块末行墨迹下缘 → 下块首行墨迹上缘。
         val top = max(upper.inkBottom, bounds.top)
         val bottom = min(lower.inkTop, bounds.bottom)

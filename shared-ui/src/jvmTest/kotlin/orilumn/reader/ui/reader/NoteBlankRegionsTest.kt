@@ -22,8 +22,8 @@ class NoteBlankRegionsTest {
     private fun rect(left: Float, top: Float, right: Float, bottom: Float) =
         Rect(left, top, right, bottom)
 
-    private fun line(top: Float, bottom: Float, blockId: Int = 0, index: Int = 0) =
-        NoteTextLine(rect = rect(0f, top, 600f, bottom), blockId = blockId, index = index)
+    private fun line(top: Float, bottom: Float, blockId: Int = 0, index: Int = 0, blank: Boolean = false) =
+        NoteTextLine(rect = rect(0f, top, 600f, bottom), blockId = blockId, index = index, blank = blank)
 
     private fun regions(
         lines: List<NoteTextLine>,
@@ -178,9 +178,8 @@ class NoteBlankRegionsTest {
     }
 
     @Test
-    fun `空行暂时不产出区`() {
-        // 空行在渲染层就被跳过了（DrawLineBuilder 对空文本 continue），这里只能给两行，
-        // 中间那段大空档按段间距的规则出区——等排版层补空行几何后，这里要改成 EMPTY_LINE。
+    fun `没有空行行表时大空档按段间距出区`() {
+        // 空行不在行表里（`pageTextLines` 未开口）时，两行之间的大空档按段间距出区。
         val list = regions(
             lines = listOf(line(0f, 40f, blockId = 0, index = 0), line(120f, 160f, blockId = 1, index = 1)),
             textInk = listOf(rect(0f, 0f, 600f, 40f), rect(0f, 120f, 600f, 160f)),
@@ -188,5 +187,41 @@ class NoteBlankRegionsTest {
         assertEquals(1, list.size)
         assertEquals(NoteRegionKind.PARAGRAPH_GAP, list[0].kind)
         assertTrue(list.none { it.kind == NoteRegionKind.EMPTY_LINE })
+    }
+
+    @Test
+    fun `空行整行成一个区`() {
+        val list = regions(
+            lines = listOf(
+                line(0f, 40f, blockId = 0, index = 0),
+                line(40f, 80f, blockId = 1, index = 1, blank = true),
+                line(80f, 120f, blockId = 2, index = 2),
+            ),
+            textInk = listOf(rect(0f, 0f, 600f, 40f), rect(0f, 80f, 300f, 120f)),
+        )
+        val empty = list.filter { it.kind == NoteRegionKind.EMPTY_LINE }
+        assertEquals(1, empty.size)
+        assertEquals(rect(0f, 40f, 600f, 80f), empty[0].rect)
+        assertEquals(1, empty[0].lineIndex)
+        // 空行两侧不再拆段间距区：只剩下一行文字自己的右侧区。
+        assertEquals(2, list.size)
+        assertEquals(rect(300f, 80f, 600f, 120f), list.first { it.kind == NoteRegionKind.LINE_SIDE }.rect)
+    }
+
+    @Test
+    fun `空行区也扣掉图形与高亮`() {
+        val list = regions(
+            lines = listOf(
+                line(0f, 40f, blockId = 0, index = 0),
+                line(40f, 80f, blockId = 1, index = 1, blank = true),
+                line(80f, 120f, blockId = 2, index = 2),
+            ),
+            textInk = listOf(rect(0f, 0f, 600f, 40f), rect(0f, 80f, 600f, 120f)),
+            solids = listOf(rect(200f, 40f, 300f, 80f)),
+        )
+        val empty = list.filter { it.kind == NoteRegionKind.EMPTY_LINE }
+        assertEquals(2, empty.size)
+        assertEquals(rect(0f, 40f, 200f, 80f), empty[0].rect)
+        assertEquals(rect(300f, 40f, 600f, 80f), empty[1].rect)
     }
 }

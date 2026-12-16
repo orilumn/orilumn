@@ -98,6 +98,11 @@ internal fun trimTextLineInkX(lines: List<Rect>, glyphs: List<Rect>): List<Rect>
  *
  * 与 [pageInkRects] 同一套几何与换算，区别只是**保留行身份**：旁注布点要按行分组、
  * 按块序号判段界（`docs/旁注布点与引线-实施方案.md` §1.5）。
+ *
+ * @param includeBlankLines 把**空行**（`<p><br></p>` 这类只有匿名换行符的行）也算进来。
+ *   [LineWindowDrawer.decorLineRects] 对零宽行不产矩形，空行因此一直被丢掉；新空白区模型
+ *   要把空行当整行空白区（[NoteRegionKind.EMPTY_LINE]），由调用方开口。缺省 `false`，
+ *   现有布点拿到的行表与以前逐项一致。
  */
 internal fun pageTextLines(
     drawer: LineWindowDrawer,
@@ -112,27 +117,54 @@ internal fun pageTextLines(
     contentTop: Float,
     /** 本页逐字墨迹（页坐标，[pageGlyphRects] 的结果）：正右 / 正左的 1em 从它量起。 */
     glyphInk: List<Rect> = emptyList(),
+    includeBlankLines: Boolean = false,
 ): List<NoteTextLine> {
     if (charEnd <= charStart || lines.isEmpty()) return emptyList()
     val shift = readerPageShift(lines, pageImages, pageBackgrounds, frameLead, contentTop)
         ?: return emptyList()
-    return drawer.decorLineRects(lines, chapter, charStart..(charEnd - 1))
-        .mapIndexed { index, item ->
-            val rect = Rect(
-                left = contentLeft + item.rect.left,
-                top = item.rect.top - shift,
-                right = contentLeft + item.rect.right,
-                bottom = item.rect.bottom - shift,
-            )
-            val (inkLeft, inkRight) = lineInkX(glyphInk, rect) ?: (rect.left to rect.right)
-            NoteTextLine(
-                rect = rect,
-                blockId = item.line.blockId,
-                index = index,
-                inkLeft = inkLeft,
-                inkRight = inkRight,
+    val decor = drawer.decorLineRects(lines, chapter, charStart..(charEnd - 1))
+    val out = decor.map { item ->
+        val rect = Rect(
+            left = contentLeft + item.rect.left,
+            top = item.rect.top - shift,
+            right = contentLeft + item.rect.right,
+            bottom = item.rect.bottom - shift,
+        )
+        val (inkLeft, inkRight) = lineInkX(glyphInk, rect) ?: (rect.left to rect.right)
+        NoteTextLine(
+            rect = rect,
+            blockId = item.line.blockId,
+            index = 0,
+            inkLeft = inkLeft,
+            inkRight = inkRight,
+        )
+    }.toMutableList()
+    if (includeBlankLines) {
+        // 有行、但一行里没有任何可见字：空行。`decorLineRects` 见不到它们（零宽跨度），
+        // 所以这里按行窗补一条整行高的框；横向取该行自己的断行宽（不再收紧到字墨迹）。
+        val covered = decor
+        for (line in lines) {
+            if (covered.any { it.line === line }) continue
+            if (!line.text.isBlank()) continue
+            val left = contentLeft + line.xLeft
+            val right = left + line.lineWidthPx.coerceAtLeast(0)
+            out += NoteTextLine(
+                rect = Rect(
+                    left,
+                    (line.yTop - shift).toFloat(),
+                    right,
+                    (line.yBottom - shift).toFloat(),
+                ),
+                blockId = line.blockId,
+                index = 0,
+                inkLeft = left,
+                inkRight = right,
+                blank = true,
             )
         }
+        out.sortBy { it.rect.top }
+    }
+    return out.mapIndexed { index, line -> line.copy(index = index) }
 }
 
 /**

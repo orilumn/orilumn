@@ -6,6 +6,21 @@ import kotlin.math.min
 import kotlin.math.round
 
 /**
+ * 侧位的资格与优先门槛（2026-12-17 用户定口）：
+ *
+ * - **左侧资格**：原文首字距行首超过 5 个汉字宽度时，不使用左侧（不生成左侧候选）；
+ * - **左侧优先**：原文包含行首字符（首字距行首 0 字）时，左侧不论距离排先；
+ * - **右侧优先**：原文末字与行末字符偏离小于 10 个汉字宽度时，右侧不论距离排先；
+ *   右侧不满足优先条件时仍照常生成，只是不再排先。
+ *
+ * 汉字一字一 em，门槛按字数计；字数未知时偏离按 0 计（与 [charDistanceToStart] /
+ * [charDistanceToEnd] 的退避同口径）。两侧都优先或都不优先时同档，由横向距离与
+ * 既有的「同距右优先左」接手（见 [noteSlotOrder]）。
+ */
+internal const val NOTE_SIDE_LEFT_MAX_DEV_CHARS: Int = 5
+internal const val NOTE_SIDE_RIGHT_PREF_DEV_CHARS: Int = 10
+
+/**
  * 候选的类别（`docs/批注空白区与定位-重构方案.md` §3.1）。
  *
  * 名次只按**类别 → 纵向距离（隔行数）→ 横向距离（整 em）→ 上下 → 左右**这个字典序排，
@@ -76,6 +91,13 @@ internal data class NoteSlotCandidate(
      * 先比距离，同距时指定行先取。
      */
     val sideLineRank: Int = 0,
+    /**
+     * 侧位优先档（2026-12-17 用户定口）：0 = 这一侧获得「优先」（左侧 = 原文包含行首字符，
+     * 右侧 = 末字与行末字符偏离小于 10 个汉字宽度），1 = 未获优先。获得优先的一侧
+     * **不论距离**排先；非侧位候选恒为 0（不参与，先后仍由上 / 下、左 / 右键决定）。
+     * 两侧同档（都优先或都不优先）时不比此键，由横向距离与「同距右优先左」接手。
+     */
+    val sidePrefRank: Int = 0,
     val horizontalEm: Int = 0,
     val anchorLine: Int = -1,
     val lines: Int = 1,
@@ -100,16 +122,21 @@ internal data class NoteSlotCandidate(
 private class VerticalSlot(val side: NoteSide, val rect: Rect, val lines: Int)
 
 /**
- * 方案 §3.2 的候选排序：类别 → 距离 → 上优先下 → 右优先左 → 与原文 x 轴重叠大的优先 → 区序号。
+ * 方案 §3.2 的候选排序：类别 → 距离 → 侧位优先 → 上优先下 → 右优先左 → 与原文 x 轴重叠大的优先 → 区序号。
  *
  * 侧位之间比字数、相邻 / 隔行比行数；「上 / 下」对侧位无意义（两侧都算 0），
  * 「左 / 右」对上下候选无意义，所以这两项只会真正分出先后。
+ * **侧位优先**（2026-12-17 用户定口）排在横向距离之前：原文包含行首字符时左侧优先、
+ * 末字与行末字符偏离小于 10 个汉字宽度时右侧优先——获得优先的一侧不论距离排先；
+ * 两侧都优先或都不优先时同档，再由横向距离与既有的「同距右优先左」接手。
  */
 internal fun noteSlotOrder(): Comparator<NoteSlotCandidate> =
     compareBy(
         { it.slotClass.ordinal },
         // 纵向距离：侧位记 0（它的距离在横向）；相邻 / 隔行比隔行数（整数）。
         { if (it.slotClass == NoteSlotClass.SIDE) 0 else it.lineDistance },
+        // 侧位优先档：获得「优先」的一侧（0）不论距离排先（2026-12-17 用户定口）。
+        { it.sidePrefRank },
         // 横向距离：整 em（2026-12-17 用户定口），小的优先；0 = 水平重叠。
         { it.horizontalEm },
         { it.sideLineRank },
@@ -135,6 +162,10 @@ internal fun noteSlotOrder(): Comparator<NoteSlotCandidate> =
  * - 隔行只有上 / 下，横向压住**锚行**的选中部分（`note.left` = 锚行选区左缘，再夹进区里）；
  * - 锚行 = 离区最近的那一行：上方用**首行**、下方用**末行**——距离与横向对齐都按它量
  *   （2026-12-16 用户定口），同距时再按上优先比较。
+ *
+ * 侧位资格与优先（2026-12-17 用户定口）：原文首字距行首不超过 5 个汉字宽度才使用左侧，
+ * 超过就不用左侧；原文包含行首字符时左侧优先、末字与行末字符偏离小于 10 个汉字宽度时
+ * 右侧优先——获得优先的一侧不论距离排先；右侧不满足优先条件仍照常生成。
  *
  * 纵向按基线对齐（§3.4）：侧位与下方用**首行**基线，上方用**末行**基线；
  * 空行区 / 段间距区没有锚定行，改为贴住靠原文那一侧的区边。
@@ -163,6 +194,16 @@ internal fun noteSlotCandidates(
     val gap = metrics.nearGapX
     val out = ArrayList<NoteSlotCandidate>(regions.size * 2)
 
+    // ── 侧位资格与优先（2026-12-17 用户定口）：原文首字距行首超过 5 个汉字宽度就不用左侧；
+    // 包含行首字符（偏离 0）时左侧得「左侧优先」、末字与行末字符偏离小于 10 个汉字宽度时
+    // 右侧得「右侧优先」——优先的一侧不论距离排先（见 [noteSlotOrder]）。
+    // 字数未知时偏离按 0 计（与字数距离的退避同口径），左侧照用且优先。
+    val leftDeviation = charDistanceToStart(ink.charStart, lines[first])
+    val rightDeviation = charDistanceToEnd(ink.charEnd, lines[last])
+    val leftAllowed = leftDeviation <= NOTE_SIDE_LEFT_MAX_DEV_CHARS
+    val leftPrefRank = if (leftDeviation == 0) 0 else 1
+    val rightPrefRank = if (rightDeviation < NOTE_SIDE_RIGHT_PREF_DEV_CHARS) 0 else 1
+
     // ── 侧位：所有选区行都看；左侧首行、右侧末行作为指定的那一行（§3.2），
     // 先比字数距离，同距时指定行先取。
     val designated = mapOf(NoteSide.LEFT to first, NoteSide.RIGHT to last)
@@ -172,6 +213,7 @@ internal fun noteSlotCandidates(
         val inkLeft = rects.minOf { it.left }
         val inkRight = rects.maxOf { it.right }
         val rank = if (designated.getValue(side) == lineIndex) 0 else 1
+        val prefRank = if (side == NoteSide.LEFT) leftPrefRank else rightPrefRank
         for (region in regions) {
             if (region.kind != NoteRegionKind.LINE_SIDE || region.lineIndex != lineIndex) continue
             val area = region.rect
@@ -187,6 +229,7 @@ internal fun noteSlotCandidates(
                         slots, region, ink, regions, metrics, sizer,
                         lineIndex = lineIndex, line = line, lines = lines, side = NoteSide.LEFT,
                         edge = edge, maxW = edge - area.left, gap = gapPx, lineRank = rank,
+                        sidePrefRank = prefRank,
                     )
                     return slots
                 }
@@ -211,6 +254,7 @@ internal fun noteSlotCandidates(
                         slots, region, ink, regions, metrics, sizer,
                         lineIndex = lineIndex, line = line, lines = lines, side = NoteSide.RIGHT,
                         edge = edge, maxW = area.right - edge, gap = gapPx, lineRank = rank,
+                        sidePrefRank = prefRank,
                     )
                     return slots
                 }
@@ -225,7 +269,11 @@ internal fun noteSlotCandidates(
             }
         }
     }
-    for (i in selLines) addSide(i, NoteSide.LEFT)
+    // 左侧资格门槛（2026-12-17 用户定口）：原文首字距行首超过 5 个汉字宽度就不用左侧；
+    // 右侧不设门槛，不满足优先条件也照常生成（只是名次上不排先）。
+    if (leftAllowed) {
+        for (i in selLines) addSide(i, NoteSide.LEFT)
+    }
     for (i in selLines) addSide(i, NoteSide.RIGHT)
 
     // ── 相邻 / 隔行：区在选区上方还是下方、隔几行。
@@ -286,6 +334,7 @@ private fun slot(
     boxLines: Int,
     corridor: Rect,
     sideLineRank: Int = 0,
+    sidePrefRank: Int = 0,
     horizontalEm: Int,
 ): NoteSlotCandidate {
     return NoteSlotCandidate(
@@ -297,6 +346,7 @@ private fun slot(
         charDistance = charDistance,
         lineDistance = lineDistance,
         sideLineRank = sideLineRank,
+        sidePrefRank = sidePrefRank,
         horizontalEm = horizontalEm,
         anchorLine = anchorLine,
         lines = boxLines,
@@ -310,6 +360,7 @@ private fun slot(
  * @param edge 框贴住字的那条边：左侧是框右缘，右侧是框左缘。
  * @param maxW 这一侧框可用的最大宽度。
  * @param gap 这条边到区可见边界的留白（引线通道宽度）；通道就落在两者之间。
+ * @param sidePrefRank 侧位优先档（0 = 这一侧获得优先，见 [NoteSlotCandidate.sidePrefRank]）。
  */
 private fun addSideRegionSlots(
     out: MutableList<NoteSlotCandidate>,
@@ -326,6 +377,7 @@ private fun addSideRegionSlots(
     maxW: Float,
     gap: Float,
     lineRank: Int = 0,
+    sidePrefRank: Int = 0,
 ) {
     val area = region.rect
     val charDistance = if (side == NoteSide.LEFT) {
@@ -353,6 +405,7 @@ private fun addSideRegionSlots(
             boxLines = box.lines,
             corridor = corridor,
             sideLineRank = lineRank,
+            sidePrefRank = sidePrefRank,
             // 侧位的距离就在横向：隔开的字数即整 em（汉字一字一 em）。
             horizontalEm = charDistance,
         )
@@ -388,6 +441,7 @@ private fun addSideRegionSlots(
         metrics = metrics,
         sizer = sizer,
         lineRank = lineRank,
+        sidePrefRank = sidePrefRank,
     ) ?: return
 }
 

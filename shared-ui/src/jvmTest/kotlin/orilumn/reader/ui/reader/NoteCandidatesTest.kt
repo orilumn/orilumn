@@ -97,6 +97,8 @@ class NoteCandidatesTest {
 
     @Test
     fun `同为侧位时右侧优先`() {
+        // 选区铺满整行：两侧都获优先且同距（都贴行首 / 行末），优先档打平，
+        // 仍按既有的「同距右优先左」取右（2026-12-17 用户定口复核）。
         val lines = listOf(line(0f, 40f))
         val note = ink(rect(100f, 0f, 140f, 40f), charStart = 0, charEnd = 15)
         val list = candidates(
@@ -119,8 +121,9 @@ class NoteCandidatesTest {
     @Test
     fun `侧位之间比字数`() {
         val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
-        // 选区从第 20 字开始、到第 30 字结束：到行首 20 字，到行末 0 字。
-        val note = ink(rect(300f, 0f, 400f, 40f), charStart = 20, charEnd = 31)
+        // 选区首字距行首 3 字（≤5，左侧仍可用）、末字距行末 10 字（不满足右侧「小于 10」的
+        // 优先条件）：两侧都不优先，按字数距离比，近的先取（2026-12-17 用户定口）。
+        val note = ink(rect(300f, 0f, 400f, 40f), charStart = 3, charEnd = 21)
         val list = candidates(
             note,
             lines,
@@ -129,9 +132,72 @@ class NoteCandidatesTest {
                 region(1, NoteRegionKind.LINE_SIDE, rect(400f, 0f, 600f, 40f), lineIndex = 0),
             ),
         )
-        assertEquals(NoteSide.RIGHT, list[0].side)
+        assertEquals(NoteSide.LEFT, list[0].side)
+        assertEquals(3, list[0].charDistance)
+        assertEquals(NoteSide.RIGHT, list[1].side)
+        assertEquals(10, list[1].charDistance)
+    }
+
+    @Test
+    fun `原文首字超过行首 5 个汉字宽度时不生成左侧`() {
+        // 2026-12-17 用户定口：左侧资格门槛 5 个汉字宽度——首字距行首 6 字就不用左侧；
+        // 恰好 5 字仍使用。右侧不设门槛，照常生成。
+        val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
+        val regions = listOf(
+            region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 300f, 40f), lineIndex = 0),
+            region(1, NoteRegionKind.LINE_SIDE, rect(400f, 0f, 600f, 40f), lineIndex = 0),
+        )
+        val over = candidates(ink(rect(300f, 0f, 400f, 40f), charStart = 6, charEnd = 10), lines, regions)
+        assertTrue("首字距行首 6 字，不应生成左侧：$over", over.none { it.side == NoteSide.LEFT })
+        assertTrue("右侧照常生成：$over", over.any { it.side == NoteSide.RIGHT })
+        val atLimit = candidates(ink(rect(300f, 0f, 400f, 40f), charStart = 5, charEnd = 10), lines, regions)
+        assertTrue("首字恰好距行首 5 字，左侧仍使用：$atLimit", atLimit.any { it.side == NoteSide.LEFT })
+    }
+
+    @Test
+    fun `原文包含行首字符时左侧优先`() {
+        // 2026-12-17 用户定口：选区从行首字符开始 → 左侧优先；
+        // 末字距行末还有 29 字（≥10），右侧不优先。
+        val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
+        val note = ink(rect(300f, 0f, 400f, 40f), charStart = 0, charEnd = 2)
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 300f, 40f), lineIndex = 0),
+                region(1, NoteRegionKind.LINE_SIDE, rect(400f, 0f, 600f, 40f), lineIndex = 0),
+            ),
+        )
+        assertEquals(2, list.size)
+        assertEquals(NoteSide.LEFT, list[0].side)
+        assertEquals(0, list[0].sidePrefRank)
         assertEquals(0, list[0].charDistance)
-        assertEquals(20, list[1].charDistance)
+        assertEquals(NoteSide.RIGHT, list[1].side)
+        assertEquals(1, list[1].sidePrefRank)
+        assertEquals(29, list[1].charDistance)
+    }
+
+    @Test
+    fun `右侧满足优先条件时不论距离排先`() {
+        // 2026-12-17 用户定口：末字距行末 8 个汉字宽度（<10）→ 右侧优先；
+        // 哪怕左侧字数距离更近（3 < 8），右侧仍排先。
+        val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
+        val note = ink(rect(300f, 0f, 400f, 40f), charStart = 3, charEnd = 23)
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 300f, 40f), lineIndex = 0),
+                region(1, NoteRegionKind.LINE_SIDE, rect(400f, 0f, 600f, 40f), lineIndex = 0),
+            ),
+        )
+        assertEquals(2, list.size)
+        assertEquals(NoteSide.RIGHT, list[0].side)
+        assertEquals(0, list[0].sidePrefRank)
+        assertEquals(8, list[0].charDistance)
+        assertEquals(NoteSide.LEFT, list[1].side)
+        assertEquals(1, list[1].sidePrefRank)
+        assertEquals(3, list[1].charDistance)
     }
 
     @Test
@@ -364,6 +430,7 @@ class NoteCandidatesTest {
     fun `侧位 1em 放不下整句时压到最小留白，仍优先用本行同侧空白`() {
         // 真机「首次听说」：本行左侧区宽 58，1em 只够一行 3 个字；压到最小留白后整句一行放得下，
         // 不能因为没有 1em 就把这条本行侧位丢掉、跑到远处隔行。
+        // 选区首字距行首 3 字，在左侧 5 字资格门槛内（2026-12-17 用户定口），左侧照用。
         val lines = listOf(
             NoteTextLine(
                 rect = rect(0f, 0f, 600f, 18f),
@@ -372,7 +439,7 @@ class NoteCandidatesTest {
                 baseline = 18f,
             ),
         )
-        val note = ink(rect(100f, 0f, 140f, 18f), charStart = 10, charEnd = 14, text = "首次听说")
+        val note = ink(rect(100f, 0f, 140f, 18f), charStart = 3, charEnd = 14, text = "首次听说")
         val side = region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 58f, 18f), lineIndex = 0)
         val list = candidates(note, lines, listOf(side))
         val left = list.firstOrNull { it.side == NoteSide.LEFT && it.slotClass == NoteSlotClass.SIDE }

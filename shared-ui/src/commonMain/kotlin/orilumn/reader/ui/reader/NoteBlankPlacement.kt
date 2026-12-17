@@ -396,6 +396,7 @@ private fun logNotePlacementDebug(
         fun orderDiff(a: NoteSlotCandidate, b: NoteSlotCandidate): String = when {
             a.slotClass != b.slotClass -> "类别 ${a.slotClass} vs ${b.slotClass}"
             vertKey(a) != vertKey(b) -> "纵向隔行数 ${vertKey(a)} vs ${vertKey(b)}"
+            a.sidePrefRank != b.sidePrefRank -> "侧位优先档 ${a.sidePrefRank} vs ${b.sidePrefRank}"
             a.horizontalEm != b.horizontalEm -> "横向整em ${a.horizontalEm} vs ${b.horizontalEm}"
             a.sideLineRank != b.sideLineRank -> "指定行名次"
             a.side.isAboveSlot != b.side.isAboveSlot -> "上优先"
@@ -475,7 +476,9 @@ private fun logNotePlacementDebug(
                     "只避让已放框与 1em 通道"
             choice.slotClass == NoteSlotClass.SIDE ->
                 "${if (choice.side == NoteSide.LEFT) "左" else "右"}侧位优先于相邻/隔行；" +
-                    "距离按字数=${choice.charDistance}，同距右优先左；" +
+                    "距离按字数=${choice.charDistance}，侧位优先档=${choice.sidePrefRank}" +
+                    "（原文含行首字符左侧优先 / 末字偏离行末小于 ${NOTE_SIDE_RIGHT_PREF_DEV_CHARS} 字右侧优先，不论距离排先），" +
+                    "同距右优先左；" +
                     "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（1em 放不下整句的回退）" else "1em（透明框折算到可见字缘）"}"
             choice.slotClass == NoteSlotClass.ADJACENT ->
                 "${if (choice.side.isAboveSlot) "上" else "下"}方相邻（首行基准行距=${choice.lineDistance}）压过隔行；" +

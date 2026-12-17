@@ -62,6 +62,8 @@ internal fun mergeNoteDown(
     sizer: NoteTextSizer,
     /** 侧位的行优先级（0 = 选区指定的那一行，见 [NoteSlotCandidate.sideLineRank]）。 */
     lineRank: Int = 0,
+    /** 侧位优先档（0 = 这一侧获得优先，见 [NoteSlotCandidate.sidePrefRank]）；合并候选与单区候选同档。 */
+    sidePrefRank: Int = 0,
 ): NoteSlotCandidate? {
     if (side != NoteSide.LEFT && side != NoteSide.RIGHT) return null
     if (firstBox.lines <= 0 || firstBox.shownChars <= 0) return null
@@ -153,6 +155,7 @@ internal fun mergeNoteDown(
                 // 侧位（含合并）的横向距离 = 字距（整 em，汉字一字一 em）。
                 horizontalEm = charDistance,
                 sideLineRank = lineRank,
+                sidePrefRank = sidePrefRank,
                 anchorLine = anchorLine,
                 lines = segments.sumOf { it.lines },
                 segments = segments,

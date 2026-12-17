@@ -513,11 +513,17 @@ internal fun corridorOf(rect: Rect, corridor: Rect): NoteCorridor =
     }
 
 /**
- * 角位方向按**框相对原文**的位置判，不按生成它的槽位（2026-12-16 用户定口）：
- * 原文右缘比框右缘突出 ≥1em（框右侧比原文缩进 1em 以上）→ 左上 / 左下；
- * 否则原文左缘比框左缘突出 ≥1em → 右上 / 右下；两侧都突出时按右侧突出记左上 / 左下。
+ * 角位方向按**引线通道压不压得住原文**判，不按生成它的槽位（2026-12-17 用户定口，
+ * 取代 12-16 的「突出 ≥1em」判据）：
+ * 批注左侧加 1em 引线通道后，这 1em 能够与原文在 x 轴上形成交叠 → 右上 / 右下
+ * （引线从框的左边横出去）；左侧通道交叠不了、右侧加 1em 通道后这 1em 能与原文形成
+ * x 轴交叠 → 左上 / 左下（引线从框的右边横出去）；**两侧通道都能交叠时按右上 / 右下记**
+ * （12-16「两侧都突出按左记」作废；真机「拉动弹簧、扭动弹簧、破坏弹簧」的短框两侧
+ * 都错得开，旧判据永远出不了右下，新口径按通道交叠定名）。
  * 原文这里指**锚行**（上方 = 首行 / 下方 = 末行）的选中墨迹，与槽位生成同一把尺子
  * （横向 1em 用 [NoteMetrics.nearGapX]，量到看得见的那条边）。
+ * 两侧通道都交叠不了（框与锚行完全脱开，两边都画不出 L）属退化情形，沿用旧判据
+ * （原文右缘比框右缘突出 ≥1em 记左、否则记右）保持结果确定。
  */
 private fun cornerSideOf(
     rect: Rect,
@@ -525,10 +531,20 @@ private fun cornerSideOf(
     x2: Float,
     gap: Float,
     isAbove: Boolean,
-): NoteSide = if (rect.right <= x2 - gap + NOTE_GEOM_EPS) {
-    if (isAbove) NoteSide.ABOVE_LEFT else NoteSide.BELOW_LEFT
-} else {
-    if (isAbove) NoteSide.ABOVE_RIGHT else NoteSide.BELOW_RIGHT
+): NoteSide {
+    // 框左 / 右侧那 1em 引线通道与锚行选中墨迹的 x 轴交叠宽度。
+    val leftOverlaps = min(rect.left, x2) - max(rect.left - gap, x1) > NOTE_GEOM_EPS
+    val rightOverlaps = min(rect.right + gap, x2) - max(rect.right, x1) > NOTE_GEOM_EPS
+    val isLeft = if (leftOverlaps || rightOverlaps) {
+        !leftOverlaps
+    } else {
+        rect.right <= x2 - gap + NOTE_GEOM_EPS
+    }
+    return if (isLeft) {
+        if (isAbove) NoteSide.ABOVE_LEFT else NoteSide.BELOW_LEFT
+    } else {
+        if (isAbove) NoteSide.ABOVE_RIGHT else NoteSide.BELOW_RIGHT
+    }
 }
 
 /**
@@ -611,7 +627,8 @@ private fun addVertical(
             }
         }
         // 左上 / 左下：框右缘在锚行选区右缘与区右界两者更靠左的基础上再留 1em；
-        // 右上 / 右下因左侧留白放不下整句时，这一侧仍可生成，改由右侧出线。
+        // 右上 / 右下因左侧留白放不下整句时，这一侧仍可生成。定名按通道交叠
+        // （[cornerSideOf]）：窄框的左侧通道压住原文时叫右下、引线从框左边出。
         val right = min(area.right, ax2) - gap
         val leftMaxW = right - area.left
         if (leftMaxW > 1f) {

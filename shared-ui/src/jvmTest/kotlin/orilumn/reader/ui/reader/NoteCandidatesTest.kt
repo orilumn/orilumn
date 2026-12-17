@@ -327,9 +327,10 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `两侧都能错开 1em 的角位按左上算`() {
-        // 2026-12-16 用户定口：原文右缘比框右缘突出 ≥1em（框右侧缩进 1em 以上）叫左上；
-        // 长选区正上方的窄框两侧都错得开，按左上算，走廊在框右侧。
+    fun `两侧通道都压住原文的角位按右上算`() {
+        // 2026-12-17 用户定口（取代 12-16「两侧都能错开按左上算」）：批注左侧加 1em 引线
+        // 通道后能与原文在 x 轴上交叠就叫右上，走廊在框左侧；两侧通道都压住原文时按右上记。
+        // 长选区正上方的窄框两侧都错得开，按新口径叫右上。
         val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
         val note = ink(rect(100f, 80f, 300f, 120f), charStart = 5, charEnd = 20)
         val list = candidates(
@@ -338,11 +339,39 @@ class NoteCandidatesTest {
             listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 80f), lineIndex = 0)),
         )
         assertTrue("应生成角位候选：$list", list.isNotEmpty())
-        assertTrue("两侧都错得开时叫左上：${list.map { it.side }}", list.all { it.side == NoteSide.ABOVE_LEFT })
+        assertTrue("两侧通道都交叠时叫右上：${list.map { it.side }}", list.all { it.side == NoteSide.ABOVE_RIGHT })
         for (c in list) {
             assertEquals(
-                "左上走廊在框右侧",
-                Rect(c.rect.right, c.rect.top, c.rect.right + metrics.nearGapX, c.rect.bottom),
+                "右上走廊在框左侧",
+                Rect(c.rect.left - metrics.nearGapX, c.rect.top, c.rect.left, c.rect.bottom),
+                c.corridor.at(c.rect),
+            )
+        }
+    }
+
+    @Test
+    fun `下方窄框左侧通道压住原文按右下算`() {
+        // 2026-12-17 真机「拉动弹簧、扭动弹簧、破坏弹簧」（ch=373 id=328）：短框（约 288px）
+        // 在长选区（约 655px）下方，旧判据「原文右缘比框右缘突出 ≥1em 才叫左」要求框宽
+        // ≥ 选区宽 − 2em 才出得了右下，永远够不着，相邻下方只剩左下候选、批注被挤成正下隔行。
+        // 新口径：右偏槽框左侧的 1em 通道压在原文上 → 右下，引线从框左边横出去扎进原文。
+        val lines = listOf(
+            line(0f, 40f, blockId = 0),
+            line(80f, 120f, blockId = 1, index = 1),
+            line(160f, 200f, blockId = 2, index = 2),
+        )
+        val note = ink(rect(100f, 80f, 300f, 120f), charStart = 5, charEnd = 20)
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 120f, 600f, 160f), lineIndex = 1)),
+        )
+        assertTrue("应生成角位候选：$list", list.isNotEmpty())
+        assertTrue("左侧通道压住原文叫右下：${list.map { it.side }}", list.all { it.side == NoteSide.BELOW_RIGHT })
+        for (c in list) {
+            assertEquals(
+                "右下走廊在框左侧",
+                Rect(c.rect.left - metrics.nearGapX, c.rect.top, c.rect.left, c.rect.bottom),
                 c.corridor.at(c.rect),
             )
         }

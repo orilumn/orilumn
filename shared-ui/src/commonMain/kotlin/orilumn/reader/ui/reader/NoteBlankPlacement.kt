@@ -14,7 +14,9 @@ import orilumn.reader.io.Logger
 /**
  * 批注布点（新管道：`docs/批注空白区与定位-重构方案.md`）。
  *
- * 按页切成空白区 → 每条批注在区上生成候选 → 同区竞争 / 跨区合并 → 按候选直接生成引线。
+ * 按页切成空白区 → 每条批注在区上生成候选（单区放不下整句时，逐个串连续空白区
+ * 向外扩成**一个矩形框**，顶满版心的行切断连续性，§3.5）→ 同区竞争 / 扩展框裁决
+ * → 按候选直接生成引线。
  * 旧实现保留在 [noteBubblePlacementsLegacy] 作为回退通道。
  */
 internal fun noteBubblePlacements(
@@ -132,7 +134,10 @@ internal fun noteBubblePlacements(
                 } else {
                     noteTextSizer
                 }
-                note.annotationId to noteSlotCandidates(note, lines, regions, metrics, sizer)
+                note.annotationId to noteSlotCandidates(
+                    note, lines, regions, metrics, sizer,
+                    contentLeft = contentLeft, contentRight = contentRight,
+                )
             }
         }.awaitAll().toMap()
     }
@@ -164,13 +169,6 @@ internal fun noteBubblePlacements(
                 argb = note.argb,
                 fontPx = small,
                 padRightPx = metrics.rightPadFor(note.text),
-                segments = choice.segments,
-                // 合并批注：热区沿外轮廓的每一块铺（原文的点击由正文命中负责）。
-                hitRects = if (choice.segments.isEmpty()) {
-                    emptyList()
-                } else {
-                    noteOutlinePieces(choice.segments.map { it.rect })
-                },
             )
         }
     }
@@ -358,7 +356,7 @@ private fun logNotePlacementDebug(
             val rule = if (chain.isEmpty()) {
                 "整页没有整句放得下的合法候选（空白区不足 / 分类不匹配）→ 退小图标"
             } else {
-                "候选链 ${chain.size} 个都在单区竞争或合并避让中失败 → 退小图标" +
+                "候选链 ${chain.size} 个都在单区竞争或扩展框裁决中失败 → 退小图标" +
                     (evictedById[id]?.let { "；曾被 #$it 按 §4.1 竞争挤掉" } ?: "")
             }
             Logger.d(
@@ -405,7 +403,6 @@ private fun logNotePlacementDebug(
             a.sideLineRank != b.sideLineRank -> "指定行名次"
             a.side.isAboveSlot != b.side.isAboveSlot -> "上优先"
             a.side.isRightSlot != b.side.isRightSlot -> "右优先"
-            a.segments.isEmpty() != b.segments.isEmpty() -> "单区 vs 合并"
             a.regionId != b.regionId -> "区序"
             else -> "全平"
         }
@@ -475,11 +472,12 @@ private fun logNotePlacementDebug(
                 append("；同区竞争：全放得下按原文位置（上→下、左→右）排位，" +
                     "放不下才按最多条数→长优先→id；避让后位置调整为 ${r(choice.rect)}")
             }
-            if (choice.segments.isNotEmpty()) append("；单区放不下，改用合并 L 形候选")
+            if (choice.expanded) append("；单区放不下，改用连续空白区扩出的矩形框")
         }
         val rule = when {
-            choice.segments.isNotEmpty() ->
-                "单区候选放完/放不下 → 合并候选（同侧或整行向下接区，最多 ${NOTE_MAX_MERGE_BANDS} 段）；" +
+            choice.expanded ->
+                "单区候选放完/放不下 → 扩展框（逐个串连续空白区，最多串到整句放得下；" +
+                    "顶满版心的行切断连续性、仅页边距可扩展时不串，§3.5）；" +
                     "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id；占住别人的 1em 通道" +
                     "同样算冲突，§4.3），赢家占位、输家回自己的候选链找次优"
             choice.slotClass == NoteSlotClass.SIDE ->
@@ -504,7 +502,7 @@ private fun logNotePlacementDebug(
                 " region=${regionText(chosenRegion)}" +
                 " charDist=${choice.charDistance} lineDist=${choice.lineDistance}" +
                 " horizontalEm=${choice.horizontalEm} lines=${choice.lines} anchorLine=${choice.anchorLine}" +
-                " segments=${choice.segments.size}" +
+                " expanded=${choice.expanded}" +
                 " reason=\"$reason\" rule=\"$rule\"" +
                 " basis=\"$basis\" why=\"$why\"" +
                 " sameRegionRule=\"先尝试全部放下；放得下按原文位置（上→下、左→右）分配，" +
@@ -535,7 +533,6 @@ private fun sameCandidateSlot(a: NoteSlotCandidate, b: NoteSlotCandidate): Boole
         a.lineDistance == b.lineDistance &&
         a.sideLineRank == b.sideLineRank &&
         a.lines == b.lines &&
-        a.segments.size == b.segments.size &&
         a.rect.width == b.rect.width &&
         a.rect.height == b.rect.height
 
@@ -546,6 +543,5 @@ private fun dbgCandidate(c: NoteSlotCandidate, regions: List<NoteBlankRegion>): 
     val kind = region?.let { "${it.kind}/line=${it.lineIndex}" } ?: "?"
     return "${c.side}/${c.slotClass} d=${c.charDistance}/${c.lineDistance}" +
         " region=${c.regionId}:$kind${if (region != null) "(${r(region.rect)})" else ""}" +
-        " rect=${r(c.rect)} cor=${r(c.corridor.at(c.rect))}" +
-        if (c.segments.isNotEmpty()) " seg=${c.segments.size}" else ""
+        " rect=${r(c.rect)} cor=${r(c.corridor.at(c.rect))}"
 }

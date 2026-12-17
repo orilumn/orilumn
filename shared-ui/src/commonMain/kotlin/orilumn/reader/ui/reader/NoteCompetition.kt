@@ -18,11 +18,11 @@ import kotlin.math.min
  *    沿区的排列方向推开；推不出区就淘汰，由调用方推进到自己的下一个候选（§4.3）；
  * 4. 排列方向（§4.2）：行侧区竖排、空行区 / 段间距区横排，宽高比接近时按货架式
  *    先横后竖；所有落位都按实际矩形避让，不按区的整块占位。
- * 5. 合并批注（跨区 L 形）与已放批注的冲突同按此规则裁决（§4.4，2026-12-17 用户定口：
- *    竞争条件按 §4.1 / §4.3，没有「合并不挤单区」的特例）：框撞或占住别人的 1em 通道、
- *    不算同时放下时，按「长 → 原文顺序 → id」取舍；赢家占位，**输家若已放好就被挤回
- *    自己的候选链找次优**（§4.1 第 6 条）。驱逐按静态属性的严格全序走，不会往返；
- *    「最多条数」只在区装箱里做安排比较，跨区不做全局最优（§9）。
+ * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）与已放批注的冲突同按
+ *    此规则裁决（§4.4，2026-12-17 用户定口：竞争条件按 §4.1 / §4.3，没有「扩展框不挤
+ *    单区」的特例）：框撞或占住别人的 1em 通道、不算同时放下时，按「长 → 原文顺序 → id」
+ *    取舍；赢家占位，**输家若已放好就被挤回自己的候选链找次优**（§4.1 第 6 条）。
+ *    驱逐按静态属性的严格全序走，不会往返；「最多条数」只在区装箱里做安排比较。
  */
 
 /** 一条批注想在某个区里落位的请求（单区竞争的输入）。 */
@@ -285,13 +285,11 @@ private const val NOTE_PACK_MAX_PERMUTE: Int = 5
  * 单区竞争接到候选链上：反复「每条的下一候选 → 按区竞争 → 赢的落位、输的推进候选」，
  * 直到每条的候选用完（方案 §4.1「输的那条按自己的候选链找次优位置」）。
  *
- * 分两个阶段（§4.4）：先把**单区候选**放完，再放**合并候选**（跨区 L 形）。合并框不参与
- * 单区装箱（它跨好几个区），但不再只是避让：与已放批注冲突时按 §4.1 竞争裁决
- * （长 → 原文顺序 → id；§4.3：框相撞或占住别人的 1em 通道都算「不算同时放下」），
- * 赢家占位，输家的已放批注被挤回自己的候选链找次优；有驱逐就回到第一阶段重竞，
- * 循环到不再有驱逐为止。
- *
- * 跨区合并（§3.5）的引线在后面的步骤里。
+ * 分两个阶段（§4.4）：先把**单区候选**放完，再放**跨区扩展框**（§3.5：逐个串连续
+ * 空白区扩出的一个矩形框）。扩展框不参与单区装箱（它跨好几个区），但与已放批注
+ * 冲突时按 §4.1 竞争裁决（长 → 原文顺序 → id；§4.3：框相撞或占住别人的 1em 通道
+ * 都算「不算同时放下」），赢家占位，输家的已放批注被挤回自己的候选链找次优；
+ * 有驱逐就回到第一阶段重竞，循环到不再有驱逐为止。
  *
  * @param candidatesByNote 每条批注的候选链（各自已按 [noteSlotOrder] 由好到差排好）。
  * @param evictedBy 可选输出：被挤掉的批注 → 挤掉它的批注（§4.1 竞争），供调试日志用。
@@ -316,18 +314,18 @@ internal fun assignNoteSlots(
     while (evicted && budget > 0) {
         evicted = false
 
-        // ── 第一阶段：单区候选之间按区竞争（合并候选先跳过）。
+        // ── 第一阶段：单区候选之间按区竞争（扩展框先跳过）。
         while (pending.isNotEmpty()) {
             val groups = LinkedHashMap<Int, MutableList<Long>>()
             for (id in pending.sorted()) {
                 val list = candidatesByNote[id].orEmpty()
                 var next = cursor[id] ?: 0
-                // 合并候选（跨区 L 形）留给第二阶段：先在单区候选里竞争（§4.4）。
-                while (next < list.size && list[next].segments.isNotEmpty()) next++
+                // 扩展框（跨区矩形）留给第二阶段：先在单区候选里竞争（§4.4）。
+                while (next < list.size && list[next].expanded) next++
                 cursor[id] = next
                 val candidate = list.getOrNull(next)
                 if (candidate == null) {
-                    // 单区候选走完：等第二阶段的合并候选。
+                    // 单区候选走完：等第二阶段的扩展框。
                     pending.remove(id)
                     continue
                 }
@@ -362,7 +360,7 @@ internal fun assignNoteSlots(
             if (!progressed) break
         }
 
-        // ── 第二阶段：合并候选按剩余空间落位；与已放批注冲突时按 §4.1 竞争裁决
+        // ── 第二阶段：扩展框按剩余空间落位；与已放批注冲突时按 §4.1 竞争裁决
         //    （长 → 原文顺序 → id；§4.3：框相撞或占住别人的 1em 通道都算「不算同时放下」）。
         //    赢家占位；输家若已放好，被挤回自己的候选链找次优（§4.1 第 6 条）。
         val evictedThisPass = HashSet<Long>()
@@ -372,14 +370,11 @@ internal fun assignNoteSlots(
             if (id in placed || id in evictedThisPass) continue
             val list = candidatesByNote[id].orEmpty()
             for (candidate in list) {
-                if (candidate.segments.isEmpty()) continue
-                // L 形按各段 + 连接带避让，不拿外接矩形（那个框把 L 的空角也占住了）。
-                val pieces = noteOutlinePieces(candidate.segments.map { it.rect })
+                if (!candidate.expanded) continue
+                // 扩展框就是一个矩形：按它自己避让（§3.5：框 = 各区并集里的最大矩形，
+                // 不压任何一行的墨迹）。
                 val clashes = placed.values.filter { other ->
-                    pieces.any { piece ->
-                        noteRectsConflict(piece, other.rect, metrics.marginX, noteGapY(metrics)) ||
-                            overlapsWithEps(piece, other.corridor.at(other.rect))
-                    } || overlapsWithEps(candidate.corridor.at(candidate.rect), other.rect)
+                    conflicts(candidate.rect, candidate, other, metrics)
                 }
                 // §4.1：冲突的已放批注**全部**输给它才落位；有更强的挡着就跳过这个候选。
                 val losers = clashes.filter { other ->

@@ -91,16 +91,6 @@ internal data class NoteBubble(
      * 默认 0 = 由调用方按 [maxLines] × 行高推算（旧调用不变）。
      */
     val heightPx: Float = 0f,
-    /**
-     * 跨区合并的各段（方案 §3.5）：空 = 单区框，按 [leftPx] / [topPx] / [widthPx] 画；
-     * 非空时框是各段拼成的 L 形外轮廓，文字按段续排（[maxLines] 是各段行数之和）。
-     */
-    val segments: List<NoteSlotSegment> = emptyList(),
-    /**
-     * 覆盖层热区（方案 §3.5 第 5 条）：合并批注的外轮廓由这几块矩形拼成，点在 L 形的哪一段都算点中；
-     * 空 = 只有框本身可点。**原文**的点击不走这里——正文命中（D-28）本来就认标注区间。
-     */
-    val hitRects: List<Rect> = emptyList(),
 )
 
 /** 旁注字号相对正文的比例：小一号看得清又不抢正文。 */
@@ -8850,18 +8840,6 @@ internal fun NoteBubbleHitAreas(
                         .size(with(d) { hit.toDp() })
                         .clickable { onOpen(b.annotationId) },
                 )
-            } else if (b.hitRects.isNotEmpty()) {
-                // 合并批注的框是 L 形：外轮廓由几块矩形拼成，逐块铺热区，点在 L 形的哪一段都算
-                // （方案 §3.5 第 5 条；原文的点击仍由正文命中负责）。
-                b.hitRects.forEach { r ->
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
-                            .width(with(d) { r.width.toDp() })
-                            .height(with(d) { r.height.toDp() })
-                            .clickable { onOpen(b.annotationId) },
-                    )
-                }
             } else {
                 val h = if (b.heightPx > 0f) b.heightPx else b.maxLines * b.fontPx * NOTE_BUBBLE_LINE_RATIO
                 Box(

@@ -2049,11 +2049,15 @@ class NoteBubblesTest {
     fun `dense page still shows the note in the side margin`() {
         // 复现用户报的「有时不显示」：整页排满、行与行之间没有空隙时，
         // 旁注仍应出现在左右页边距里，而不是整条消失。
+        // §3.5（2026-12-17 定口）：整条批注在**一个矩形框**内折行；单区放不下时逐个串
+        // 连续空白区向外扩展，但**顶满版心的行切断连续性**——整页排满时页边距列被一行行
+        // 隔开、只剩页边距可扩展，就不扩：放得下的短批注仍落在页边距里整句显示，
+        // 放不下的长批注退小图标——但照样显示，不算整条消失。
         val lines = (0 until 20).map { i ->
             rect(0f, i * 40f, 600f, i * 40f + 40f)
         }
         val bubbles = place(
-            notes = listOf(noteInk(1, listOf(lines[7]), text = "为什么有时显示，有时不显示？")),
+            notes = listOf(noteInk(1, listOf(lines[7]), text = "为何不显示？")),
             textInk = lines,
             contentBottom = 800f,
         )
@@ -2068,6 +2072,14 @@ class NoteBubblesTest {
         assertTrue("旁注不该压正文", lines.none { it.overlaps(box) })
         val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
         assertTrue("页边距里应整句显示，实际 maxLines=${b.maxLines}", fit.complete)
+
+        // 同一条长批注：任何单区都放不下（页边距一列只有两行高）→ 退小图标，仍显示。
+        val longBubbles = place(
+            notes = listOf(noteInk(2, listOf(lines[7]), text = "为什么有时显示，有时不显示？")),
+            textInk = lines,
+            contentBottom = 800f,
+        )
+        assertTrue("长批注应退小图标：${longBubbles.single()}", longBubbles.single().compact)
     }
 
     @Test
@@ -5831,16 +5843,17 @@ class NoteBubblesTest {
     }
 
     /**
-     * 接入层（方案 §3.5 第 5 条）：排出来的框要把**外轮廓的矩形片段**与**热区**一起带出来，
-     * 绘制与热区不再自己猜 L 形。右侧一条窄缝跨行拼成两段时，热区必须覆盖整块外轮廓；
-     * 原文的点击仍由正文命中负责，覆盖层不铺到那里。
+     * 整句连扩展也放不下时退小图标（2026-12-17 定口：框永远是一个矩形，
+     * 单区放不下时逐个串连续空白区扩出矩形框——§3.5；扩完仍放不下按 §3.6 退）。
+     * 这页右侧空白只有 54px 宽：一行折 4 字，规则 7 又把折行数封在 4 行——
+     * 整句 20 字要 5 行，四个区串成一个框也装不下。
      */
     @Test
-    fun `placed note carries its outline segments and click area`() {
-        // 四行正文都排到 x=140，右边只剩 60px 的缝：整句在两行里放不下，往下接一行拼成 L。
+    fun `long note that fits no single region collapses to icon`() {
+        // 四行正文都排到 x=140，右边只剩一条窄缝：整句在任何单区里都放不下。
         val rows = (0 until 4).map { i -> rect(0f, i * 40f, 140f, i * 40f + 40f) }
         val textLines = rows.mapIndexed { i, r -> NoteTextLine(r, blockId = 0, index = i) }
-        val long = "批".repeat(16)
+        val long = "批".repeat(20)
         val b = place(
             notes = listOf(noteInk(1, listOf(rows.first()), long)),
             textInk = rows,
@@ -5852,24 +5865,7 @@ class NoteBubblesTest {
             fontPx = 16f,
         ).single()
 
-        assertTrue("整句要排完（合并才够）：$b", !b.compact)
-        assertTrue("应拼成多段 L 形：${b.segments}", b.segments.size >= 2)
-        assertEquals(
-            "各段行数之和就是总行数",
-            b.maxLines,
-            b.segments.sumOf { it.lines },
-        )
-        // 热区 = 外轮廓的各块矩形：首段里、末段里都算点中，原文那一列不算。
-        assertTrue("首段里算点中", b.hitRects.any { it.contains(Offset(b.leftPx + 1f, b.topPx + 1f)) })
-        val lastSeg = b.segments.maxBy { it.rect.top }
-        assertTrue(
-            "末段里算点中",
-            b.hitRects.any { it.contains(Offset(lastSeg.rect.center.x, lastSeg.rect.center.y)) },
-        )
-        assertTrue("原文那一列不归覆盖层管", b.hitRects.none { it.contains(Offset(70f, 20f)) })
-        assertTrue(
-            "框与原文之间的 1em 通道不算点中",
-            b.hitRects.none { it.contains(Offset(b.leftPx - 2f, 20f)) },
-        )
+        assertTrue("任何单区都放不下时应退小图标：$b", b.compact)
+        assertTrue("小图标不该有箭头", b.arrow == null)
     }
 }

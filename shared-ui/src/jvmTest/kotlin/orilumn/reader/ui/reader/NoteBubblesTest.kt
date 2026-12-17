@@ -1303,6 +1303,12 @@ class NoteBubblesTest {
         assertEquals(noteMetrics.padX - 2f, plain.width - punct.width, 0.01f)
         assertTrue(noteEndsWithSentencePunctuation("四字。”"))
         assertTrue(!noteEndsWithSentencePunctuation("四字"))
+        // 2026-12-17 用户定口：半角 !?;: 不参与收紧——字形窄、右侧没有全角自带的那半格
+        // 空白，收到 2px 会贴边；半角收尾的批注右内缩与正常文字相同。
+        for (p in listOf('!', '?', ';', ':')) {
+            assertTrue("半角 $p 不收紧", !noteEndsWithSentencePunctuation("四字$p"))
+            assertEquals(noteMetrics.padX, noteMetrics.rightPadFor("四字$p"), 0.01f)
+        }
     }
 
     @Test

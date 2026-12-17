@@ -2,6 +2,7 @@ package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -198,6 +199,64 @@ class NoteCandidatesTest {
         assertEquals(NoteSide.LEFT, list[1].side)
         assertEquals(1, list[1].sidePrefRank)
         assertEquals(3, list[1].charDistance)
+    }
+
+    @Test
+    fun `右侧放不下只能扩框时右侧优先作废，距离接手`() {
+        // 2026-12-17 用户定口修订：末字距行末 9 个汉字宽度（<10），按原规则右侧获优先；
+        // 但右侧是窄缝（宽 100），整句 30 字在单区放不下、要串上下相邻的两个区扩成
+        // 扩展框（100×80）才放得下——右侧「放不下（需要合并其他空白区）」→ 右侧优先
+        // 作废，由距离接手：左侧更近（3 < 9 字），排先。
+        val lines = listOf(
+            line(0f, 40f, charFirst = 0, charLast = 30),
+            line(40f, 80f, index = 1, charFirst = 0, charLast = 30),
+        )
+        val note = ink(rect(200f, 0f, 300f, 40f), charStart = 3, charEnd = 22, text = "批".repeat(30))
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 200f, 40f), lineIndex = 0),
+                region(1, NoteRegionKind.LINE_SIDE, rect(300f, 0f, 400f, 40f), lineIndex = 0),
+                region(2, NoteRegionKind.LINE_SIDE, rect(300f, 40f, 400f, 80f), lineIndex = 1),
+            ),
+        )
+        assertEquals(2, list.size)
+        assertEquals("右侧放不下、优先作废，距离近的左侧先取", NoteSide.LEFT, list[0].side)
+        assertEquals(3, list[0].charDistance)
+        assertFalse("左侧应是单区候选", list[0].expanded)
+        assertEquals(NoteSide.RIGHT, list[1].side)
+        assertTrue("右侧只能靠扩展框落位", list[1].expanded)
+        assertEquals(9, list[1].charDistance)
+        assertEquals("降档后右侧按不优先参与排序", 1, list[1].sidePrefRank)
+    }
+
+    @Test
+    fun `右侧只能扩框时让位给下方隔一行`() {
+        // 2026-12-17 用户定口修订 2（扩展框让位）：右侧单区放不下整句、只能串区扩框时，
+        // 扩展框候选不再享受「侧位压过隔行」的类别优先，排到所有相邻 / 隔行之后——
+        // 下方隔一行（行 2 的区，正对选区下方、单区放得下整句）先取；扩展框兜底。
+        val lines = listOf(
+            line(0f, 40f, charFirst = 0, charLast = 30),
+            line(40f, 80f, index = 1, charFirst = 0, charLast = 30),
+            line(80f, 120f, index = 2, charFirst = 0, charLast = 30),
+        )
+        val note = ink(rect(200f, 0f, 300f, 40f), charStart = 3, charEnd = 22, text = "批".repeat(30))
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                region(0, NoteRegionKind.LINE_SIDE, rect(300f, 0f, 400f, 40f), lineIndex = 0),
+                region(1, NoteRegionKind.LINE_SIDE, rect(300f, 40f, 400f, 80f), lineIndex = 1),
+                region(2, NoteRegionKind.LINE_SIDE, rect(0f, 80f, 250f, 120f), lineIndex = 2),
+            ),
+        )
+        assertEquals(2, list.size)
+        assertEquals("右侧只能扩框 → 让位，下方隔一行先取", NoteSlotClass.SKIP_LINE, list[0].slotClass)
+        assertEquals(NoteSide.BELOW, list[0].side)
+        assertEquals(1, list[0].lineDistance)
+        assertEquals(NoteSide.RIGHT, list[1].side)
+        assertTrue("右侧只剩扩展框", list[1].expanded)
     }
 
     @Test

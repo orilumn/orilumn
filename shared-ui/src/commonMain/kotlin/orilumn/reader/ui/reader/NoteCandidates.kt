@@ -12,6 +12,9 @@ import kotlin.math.round
  * - **左侧优先**：原文包含行首字符（首字距行首 0 字）时，左侧不论距离排先；
  * - **右侧优先**：原文末字与行末字符偏离小于 10 个汉字宽度时，右侧不论距离排先；
  *   右侧不满足优先条件时仍照常生成，只是不再排先。
+ * - **右侧优先的前提与让位**（2026-12-17 用户定口修订）：右侧优先只在右侧单区放得下
+ *   整句时成立；右侧放不下、只能串空白区扩框时优先作废、由距离接手，且扩展框候选
+ *   让位到所有相邻 / 隔行之后（没有更近位置时仍兜底，见 [noteSlotOrder]）。
  *
  * 汉字一字一 em，门槛按字数计；字数未知时偏离按 0 计（与 [charDistanceToStart] /
  * [charDistanceToEnd] 的退避同口径）。两侧都优先或都不优先时同档，由横向距离与
@@ -130,9 +133,17 @@ private class VerticalSlot(
  * **侧位优先**（2026-12-17 用户定口）排在横向距离之前：原文包含行首字符时左侧优先、
  * 末字与行末字符偏离小于 10 个汉字宽度时右侧优先——获得优先的一侧不论距离排先；
  * 两侧都优先或都不优先时同档，再由横向距离与既有的「同距右优先左」接手。
+ * 右侧优先只在右侧单区放得下整句时成立；右侧只能靠跨区扩展框（§3.5）时作废、
+ * 由距离接手（2026-12-17 用户定口修订，见 [noteSlotCandidates]）。
+ * **扩展框让位**（2026-12-17 用户定口修订 2）：右侧单区放不下、只能扩框时，
+ * 扩展框候选排到所有相邻 / 隔行候选之后（它们之间仍按下面的规则排）；
+ * 没有更近位置时扩展框仍然兜底。
  */
-internal fun noteSlotOrder(): Comparator<NoteSlotCandidate> =
+internal fun noteSlotOrder(demoteRightExpanded: Boolean = false): Comparator<NoteSlotCandidate> =
     compareBy(
+        // 扩展框让位档：右侧只能扩框（右侧单区放不下整句）时，右侧扩展框候选压到最后。
+        // 此档为真时右侧候选必然都是扩展框（单区候选存在就不会降档）。
+        { if (demoteRightExpanded && it.slotClass == NoteSlotClass.SIDE && it.side == NoteSide.RIGHT) 1 else 0 },
         { it.slotClass.ordinal },
         // 纵向距离：侧位记 0（它的距离在横向）；相邻 / 隔行比隔行数（整数）。
         { if (it.slotClass == NoteSlotClass.SIDE) 0 else it.lineDistance },
@@ -170,6 +181,9 @@ internal fun noteSlotOrder(): Comparator<NoteSlotCandidate> =
  * 侧位资格与优先（2026-12-17 用户定口）：原文首字距行首不超过 5 个汉字宽度才使用左侧，
  * 超过就不用左侧；原文包含行首字符时左侧优先、末字与行末字符偏离小于 10 个汉字宽度时
  * 右侧优先——获得优先的一侧不论距离排先；右侧不满足优先条件仍照常生成。
+ * 右侧优先只在右侧单区放得下整句时成立（2026-12-17 用户定口修订）：右侧放不下、
+ * 只能串其他空白区扩框（§3.5）时，右侧优先作废、由横向距离接手次序；且扩展框让位——
+ * 排到所有相邻 / 隔行候选之后，没有更近位置时扩展框仍兜底（修订 2）。
  *
  * 纵向按基线对齐（§3.4）：侧位与下方用**首行**基线，上方用**末行**基线；
  * 空行区 / 段间距区没有锚定行，改为贴住靠原文那一侧的区边。
@@ -201,6 +215,10 @@ internal fun noteSlotCandidates(
     val last = selLines.last()
     val gap = metrics.nearGapX
     val out = ArrayList<NoteSlotCandidate>(regions.size * 2)
+
+    // ── 右侧优先只在右侧单区放得下整句时成立（2026-12-17 用户定口修订）：
+    //    右侧放不下、只能串其他空白区扩框（§3.5）时，右侧优先作废、由距离接手次序；
+    //    左侧优先不受影响。落在函数末尾（候选都生成后）按实际结果降档。
 
     // ── 侧位资格与优先（2026-12-17 用户定口）：原文首字距行首超过 5 个汉字宽度就不用左侧；
     // 包含行首字符（偏离 0）时左侧得「左侧优先」、末字与行末字符偏离小于 10 个汉字宽度时
@@ -332,7 +350,26 @@ internal fun noteSlotCandidates(
         }
     }
 
-    return out.sortedWith(noteSlotOrder())
+    // 右侧优先降档（2026-12-17 用户定口修订）：右侧一条**单区**候选都没有（整句放不下、
+    // 只剩跨区扩展框，或右侧根本没有位置）时，右侧优先作废——右侧候选按「不优先」档
+    // 参与排序，横向距离接手；左侧优先与其余名次键不变。
+    // 修订 2（同日）：此时右侧候选还**让位**——排到所有相邻 / 隔行候选之后
+    // （noteSlotOrder 的降档键），没有更近位置时扩展框仍兜底。
+    val rightSingleFits = out.any {
+        it.slotClass == NoteSlotClass.SIDE && it.side == NoteSide.RIGHT && !it.expanded
+    }
+    val ordered = if (rightSingleFits) {
+        out
+    } else {
+        out.map { c ->
+            if (c.slotClass == NoteSlotClass.SIDE && c.side == NoteSide.RIGHT) {
+                c.copy(sidePrefRank = 1)
+            } else {
+                c
+            }
+        }
+    }
+    return ordered.sortedWith(noteSlotOrder(demoteRightExpanded = !rightSingleFits))
 }
 
 private fun slot(

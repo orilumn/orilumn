@@ -388,6 +388,13 @@ private fun logNotePlacementDebug(
             if (s == null) "none" else "(${f(s.first)},${f(s.second)})"
         fun vertKey(c: NoteSlotCandidate): Int =
             if (c.slotClass == NoteSlotClass.SIDE) 0 else c.lineDistance
+        // 右侧让位判定（与 noteSlotOrder 的降档键一致）：右侧没有单区候选时，
+        // 右侧扩展框全部让位到相邻 / 隔行之后。
+        val demoteRight = chain.none {
+            it.slotClass == NoteSlotClass.SIDE && it.side == NoteSide.RIGHT && !it.expanded
+        }
+        fun isDemotedRight(c: NoteSlotCandidate) =
+            demoteRight && c.slotClass == NoteSlotClass.SIDE && c.side == NoteSide.RIGHT
         fun distBasis(c: NoteSlotCandidate): String = when {
             c.slotClass == NoteSlotClass.SIDE -> "字数距"
             c.side.isAboveSlot ->
@@ -396,6 +403,8 @@ private fun logNotePlacementDebug(
                 "下隔行数=区行${regions.getOrNull(c.regionId)?.lineIndex}−首行$first−1"
         }
         fun orderDiff(a: NoteSlotCandidate, b: NoteSlotCandidate): String = when {
+            isDemotedRight(a) != isDemotedRight(b) ->
+                "扩展框让位（右侧只能扩框 → 排在相邻/隔行之后）"
             a.slotClass != b.slotClass -> "类别 ${a.slotClass} vs ${b.slotClass}"
             vertKey(a) != vertKey(b) -> "纵向隔行数 ${vertKey(a)} vs ${vertKey(b)}"
             a.sidePrefRank != b.sidePrefRank -> "侧位优先档 ${a.sidePrefRank} vs ${b.sidePrefRank}"
@@ -481,9 +490,14 @@ private fun logNotePlacementDebug(
                     "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id；占住别人的 1em 通道" +
                     "同样算冲突，§4.3），赢家占位、输家回自己的候选链找次优"
             choice.slotClass == NoteSlotClass.SIDE ->
-                "${if (choice.side == NoteSide.LEFT) "左" else "右"}侧位优先于相邻/隔行；" +
+                (if (isDemotedRight(choice))
+                    "右侧单区放不下整句、只剩扩展框 → 扩展框让位：排到相邻/隔行之后，" +
+                        "没有更近位置才兜底；"
+                 else
+                    "${if (choice.side == NoteSide.LEFT) "左" else "右"}侧位优先于相邻/隔行；") +
                     "距离按字数=${choice.charDistance}，侧位优先档=${choice.sidePrefRank}" +
-                    "（原文含行首字符左侧优先 / 末字偏离行末小于 ${NOTE_SIDE_RIGHT_PREF_DEV_CHARS} 字右侧优先，不论距离排先），" +
+                    "（原文含行首字符左侧优先 / 末字偏离行末小于 ${NOTE_SIDE_RIGHT_PREF_DEV_CHARS} 字右侧优先，不论距离排先；" +
+                    "右侧优先只在右侧单区放得下整句时成立，只能扩框时作废、由距离接手），" +
                     "同距右优先左；" +
                     "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（1em 放不下整句的回退）" else "1em（透明框折算到可见字缘）"}"
             choice.slotClass == NoteSlotClass.ADJACENT ->

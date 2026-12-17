@@ -151,7 +151,8 @@ internal fun noteSlotOrder(): Comparator<NoteSlotCandidate> =
 /**
  * 把一条批注的所有候选位置按名次排好（方案 §3.1～§3.3）。
  *
- * 只收**整句放得下**的位置：合并（§3.5）是下一步的事，这一版放不下就直接不生成候选。
+ * 单区候选只收**整句放得下**的位置；放不下先试跨区合并（§3.5，2026-12-17 用户定口：
+ * 「放不下 → 先试合并」对所有位置都有效——侧位与竖直位都试），合并也排不完就不生成候选。
  * 1em 规则在这里落地（留白从空白区的可见边界量起，透明框按可见字缘折算）：
  *
  * - 侧位：`note.right ≤ 区右缘 − 1em` / `note.left ≥ 区左缘 + 1em`；1em 放不下整句时
@@ -307,13 +308,13 @@ internal fun noteSlotCandidates(
         val belowSkipped: Int? = if (eff > first) eff - first - 1 else null
         if (aboveSkipped != null) {
             addVertical(
-                out, region, ink, lines, metrics, sizer, aboveSpan,
+                out, region, ink, lines, regions, metrics, sizer, aboveSpan,
                 distance = aboveSkipped, isAbove = true,
             )
         }
         if (belowSkipped != null) {
             addVertical(
-                out, region, ink, lines, metrics, sizer, belowSpan,
+                out, region, ink, lines, regions, metrics, sizer, belowSpan,
                 distance = belowSkipped, isAbove = false,
             )
         }
@@ -479,6 +480,8 @@ private fun cornerSideOf(
 
 /**
  * 竖直方向（上 / 下）的候选：先按四个斜角生成，错不开 1em 时才退成正上 / 正下；隔行只有正上 / 正下。
+ * 整句放不进一个区时**先试跨区合并**（§3.5；2026-12-17 用户定口：「放不下 → 先试合并」
+ * 对所有位置都有效），合并也排不完就不生成这个候选。
  *
  * @param span **锚行**（上方 = 首行 / 下方 = 末行）的选中墨迹范围（左、右）：角位的 1em 错开、
  *   横向对齐与重叠名次都按它量，不按整段选区的并集（2026-12-16 用户定口：批注要与
@@ -489,6 +492,7 @@ private fun addVertical(
     region: NoteBlankRegion,
     ink: NoteInk,
     lines: List<NoteTextLine>,
+    regions: List<NoteBlankRegion>,
     metrics: NoteMetrics,
     sizer: NoteTextSizer,
     span: Pair<Float, Float>,
@@ -504,6 +508,51 @@ private fun addVertical(
     val maxH = area.height
     val anchor = anchorLineOf(region, lines)
     val cornerSlots = ArrayList<VerticalSlot>(2)
+
+    // 整句放不进这个区：从源段（按给定的横向基准摆好、只排得下前几句）向远离原文的方向
+    // 并区（§3.5）。合并排完整个句子才生成候选；排不完返回 null，调用方换下一个候选。
+    fun tryMerge(maxW: Float, originLeft: (Float) -> Float) {
+        val partial = noteBoxFit(ink.text, metrics, maxW, maxH, sizer)
+        if (partial.lines <= 0 || partial.shownChars <= 0) return
+        val top = verticalTop(area, lines, anchor, partial.lines, partial.height, isAbove, metrics)
+        val left = originLeft(partial.width)
+        val rect = Rect(left, top, left + partial.width, top + partial.height)
+        // 源段的方向与通道按单槽同一把尺判：角位看框相对锚行选区的突出，正上 / 正下留纵向 1em。
+        val side = if (slotClass == NoteSlotClass.ADJACENT) {
+            cornerSideOf(rect, ax1, ax2, gap, isAbove)
+        } else {
+            if (isAbove) NoteSide.ABOVE else NoteSide.BELOW
+        }
+        val corridor = when (side) {
+            NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT ->
+                Rect(rect.left - gap, rect.top, rect.left, rect.bottom)
+            NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
+                Rect(rect.right, rect.top, rect.right + gap, rect.bottom)
+            NoteSide.ABOVE ->
+                Rect(rect.left, rect.bottom, rect.right, rect.bottom + em)
+            else ->
+                Rect(rect.left, rect.top - em, rect.right, rect.top)
+        }
+        val merged = mergeVerticalNote(
+            ink = ink,
+            regions = regions,
+            lines = lines,
+            chainFrom = region,
+            isAbove = isAbove,
+            x1 = ink.rects.minOf { it.left },
+            x2 = ink.rects.maxOf { it.right },
+            firstRect = rect,
+            firstBox = partial,
+            side = side,
+            slotClass = slotClass,
+            lineDistance = distance,
+            span = span,
+            corridor = corridor,
+            metrics = metrics,
+            sizer = sizer,
+        )
+        if (merged != null) out += merged
+    }
 
     if (slotClass == NoteSlotClass.ADJACENT) {
         // 右上 / 右下：框左缘在锚行选区左缘与区左界两者更靠右的基础上再留 1em。
@@ -521,6 +570,8 @@ private fun addVertical(
                     rect,
                     box.lines,
                 )
+            } else {
+                tryMerge(maxW) { left }
             }
         }
         // 左上 / 左下：框右缘在锚行选区右缘与区右界两者更靠左的基础上再留 1em；
@@ -537,6 +588,8 @@ private fun addVertical(
                     rect,
                     box.lines,
                 )
+            } else {
+                tryMerge(leftMaxW) { w -> right - w }
             }
         }
     }
@@ -546,14 +599,18 @@ private fun addVertical(
         // （2026-12-17 用户定口复核：隔行不存在角位，相邻不存在正上 / 正下）。
         if (slotClass == NoteSlotClass.ADJACENT) return
         val box = noteBoxFit(ink.text, metrics, area.width, maxH, sizer, completeOnly = true)
-        if (!box.complete) return
-        val left = ax1.coerceIn(area.left, max(area.left, area.right - box.width))
-        val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
-        cornerSlots += VerticalSlot(
-            if (isAbove) NoteSide.ABOVE else NoteSide.BELOW,
-            Rect(left, top, left + box.width, top + box.height),
-            box.lines,
-        )
+        if (box.complete) {
+            val left = ax1.coerceIn(area.left, max(area.left, area.right - box.width))
+            val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+            cornerSlots += VerticalSlot(
+                if (isAbove) NoteSide.ABOVE else NoteSide.BELOW,
+                Rect(left, top, left + box.width, top + box.height),
+                box.lines,
+            )
+        } else {
+            // 整句放不进一行带：先试向下 / 向上并区（§3.5），排不完就不生成。
+            tryMerge(area.width) { w -> ax1.coerceIn(area.left, max(area.left, area.right - w)) }
+        }
     }
 
     for (v in cornerSlots) {
@@ -595,7 +652,7 @@ private fun addVertical(
  *
  * @return 框顶 y（已夹进区里）。
  */
-private fun verticalTop(
+internal fun verticalTop(
     area: Rect,
     lines: List<NoteTextLine>,
     anchor: Int,
@@ -618,7 +675,7 @@ private fun clampTop(top: Float, height: Float, area: Rect): Float =
     top.coerceIn(area.top, max(area.top, area.bottom - height))
 
 /** 区的锚定行：空行区 / 段间距区没有锚定行（§3.4）。 */
-private fun anchorLineOf(region: NoteBlankRegion, lines: List<NoteTextLine>): Int {
+internal fun anchorLineOf(region: NoteBlankRegion, lines: List<NoteTextLine>): Int {
     if (region.kind == NoteRegionKind.PARAGRAPH_GAP) return -1
     val line = lines.getOrNull(region.lineIndex) ?: return -1
     return if (line.blank) -1 else region.lineIndex

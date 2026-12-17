@@ -375,6 +375,16 @@ private val ARROW_ARC_FALLOFFS = floatArrayOf(0.55f, 0.4f, 0.25f)
 /** 弧线采样成几段短弦（交叉判定、已画引线索引只认线段）。 */
 private const val ARROW_CURVE_SAMPLES: Int = 12
 
+/**
+ * 角位「竖—横—竖」收弧的**末腿**最短长度（px）：低于它不收成弧（2026-12-18 用户定口）。
+ *
+ * 两三像素的末腿收出的弧根本看不见，箭头中轴却被小钩拉斜一截，跟横线错开——
+ * 读者看到的就是「箭头与横线对不齐」（真机「就像」的钩子只有 2px）。这种末腿直接走
+ * 「省掉末折」：箭头沿横段、停选区框外，与横线共线。12-08 定口的斜指圆弧
+ * （真机 7px 腿、行间空档 12px）不受影响。正右 / 正左同行的竖横竖不适用（12-12 定口）。
+ */
+private const val ARROW_TAIL_LEG_MIN_PX: Float = 5f
+
 /** 折线最多四个拐点（5 段，§6.2）：首末段必须各自垂直于框边，绕过整条图形带时要多一个折。 */
 private const val ARROW_MAX_BENDS: Int = 4
 
@@ -5652,12 +5662,29 @@ internal fun routeNoteArrow(
             path
         }
         // 其他短腿折线（竖—横—竖等）把短腿那一折换成顺滑圆弧，连接直线段并弯向目标。
+        // 角位的末腿太短（<5px）不收弧：弧看不见、箭头被小钩拉斜跟横线对不齐（2026-12-18
+        // 用户定口，真机「就像」），交给下面的省末折；正右 / 正左同行的竖横竖是 12-12
+        // 定口的标准画法，hairline 腿照旧收弧、竖着落进收角带，不设这个门槛。
         if (target != null && chosen.clear) {
-            roundedFromElbow(chosen.points, bubbleEm, target, bubble, drawnIndex, scan, order)?.let { return it }
+            val minTail = if (cornerFamily) ARROW_TAIL_LEG_MIN_PX else 1f
+            roundedFromElbow(chosen.points, bubbleEm, target, bubble, drawnIndex, scan, order, minTail)
+                ?.let { return it }
         }
         // 正上 / 正下保留竖着收尾的末折：省掉它，线就横着戳在字边上了（2026-12-07 用户定口）。
-        // 左右两侧同理：末折一省，箭头就悬在两行之间的空白里，哪儿也不指（真机「变化」）。
-        val keepTail = verticalArrow || arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
+        // 左右两侧**单行**批注不再一律保末折（2026-12-18 用户定口，推翻 12-07 的后半句）：
+        // 行距紧时末折只剩两三个像素，箭头被夹到 1px 等于没有、还跟横线垂直——「箭头与横线
+        // 对不齐」（真机「尝试」：noteLines=1、singleRow、RIGHT，末折 2px）。这种末折画不下
+        // 箭头、弧又因首腿太短画不了（roundedFromElbow 要 legA≥1px）时，省掉末折，横箭头停
+        // 选区框外 2px、与横段同向。
+        // **多行批注或跨行选区不适用**：那些引线靠末折竖着落进目标行 / 走廊，省掉末折后横段
+        // 会被 stopOutsideInk 拉回选区并集边框，指错行（违反规则第 6 条「指选区末尾」；单测
+        // 「multi line note falls back to the first line」就是这么回归的）。末折够长时
+        // withoutUndrawableTail 本来就不动，照旧竖着进。
+        val isSideArrow = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
+        val pureSingleLineSide = isSideArrow && singleRowSelection && noteLines == 1
+        // 角位与正上 / 正下之外，只有「单行选区 + 单行批注」的左右侧才省末折；多行 / 跨行
+        // 与角位照旧保末折（角位本来就保不住，这里 false 与 12-07 之前一致）。
+        val keepTail = verticalArrow || (isSideArrow && !pureSingleLineSide)
         val trimmed = if (keepTail) chosen else chosen.withoutUndrawableTail(lineH)
         // 末折被省掉时，剩下的横段先离框边远一点（不然就是框底下一条平行的影子），
         // 再只走到最近那条选区边框外（箭头叠在选区底色上就看不见了）。
@@ -8620,6 +8647,8 @@ private fun roundedFromElbow(
     /** 段扫描累加器（与折线量测共用一份，见 [ArrowSegmentScan]）。 */
     scan: ArrowSegmentScan,
     order: Int,
+    /** 末腿低于这个长度就不收成弧（1 = 不设门槛）；角位传 [ARROW_TAIL_LEG_MIN_PX]。 */
+    minTailLeg: Float = 1f,
 ): NoteArrow.Rounded? {
     val short = if (em > 0f) em else 0f
     if (short <= 0f) return null
@@ -8635,6 +8664,12 @@ private fun roundedFromElbow(
     val legB = abs(d.y - c.y)
     val run = abs(c.x - b.x)
     if (legA < 1f || legB < 1f || run < 8f) return null
+    // 角位的末腿太短不收成弧（2026-12-18 用户定口）：两三像素的弧看不见，箭头中轴却被
+    // 小钩拉斜、跟横线错开一截（真机「就像」的钩子只有 2px）；这种末腿交给「省掉末折」，
+    // 箭头沿横段走、停选区框外，与横线对齐。12-08 定口的斜指圆弧（真机 7px 腿）不受影响。
+    // **正右 / 正左同行不适用**：那是 12-12 定口的竖横竖标准画法，hairline 腿也收弧、
+    // 竖着落进目标字收角带（见 [ARROW_TAIL_LEG_MIN_PX] 与 routeNoteArrow 的 minTailLeg）。
+    if (minTailLeg > 1f && legB < minTailLeg) return null
     val firstShort = legA <= short
     val tailShort = legB <= short || legB < noteShortTailPx(em)
     if (!firstShort && !tailShort) return null

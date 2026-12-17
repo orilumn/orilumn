@@ -2986,6 +2986,50 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `single line side note drops the hairline tail and stops outside the selection`() {
+        // 2026-12-18 用户定口（推翻 12-07「左右侧保末折」的后半句）：行距紧时末折只剩两三个
+        // 像素，箭头被夹到 1px 等于没有、还跟横线垂直——「箭头与横线对不齐」。真机「尝试」：
+        // RIGHT、单行选区、noteLines=1，竖横竖的末折 2px、首腿 0.6px（收不了弧）。省掉末折，
+        // 横箭头停选区右框外 2px、与横段同向。对照「multi line note …」两条：多行 / 跨行靠
+        // 末折落进目标行，省掉会指错行，照旧保末折。
+        val ink = rect(309.5f, 1285f, 401.5f, 1354f)
+        // 选区右侧、框左侧的同一行正文：挡住「从框竖直中点横出去」的那条线（单行侧默认中点
+        // 出线，2026-12-11），引线退回框底竖着出、走行间走廊——真机「尝试」正是这布局，
+        // 于是末折只剩 2px、首腿 0.6px。
+        val row = listOf(
+            rect(405f, 1285f, 448f, 1354f),
+            rect(452f, 1285f, 495f, 1354f),
+            rect(499f, 1285f, 542f, 1354f),
+            rect(546f, 1285f, 589f, 1354f),
+        )
+        // 紧邻的下一行：与上行之间只留 4px 缝（1354..1358），行间走廊落在 1356.8、正好贴着
+        // 框底 1356.5——竖着出框只 0.3px（首腿 hairline，roundedFromElbow 的 legA≥1 门槛直接
+        // 拒弧）、末折扎进选区底 2.8px（< shortTail，省掉）。
+        val belowRow = listOf(
+            rect(360f, 1358f, 430f, 1427f),
+            rect(434f, 1358f, 504f, 1427f),
+            rect(508f, 1358f, 578f, 1427f),
+            rect(582f, 1358f, 640f, 1427f),
+        )
+        val arrow = routeNoteArrow(
+            bubble = rect(599.8f, 1298.7f, 875.6f, 1356.5f),
+            inkRects = listOf(ink),
+            glyphs = listOf(ink) + row + belowRow,
+            lineH = 69f,
+            side = NoteSide.RIGHT,
+            lineBoxes = listOf(rect(0f, 1285f, 1920f, 1354f), rect(0f, 1358f, 1920f, 1427f)),
+            targetInk = listOf(ink),
+            noteLines = 1,
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertFalse("单行侧 hairline 末折不收弧（收弧箭头就被小钩拉斜、跟横线对不齐）：$arrow", arrow is NoteArrow.Rounded)
+        assertEquals("横箭头停选区右框外 2px：$pts", 401.5f + 2f, pts.last().x, 0.5f)
+        val d = endDir(arrow)
+        assertTrue("箭头要沿横段指（与横线同向才是对齐）：$d", abs(d.y) < 0.5f && abs(d.x) > 0.5f)
+    }
+
+    @Test
     fun `blocked side note goes over the line instead of squeezing past the word`() {
         // 真机第 8 + 2 条：左右两侧与文字之间有字阻隔时，规则第 2 条要「下横上 / 上横下」：
         // 竖着从框的上 / 下边出去、沿行间横穿、再竖着进目标字，而不是横出 → 竖走 → 横进的之字形。

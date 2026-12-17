@@ -272,6 +272,10 @@ internal fun expandedSlot(
     }
     val rect = Rect(left, top, right, top + box.height)
     val em = metrics.em
+    // 侧位 / 角位的横向通道由 addSideRegionSlots 消费；**正上 / 正下的竖直通道当前没有
+    // 消费方**——竖直候选的通道一律由 addVertical 按「框与锚字的横向交集带」重算
+    // （§4.3，2026-12-17 用户定口，见 noteVerticalCorridor）。以后要消费这个分支，
+    // 先对齐同一口径，别退回框全宽。
     val corridor = when {
         rightFamily -> Rect(rect.left - reservX, rect.top, rect.left, rect.bottom)
         leftFamily -> Rect(rect.right, rect.top, rect.right + reservX, rect.bottom)

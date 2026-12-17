@@ -532,6 +532,33 @@ private fun cornerSideOf(
 }
 
 /**
+ * 正上 / 正下 / 隔行的竖直通道（方案 §4.3，2026-12-17 用户定口）：引线的竖直落点必在
+ * 锚行选中字上（[ax1] / [ax2] 就是那个范围，与 §3.3 同一把尺，定位时即可知），通道只留
+ * **框与锚字的横向交集带**；按框全宽留会把框上 / 下方整条行带锁成两条批注之间的固定
+ * 间隙——恰是 §4.3 开头禁止的东西（2026-12-17 真机 ch=373：39 字隔行向下的扩展框按
+ * 全宽留通道，把放得下的正右单区候选挤出 22em 到页边距，引线还与扩展框的引线交叉）。
+ * 框与锚字横向不相交（引线只能从侧面绕）时退回按框全宽留。
+ */
+private fun noteVerticalCorridor(
+    rect: Rect,
+    ax1: Float,
+    ax2: Float,
+    em: Float,
+    bandAbove: Boolean,
+): Rect {
+    val lo = max(rect.left, ax1)
+    val hi = min(rect.right, ax2)
+    val overlapped = hi > lo + NOTE_GEOM_EPS
+    val x1 = if (overlapped) lo else rect.left
+    val x2 = if (overlapped) hi else rect.right
+    return if (bandAbove) {
+        Rect(x1, rect.top - em, x2, rect.top)
+    } else {
+        Rect(x1, rect.bottom, x2, rect.bottom + em)
+    }
+}
+
+/**
  * 竖直方向（上 / 下）的候选：先按四个斜角生成，错不开 1em 时才退成正上 / 正下；隔行只有正上 / 正下。
  * 整句放不进一个区时，逐个串连续空白区向外扩出**一个矩形框**（§3.5，2026-12-17 用户定口：
  * 方向远离原文——正下 / 下角位向下、正上 / 上角位向上；顶满版心的行切断连续性）。
@@ -660,15 +687,17 @@ private fun addVertical(
         ).toInt()
         // 1em 通道（方案 §4.3）：角位 / 侧位是横向，正上 / 正下是纵向；贴着**框自己**那条
         // 朝原文的边，别人才不会挤进框与原文之间把引线走廊堵住。
+        // 竖直通道的宽度取框与锚字的横向交集带（[noteVerticalCorridor]），不按框全宽——
+        // 全宽会把框上下整条行带锁成两条批注之间的固定间隙（2026-12-17 真机 ch=373）。
         val corridor = when (v.side) {
             NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT ->
                 Rect(v.rect.left - gap, v.rect.top, v.rect.left, v.rect.bottom)
             NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
                 Rect(v.rect.right, v.rect.top, v.rect.right + gap, v.rect.bottom)
             NoteSide.ABOVE ->
-                Rect(v.rect.left, v.rect.bottom, v.rect.right, v.rect.bottom + em)
+                noteVerticalCorridor(v.rect, ax1, ax2, em, bandAbove = false)
             else ->
-                Rect(v.rect.left, v.rect.top - em, v.rect.right, v.rect.top)
+                noteVerticalCorridor(v.rect, ax1, ax2, em, bandAbove = true)
         }
         out += NoteSlotCandidate(
             annotationId = ink.annotationId,

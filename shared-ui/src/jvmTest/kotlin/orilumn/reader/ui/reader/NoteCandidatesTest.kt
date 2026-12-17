@@ -455,6 +455,60 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `隔行正下的竖直通道只留框与锚字的横向交集带`() {
+        // 真机 2026-12-17 ch=373：长批注的隔行向下扩展框远宽于锚字，旧口径的竖直通道按
+        // 框全宽留，一路压进框上方那条行带，把锚行正右的单区候选挤了出去（短批注被赶到
+        // 22em 外的页边距）。竖直通道只留框与锚字的横向交集带——引线的竖直落点必在锚字上。
+        val lines = listOf(
+            line(0f, 40f, blockId = 0, charLast = 20),
+            line(80f, 120f, blockId = 1, index = 1, charLast = 20),
+            line(160f, 200f, blockId = 2, index = 2, charLast = 20),
+            line(240f, 280f, blockId = 3, index = 3, charLast = 20),
+        )
+        // 锚字在行 2（100→140）；正下隔行的区在行 4，框一行放得下 10 个字、远宽于锚字。
+        val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 8, text = "一二三四五六七八九十")
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(0f, 240f, 600f, 280f), lineIndex = 3)),
+        )
+        val c = list.single()
+        assertEquals(NoteSlotClass.SKIP_LINE, c.slotClass)
+        assertTrue("框必须宽于锚字，否则本用例测不到收窄：${c.rect}", c.rect.right > 140.5f)
+        assertEquals(
+            "竖直通道 = 框与锚字的交集带（100→140），不是框全宽",
+            rect(100f, c.rect.top - metrics.em, 140f, c.rect.top),
+            c.corridor.at(c.rect),
+        )
+    }
+
+    @Test
+    fun `框与锚字横向不相交时竖直通道退回框全宽`() {
+        // 例外支：区整体在锚字右侧，框与锚字横向无交集（引线只能从侧面绕），
+        // 通道退回按框全宽留（保守，与旧口径一致）。
+        val lines = listOf(
+            line(0f, 40f, blockId = 0, charLast = 20),
+            line(80f, 120f, blockId = 1, index = 1, charLast = 20),
+            line(160f, 200f, blockId = 2, index = 2, charLast = 20),
+            line(240f, 280f, blockId = 3, index = 3, charLast = 20),
+        )
+        val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 8, text = "一二三四五六七八九十")
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(300f, 240f, 600f, 280f), lineIndex = 3)),
+        )
+        val c = list.single()
+        // 框左缘 = 锚字左缘 100 夹进区 [300, 600−框宽] → 300。
+        assertEquals(300f, c.rect.left, 0.01f)
+        assertEquals(
+            "无交集 → 通道退回框全宽",
+            rect(c.rect.left, c.rect.top - metrics.em, c.rect.right, c.rect.top),
+            c.corridor.at(c.rect),
+        )
+    }
+
+    @Test
     fun `透明框的侧位留白从空白区的可见边界量起`() {
         // 真机「了」：高亮带边 170 比末字墨迹 140 宽，旧逻辑按墨迹量再夹到区边，
         // 结果框边直接贴住高亮带。现在 1em 从区的可见边界量起，可见字缘离区边正好 1em。

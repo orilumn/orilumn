@@ -302,4 +302,81 @@ class NoteBlankPlacementRegressionsTest {
         )
         assertEquals(788f + m.sideGap, bubble.leftPx + m.padX, 0.5f)
     }
+
+    @Test
+    fun `隔行向下扩展框的收窄通道不挤掉上一行锚点的正右候选`() {
+        // 真机 2026-12-17 ch=373 页 4274-4889（世界按日志几何等比搭）：
+        // 长批注 45 字（锚「修复」在行 18），任何单区放不下整句，串 20/21 行右侧扩成两行框；
+        // 短批注 4 字（锚「变化呢？」在行 19 行尾附近），第一候选是本行正右单区。
+        // 旧口径：扩展框的竖直通道按框全宽留（框顶上方 1em 整条 604.5→1819.4），
+        // 压住短批注的正右槽位 → §4.1 长先占 → 短批注被挤去 22em 外的左边距，引线还交叉。
+        // 新口径（§4.3，2026-12-17）：竖直通道只留框与锚字（「修复」677→769）的交集带，
+        // 正右槽位不再冲突，两条各就各位。
+        // 正文字号 57.22：真机旁注字号 ≈41.2（扩展框高 113.8 ÷ 2 行），57.22 × 0.72 ≈ 41.2。
+        val body = 57.22f
+        // 行盒与墨迹缘取自真机 NOTE-DBG-LINE（i=17..22）。
+        val lines = listOf(
+            NoteTextLine(rect(125f, 1423f, 1715f, 1492f), 0, 0, 0, 34, 1477.5f, inkTop = 1437.5f, inkBottom = 1486.5f, inkLeft = 128f, inkRight = 1715f),
+            NoteTextLine(rect(125f, 1492f, 1091f, 1561f), 0, 1, 0, 20, 1546.5f, inkTop = 1506.5f, inkBottom = 1555.5f, inkLeft = 130f, inkRight = 1064f),
+            NoteTextLine(rect(217.5f, 1561f, 1367.5f, 1630f), 0, 2, 0, 24, 1615.5f, inkTop = 1575.5f, inkBottom = 1624.5f, inkLeft = 240.5f, inkRight = 1345.5f),
+            NoteTextLine(rect(217.5f, 1630f, 631.5f, 1699f), 0, 3, 0, 8, 1684.5f, inkTop = 1644.5f, inkBottom = 1693.5f, inkLeft = 217.5f, inkRight = 604.5f),
+            NoteTextLine(rect(217.5f, 1699f, 493.5f, 1768f), 0, 4, 0, 5, 1753.5f, inkTop = 1713.5f, inkBottom = 1762.5f, inkLeft = 218.5f, inkRight = 462.5f),
+            NoteTextLine(rect(217.5f, 1768f, 1715f, 1837f), 0, 5, 0, 32, 1822.5f, inkTop = 1782.5f, inkBottom = 1831.5f, inkLeft = 218.5f, inkRight = 1715f),
+        )
+        val textInk = lines.map { rect(it.inkLeft, it.inkTop, it.inkRight, it.inkBottom) }
+        val notes = listOf(
+            NoteInk(
+                annotationId = 1L,
+                text = "还是要改成距离优先，页面/段落上方优先，短行右侧优先，折行少优先。空间不足直接折叠成图标。",
+                argb = 0xff1e88e4.toInt(),
+                rects = listOf(rect(677f, 1492f, 769f, 1561f)),
+                charStart = 12,
+                charEnd = 14,
+            ),
+            NoteInk(
+                annotationId = 2L,
+                text = "弹性形变",
+                argb = 0xfffb8c00.toInt(),
+                rects = listOf(rect(1137.5f, 1561f, 1321.5f, 1630f)),
+                charStart = 19,
+                charEnd = 23,
+            ),
+        )
+        val placed = noteBubblePlacements(
+            noteInk = notes,
+            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = textInk),
+            contentLeft = 20.6f,
+            contentRight = 1819.4f,
+            contentBottom = 1900f,
+            pageRight = 1840f,
+            fontPx = body,
+            pageBottom = 1900f,
+            noteFramed = false,
+            contentTop = 1423f,
+        )
+        val short = placed.single { it.annotationId == 2L }
+        val long = placed.single { it.annotationId == 1L }
+
+        assertFalse("短批注不能退回小图标：$short", short.compact)
+        assertFalse("长批注不能退回小图标：$long", long.compact)
+        assertEquals("短批注一行放下", 1, short.maxLines)
+        assertEquals("长批注在扩展框里两行", 2, long.maxLines)
+        assertTrue(
+            "短批注应落在自己这行的正右空白（锚字右缘 1321.5 之外），实际 left=${short.leftPx}",
+            short.leftPx > 1321.5f,
+        )
+        assertTrue(
+            "短批注纵向应在本行行带里（1555.5–1644.5），实际 top=${short.topPx}",
+            short.topPx >= 1551f && short.topPx < 1645f,
+        )
+        assertTrue(
+            "长批注框应在下方两行（顶 1643.7 附近），实际 top=${long.topPx}",
+            long.topPx > 1630f && long.topPx < 1700f,
+        )
+        val overlapX = minOf(short.leftPx + short.widthPx, long.leftPx + long.widthPx) -
+            maxOf(short.leftPx, long.leftPx)
+        val overlapY = minOf(short.topPx + short.heightPx, long.topPx + long.heightPx) -
+            maxOf(short.topPx, long.topPx)
+        assertTrue("两条批注不该叠在一起（重叠 ${overlapX}×${overlapY}）", overlapX <= 0f || overlapY <= 0f)
+    }
 }

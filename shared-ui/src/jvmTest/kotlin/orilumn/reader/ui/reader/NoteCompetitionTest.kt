@@ -10,7 +10,8 @@ import org.junit.Test
  *
  * 覆盖：全部放得下时按原文位置分配（不按长短抢位）、放不下时先取最多条数再长优先、
  * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠、1em 通道被占时少放一条、
- * 输的那条沿自己的候选链找次优位置。
+ * 输的那条沿自己的候选链找次优位置；以及 §4.4 合并批注与已放批注的冲突裁决
+ * （长优先挤掉已放的、更短的不挤、占通道同样算冲突、一次挤掉多条）。
  */
 class NoteCompetitionTest {
 
@@ -249,5 +250,174 @@ class NoteCompetitionTest {
             metrics = metrics,
         )
         assertEquals(setOf(1L), placed.keys)
+    }
+
+    // ── §4.4（2026-12-17 用户定口：竞争条件按 §4.1 / §4.3）：合并批注与已放批注冲突时
+    //    按「长 → 原文顺序 → id」裁决，输家（含已放好的）回自己的候选链找次优。
+
+    /** 手工造一个跨区合并候选：各段给 (regionId, rect)，通道默认在框上方 1em（正下族）。 */
+    private fun mergedCandidate(
+        id: Long,
+        rect: Rect,
+        segments: List<Pair<Int, Rect>>,
+        side: NoteSide = NoteSide.BELOW,
+        corridorLeft: Boolean = false,
+    ): NoteSlotCandidate {
+        val c = if (corridorLeft) {
+            Rect(rect.left - metrics.em, rect.top, rect.left, rect.bottom)
+        } else {
+            Rect(rect.left, rect.top - metrics.em, rect.right, rect.top)
+        }
+        return NoteSlotCandidate(
+            annotationId = id,
+            regionId = segments.first().first,
+            rect = rect,
+            side = side,
+            slotClass = NoteSlotClass.SKIP_LINE,
+            lines = segments.size,
+            corridor = NoteCorridor(
+                left = c.left - rect.left,
+                top = c.top - rect.top,
+                right = c.right - rect.left,
+                bottom = c.bottom - rect.top,
+            ),
+            segments = segments.map { (rid, r) -> NoteSlotSegment(rid, r, 1, 20) },
+        )
+    }
+
+    @Test
+    fun `合并批注与已放批注冲突时按长优先裁决，挤掉的走自己的次优`() {
+        // 区 0 窄，只放得下短批注的单区框；长批注只有跨区合并候选，框正压着短批注。
+        // §4.1 长优先：合并批注占位，短批注被挤到区 1 的次优（2026-12-17 用户定口）。
+        val tight = region(id = 0, rect = Rect(200f, 0f, 320f, 40f))
+        val roomy = region(id = 1, rect = Rect(200f, 60f, 500f, 100f))
+        val shortC = candidate(2L, Rect(216f, 5f, 300f, 25f), regionId = 0)
+        val shortNext = candidate(2L, Rect(216f, 65f, 300f, 85f), regionId = 1)
+        val merged = mergedCandidate(
+            1L,
+            Rect(216f, 5f, 420f, 25f),
+            listOf(0 to Rect(216f, 5f, 300f, 25f), 1 to Rect(300f, 5f, 420f, 25f)),
+        )
+        val notes = listOf(
+            NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
+            NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
+        )
+        val chains = mapOf(
+            1L to listOf(merged),
+            2L to listOf(shortC, shortNext),
+        )
+        val evictedBy = HashMap<Long, Long>()
+        val placed = assignNoteSlots(notes, chains, listOf(tight, roomy), metrics, evictedBy)
+        assertEquals(setOf(1L, 2L), placed.keys)
+        assertEquals("长合并批注占上位", merged.rect, placed.getValue(1L).rect)
+        assertEquals("短批注被挤到次优区", 1, placed.getValue(2L).regionId)
+        assertEquals(shortNext.rect, placed.getValue(2L).rect)
+        assertEquals(1L, evictedBy[2L])
+        // 同一输入重跑一遍，结果必须逐字相同（稳定性）。
+        val again = assignNoteSlots(notes, chains, listOf(tight, roomy), metrics)
+        assertEquals(placed.keys, again.keys)
+        assertEquals(placed.getValue(1L).rect, again.getValue(1L).rect)
+        assertEquals(placed.getValue(2L).rect, again.getValue(2L).rect)
+    }
+
+    @Test
+    fun `合并批注比已放批注短就不挤，自己认输走下一个候选`() {
+        // 同一块空间：合并的只有 1 字、已放的那条 9 字——§4.1 长优先反过来，
+        // 合并批注挤不动已放的，自己沿候选链认输（链走完 = 不落位 → 小图标）。
+        val tight = region(id = 0, rect = Rect(200f, 0f, 320f, 40f))
+        val roomy = region(id = 1, rect = Rect(200f, 60f, 500f, 100f))
+        val shortC = candidate(2L, Rect(216f, 5f, 300f, 25f), regionId = 0)
+        val merged = mergedCandidate(
+            1L,
+            Rect(216f, 5f, 420f, 25f),
+            listOf(0 to Rect(216f, 5f, 300f, 25f), 1 to Rect(300f, 5f, 420f, 25f)),
+        )
+        val notes = listOf(
+            NoteInk(annotationId = 1L, text = "短", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
+            NoteInk(annotationId = 2L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
+        )
+        val evictedBy = HashMap<Long, Long>()
+        val placed = assignNoteSlots(
+            notes,
+            mapOf(1L to listOf(merged), 2L to listOf(shortC)),
+            listOf(tight, roomy),
+            metrics,
+            evictedBy,
+        )
+        assertEquals("只有长的那条落位", setOf(2L), placed.keys)
+        assertEquals(shortC.rect, placed.getValue(2L).rect)
+        assertTrue("不许挤掉已放的", evictedBy.isEmpty())
+    }
+
+    @Test
+    fun `占住已放批注的 1em 通道同样算冲突，按长优先挤掉`() {
+        // 合并批注的框与已放框隔着 10px（远大于 marginX），但自己的 1em 通道压上去了：
+        // §4.3「占住别人的通道不算同时放下」→ 进 §4.1 竞争，长的赢。
+        val zero = region(id = 0, rect = Rect(200f, 0f, 360f, 40f))
+        val one = region(id = 1, rect = Rect(360f, 0f, 500f, 40f))
+        val roomy = region(id = 2, rect = Rect(200f, 60f, 500f, 100f))
+        val shortC = candidate(2L, Rect(216f, 5f, 300f, 25f), regionId = 0)
+        val shortNext = candidate(2L, Rect(216f, 65f, 300f, 85f), regionId = 2)
+        val merged = mergedCandidate(
+            1L,
+            Rect(310f, 5f, 430f, 25f),
+            listOf(0 to Rect(310f, 5f, 360f, 25f), 1 to Rect(360f, 5f, 430f, 25f)),
+            side = NoteSide.RIGHT,
+            corridorLeft = true,
+        )
+        val notes = listOf(
+            NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
+            NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
+        )
+        val evictedBy = HashMap<Long, Long>()
+        val placed = assignNoteSlots(
+            notes,
+            mapOf(1L to listOf(merged), 2L to listOf(shortC, shortNext)),
+            listOf(zero, one, roomy),
+            metrics,
+            evictedBy,
+        )
+        assertEquals(setOf(1L, 2L), placed.keys)
+        assertEquals("通道冲突也要按长优先裁决", merged.rect, placed.getValue(1L).rect)
+        assertEquals("被挤掉的是短批注、挤它的是长合并批注", 1L, evictedBy[2L])
+        assertEquals("挤掉的走次优", shortNext.rect, placed.getValue(2L).rect)
+    }
+
+    @Test
+    fun `合并批注同时挤掉两条更弱的已放批注，两条各自找次优`() {
+        val zero = region(id = 0, rect = Rect(200f, 0f, 310f, 40f))
+        val one = region(id = 1, rect = Rect(310f, 0f, 500f, 40f))
+        val roomy = region(id = 2, rect = Rect(200f, 60f, 500f, 100f))
+        val aC = candidate(2L, Rect(216f, 5f, 300f, 25f), regionId = 0)
+        val bC = candidate(3L, Rect(320f, 5f, 400f, 25f), regionId = 1)
+        val aNext = candidate(2L, Rect(216f, 65f, 300f, 85f), regionId = 2)
+        val bNext = candidate(3L, Rect(320f, 65f, 400f, 85f), regionId = 2)
+        val merged = mergedCandidate(
+            1L,
+            Rect(216f, 5f, 430f, 25f),
+            listOf(0 to Rect(216f, 5f, 310f, 25f), 1 to Rect(310f, 5f, 430f, 25f)),
+        )
+        val notes = listOf(
+            NoteInk(annotationId = 1L, text = "很长很长很长很长很长的批注", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
+            NoteInk(annotationId = 2L, text = "中等长度的一条批注", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
+            NoteInk(annotationId = 3L, text = "短", argb = 0, rects = listOf(Rect(100f, 60f, 196f, 80f))),
+        )
+        val evictedBy = HashMap<Long, Long>()
+        val placed = assignNoteSlots(
+            notes,
+            mapOf(
+                1L to listOf(merged),
+                2L to listOf(aC, aNext),
+                3L to listOf(bC, bNext),
+            ),
+            listOf(zero, one, roomy),
+            metrics,
+            evictedBy,
+        )
+        assertEquals(setOf(1L, 2L, 3L), placed.keys)
+        assertEquals(merged.rect, placed.getValue(1L).rect)
+        assertEquals(mapOf(2L to 1L, 3L to 1L), evictedBy)
+        assertEquals(aNext.rect, placed.getValue(2L).rect)
+        assertEquals(bNext.rect, placed.getValue(3L).rect)
     }
 }

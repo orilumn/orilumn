@@ -5918,4 +5918,131 @@ class NoteBubblesTest {
         assertTrue("任何单区都放不下时应退小图标：$b", b.compact)
         assertTrue("小图标不该有箭头", b.arrow == null)
     }
+
+    /**
+     * 真机「尝试」（2026-12-18 复查）：同行右侧单行批注。竖横竖的横段落进行间走廊、
+     * 离框底只有一像素——引线从框底竖着出 1px 的 stub、横段贴着框底边框平行抹（影子），
+     * 末折也只剩两像素。两条定口一起管这里：12-18「hairline 末腿不收弧」（省末折、
+     * 横箭头与横段同向、停选区右边框外 2px）；10-31「横段会沿框边平行抹出影子时，
+     * 出线口挪到它去向那一头的角上、先走一段再横走」——空地按**行进方向那一侧最近的
+     * 可见墨迹**量（选区上缘在出线上方，按它量会让空地为负、整条角+stub 被跳过）。
+     */
+    @Test
+    fun `side single-line leader never runs parallel along the bubble bottom border`() {
+        // 真机现场：选区两字的墨迹 (309.5,1297)-(401.5,1343)、行盒 (309.5,1285)-(401.5,1354)；
+        // 框 (599.8,1298.7)-(875.6,1354.5) 贴选区右边同一行，选区与框之间是同一行正文
+        //（挡住「从框中点横出去」）；下一行正文顶 1368，框底往下的走廊还有十来像素空地。
+        val band = rect(309.5f, 1285f, 401.5f, 1354f)
+        val sel = listOf(rect(309.5f, 1297f, 355.5f, 1343f), rect(355.5f, 1297f, 401.5f, 1343f))
+        val afterSel = listOf(
+            rect(401.5f, 1297f, 447.5f, 1343f),
+            rect(447.5f, 1297f, 493.5f, 1343f),
+            rect(493.5f, 1297f, 539.5f, 1343f),
+            rect(539.5f, 1297f, 558.5f, 1343f),
+        )
+        val prevRow = listOf(rect(217.5f, 1229f, 263.5f, 1275f), rect(263.5f, 1229f, 309.5f, 1275f))
+        val nextRow = listOf(
+            rect(218.5f, 1368f, 264.5f, 1414f),
+            rect(264.5f, 1368f, 310.5f, 1414f),
+            rect(400f, 1368f, 446f, 1414f),
+            rect(450f, 1368f, 496f, 1414f),
+            rect(500f, 1368f, 546f, 1414f),
+            rect(550f, 1368f, 596f, 1414f),
+        )
+        val bubble = rect(599.8f, 1298.7f, 875.6f, 1354.5f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = sel,
+            glyphs = prevRow + sel + afterSel + nextRow,
+            lineH = 69f,
+            side = NoteSide.RIGHT,
+            lineBoxes = listOf(rect(217.5f, 1216f, 1183.5f, 1285f), band, rect(217.5f, 1354f, 1715f, 1423f)),
+            targetInk = sel,
+            cornerInk = sel,
+            noteLines = 1,
+        )
+        assertTrue("引线条得画得出来", arrow != null)
+        // 12-18 定口：单行侧 hairline 末腿（<5px）不收弧——收弧的箭头中轴落回横段、
+        // 跟弧拧着（真机「变化呢？」末腿 4px 正是这个形状；这里末腿更短，
+        // 旧代码的侧位门槛 1px 会把它收成弧）。
+        assertFalse("hairline 末腿不收弧：$arrow", arrow is NoteArrow.Rounded)
+        val pts = arrowPoints(arrow!!)
+        val tip = pts.last()
+        assertTrue("出线仍在框底边：$pts", abs(pts[0].y - bubble.bottom) <= 1f)
+        // 10-31 定口：横段会沿框底平行抹出影子时，出线口挪到它去向（左）那一头的角上。
+        assertTrue("出线口挪到左角：$pts", pts[0].x in bubble.left - 0.5f..bubble.left + 24f)
+        // 第一段垂直于框边（弧线看起点切线、折线看首段）。
+        when (arrow) {
+            is NoteArrow.Curve -> assertEquals("首段垂直框边：$arrow", pts[0].x, arrow.c1.x, 1f)
+            is NoteArrow.Elbow -> assertEquals("首段竖直：$arrow", pts[0].x, pts[1].x, 0.01f)
+            else -> assertTrue("不该出现的形状：$arrow", false)
+        }
+        // 影子不能回来：贴着框底（8px 以内）的横段必须离边框至少 2px；行进方向
+        // （下）还有空地时，横段要被推出去一段看得见的 stub。
+        val nearHoriz = pts.windowed(2).filter {
+            abs(it[0].y - it[1].y) < 0.01f && abs(it[0].y - bubble.bottom) <= 8f
+        }
+        assertTrue("贴框横段必须让开边框：$arrow", nearHoriz.all { it[0].y >= bubble.bottom + 2f })
+        assertTrue("横段离框底要有一段看得见的 stub：$arrow", tip.y >= bubble.bottom + 3f)
+        // 箭头停选区右边框外 2px、落在选区下边外（不扎进底色、也不往下深挖）。
+        assertEquals("箭头停选区右边框外 2px：$pts", band.right + 2f, tip.x, 0.5f)
+        assertTrue("箭头落在选区下边外：$pts", tip.y in band.bottom..band.bottom + 12f)
+        val d = endDir(arrow)
+        assertTrue("箭头要沿横段指（与横线同向才是对齐）：$d", abs(d.y) < 0.5f && abs(d.x) > 0.5f)
+    }
+
+    /**
+     * 真机「变化呢？」（2026-12-18 复查）：同行侧位单行批注，行间走廊紧、竖横竖的末腿
+     * 只剩两三个像素。旧代码（侧位 minTail=1）把这种 hairline 末腿收成弧：弧看不见、
+     * 箭头中轴落回横段，箭头与横线对不齐（真机末腿 4px、首腿 5.7px 正是这个形状）。
+     * 12-18 定口把「不收弧」门槛扩到左右纯侧单行批注：末腿 <5px 省掉末折，横箭头与
+     * 横段同向、停选区边框外 2px。对照 `single line side note drops the hairline tail…`
+     * （真机「尝试」原几何）：那边框底 1356.5、首腿只 0.3px，收弧的 legA≥1px 门槛
+     * 本来就拒弧，管不到这里的侧位门槛。
+     */
+    @Test
+    fun `side single-line hairline tail is not rounded into an invisible arc`() {
+        // 真机「尝试」的现场几何（见上一条用例）：选区带、框贴选区右边同一行、
+        // 选区右侧到框之间是同一行正文（挡住「从框中点横出去」）、下一行正文与上行
+        // 只留 4px 缝——引线从框底竖着出、走行间走廊，末腿只剩两三像素。
+        // 差别只在框底抬高 2px（1356.5 → 1354.5）：首腿从 0.3px 长到一像素以上，
+        // 旧代码（侧位门槛 1px）就会把这种末腿收成弧；真机「变化呢？」走的正是
+        // 「首腿够长、末腿 hairline」这一支。
+        val ink = rect(309.5f, 1285f, 401.5f, 1354f)
+        val row = listOf(
+            rect(405f, 1285f, 448f, 1354f),
+            rect(452f, 1285f, 495f, 1354f),
+            rect(499f, 1285f, 542f, 1354f),
+            rect(546f, 1285f, 589f, 1354f),
+        )
+        val belowRow = listOf(
+            rect(360f, 1358f, 430f, 1427f),
+            rect(434f, 1358f, 504f, 1427f),
+            rect(508f, 1358f, 578f, 1427f),
+            rect(582f, 1358f, 640f, 1427f),
+        )
+        val bubble = rect(599.8f, 1296.7f, 875.6f, 1354.5f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(ink),
+            glyphs = listOf(ink) + row + belowRow,
+            lineH = 69f,
+            side = NoteSide.RIGHT,
+            lineBoxes = listOf(rect(0f, 1285f, 1920f, 1354f), rect(0f, 1358f, 1920f, 1427f)),
+            targetInk = listOf(ink),
+            cornerInk = listOf(ink),
+            noteLines = 1,
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        assertFalse("hairline 末腿（<5px）不收弧：$arrow", arrow is NoteArrow.Rounded)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("横箭头停选区右框外 2px：$pts", 401.5f + 2f, pts.last().x, 0.5f)
+        val d = endDir(arrow)
+        assertTrue("箭头要沿横段指（与横线同向才是对齐）：$d", abs(d.y) < 0.5f && abs(d.x) > 0.5f)
+        // 贴着框底边框（2px 以内）的横段就是「平行影子」，不该存在（10-31 / 12-18 定口）。
+        val parallel = pts.windowed(2).filter {
+            abs(it[0].y - it[1].y) < 0.01f && abs(it[0].y - bubble.bottom) < 2f
+        }
+        assertTrue("引线不该贴着框边平行抹：$arrow", parallel.isEmpty())
+    }
 }

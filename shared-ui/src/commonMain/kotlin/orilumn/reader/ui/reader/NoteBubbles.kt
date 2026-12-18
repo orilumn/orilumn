@@ -5590,8 +5590,22 @@ internal fun routeNoteArrow(
         val exit = path.points.first()
         val down = end.y > exit.y
         if (abs(end.y - exit.y) < 0.01f) return path
-        // 往这边还有多少空地（以选区墨迹为界，留 2px）。
-        val floor = if (down) hugInk.top - ARROW_NO_TOUCH_GAP_PX else hugInk.bottom + ARROW_NO_TOUCH_GAP_PX
+        // 往这边还有多少空地（以**行进方向那一侧最近的可见墨迹**为界，留 2px）。约束墨迹
+        // 不能只认目标墨迹：同行侧出线（目标墨迹与框同一水平线、横段贴在框底 / 框顶边外）
+        // 时按目标墨迹量会把界算到错误一侧、room 成负数，整条角+stub 规则被跳过
+        // （真机「尝试」：横段贴着框底下边框往左抹）。
+        val spanLo = min(exit.x, end.x)
+        val spanHi = max(exit.x, end.x)
+        fun inSpan(r: Rect): Boolean = r.right > spanLo && r.left < spanHi
+        val floor = if (down) {
+            val hugTop = if (hugInk.top > exit.y) hugInk.top else Float.MAX_VALUE
+            val below = glyphs.filter { inSpan(it) && it.top > exit.y }.minOfOrNull { it.top }
+            min(hugTop, below ?: Float.MAX_VALUE) - ARROW_NO_TOUCH_GAP_PX
+        } else {
+            val hugBottom = if (hugInk.bottom < exit.y) hugInk.bottom else -Float.MAX_VALUE
+            val above = glyphs.filter { inSpan(it) && it.bottom < exit.y }.maxOfOrNull { it.bottom }
+            max(hugBottom, above ?: -Float.MAX_VALUE) + ARROW_NO_TOUCH_GAP_PX
+        }
         val room = if (down) floor - exit.y else exit.y - floor
         val stub = min(room * 0.5f, bubbleEm * 0.4f)
         if (room < 8f || stub < 4f) return path
@@ -5661,12 +5675,15 @@ internal fun routeNoteArrow(
         } else {
             path
         }
+        val isSideArrow = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
+        val pureSingleLineSide = isSideArrow && singleRowSelection && noteLines == 1
         // 其他短腿折线（竖—横—竖等）把短腿那一折换成顺滑圆弧，连接直线段并弯向目标。
-        // 角位的末腿太短（<5px）不收弧：弧看不见、箭头被小钩拉斜跟横线对不齐（2026-12-18
-        // 用户定口，真机「就像」），交给下面的省末折；正右 / 正左同行的竖横竖是 12-12
-        // 定口的标准画法，hairline 腿照旧收弧、竖着落进收角带，不设这个门槛。
+        // 末腿太短（<5px）不收弧的门槛只给**角位与左右纯侧的单行批注**（2026-12-18 用户
+        // 定口，真机「就像」「变化呢？」）：弧看不见、箭头中轴被小钩拉斜或落回横段，
+        // 「箭头与横线对不齐」；这种末腿交给下面的省末折。其余摆法保持 12-12 同行竖横竖
+        // 的标准画法（hairline 腿照旧收弧、竖着落进收角带）。
         if (target != null && chosen.clear) {
-            val minTail = if (cornerFamily) ARROW_TAIL_LEG_MIN_PX else 1f
+            val minTail = if (cornerFamily || pureSingleLineSide) ARROW_TAIL_LEG_MIN_PX else 1f
             roundedFromElbow(chosen.points, bubbleEm, target, bubble, drawnIndex, scan, order, minTail)
                 ?.let { return it }
         }
@@ -5680,15 +5697,23 @@ internal fun routeNoteArrow(
         // 会被 stopOutsideInk 拉回选区并集边框，指错行（违反规则第 6 条「指选区末尾」；单测
         // 「multi line note falls back to the first line」就是这么回归的）。末折够长时
         // withoutUndrawableTail 本来就不动，照旧竖着进。
-        val isSideArrow = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
-        val pureSingleLineSide = isSideArrow && singleRowSelection && noteLines == 1
         // 角位与正上 / 正下之外，只有「单行选区 + 单行批注」的左右侧才省末折；多行 / 跨行
         // 与角位照旧保末折（角位本来就保不住，这里 false 与 12-07 之前一致）。
         val keepTail = verticalArrow || (isSideArrow && !pureSingleLineSide)
         val trimmed = if (keepTail) chosen else chosen.withoutUndrawableTail(lineH)
-        // 末折被省掉时，剩下的横段先离框边远一点（不然就是框底下一条平行的影子），
-        // 再只走到最近那条选区边框外（箭头叠在选区底色上就看不见了）。
-        val clipped = if (trimmed.points.size < chosen.points.size) {
+        val tailTrimmed = trimmed.points.size < chosen.points.size
+        // 影子形状（真机「尝试」）：竖 stub 离框边只有一两像素、横段贴着同一条边框平行抹
+        // 过去——末折没被省、但「框底下多一条影子」同样成立，也走角+stub（2026-12-18
+        // 用户定口：出线口挪到横段去向那一头的角上、先下（上）走一段再横走）。
+        val shadowStub = trimmed.points.size >= 3 &&
+            abs(trimmed.points[0].x - trimmed.points[1].x) < 0.01f &&
+            abs(trimmed.points[0].y - trimmed.points[1].y) <= 2f &&
+            abs(trimmed.points[2].y - trimmed.points[1].y) < 0.01f &&
+            abs(trimmed.points[2].y - trimmed.points[0].y) <= 2f &&
+            (abs(trimmed.points[0].y - bubble.bottom) <= 1f || abs(trimmed.points[0].y - bubble.top) <= 1f)
+        // 横段先离框边远一点（不然就是贴着框底 / 框顶边框的一条平行影子），再只走到最近
+        // 那条选区边框外（箭头叠在选区底色上就看不见了）。
+        val clipped = if (tailTrimmed || shadowStub) {
             legOffBubble(trimmed).stopOutsideInk(anchor, ARROW_NO_TOUCH_GAP_PX)
         } else {
             trimmed
@@ -8647,7 +8672,7 @@ private fun roundedFromElbow(
     /** 段扫描累加器（与折线量测共用一份，见 [ArrowSegmentScan]）。 */
     scan: ArrowSegmentScan,
     order: Int,
-    /** 末腿低于这个长度就不收成弧（1 = 不设门槛）；角位传 [ARROW_TAIL_LEG_MIN_PX]。 */
+    /** 末腿低于这个长度就不收成弧（1 = 不设门槛）；角位与左右纯侧单行批注传 [ARROW_TAIL_LEG_MIN_PX]。 */
     minTailLeg: Float = 1f,
 ): NoteArrow.Rounded? {
     val short = if (em > 0f) em else 0f
@@ -8664,11 +8689,12 @@ private fun roundedFromElbow(
     val legB = abs(d.y - c.y)
     val run = abs(c.x - b.x)
     if (legA < 1f || legB < 1f || run < 8f) return null
-    // 角位的末腿太短不收成弧（2026-12-18 用户定口）：两三像素的弧看不见，箭头中轴却被
-    // 小钩拉斜、跟横线错开一截（真机「就像」的钩子只有 2px）；这种末腿交给「省掉末折」，
-    // 箭头沿横段走、停选区框外，与横线对齐。12-08 定口的斜指圆弧（真机 7px 腿）不受影响。
-    // **正右 / 正左同行不适用**：那是 12-12 定口的竖横竖标准画法，hairline 腿也收弧、
-    // 竖着落进目标字收角带（见 [ARROW_TAIL_LEG_MIN_PX] 与 routeNoteArrow 的 minTailLeg）。
+    // 末腿太短不收成弧（2026-12-18 用户定口；门槛只给角位与左右纯侧的单行批注，调用方
+    // 传 [minTailLeg]）：两三像素的弧看不见，箭头中轴却被小钩拉斜、跟横线错开一截
+    // （真机「就像」的钩子只有 2px；真机「变化呢？」侧位末腿 4px，收弧后中轴采样落回
+    // 横段，箭头水平、弧钩 dangling）。这种末腿交给「省掉末折」，箭头沿横段走、停选区
+    // 框外，与横线对齐。12-08 定口的斜指圆弧（真机 7px 腿）与 12-12 同行竖横竖（腿 ≥5px）
+    // 不受影响：照旧收弧、竖着落进目标字收角带。
     if (minTailLeg > 1f && legB < minTailLeg) return null
     val firstShort = legA <= short
     val tailShort = legB <= short || legB < noteShortTailPx(em)

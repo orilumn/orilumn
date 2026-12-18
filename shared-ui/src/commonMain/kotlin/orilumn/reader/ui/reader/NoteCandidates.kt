@@ -235,7 +235,14 @@ internal fun noteSlotCandidates(
     val designated = mapOf(NoteSide.LEFT to first, NoteSide.RIGHT to last)
     fun addSide(lineIndex: Int, side: NoteSide) {
         val line = lines[lineIndex]
-        val rects = inkOnLine(ink.rects, line) ?: return
+        // 区缘排除检查按**字墨迹**量——与切区的尺子同源（行盒收到首末字墨迹，
+        // 见 trimTextLineInkX）。布点墨迹 rects 是 advance 盒：行首字的左侧承、
+        // 行末的全角标点会让 advance 盒比墨迹宽出一截；拿它量按墨迹切出来的区缘，
+        // 会误判成「区咬进选区」，把本行侧位候选整行掐掉（真机「力大出奇迹」：
+        // 选区占满整行，「力」advance 盒左缘比墨迹左 1px、「！」advance 盒右缘比
+        // 墨迹右 31px，本行左右区都没进候选链，批注落到上一行角位）。
+        // arrowRects 是逐字墨迹；缺省时退回布点墨迹（旧口径）。
+        val rects = inkOnLine(ink.arrowRects.ifEmpty { ink.rects }, line) ?: return
         val inkLeft = rects.minOf { it.left }
         val inkRight = rects.maxOf { it.right }
         val rank = if (designated.getValue(side) == lineIndex) 0 else 1

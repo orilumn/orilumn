@@ -591,6 +591,49 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `侧位排除按字墨迹量：行首承与行末全角标点让 advance 盒宽出墨迹时不掐掉本行侧位`() {
+        // 真机「力大出奇迹」（ch=373）：选区占满整行，「力」advance 盒左缘比字墨迹左
+        // 1px、「！」advance 盒右缘比字墨迹右 31px。区按字墨迹切；侧位排除检查若按
+        // 布点墨迹（advance 盒）量，区缘会被误判成「咬进选区」，本行左右侧位全被掐掉，
+        // 批注只能落到上一行角位。改按字墨迹同一把尺后，本行左右侧位都要生成。
+        val lines = listOf(
+            NoteTextLine(
+                rect = rect(120f, 0f, 400f, 40f), // 行盒 = advance 盒
+                charFirst = 0,
+                charLast = 5,
+                baseline = 40f,
+                inkLeft = 121f,  // 首字墨迹左缘：行盒左缘右 1px
+                inkRight = 369f, // 末字墨迹右缘：行盒右缘左 31px
+            ),
+        )
+        val note = NoteInk(
+            annotationId = 1L,
+            text = "测试",
+            argb = 0,
+            rects = listOf(rect(120f, 0f, 400f, 40f)),      // 布点墨迹 = advance 盒
+            arrowRects = listOf(rect(121f, 0f, 369f, 40f)), // 逐字墨迹（本行并集）
+            charStart = 0,
+            charEnd = 6,
+        )
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                // 左区右缘 = 字墨迹左缘（121），伸进 advance 盒左缘（120）以内 1px
+                region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 121f, 40f), lineIndex = 0),
+                // 右区左缘 = 字墨迹右缘（369），伸进 advance 盒右缘（400）以内 31px
+                region(1, NoteRegionKind.LINE_SIDE, rect(369f, 0f, 600f, 40f), lineIndex = 0),
+            ),
+        )
+        val left = list.firstOrNull { it.side == NoteSide.LEFT && it.slotClass == NoteSlotClass.SIDE }
+        val right = list.firstOrNull { it.side == NoteSide.RIGHT && it.slotClass == NoteSlotClass.SIDE }
+        assertTrue("本行左侧位要生成（旧口径会被 1px 承掐掉）：$list", left != null)
+        assertTrue("本行右侧位要生成（旧口径会被 31px 标点空格掐掉）：$list", right != null)
+        assertEquals("左侧框右缘 = 区右缘 − 1em", 121f - metrics.nearGapX, left!!.rect.right, 0.01f)
+        assertEquals("右侧框左缘 = 区左缘 + 1em", 369f + metrics.nearGapX, right!!.rect.left, 0.01f)
+    }
+
+    @Test
     fun `角位右侧留白从区左界量起，右侧空间不够改左上`() {
         val lines = listOf(
             NoteTextLine(

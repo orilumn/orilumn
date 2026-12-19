@@ -14,6 +14,7 @@ class NoteLeaderMidpointTest {
         is NoteArrow.Straight -> listOf(arrow.start, arrow.end)
         is NoteArrow.Elbow -> arrow.points
         is NoteArrow.Curve -> listOf(arrow.start, arrow.c1, arrow.c2, arrow.end)
+        is NoteArrow.Arc -> listOf(arrow.start, arrow.end)
         is NoteArrow.Rounded -> arrow.points
     }
 

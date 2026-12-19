@@ -1,0 +1,870 @@
+package orilumn.reader.ui.reader
+
+import androidx.compose.ui.geometry.Rect
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
+import kotlin.math.sqrt
+
+/**
+ * 侧位的资格与优先门槛（2026-12-17 用户定口）：
+ *
+ * - **左侧资格**：原文首字距行首超过 5 个汉字宽度时，不使用左侧（不生成左侧候选）；
+ * - **左侧优先**：原文贴行首（首字距行首 0 字）时，左侧不论距离排先；
+ * - **右侧优先**：原文贴行末（末字与行末字符偏离 0 字）时，右侧不论距离排先；
+ *   其他情况都不优先、一律看距离（2026-12-19 用户定口，取消旧「偏离小于 10 字」门槛）。
+ * - **同时贴行首与行末**（整行选区）：两侧都获优先，同档后由既有的「同距右优先左」取右。
+ * - **右侧优先的前提与让位**（2026-12-17 用户定口修订）：右侧优先只在右侧单区放得下
+ *   整句时成立；右侧放不下、只能串空白区扩框时优先作废、由距离接手，且扩展框候选
+ *   让位到所有相邻 / 隔行之后（没有更近位置时仍兜底，见 [noteSlotOrder]）。
+ *
+ * 汉字一字一 em，门槛按字数计；字数未知时偏离按 0 计（与 [charDistanceToStart] /
+ * [charDistanceToEnd] 的退避同口径）。两侧都优先或都不优先时同档，由横向距离与
+ * 既有的「同距右优先左」接手（见 [noteSlotOrder]）。
+ */
+internal const val NOTE_SIDE_LEFT_MAX_DEV_CHARS: Int = 5
+
+/**
+ * 候选的类别（`docs/批注空白区与定位-重构方案.md` §3.1）。
+ *
+ * 类别只作为**生成规则**的标签（各类别生成什么方向的候选），不再整体参与名次
+ * （2026-12-19 用户定口）：**侧位优先档（获优先一侧不论距离排先）→ 其余一律按
+ * 勾股距离 [noteRankDistance] 比远近**。「不做跨类翻盘」作废：相邻角位与不获优先的
+ * 侧位同隔行一起比远近——框贴着锚行（横向 0，d=0）仍排最前，离得远（≥3 em，d≥2）
+ * 就让位给隔行正上 / 正下（d=1）。
+ */
+internal enum class NoteSlotClass {
+    /** 选区所在行带里、横向在选区左 / 右的区。距离按**字数**（横向整 em）。 */
+    SIDE,
+
+    /** 隔行数为 0 的区（区所在行 = 选区首行 ± 1，含段间距区）。纵向距离恒为 0。 */
+    ADJACENT,
+
+    /** 隔行数 ≥1 的区。纵向距离 = 隔行数；只有正上 / 正下，没有角位。 */
+    SKIP_LINE,
+}
+
+/**
+ * 一条批注在候选框与原文之间的 **1em 通道**（方案 §4.3），存**相对框的偏移**：
+ *
+ * 通道是给引线留的走廊，不是批注之间的固定间隙。框在区内被挪动（竞争、排列）时，
+ * 通道跟着框一起走，所以只存相对坐标；用 [at] 取回绝对矩形。
+ *
+ * @property left 通道左缘 − 框左缘。
+ * @property top 通道上缘 − 框上缘。
+ * @property right 通道右缘 − 框左缘。
+ * @property bottom 通道下缘 − 框上缘。
+ */
+internal data class NoteCorridor(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 0f,
+    val bottom: Float = 0f,
+) {
+    /** 框落在 [rect] 时的通道（页坐标）。 */
+    fun at(rect: Rect): Rect =
+        Rect(rect.left + left, rect.top + top, rect.left + right, rect.top + bottom)
+}
+
+/**
+ * 一条批注落在一个空白区的结果（纯几何，方案 §3）。
+ *
+ * 只服务**排序**与**落位**：单区竞争（§4.1）用 [corridor] 判断「这条框有没有占住别人的
+ * 1em 通道」；引线在后面几步做。
+ *
+ * @property annotationId 批注 id（竞争与回填用）。
+ * @property regionId 来自哪个区（[NoteBlankRegion.id]）。
+ * @property regionKind 区的类型（方案 §2：行侧 / 空行 / 段间距）。同为空档、其它名次键
+ *   全平时，空行区 / 段间距区优先于行侧区：相邻行带会伸进段间距与空行，若让行侧区靠
+ *   区序号赢，批注会被摆到上一行字旁边而不是整段空白里。
+ * @property rect 批注框（已按行数定好高、按 1em 规则定好横向）。
+ * @property side 框相对原文的方向。
+ * @property charDistance 侧位的字数距离（其他类别为 0）。
+ * @property lineDistance 相邻 / 隔行的行数距离（侧位为 0）。
+ * @property horizontalEm 横向距离：框与原文隔开的字数换算成整 em（2026-12-17 用户定口，
+ *   取整成整数、只比整数；0 = 水平字投影重叠）。侧位直接数字距。
+ * @property anchorLine 基线对齐用的正文行下标；`-1` = 该区没有锚定行（空行区 / 段间距区）。
+ * @property lines 批注排了几行。
+ * @property corridor 这条批注自己的 1em 通道（方案 §4.3）。
+ * @property expanded 跨区扩展框（§3.5：单区放不下整句时，逐个串连续空白区扩出的**一个矩形框**）。
+ *   扩展框不参与单区装箱，竞争时按 §4.4 裁决（长 → 原文顺序 → id）。
+ */
+internal data class NoteSlotCandidate(
+    val annotationId: Long,
+    val regionId: Int,
+    val regionKind: NoteRegionKind = NoteRegionKind.LINE_SIDE,
+    val rect: Rect,
+    val side: NoteSide,
+    val slotClass: NoteSlotClass,
+    val charDistance: Int = 0,
+    val lineDistance: Int = 0,
+    /**
+     * 侧位的行优先级：0 = 选区指定的那一行（左侧首行 / 右侧末行），1 = 选区其他行（§3.2）。
+     * 先比距离，同距时指定行先取。
+     */
+    val sideLineRank: Int = 0,
+    /**
+     * 侧位优先档（2026-12-17 定口，2026-12-19 收紧）：0 = 这一侧获得「优先」（左侧 = 原文
+     * 贴行首，右侧 = 原文贴行末），1 = 未获优先；其他情况都不优先、一律看距离。获得优先
+     * 的一侧**不论距离**排先；非侧位候选恒为 0（不参与，先后仍由上 / 下、左 / 右键决定）。
+     * 整行选区同时贴行首 / 行末时两侧都优先，由「同距右优先左」取右。
+     */
+    val sidePrefRank: Int = 0,
+    val horizontalEm: Int = 0,
+    val anchorLine: Int = -1,
+    val lines: Int = 1,
+    val corridor: NoteCorridor = NoteCorridor(),
+    val expanded: Boolean = false,
+) {
+    /**
+     * 框被区内的竞争挪到 [newRect] 时的候选：[corridor] 存的是相对偏移，跟着框走，不用改。
+     */
+    fun at(newRect: Rect): NoteSlotCandidate {
+        if (newRect == rect) return this
+        return copy(rect = newRect)
+    }
+}
+
+/** 竖直候选的中间结果：方向 + 框 + 行数；[expanded] = 跨区扩展框（§3.5）。 */
+private class VerticalSlot(
+    val side: NoteSide,
+    val rect: Rect,
+    val lines: Int,
+    val expanded: Boolean = false,
+)
+
+/**
+ * 方案 §3.2 的候选排序（2026-12-19 用户定口，取代旧的「类别 → 纵向 → 横向」字典序）：
+ *
+ * ```
+ * 0. 扩展框让位：右侧只能扩框时，右侧扩展框候选压到最后      // 不变
+ * 1. 侧位优先档：获「优先」的一侧排先，不论距离               // 仅原文贴行首的左侧、贴行末的右侧；整行选区两侧同档取右
+ * 2. 名次距离 d = round(√((横向整em / 2)² + 隔行数²))，0.5 进位
+ *    —— 相邻 / 侧位 / 隔行同场比远近，类别不再单独占一档
+ * 3. 其余决胜键照旧：指定行 → 同距上优先下 → 右优先左 → 区类型（空行 / 段间距优先于行侧）
+ *    → 单区先于扩展框 → 区序号 → 框顶
+ * ```
+ *
+ * **区类型先于「单区先于扩展框」**（规则，不按批注特判）：空行 / 段间距是整段空白，
+ * 优先于伸进同一片空白的行侧区；整段空白单区放不下而向下串区扩框时，仍优先于同名的
+ * 行侧单区，否则段间距扩展框永远轮不到。区类型相同时，才按「单区先于扩展框」。
+ *
+ * **侧位优先**（2026-12-19 用户定口）：只有原文贴行首时左侧优先、原文贴行末时右侧优先，
+ * 其他情况都看距离；整行选区同时贴行首 / 行末，两侧同属优先档，再由「同距右优先左」取右。
+ * 获得优先的一侧不论距离排先；右侧优先只在右侧单区放得下整句时成立，只能扩框时作废、
+ * 由距离接手（2026-12-17 用户定口修订，见 [noteSlotCandidates]）。
+ * **相邻也没有类别优先**（2026-12-19 用户定口，同日推翻早先的「相邻角位次优」）：
+ * 相邻角位、不获优先的侧位与隔行同场按 [noteRankDistance] 比远近——角位框贴着锚行
+ * 选区生成（横向 0，d=0）时仍排最前；区在选区另一侧、框离得远（≥3 em，d≥2）时
+ * 让位给隔行正上 / 正下（d=1）。
+ * **扩展框让位**（2026-12-17 用户定口修订 2）：右侧单区放不下、只能扩框时，扩展框候选
+ * 排到最后；没有更近位置时扩展框仍然兜底。
+ */
+internal fun noteSlotOrder(demoteRightExpanded: Boolean = false): Comparator<NoteSlotCandidate> =
+    compareBy(
+        // 扩展框让位档：右侧只能扩框（右侧单区放不下整句）时，右侧扩展框候选压到最后。
+        // 此档为真时右侧候选必然都是扩展框（单区候选存在就不会降档）。
+        { if (demoteRightExpanded && it.slotClass == NoteSlotClass.SIDE && it.side == NoteSide.RIGHT) 1 else 0 },
+        // 侧位优先档（2026-12-17 定口，保留）：获「优先」的一侧（pref=0）不论距离排先；
+        // 非侧位与不获优先的侧位同档为 1，再由名次距离分先后。
+        { if (it.slotClass == NoteSlotClass.SIDE && it.sidePrefRank == 0) 0 else 1 },
+        // 勾股距离（2026-12-19 用户定口）：见 [noteRankDistance]。相邻 / 侧位 / 隔行
+        // 同场比远近，类别不再单独占一档（同日的「相邻角位次优」键已按用户定口去掉）。
+        { noteRankDistance(it) },
+        // 以下决胜键照旧。
+        { it.sideLineRank },
+        { if (it.side.isAboveSlot) 0 else 1 },
+        { if (it.side.isRightSlot) 0 else 1 },
+        // 区类型：空行 / 段间距区是整段空白，优先于伸进同一片空白的行侧区
+        // （行侧区顶得更高、区序号更小；不摆在前面就永远用不上段间距）。
+        // 这一规则先于「单区先于扩展框」：整段空白单区放不下、要向下串区扩框时，
+        // 仍优先于同名的行侧单区；区类型相同时才比单区 / 扩展框。
+        { if (it.regionKind == NoteRegionKind.LINE_SIDE) 1 else 0 },
+        // 同一区类型内，单区候选排在跨区扩展框之前（§3.5：扩展是放不下时的退路）。
+        { if (it.expanded) 1 else 0 },
+        { it.regionId },
+        { it.rect.top },
+    )
+
+/**
+ * 名次距离（2026-12-19 用户定口）：横向距离用整 em 的**折半值**（保留 .5），
+ * 纵向用**隔行数**，按勾股定理合成后**四舍五入取整**（0.5 进位），只比整数。
+ *
+ * - 侧位 / 相邻：纵向 0，d = round(横向整 em / 2)——横向 0～2 em 仍在最前一档（d≤1），
+ *   ≥3 em（d≥2）让位给隔行正上 / 正下（d=1）；
+ * - 隔行：正上 / 正下横向压住锚行（横向 0）时 d = 隔行数；横向错开时按勾股合成。
+ *
+ * 进位口径：**0.5 进位**（1 em → d=1、3 em → d=2）。不能用 [kotlin.math.round]——
+ * 它是银行家舍入（0.5 → 0、2.5 → 2），会把 1 em 侧位错算成 d=0、压过隔行。
+ * 距离非负，`floor(v + 0.5)` 即四舍五入；s = (横向整 em / 2)² + 隔行数² 落在 0.25 的
+ * 整数倍格点上，√s 恰为 x.5 时是精确值（如 √2.25 = 1.5），不存在浮点临界误差。
+ *
+ * 横向折半沿用旧管道「名次距离里横向差先折半」的权重思想（[NOTE_RANK_X_WEIGHT]）：
+ * 同一行旁错开几个字读者一眼能对上，隔行要多画一截引线、还要读者自己顺着找。
+ */
+internal fun noteRankDistance(c: NoteSlotCandidate): Int {
+    val dx = c.horizontalEm / 2f
+    val dy = c.lineDistance.toFloat()
+    return floor(sqrt(dx * dx + dy * dy) + 0.5f).toInt()
+}
+
+/**
+ * 把一条批注的所有候选位置按名次排好（方案 §3.1～§3.3）。
+ *
+ * 候选只收**整句能在一个矩形框内折下放下的**位置：单区放不下时，逐个串连续空白区
+ * 向外扩出**一个矩形框**（§3.5，2026-12-17 用户定口；顶满版心的行切断连续性、
+ * 仅页边距可扩展时不扩展），扩出来仍放不下、或整页都没有放得下的位置时不生成候选
+ * （折叠成小图标，§3.6）。
+ * 1em 规则在这里落地（留白从空白区的可见边界量起，透明框按可见字缘折算）：
+ *
+ * - 侧位：`note.right ≤ 区右缘 − 1em` / `note.left ≥ 区左缘 + 1em`；1em 放不下整句时
+ *   退到最小留白 `NOTE_MIN_MARGIN_PX`，仍优先用本行同侧空白；
+ * - 相邻：右上 / 右下 `note.left ≥ max(区左缘, 锚行选区左缘) + 1em`，
+ *   左上 / 左下 `note.right ≤ min(区右缘, 锚行选区右缘) − 1em`；
+ * - 正上 / 正下只在原文贴行首 / 行末、错不开 1em 时生成；
+ * - 隔行只有上 / 下，横向压住**锚行**的选中部分（`note.left` = 锚行选区左缘，再夹进区里）；
+ * - 锚行 = 离区最近的那一行：上方用**首行**、下方用**末行**——距离与横向对齐都按它量
+ *   （2026-12-16 用户定口），同距时再按上优先比较。
+ *
+ * 侧位资格与优先（2026-12-17 定口，2026-12-19 收紧）：原文首字距行首不超过 5 个汉字宽度
+ * 才使用左侧，超过就不用左侧；只有原文贴行首时左侧优先、原文贴行末时右侧优先，其他情况
+ * 都看距离；整行选区两侧同属优先档，由「同距右优先左」取右。获得优先的一侧不论距离排先；
+ * 不满足优先条件仍照常生成。
+ * 右侧优先只在右侧单区放得下整句时成立（2026-12-17 用户定口修订）：右侧放不下、
+ * 只能串其他空白区扩框（§3.5）时，右侧优先作废、由横向距离接手次序；且扩展框让位——
+ * 排到所有相邻 / 隔行候选之后，没有更近位置时扩展框仍兜底（修订 2）。
+ *
+ * 纵向按基线对齐（§3.4）：侧位与下方用**首行**基线，上方用**末行**基线；
+ * 空行区 / 段间距区没有锚定行，改为贴住靠原文那一侧的区边。
+ *
+ * @param ink 这条批注在本页的墨迹（[NoteInk.charStart] / [charEnd] 缺省时字数距离按 0）。
+ * @param lines 本页正文行（要含空行：`pageTextLines(includeBlankLines = true)`）。
+ * @param metrics 旁注像素度量。
+ * @param contentLeft / @param contentRight 版心左右缘：扩展框判「顶满版心的行」用
+ *   （§3.5：顶满的行切断空白连续性，链停在那里）。
+ */
+internal fun noteSlotCandidates(
+    ink: NoteInk,
+    lines: List<NoteTextLine>,
+    regions: List<NoteBlankRegion>,
+    metrics: NoteMetrics,
+    sizer: NoteTextSizer = EstimatedNoteTextSizer,
+    contentLeft: Float = 0f,
+    contentRight: Float = Float.POSITIVE_INFINITY,
+): List<NoteSlotCandidate> {
+    if (ink.rects.isEmpty() || lines.isEmpty() || regions.isEmpty()) return emptyList()
+    val x1 = ink.rects.minOf { it.left }
+    val x2 = ink.rects.maxOf { it.right }
+    val selLines = lines.indices.filter { i ->
+        val l = lines[i].rect
+        ink.rects.any { it.center.y >= l.top && it.center.y <= l.bottom }
+    }
+    if (selLines.isEmpty()) return emptyList()
+    val first = selLines.first()
+    val last = selLines.last()
+    val gap = metrics.nearGapX
+    val out = ArrayList<NoteSlotCandidate>(regions.size * 2)
+
+    // ── 右侧优先只在右侧单区放得下整句时成立（2026-12-17 用户定口修订）：
+    //    右侧放不下、只能串其他空白区扩框（§3.5）时，右侧优先作废、由距离接手次序；
+    //    左侧优先不受影响。落在函数末尾（候选都生成后）按实际结果降档。
+
+    // ── 侧位资格与优先（2026-12-17 定口，2026-12-19 收紧）：原文首字距行首超过 5 个汉字
+    // 宽度就不用左侧；只有原文贴行首（偏离 0）时左侧优先、原文贴行末（偏离 0）时右侧
+    // 优先，其他情况都看距离；整行选区两侧同属优先档，由同距右优先左取右。
+    // 优先的一侧不论距离排先（见 [noteSlotOrder]）。
+    // 字数未知时偏离按 0 计（与字数距离的退避同口径），左侧照用且优先。
+    val leftDeviation = charDistanceToStart(ink.charStart, lines[first])
+    val rightDeviation = charDistanceToEnd(ink.charEnd, lines[last])
+    val leftAllowed = leftDeviation <= NOTE_SIDE_LEFT_MAX_DEV_CHARS
+    val leftPrefRank = if (leftDeviation == 0) 0 else 1
+    val rightPrefRank = if (rightDeviation == 0) 0 else 1
+
+    // ── 侧位：所有选区行都看；左侧首行、右侧末行作为指定的那一行（§3.2），
+    // 先比字数距离，同距时指定行先取。
+    val designated = mapOf(NoteSide.LEFT to first, NoteSide.RIGHT to last)
+    fun addSide(lineIndex: Int, side: NoteSide) {
+        val line = lines[lineIndex]
+        // 区缘排除检查按**字墨迹**量——与切区的尺子同源（行盒收到首末字墨迹，
+        // 见 trimTextLineInkX）。布点墨迹 rects 是 advance 盒：行首字的左侧承、
+        // 行末的全角标点会让 advance 盒比墨迹宽出一截；拿它量按墨迹切出来的区缘，
+        // 会误判成「区咬进选区」，把本行侧位候选整行掐掉（真机「力大出奇迹」：
+        // 选区占满整行，「力」advance 盒左缘比墨迹左 1px、「！」advance 盒右缘比
+        // 墨迹右 31px，本行左右区都没进候选链，批注落到上一行角位）。
+        // arrowRects 是逐字墨迹；缺省时退回布点墨迹（旧口径）。
+        val rects = inkOnLine(ink.arrowRects.ifEmpty { ink.rects }, line) ?: return
+        val inkLeft = rects.minOf { it.left }
+        val inkRight = rects.maxOf { it.right }
+        val rank = if (designated.getValue(side) == lineIndex) 0 else 1
+        val prefRank = if (side == NoteSide.LEFT) leftPrefRank else rightPrefRank
+        for (region in regions) {
+            if (region.kind != NoteRegionKind.LINE_SIDE || region.lineIndex != lineIndex) continue
+            val area = region.rect
+            if (side == NoteSide.LEFT) {
+                if (area.right > inkLeft + NOTE_GEOM_EPS) continue
+                // 左侧：框右缘 = 区右缘 − 1em（§3.3）。留白从区的可见边界量起：
+                // 区内边界就是字墨迹 / 高亮 / 其他障碍的边；不让框贴到区边，把引线走廊挤没。
+                fun tryLeft(gapPx: Float): List<NoteSlotCandidate> {
+                    val edge = area.right - gapPx
+                    if (edge - area.left <= 1f) return emptyList()
+                    val slots = ArrayList<NoteSlotCandidate>(2)
+                    addSideRegionSlots(
+                        slots, region, ink, regions, lines, metrics, sizer,
+                        lineIndex = lineIndex, line = line, side = NoteSide.LEFT,
+                        edge = edge, maxW = edge - area.left, lineRank = rank,
+                        sidePrefRank = prefRank,
+                        contentLeft = contentLeft, contentRight = contentRight,
+                    )
+                    return slots
+                }
+                // 首选 1em 放不下整句时，才退到最小留白（沿用旧口径：空间不足先压近侧），
+                // 否则窄缩进旁边的同侧空白会被漏掉、批注反而跑到远处。
+                // 单区候选优先于扩展框（与旧口径同：真单区格先于跨区退路）。
+                val preferred = tryLeft(gap)
+                val chosen = if (preferred.any { !it.expanded }) {
+                    preferred
+                } else {
+                    val tight = tryLeft(NOTE_MIN_MARGIN_PX)
+                    if (tight.any { !it.expanded }) tight else preferred.ifEmpty { tight }
+                }
+                out += chosen
+            } else {
+                if (area.left < inkRight - NOTE_GEOM_EPS) continue
+                // 右侧：框左缘 = 区左缘 + 1em（§3.3），同理从区的可见边界量起。
+                fun tryRight(gapPx: Float): List<NoteSlotCandidate> {
+                    val edge = area.left + gapPx
+                    if (area.right - edge <= 1f) return emptyList()
+                    val slots = ArrayList<NoteSlotCandidate>(2)
+                    addSideRegionSlots(
+                        slots, region, ink, regions, lines, metrics, sizer,
+                        lineIndex = lineIndex, line = line, side = NoteSide.RIGHT,
+                        edge = edge, maxW = area.right - edge, lineRank = rank,
+                        sidePrefRank = prefRank,
+                        contentLeft = contentLeft, contentRight = contentRight,
+                    )
+                    return slots
+                }
+                val preferred = tryRight(gap)
+                val chosen = if (preferred.any { !it.expanded }) {
+                    preferred
+                } else {
+                    val tight = tryRight(NOTE_MIN_MARGIN_PX)
+                    if (tight.any { !it.expanded }) tight else preferred.ifEmpty { tight }
+                }
+                out += chosen
+            }
+        }
+    }
+    // 左侧资格门槛（2026-12-17 用户定口）：原文首字距行首超过 5 个汉字宽度就不用左侧；
+    // 右侧不设门槛，不满足优先条件也照常生成（只是名次上不排先）。
+    if (leftAllowed) {
+        for (i in selLines) addSide(i, NoteSide.LEFT)
+    }
+    for (i in selLines) addSide(i, NoteSide.RIGHT)
+
+    // ── 相邻 / 隔行：区在选区上方还是下方、隔几行。
+    // 跨行选区的纵向距离数**隔行数**（2026-12-17 用户定口，整数）：两个方向都以**首行**
+    // 为同一把尺——区的有效行与首行之间夹着几行正文，夹在中间的选区行也算；不隔行 = 0
+    // （相邻）、隔一行 = 1（隔行）。取代 2026-12-16 的「上方距首行、下方距末行」（它把
+    // 选区行自己也量进去，同隔一行的上、下会显得不等距）。横向对齐同样只认锚行
+    // 的选中墨迹：上方压首行、下方压末行（首行锚点靠右、末行锚点靠左），不再用整段并集。
+    val aboveSpan = inkSpanOn(ink, lines, first) ?: (x1 to x2)
+    val belowSpan = inkSpanOn(ink, lines, last) ?: (x1 to x2)
+    for (region in regions) {
+        val area = region.rect
+        if (region.kind == NoteRegionKind.LINE_SIDE &&
+            region.lineIndex in first..last
+        ) {
+            continue // 与选区同一行的区已经在侧位里处理
+        }
+        // 段间距区坐在 lineIndex 行**下方**、lineIndex+1 行上方；有效行按 lineIndex+1 与行带同尺。
+        val isGap = region.kind == NoteRegionKind.PARAGRAPH_GAP
+        val eff = if (isGap) region.lineIndex + 1 else region.lineIndex
+        // 上方：行带区坐在 eff 行上，eff 与 first 之间的行才是夹住的（first − eff − 1）；
+        // 段间距区坐在 eff 行**上方**，eff 行本身就算夹在中间（first − eff；eff == first 时
+        // 正好贴首行上方 = 相邻，值也是 0）。
+        val aboveSkipped: Int? = when {
+            isGap && eff <= first -> first - eff
+            eff < first -> first - eff - 1
+            else -> null
+        }
+        // 下方：区坐在 eff 行上方（行带）或 eff−1 行下方（段间距），夹住的行都是
+        // first+1 .. eff−1，与区类型无关。
+        val belowSkipped: Int? = if (eff > first) eff - first - 1 else null
+        if (aboveSkipped != null) {
+            addVertical(
+                out, region, ink, lines, regions, metrics, sizer, aboveSpan,
+                distance = aboveSkipped, isAbove = true,
+                contentLeft = contentLeft, contentRight = contentRight,
+            )
+        }
+        if (belowSkipped != null) {
+            addVertical(
+                out, region, ink, lines, regions, metrics, sizer, belowSpan,
+                distance = belowSkipped, isAbove = false,
+                contentLeft = contentLeft, contentRight = contentRight,
+            )
+        }
+    }
+
+    // 右侧优先降档（2026-12-17 用户定口修订）：右侧一条**单区**候选都没有（整句放不下、
+    // 只剩跨区扩展框，或右侧根本没有位置）时，右侧优先作废——右侧候选按「不优先」档
+    // 参与排序，横向距离接手；左侧优先与其余名次键不变。
+    // 修订 2（同日）：此时右侧候选还**让位**——排到所有相邻 / 隔行候选之后
+    // （noteSlotOrder 的降档键），没有更近位置时扩展框仍兜底。
+    val rightSingleFits = out.any {
+        it.slotClass == NoteSlotClass.SIDE && it.side == NoteSide.RIGHT && !it.expanded
+    }
+    val ordered = if (rightSingleFits) {
+        out
+    } else {
+        out.map { c ->
+            if (c.slotClass == NoteSlotClass.SIDE && c.side == NoteSide.RIGHT) {
+                c.copy(sidePrefRank = 1)
+            } else {
+                c
+            }
+        }
+    }
+    return ordered.sortedWith(noteSlotOrder(demoteRightExpanded = !rightSingleFits))
+}
+
+private fun slot(
+    region: NoteBlankRegion,
+    annotationId: Long,
+    side: NoteSide,
+    slotClass: NoteSlotClass,
+    rect: Rect,
+    charDistance: Int = 0,
+    lineDistance: Int = 0,
+    anchorLine: Int = -1,
+    boxLines: Int,
+    corridor: Rect,
+    sideLineRank: Int = 0,
+    sidePrefRank: Int = 0,
+    horizontalEm: Int,
+    expanded: Boolean = false,
+): NoteSlotCandidate {
+    return NoteSlotCandidate(
+        annotationId = annotationId,
+        regionId = region.id,
+        regionKind = region.kind,
+        rect = rect,
+        side = side,
+        slotClass = slotClass,
+        charDistance = charDistance,
+        lineDistance = lineDistance,
+        sideLineRank = sideLineRank,
+        sidePrefRank = sidePrefRank,
+        horizontalEm = horizontalEm,
+        anchorLine = anchorLine,
+        lines = boxLines,
+        corridor = corridorOf(rect, corridor),
+        expanded = expanded,
+    )
+}
+
+/**
+ * 侧位的一段：整句能在单区折下放下的就出候选；放不下就逐个串连续空白区
+ * 向外扩出**一个矩形框**（§3.5，2026-12-17 用户定口；顶满版心的行切断连续性、
+ * 仅页边距可扩展时不扩展）。侧位向下扩；扩展也放不下就不出候选（整页都没有
+ * 放得下的位置时折叠成小图标，§3.6）。
+ *
+ * @param edge 框贴住字的那条边：左侧是框右缘，右侧是框左缘。
+ * @param maxW 这一侧框可用的最大宽度。
+ * @param sidePrefRank 侧位优先档（0 = 这一侧获得优先，见 [NoteSlotCandidate.sidePrefRank]）。
+ */
+private fun addSideRegionSlots(
+    out: MutableList<NoteSlotCandidate>,
+    region: NoteBlankRegion,
+    ink: NoteInk,
+    regions: List<NoteBlankRegion>,
+    lines: List<NoteTextLine>,
+    metrics: NoteMetrics,
+    sizer: NoteTextSizer,
+    lineIndex: Int,
+    line: NoteTextLine,
+    side: NoteSide,
+    edge: Float,
+    maxW: Float,
+    lineRank: Int = 0,
+    sidePrefRank: Int = 0,
+    contentLeft: Float = 0f,
+    contentRight: Float = Float.POSITIVE_INFINITY,
+) {
+    val area = region.rect
+    val charDistance = if (side == NoteSide.LEFT) {
+        charDistanceToStart(ink.charStart, line)
+    } else {
+        charDistanceToEnd(ink.charEnd, line)
+    }
+    val box = noteBoxFit(ink.text, metrics, maxW, area.height, sizer, completeOnly = true)
+    if (box.complete) {
+        val top = clampTop(line.baseline - (metrics.inkTopInset + metrics.inkH), box.height, area)
+        val rect = if (side == NoteSide.LEFT) {
+            Rect(edge - box.width, top, edge, top + box.height)
+        } else {
+            Rect(edge, top, edge + box.width, top + box.height)
+        }
+        val corridor = if (side == NoteSide.LEFT) {
+            Rect(edge, top, area.right, top + box.height)
+        } else {
+            Rect(area.left, top, edge, top + box.height)
+        }
+        out += slot(
+            region, ink.annotationId, side, NoteSlotClass.SIDE, rect,
+            charDistance = charDistance,
+            anchorLine = lineIndex,
+            boxLines = box.lines,
+            corridor = corridor,
+            sideLineRank = lineRank,
+            sidePrefRank = sidePrefRank,
+            // 侧位的距离就在横向：隔开的字数即整 em（汉字一字一 em）。
+            horizontalEm = charDistance,
+        )
+        return
+    }
+    // 单区放不下整句：串连续空白区扩一个矩形框（侧位向下扩，§3.5）。
+    val frame = expandNoteRegionFrame(
+        ink = ink,
+        regions = regions,
+        lines = lines,
+        start = region,
+        down = true,
+        x1 = ink.rects.minOf { it.left },
+        x2 = ink.rects.maxOf { it.right },
+        contentLeft = contentLeft,
+        contentRight = contentRight,
+        metrics = metrics,
+        sizer = sizer,
+    ) ?: return
+    // 候选框 = 扩展框内整句折行放下的实际矩形（留 1em 通道、按锚定行基线）；
+    // 竞争、引线与热区都按这个框算，不按串出来的空框。
+    val geo = expandedSlot(
+        frame, ink, side, down = true, anchorLine = lineIndex,
+        lines = lines, anchorLeft = null, metrics = metrics, sizer = sizer,
+    ) ?: return
+    out += slot(
+        region, ink.annotationId, side, NoteSlotClass.SIDE, geo.rect,
+        charDistance = charDistance,
+        anchorLine = lineIndex,
+        boxLines = geo.lines,
+        corridor = geo.corridor,
+        sideLineRank = lineRank,
+        sidePrefRank = sidePrefRank,
+        horizontalEm = charDistance,
+        expanded = true,
+    )
+}
+
+/** 绝对通道矩形 → 相对框的偏移（竞争时框挪动，通道跟着走）。 */
+internal fun corridorOf(rect: Rect, corridor: Rect): NoteCorridor =
+    if (corridor.width <= 0f && corridor.height <= 0f) {
+        NoteCorridor()
+    } else {
+        NoteCorridor(
+            left = corridor.left - rect.left,
+            top = corridor.top - rect.top,
+            right = corridor.right - rect.left,
+            bottom = corridor.bottom - rect.top,
+        )
+    }
+
+/**
+ * 角位方向按**引线通道压不压得住原文**判，不按生成它的槽位（2026-12-17 用户定口，
+ * 取代 12-16 的「突出 ≥1em」判据）：
+ * 批注左侧加 1em 引线通道后，这 1em 能够与原文在 x 轴上形成交叠 → 右上 / 右下
+ * （引线从框的左边横出去）；左侧通道交叠不了、右侧加 1em 通道后这 1em 能与原文形成
+ * x 轴交叠 → 左上 / 左下（引线从框的右边横出去）；**两侧通道都能交叠时按右上 / 右下记**
+ * （12-16「两侧都突出按左记」作废；真机「拉动弹簧、扭动弹簧、破坏弹簧」的短框两侧
+ * 都错得开，旧判据永远出不了右下，新口径按通道交叠定名）。
+ * 原文这里指**锚行**（上方 = 首行 / 下方 = 末行）的选中墨迹，与槽位生成同一把尺子
+ * （横向 1em 用 [NoteMetrics.nearGapX]，量到看得见的那条边）。
+ * 两侧通道都交叠不了（框与锚行完全脱开，两边都画不出 L）属退化情形，沿用旧判据
+ * （原文右缘比框右缘突出 ≥1em 记左、否则记右）保持结果确定。
+ */
+private fun cornerSideOf(
+    rect: Rect,
+    x1: Float,
+    x2: Float,
+    gap: Float,
+    isAbove: Boolean,
+): NoteSide {
+    // 框左 / 右侧那 1em 引线通道与锚行选中墨迹的 x 轴交叠宽度。
+    val leftOverlaps = min(rect.left, x2) - max(rect.left - gap, x1) > NOTE_GEOM_EPS
+    val rightOverlaps = min(rect.right + gap, x2) - max(rect.right, x1) > NOTE_GEOM_EPS
+    val isLeft = if (leftOverlaps || rightOverlaps) {
+        !leftOverlaps
+    } else {
+        rect.right <= x2 - gap + NOTE_GEOM_EPS
+    }
+    return if (isLeft) {
+        if (isAbove) NoteSide.ABOVE_LEFT else NoteSide.BELOW_LEFT
+    } else {
+        if (isAbove) NoteSide.ABOVE_RIGHT else NoteSide.BELOW_RIGHT
+    }
+}
+
+/**
+ * 正上 / 正下 / 隔行的竖直通道（方案 §4.3，2026-12-17 用户定口）：引线的竖直落点必在
+ * 锚行选中字上（[ax1] / [ax2] 就是那个范围，与 §3.3 同一把尺，定位时即可知），通道只留
+ * **框与锚字的横向交集带**；按框全宽留会把框上 / 下方整条行带锁成两条批注之间的固定
+ * 间隙——恰是 §4.3 开头禁止的东西（2026-12-17 真机 ch=373：39 字隔行向下的扩展框按
+ * 全宽留通道，把放得下的正右单区候选挤出 22em 到页边距，引线还与扩展框的引线交叉）。
+ * 框与锚字横向不相交（引线只能从侧面绕）时退回按框全宽留。
+ */
+private fun noteVerticalCorridor(
+    rect: Rect,
+    ax1: Float,
+    ax2: Float,
+    em: Float,
+    bandAbove: Boolean,
+): Rect {
+    val lo = max(rect.left, ax1)
+    val hi = min(rect.right, ax2)
+    val overlapped = hi > lo + NOTE_GEOM_EPS
+    val x1 = if (overlapped) lo else rect.left
+    val x2 = if (overlapped) hi else rect.right
+    return if (bandAbove) {
+        Rect(x1, rect.top - em, x2, rect.top)
+    } else {
+        Rect(x1, rect.bottom, x2, rect.bottom + em)
+    }
+}
+
+/**
+ * 竖直方向（上 / 下）的候选：先按四个斜角生成，错不开 1em 时才退成正上 / 正下；隔行只有正上 / 正下。
+ * 整句放不进一个区时，逐个串连续空白区向外扩出**一个矩形框**（§3.5，2026-12-17 用户定口：
+ * 方向远离原文——正下 / 下角位向下、正上 / 上角位向上；顶满版心的行切断连续性）。
+ * 扩展也排不完就不生成这个候选（整页都没有放得下的位置时折叠成小图标，§3.6）。
+ *
+ * @param span **锚行**（上方 = 首行 / 下方 = 末行）的选中墨迹范围（左、右）：角位的 1em 错开、
+ *   横向对齐与重叠名次都按它量，不按整段选区的并集（2026-12-16 用户定口：批注要与
+ *   锚点行最大程度重叠——首行锚点靠右、末行锚点靠左）。
+ */
+private fun addVertical(
+    out: MutableList<NoteSlotCandidate>,
+    region: NoteBlankRegion,
+    ink: NoteInk,
+    lines: List<NoteTextLine>,
+    regions: List<NoteBlankRegion>,
+    metrics: NoteMetrics,
+    sizer: NoteTextSizer,
+    span: Pair<Float, Float>,
+    distance: Int,
+    isAbove: Boolean,
+    contentLeft: Float = 0f,
+    contentRight: Float = Float.POSITIVE_INFINITY,
+) {
+    val (ax1, ax2) = span
+    val area = region.rect
+    val gap = metrics.nearGapX
+    val em = metrics.em
+    // 档位按隔行数（2026-12-17 用户定口）：0 = 相邻（角位），≥1 = 隔行（只有正上 / 正下）。
+    val slotClass = if (distance == 0) NoteSlotClass.ADJACENT else NoteSlotClass.SKIP_LINE
+    val maxH = area.height
+    val anchor = anchorLineOf(region, lines)
+    val cornerSlots = ArrayList<VerticalSlot>(2)
+
+    if (slotClass == NoteSlotClass.ADJACENT) {
+        // 右上 / 右下：框左缘在锚行选区左缘与区左界两者更靠右的基础上再留 1em。
+        // 区左界可能是上一行末字的墨迹缘或高亮带边；不留这 1em，框会直接贴住上一行字，
+        // 左侧引线走廊就没有空档（2026-12-16 真机「晨曦」）。
+        val left = max(area.left, ax1) + gap
+        val maxW = area.right - left
+        if (maxW > 1f) {
+            val box = noteBoxFit(ink.text, metrics, maxW, maxH, sizer, completeOnly = true)
+            if (box.complete) {
+                val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+                val rect = Rect(left, top, left + box.width, top + box.height)
+                cornerSlots += VerticalSlot(
+                    cornerSideOf(rect, ax1, ax2, gap, isAbove),
+                    rect,
+                    box.lines,
+                )
+            }
+        }
+        // 左上 / 左下：框右缘在锚行选区右缘与区右界两者更靠左的基础上再留 1em；
+        // 右上 / 右下因左侧留白放不下整句时，这一侧仍可生成。定名按通道交叠
+        // （[cornerSideOf]）：窄框的左侧通道压住原文时叫右下、引线从框左边出。
+        val right = min(area.right, ax2) - gap
+        val leftMaxW = right - area.left
+        if (leftMaxW > 1f) {
+            val box = noteBoxFit(ink.text, metrics, leftMaxW, maxH, sizer, completeOnly = true)
+            if (box.complete) {
+                val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+                val rect = Rect(right - box.width, top, right, top + box.height)
+                cornerSlots += VerticalSlot(
+                    cornerSideOf(rect, ax1, ax2, gap, isAbove),
+                    rect,
+                    box.lines,
+                )
+            }
+        }
+    }
+
+    if (cornerSlots.isEmpty() && slotClass == NoteSlotClass.SKIP_LINE) {
+        // 正上 / 正下：只用于隔行（§3.1）；相邻位置一律不生成，原文贴行首 / 行末也没有例外
+        // （2026-12-17 用户定口复核：隔行不存在角位，相邻不存在正上 / 正下）。
+        val box = noteBoxFit(ink.text, metrics, area.width, maxH, sizer, completeOnly = true)
+        if (box.complete) {
+            val left = ax1.coerceIn(area.left, max(area.left, area.right - box.width))
+            val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+            cornerSlots += VerticalSlot(
+                if (isAbove) NoteSide.ABOVE else NoteSide.BELOW,
+                Rect(left, top, left + box.width, top + box.height),
+                box.lines,
+            )
+        }
+    }
+
+    // 整句放不进任何单区：串连续空白区扩一个矩形框（§3.5；方向远离原文）。
+    // 框始终是**一个矩形**（各区并集里的最大矩形），文字在框内整体折行；
+    // 候选框收成整句的实际矩形（留 1em 通道、按基线口径），竞争与引线都按它算。
+    // 扩展也放不下就不生成这个候选（§3.6）。
+    if (cornerSlots.isEmpty()) {
+        val frame = expandNoteRegionFrame(
+            ink = ink,
+            regions = regions,
+            lines = lines,
+            start = region,
+            down = !isAbove,
+            x1 = ink.rects.minOf { it.left },
+            x2 = ink.rects.maxOf { it.right },
+            contentLeft = contentLeft,
+            contentRight = contentRight,
+            metrics = metrics,
+            sizer = sizer,
+        )
+        if (frame != null) {
+            val side = if (slotClass == NoteSlotClass.ADJACENT) {
+                cornerSideOf(frame, ax1, ax2, gap, isAbove)
+            } else {
+                if (isAbove) NoteSide.ABOVE else NoteSide.BELOW
+            }
+            val geo = expandedSlot(
+                frame, ink, side, down = !isAbove, anchorLine = anchor,
+                lines = lines,
+                anchorLeft = if (slotClass == NoteSlotClass.ADJACENT) null else ax1,
+                metrics = metrics, sizer = sizer,
+            )
+            if (geo != null) {
+                cornerSlots += VerticalSlot(side, geo.rect, geo.lines, expanded = true)
+            }
+        }
+    }
+
+    for (v in cornerSlots) {
+        // 横向距离（2026-12-17 用户定口）：框与锚行选中墨迹隔开的像素换算成整 em，取整比较；
+        // 0 = 水平重叠（框压住锚行选中部分）。
+        val horizontalEm = round(
+            maxOf(0f, ax1 - v.rect.right, v.rect.left - ax2) / em,
+        ).toInt()
+        // 1em 通道（方案 §4.3）：角位 / 侧位是横向，正上 / 正下是纵向；贴着**框自己**那条
+        // 朝原文的边，别人才不会挤进框与原文之间把引线走廊堵住。
+        // 竖直通道的宽度取框与锚字的横向交集带（[noteVerticalCorridor]），不按框全宽——
+        // 全宽会把框上下整条行带锁成两条批注之间的固定间隙（2026-12-17 真机 ch=373）。
+        val corridor = when (v.side) {
+            NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT ->
+                Rect(v.rect.left - gap, v.rect.top, v.rect.left, v.rect.bottom)
+            NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
+                Rect(v.rect.right, v.rect.top, v.rect.right + gap, v.rect.bottom)
+            NoteSide.ABOVE ->
+                noteVerticalCorridor(v.rect, ax1, ax2, em, bandAbove = false)
+            else ->
+                noteVerticalCorridor(v.rect, ax1, ax2, em, bandAbove = true)
+        }
+        out += NoteSlotCandidate(
+            annotationId = ink.annotationId,
+            regionId = region.id,
+            regionKind = region.kind,
+            rect = v.rect,
+            side = v.side,
+            slotClass = slotClass,
+            lineDistance = distance,
+            horizontalEm = horizontalEm,
+            anchorLine = anchor,
+            lines = v.lines,
+            corridor = corridorOf(v.rect, corridor),
+            expanded = v.expanded,
+        )
+    }
+}
+
+/**
+ * 竖直位置的基线对齐（§3.4）：上方用**末行**基线、下方用**首行**基线；
+ * 没有锚定行（空行区 / 段间距区）时贴住靠原文那一侧的区边。
+ *
+ * @return 框顶 y（已夹进区里）。
+ */
+internal fun verticalTop(
+    area: Rect,
+    lines: List<NoteTextLine>,
+    anchor: Int,
+    boxLines: Int,
+    boxHeight: Float,
+    isAbove: Boolean,
+    metrics: NoteMetrics,
+): Float {
+    if (anchor < 0) {
+        return if (isAbove) area.bottom - boxHeight else area.top
+    }
+    val baseline = lines[anchor].baseline
+    val inkBottomOffset = metrics.inkTopInset + metrics.inkH +
+        if (isAbove) (boxLines - 1) * metrics.lineH else 0f
+    return clampTop(baseline - inkBottomOffset, boxHeight, area)
+}
+
+/** 框顶夹进区里：区比框矮时按区顶放（放不下已经在 [noteBoxFit] 里淘汰）。 */
+private fun clampTop(top: Float, height: Float, area: Rect): Float =
+    top.coerceIn(area.top, max(area.top, area.bottom - height))
+
+/** 区的锚定行：空行区 / 段间距区没有锚定行（§3.4）。 */
+internal fun anchorLineOf(region: NoteBlankRegion, lines: List<NoteTextLine>): Int {
+    if (region.kind == NoteRegionKind.PARAGRAPH_GAP) return -1
+    val line = lines.getOrNull(region.lineIndex) ?: return -1
+    return if (line.blank) -1 else region.lineIndex
+}
+
+/** 本行上的字墨迹。 */
+private fun inkOnLine(ink: List<Rect>, line: NoteTextLine): List<Rect>? {
+    val l = line.rect
+    val out = ink.filter { it.center.y >= l.top && it.center.y <= l.bottom }
+    return out.ifEmpty { null }
+}
+
+/**
+ * [lineIndex] 这一行上选中字的横向墨迹范围（左缘、右缘）。
+ *
+ * 竖直候选（相邻 / 隔行）的距离与横向对齐都按**锚行**量：上方 = 选区首行、下方 = 选区末行
+ * （2026-12-16 用户定口），不再用整段选区的并集——折行选区的并集横跨两行，
+ * 上方批注会被拉到末行行首那一侧去。
+ */
+internal fun inkSpanOn(ink: NoteInk, lines: List<NoteTextLine>, lineIndex: Int): Pair<Float, Float>? {
+    val rects = inkOnLine(ink.rects, lines[lineIndex]) ?: return null
+    return rects.minOf { it.left } to rects.maxOf { it.right }
+}
+
+/** 选区到行首隔着的字数（贴行首 = 0；字数不可知时退回 0）。 */
+private fun charDistanceToStart(selStart: Int, line: NoteTextLine): Int =
+    if (selStart < 0 || line.charFirst < 0) 0 else max(0, selStart - line.charFirst)
+
+/** 选区到行末隔着的字数（贴行末 = 0）。 */
+private fun charDistanceToEnd(selEnd: Int, line: NoteTextLine): Int =
+    if (selEnd <= 0 || line.charLast < 0) 0 else max(0, line.charLast - selEnd + 1)
+
+/** 原文是否贴行首 / 行末（正上 / 正下的例外条件，§3.1）。 */
+internal fun atLineEdge(ink: NoteInk, lines: List<NoteTextLine>, first: Int, last: Int): Boolean {
+    val firstLine = lines[first]
+    val lastLine = lines[last]
+    val atStart = ink.charStart >= 0 && firstLine.charFirst >= 0 && ink.charStart <= firstLine.charFirst
+    val atEnd = ink.charEnd > 0 && lastLine.charLast >= 0 && ink.charEnd - 1 >= lastLine.charLast
+    return atStart || atEnd
+}
+
+internal val NoteSide.isAboveSlot: Boolean
+    get() = this == NoteSide.ABOVE || this == NoteSide.ABOVE_LEFT || this == NoteSide.ABOVE_RIGHT
+
+internal val NoteSide.isRightSlot: Boolean
+    get() = this == NoteSide.RIGHT || this == NoteSide.ABOVE_RIGHT || this == NoteSide.BELOW_RIGHT

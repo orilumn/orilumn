@@ -169,6 +169,28 @@ class AnnotationColorsTest {
     }
 
     @Test
+    fun `sample color follows the effective color only for the kind in use`() {
+        // 编辑一条颜色不在默认格里的老划线：样张跟记录色（与色槽环同源），
+        // 高亮样张不被带跑；新建（无有效色）各回各自默认格。忽略任一条，
+        // 就会出现「环在一格、样张按默认格画」的不一致。
+        val recordColor = 0xFF1E88E5.toInt()
+        val highlightDefault = ReaderSettings.DEFAULT_HIGHLIGHT_COLOR_SLOTS[0]
+        val underlineDefault = ReaderSettings.DEFAULT_UNDERLINE_COLOR_SLOTS[2]
+        assertEquals(
+            recordColor,
+            annotationSampleColor(recordColor, AnnotationKind.Underline, AnnotationKind.Underline, underlineDefault),
+        )
+        assertEquals(
+            highlightDefault,
+            annotationSampleColor(recordColor, AnnotationKind.Underline, AnnotationKind.Highlight, highlightDefault),
+        )
+        assertEquals(
+            underlineDefault,
+            annotationSampleColor(null, AnnotationKind.Underline, AnnotationKind.Underline, underlineDefault),
+        )
+    }
+
+    @Test
     fun `highlight to underline conversion never carries the highlight color`() {
         val s = ReaderSettings.DEFAULT.copy(underlineDefaultSlot = 2)
         val highlight = Annotation(

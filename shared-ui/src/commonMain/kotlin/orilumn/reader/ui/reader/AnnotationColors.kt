@@ -164,6 +164,24 @@ internal fun annotationSwatchColor(
 }
 
 /**
+ * 类别名样张（高亮垫色 / 划线按钮下那笔）与线型行的实际用色。
+ *
+ * 当前类别恰好是被编辑 / 刚点过色的那一类（[currentColor] 非空）时跟有效色走——
+ * 样张必须与色槽环**同源同色**，否则编辑一条颜色不同于默认格的老标注时，
+ * 环在一格、样张却按默认格画（用户报的「与按钮下方不一致」）。
+ * 其余类别仍走各自的默认色槽：两套色槽互不相通，不能串色。
+ *
+ * [currentColor] 由调用方按「当前选定类别的颜色」传入（刚点的格子，或同类的记录色），
+ * 操作栏因此不必携带整条记录。
+ */
+internal fun annotationSampleColor(
+    currentColor: Int?,
+    currentKind: AnnotationKind,
+    target: AnnotationKind,
+    fallback: Int,
+): Int = if (target == currentKind && currentColor != null) currentColor else fallback
+
+/**
  * 由某条记录改型成划线时用的**墨色**（纯函数，便于单测）。
  *
  * 高亮与划线是两套完全独立的色槽：高亮那半透明的底色绝不能当作墨线颜色带过去。

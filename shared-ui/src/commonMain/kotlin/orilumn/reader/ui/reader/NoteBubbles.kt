@@ -5342,10 +5342,14 @@ internal fun routeNoteArrow(
             // 沿底边 / 顶边量 0.5em 内缩（另一边是页边距 / 更远的字）。
             val exitX = if (toLeft) bubble.left + pad else bubble.right - pad
             val borderY = if (above) bubble.bottom else bubble.top
+            // 透明框里中线就算落在框底（甚至只差不到半个像素）也看得见，按中线从侧边横出去；
+            // 否则会被当成框外，走「框底边 + 零长度竖 stub」，起止 y 差不到 1px 反而破坏正交。
             val inPadding = if (above) {
-                nearY < borderY - NOTE_GEOM_EPS
+                nearY < borderY - NOTE_GEOM_EPS ||
+                    (!bubbleSolid && nearY <= borderY && nearY >= bubble.top - NOTE_GEOM_EPS)
             } else {
-                nearY > borderY + NOTE_GEOM_EPS
+                nearY > borderY + NOTE_GEOM_EPS ||
+                    (!bubbleSolid && nearY >= borderY && nearY <= bubble.bottom + NOTE_GEOM_EPS)
             }
             if (!inPadding && (exitX < bubble.left - NOTE_GEOM_EPS || exitX > bubble.right + NOTE_GEOM_EPS)) {
                 continue
@@ -5372,7 +5376,8 @@ internal fun routeNoteArrow(
                     rawX[0] = startX
                     rawY[0] = startY
                     rawX[1] = x
-                    rawY[1] = nearY
+                    // stub 不到半个像素时省略竖段，横段必须和起点同高，不能留一丝斜线。
+                    rawY[1] = startY
                     rawX[2] = x
                     rawY[2] = yEntry
                     3

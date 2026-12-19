@@ -6050,4 +6050,60 @@ class NoteBubblesTest {
         }
         assertTrue("引线不该贴着框边平行抹：$arrow", parallel.isEmpty())
     }
+
+    @Test
+    fun `transparent bubble whose bottom nearly equals the gap mid still runs along the mid`() {
+        // 真机「就像」（ch=373，2026-12-19）：橙色透明批注框底 1355.6 与上下两行墨迹中线
+        // 1355.5 只差 0.1px（上一行字脚 1342、下一行字顶 1369）。旧判据要求中线高出框底
+        // 半个像素以上才算「在框里」，这一截被判成框外后省略了不足 0.5px 的 stub，
+        // 起止 y 却不同，正交校验失败退回枚举，横段落到框底上方贴着上一行字脚走。
+        val rows = listOf(
+            rect(217.5f, 1216f, 1183.5f, 1285f),
+            rect(217.5f, 1285f, 585.5f, 1354f),
+            rect(217.5f, 1354f, 1715f, 1423f),
+            rect(125f, 1423f, 1715f, 1492f),
+        )
+        fun glyphRow(y0: Float, y1: Float, x0: Float, x1: Float, step: Float) = buildList {
+            var x = x0
+            while (x + 43f <= x1) {
+                add(rect(x, y0, x + 43f, y1))
+                x += step
+            }
+        }
+        val anchor = listOf(
+            rect(358.9f, 1437.5f, 404.5f, 1482.5f),
+            rect(405.5f, 1437.5f, 451.7f, 1482.5f),
+        )
+        val glyphs = glyphRow(1230f, 1272f, 217.5f, 1183.5f, 46f) +
+            glyphRow(1300f, 1342f, 217.5f, 558.5f, 46f) +
+            glyphRow(1369f, 1411f, 217.5f, 1715f, 47f) +
+            glyphRow(1437f, 1482f, 125f, 1715f, 47f)
+        val wavy = rect(358.9f, 1481f, 451.7f, 1491f)
+        fun route(solid: Boolean) = routeNoteArrow(
+            bubble = rect(558.5f, 1298.7f, 1221.3f, 1355.6f),
+            inkRects = anchor,
+            glyphs = glyphs,
+            lineH = 56.9f,
+            side = NoteSide.ABOVE,
+            lineBoxes = rows,
+            targetInk = anchor,
+            rowBoxEntry = true,
+            underlineBands = listOf(wavy),
+            pageLines = listOf(wavy),
+            cornerInk = listOf(rect(358.9f, 1423f, 451.7f, 1492f)),
+            noteLines = 1,
+            bubbleSolid = solid,
+        )
+        val clear = route(solid = false)
+        assertTrue("隔行错开的透明框要画得出引线：$clear", clear is NoteArrow.Elbow)
+        val pts = arrowPoints(clear!!)
+        val mid = (1342f + 1369f) * 0.5f
+        assertEquals("横段走两行墨迹正中间，实际=$pts", mid, pts[0].y, 0.5f)
+        assertEquals("横段保持水平，实际=$pts", pts[0].y, pts[1].y, 0.01f)
+        assertEquals("透明框从左侧边横着出去，实际=$pts", 558.5f, pts[0].x, 0.5f)
+        // 有底 / 边框时仍贴框底走（那条中线进框会被盖住）。
+        val framed = route(solid = true)
+        val framedPts = arrowPoints(framed!!)
+        assertEquals("有框时横段贴框底，实际=$framedPts", 1355.6f, framedPts[0].y, 0.5f)
+    }
 }

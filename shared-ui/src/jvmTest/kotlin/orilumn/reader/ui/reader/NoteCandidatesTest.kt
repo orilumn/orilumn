@@ -377,6 +377,38 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `同名次时整段空白优先于行侧，同区类型内单区先于扩展框`() {
+        fun candidate(kind: NoteRegionKind, expanded: Boolean, id: Int) = NoteSlotCandidate(
+            annotationId = 1L,
+            regionId = id,
+            regionKind = kind,
+            rect = Rect(0f, 0f, 100f, 40f),
+            side = NoteSide.BELOW,
+            slotClass = NoteSlotClass.SKIP_LINE,
+            horizontalEm = 0,
+            lineDistance = 1,
+            expanded = expanded,
+        )
+        val order = noteSlotOrder()
+        val gapExpanded = candidate(NoteRegionKind.PARAGRAPH_GAP, expanded = true, id = 1)
+        val gapSingle = candidate(NoteRegionKind.PARAGRAPH_GAP, expanded = false, id = 2)
+        val sideSingle = candidate(NoteRegionKind.LINE_SIDE, expanded = false, id = 3)
+        val sideExpanded = candidate(NoteRegionKind.LINE_SIDE, expanded = true, id = 4)
+        assertTrue(
+            "同名次时整段空白的扩展框仍排在行侧单区前",
+            order.compare(gapExpanded, sideSingle) < 0,
+        )
+        assertTrue(
+            "同一区类型内单区先于扩展框（段间距）",
+            order.compare(gapSingle, gapExpanded) < 0,
+        )
+        assertTrue(
+            "同一区类型内单区先于扩展框（行侧）",
+            order.compare(sideSingle, sideExpanded) < 0,
+        )
+    }
+
+    @Test
     fun `同名次时段间距区优先于伸进它的行侧区`() {
         // 真机 ch=373：「弹簧」上方同时有上一块末行「去的。」的行侧区（顶得更高、区序号更小）
         // 与两块之间的段间距区，两者同属上方相邻、同横向距离；不按区类型优先，区序号会让

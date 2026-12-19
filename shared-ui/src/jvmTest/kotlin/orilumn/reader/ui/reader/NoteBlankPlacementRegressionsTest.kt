@@ -381,6 +381,70 @@ class NoteBlankPlacementRegressionsTest {
     }
 
     @Test
+    fun `段间距与下一行行侧区同名次时整段空白优先，批注折两行落进段间距并上移一行`() {
+        // 真机 2026-12-19 ch=373 页 4404-4834（id=317 锚「修复」行 11）：
+        // 「修复」下（行 11 后）的段间距整行宽、高 67，放不下 45 字批注（需两行）；
+        // 向下只能串到行 12 右侧窄行侧区（x=1245→1819.4），交集把框收窄成页边竖框、
+        // 要折 4 行，不应采用。下一个可用的整段空白是行 12「如何才能让弹簧……」
+        // 下方的段间距（同样高 67、整行宽），向下串到行 13 右侧短行空白
+        // （x=511→1819.4）得到两行宽框（顶 1498.3、左 511），正是原行 13 右侧
+        // 两行框往上平移一行。
+        // 这个段间距扩展框与行 13 行侧区的单区候选名次其余项全平（d=1、下方、
+        // 隔 1 行、横向 0）；旧排序把「单区先于扩展框」放在「区类型」前，单区先取、
+        // 段间距空着；改为整段空白优先于伸进同一片空白的行侧区后，段间距扩展框
+        // 排第一并由竞争第二阶段提回。
+        // 行盒、墨迹缘与段界取自真机 NOTE-DBG-LINE / NOTE-DBG-REGION / NOTE-DBG-NOTE。
+        val body = 57.22f
+        val lines = listOf(
+            NoteTextLine(rect(125f, 1203f, 1715f, 1268f), 0, 0, 0, 420, 1251.3f, inkTop = 1203f, inkBottom = 1268f, inkLeft = 127f, inkRight = 1713f),
+            NoteTextLine(rect(125f, 1268f, 1715f, 1333f), 0, 1, 0, 420, 1316.3f, inkTop = 1268f, inkBottom = 1333f, inkLeft = 128f, inkRight = 1713f),
+            NoteTextLine(rect(125f, 1333f, 999f, 1398f), 0, 2, 0, 420, 1381.3f, inkTop = 1333f, inkBottom = 1387.3f, inkLeft = 127f, inkRight = 971f),
+            NoteTextLine(rect(125f, 1444f, 1275f, 1509f), 1, 3, 0, 420, 1492.3f, inkTop = 1454.3f, inkBottom = 1498.3f, inkLeft = 156f, inkRight = 1245f),
+            NoteTextLine(rect(125f, 1555f, 539f, 1620f), 2, 4, 0, 420, 1603.3f, inkTop = 1565.3f, inkBottom = 1608.3f, inkLeft = 127f, inkRight = 511f),
+            NoteTextLine(rect(125f, 1666f, 401f, 1731f), 3, 5, 0, 420, 1714.3f, inkTop = 1666f, inkBottom = 1731f, inkLeft = 127f, inkRight = 370f),
+            NoteTextLine(rect(125f, 1777f, 1715f, 1842f), 4, 6, 0, 420, 1825.3f, inkTop = 1777f, inkBottom = 1842f, inkLeft = 128f, inkRight = 1713f),
+        )
+        val textInk = lines.map { rect(it.inkLeft, it.inkTop, it.inkRight, it.inkBottom) }
+        val notes = listOf(
+            NoteInk(
+                annotationId = 317L,
+                text = "还是要改成距离优先，页面/段落上方优先，短行右侧优先，折行少优先。空间不足直接折叠成图标。",
+                argb = 0xff1e88e4.toInt(),
+                rects = listOf(rect(585f, 1333f, 677f, 1398f)),
+                arrowRects = listOf(rect(585f, 1333f, 677f, 1398f)),
+                charStart = 373,
+                charEnd = 375,
+            ),
+        )
+        val bubble = noteBubblePlacements(
+            noteInk = notes,
+            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = textInk),
+            contentLeft = 20.6f,
+            contentRight = 1819.4f,
+            contentBottom = 1900f,
+            pageRight = 1840f,
+            fontPx = body,
+            pageBottom = 1900f,
+            noteFramed = false,
+            contentTop = 1203f,
+        ).single()
+        assertFalse("不能退回小图标：$bubble", bubble.compact)
+        assertEquals("原句仍折成两行，不因收窄的相邻扩展框折成四行", 2, bubble.maxLines)
+        assertEquals(
+            "应是下一行行侧区的宽框上移一行：落进行 12 后的段间距扩展框（顶 1498.3、左 511）",
+            1498.3f,
+            bubble.topPx,
+            0.5f,
+        )
+        assertEquals(
+            "段间距扩展框与行 13 右侧空白取交集，左缘 511（留白后 511）",
+            511.0f,
+            bubble.leftPx,
+            0.5f,
+        )
+    }
+
+    @Test
     fun `透明框落进比旁注行高矮一点的段间距区，而不是上一行行侧区`() {
         // 真机 ch=373「多小？」（id=320）：上一段末行与下一段首行之间的段间距高 56.3px，
         // 按字墨迹高 39.1px 收进区表、够一行透明框；整行行盒高 56.9px 比区高 0.6px。

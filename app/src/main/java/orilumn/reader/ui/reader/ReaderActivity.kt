@@ -473,6 +473,7 @@ class ReaderActivity : ComponentActivity() {
                     nightActive = effective.scheme == "night",
                     onLightChange = { applyPhysicalBrightness(it) },
                     onLightCommit = { commitBrightness(it) },
+                    onSettingsCommit = { commitPrefs(it) },
                     onBarsVisibleChanged = { visible, instant ->
                         barsVisible = visible
                         applySystemBars(instant)
@@ -1055,10 +1056,9 @@ class ReaderActivity : ComponentActivity() {
     }
 
     /**
-     * 亮度/护眼等「无重排」提交（含批注偏好：上次类别 / 线型 / 默认色槽）：
-     * 只有背光输入（跟随系统 / 偏移 / 自定义亮度）真变才动窗口背光。
-     * 批注偏好也会走这条回调，若每次都重写 window.screenBrightness，自动亮度会被
-     * 一次性快照覆盖成固定值（Settings.System 的值与当前自适应亮度常不一致），屏幕突然变亮。
+     * 亮度手势收尾提交：只有背光输入（跟随系统 / 偏移 / 自定义亮度）真变才动窗口背光。
+     * 批注偏好记忆等设置类提交已分走 [commitPrefs]——若走这里，会拿系统亮度的一次性
+     * 读数重写 window.screenBrightness，把自动亮度覆盖成固定值（「突然变亮」的根因）。
      */
     private fun commitBrightness(next: ReaderSettings) {
         val prev = effective
@@ -1066,6 +1066,15 @@ class ReaderActivity : ComponentActivity() {
         if (backlightChanged(prev, next)) applyPhysicalBrightness(next)
         persistSettings(next)
         syncBarIconTone()
+    }
+
+    /**
+     * 设置类提交（批注类别 / 颜色 / 线型 / 上次动作的记忆）：只更新状态并持久化。
+     * 不动背光、也不重算系统栏图标：这些设置与背光无关，底色也没变。
+     */
+    private fun commitPrefs(next: ReaderSettings) {
+        effective = next
+        persistSettings(next)
     }
 
     /**

@@ -194,7 +194,14 @@ fun ReaderScreen(
     /** 夜间（深色）模式是否开着（栏上「夜间」按钮与「审阅」同一套高亮）。 */
     nightActive: Boolean = false,
     onLightChange: (ReaderSettings) -> Unit = {},
+    /** 亮度手势收尾提交：宿主应用物理背光并持久化；批注偏好记忆走 [onSettingsCommit]。 */
     onLightCommit: (ReaderSettings) -> Unit = {},
+    /**
+     * 设置类提交（批注类别 / 颜色 / 线型 / 上次动作的记忆）：宿主只需更新状态并持久化，
+     * 不动物理背光、也不重算系统栏图标。Android 与桌面两个壳都必须接，
+     * 否则批注偏好记忆会静默丢失。
+     */
+    onSettingsCommit: (ReaderSettings) -> Unit = {},
     /**
      * 本机能不能调屏幕亮度（默认能，平板走系统背光）。桌面版没有背光控制通路，壳传 false：
      * 三组亮度手势整组禁用，且旧存档里残留的负亮度不再画压暗遮罩（否则读者无从调回）。
@@ -812,6 +819,7 @@ fun ReaderScreen(
     val reviewMarksFor: (Int) -> List<ReviewMark> = { ch -> currentHost.reviewMarks(ch) }
     val currentOnLightChange by rememberUpdatedState(onLightChange)
     val currentOnLightCommit by rememberUpdatedState(onLightCommit)
+    val currentOnSettingsCommit by rememberUpdatedState(onSettingsCommit)
     val currentOnBarsVisibleChanged by rememberUpdatedState(onBarsVisibleChanged)
     // 手势 handler 常驻（key 只有 touchSlop）：栏显隐/栏高经引用读，不重启手势流。
     val currentBarsVisible by rememberUpdatedState(barsVisible)
@@ -2698,7 +2706,7 @@ fun ReaderScreen(
         val remembered = withSelectionAction(light, SelectionAction.Edit)
         if (remembered != light) {
             light = remembered
-            currentOnLightCommit(remembered)
+            currentOnSettingsCommit(remembered)
         }
     }
 
@@ -3025,7 +3033,7 @@ fun ReaderScreen(
         val next = withAnnotationLastKind(light, kind)
         if (next != light) {
             light = next
-            currentOnLightCommit(next)
+            currentOnSettingsCommit(next)
         }
         // 选区还在：把批注卡重新露出来（`selectionMenuOn` 由它 + 选区共同决定）。
         selectionMenuVisible = true
@@ -3053,7 +3061,7 @@ fun ReaderScreen(
         }
         if (next != light) {
             light = next
-            currentOnLightCommit(next)
+            currentOnSettingsCommit(next)
         }
     }
 
@@ -3073,7 +3081,7 @@ fun ReaderScreen(
         }
         if (next != light) {
             light = next
-            currentOnLightCommit(next)
+            currentOnSettingsCommit(next)
         }
     }
 
@@ -5006,7 +5014,7 @@ fun ReaderScreen(
                                 val next = withAnnotationLastKind(light, pickedKind)
                                 if (next != light) {
                                     light = next
-                                    currentOnLightCommit(next)
+                                    currentOnSettingsCommit(next)
                                 }
                             }
                         }

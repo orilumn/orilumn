@@ -117,13 +117,20 @@ internal fun AnnotationActionBar(
     val defaultSlot = (if (kind == AnnotationKind.Underline) underlineDefaultSlot else highlightDefaultSlot)
         .coerceIn(0, colors.lastIndex.coerceAtLeast(0))
 
-    fun swatchOf(target: AnnotationKind): Int = annotationSwatchColor(
-        highlightColors = highlightColors,
-        highlightDefaultSlot = highlightDefaultSlot,
-        underlineColors = underlineColors,
-        underlineDefaultSlot = underlineDefaultSlot,
-        kind = target,
-        editing = null,
+    // 样张色与色槽环同源：当前类别正在编辑 / 刚点过色（currentColor 非空）时跟有效色走，
+    // 其余类别走各自默认色槽（两套色槽不串色）。
+    fun swatchOf(target: AnnotationKind): Int = annotationSampleColor(
+        currentColor = currentColor,
+        currentKind = kind,
+        target = target,
+        fallback = annotationSwatchColor(
+            highlightColors = highlightColors,
+            highlightDefaultSlot = highlightDefaultSlot,
+            underlineColors = underlineColors,
+            underlineDefaultSlot = underlineDefaultSlot,
+            kind = target,
+            editing = null,
+        ),
     )
     val underlineSwatch = swatchOf(AnnotationKind.Underline)
 

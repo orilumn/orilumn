@@ -307,7 +307,7 @@ class NoteBlankPlacementRegressionsTest {
     fun `隔行向下扩展框的收窄通道不挤掉上一行锚点的正右候选`() {
         // 真机 2026-12-17 ch=373 页 4274-4889（世界按日志几何等比搭）：
         // 长批注 45 字（锚「修复」在行 18），任何单区放不下整句，串 20/21 行右侧扩成两行框；
-        // 短批注 4 字（锚「变化呢？」在行 19 行尾附近），第一候选是本行正右单区。
+        // 短批注 4 字（锚「变化呢？」贴行尾，按 2026-12-19 侧位优先口径右侧优先），第一候选是本行正右单区。
         // 旧口径：扩展框的竖直通道按框全宽留（框顶上方 1em 整条 604.5→1819.4），
         // 压住短批注的正右槽位 → §4.1 长先占 → 短批注被挤去 22em 外的左边距，引线还交叉。
         // 新口径（§4.3，2026-12-17）：竖直通道只留框与锚字（「修复」677→769）的交集带，
@@ -318,7 +318,7 @@ class NoteBlankPlacementRegressionsTest {
         val lines = listOf(
             NoteTextLine(rect(125f, 1423f, 1715f, 1492f), 0, 0, 0, 34, 1477.5f, inkTop = 1437.5f, inkBottom = 1486.5f, inkLeft = 128f, inkRight = 1715f),
             NoteTextLine(rect(125f, 1492f, 1091f, 1561f), 0, 1, 0, 20, 1546.5f, inkTop = 1506.5f, inkBottom = 1555.5f, inkLeft = 130f, inkRight = 1064f),
-            NoteTextLine(rect(217.5f, 1561f, 1367.5f, 1630f), 0, 2, 0, 24, 1615.5f, inkTop = 1575.5f, inkBottom = 1624.5f, inkLeft = 240.5f, inkRight = 1345.5f),
+            NoteTextLine(rect(217.5f, 1561f, 1367.5f, 1630f), 0, 2, 0, 22, 1615.5f, inkTop = 1575.5f, inkBottom = 1624.5f, inkLeft = 240.5f, inkRight = 1345.5f),
             NoteTextLine(rect(217.5f, 1630f, 631.5f, 1699f), 0, 3, 0, 8, 1684.5f, inkTop = 1644.5f, inkBottom = 1693.5f, inkLeft = 217.5f, inkRight = 604.5f),
             NoteTextLine(rect(217.5f, 1699f, 493.5f, 1768f), 0, 4, 0, 5, 1753.5f, inkTop = 1713.5f, inkBottom = 1762.5f, inkLeft = 218.5f, inkRight = 462.5f),
             NoteTextLine(rect(217.5f, 1768f, 1715f, 1837f), 0, 5, 0, 32, 1822.5f, inkTop = 1782.5f, inkBottom = 1831.5f, inkLeft = 218.5f, inkRight = 1715f),

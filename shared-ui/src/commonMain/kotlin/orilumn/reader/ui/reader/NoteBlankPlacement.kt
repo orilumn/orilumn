@@ -496,7 +496,7 @@ private fun logNotePlacementDebug(
                  else
                     "${if (choice.side == NoteSide.LEFT) "左" else "右"}侧位优先于相邻/隔行；") +
                     "距离按字数=${choice.charDistance}，侧位优先档=${choice.sidePrefRank}" +
-                    "（原文含行首字符左侧优先 / 末字偏离行末小于 ${NOTE_SIDE_RIGHT_PREF_DEV_CHARS} 字右侧优先，不论距离排先；" +
+                    "（原文贴行首左侧优先 / 贴行末右侧优先，整行选区同档取右，其他情况看距离，不论距离排先；" +
                     "右侧优先只在右侧单区放得下整句时成立，只能扩框时作废、由距离接手），" +
                     "同距右优先左；" +
                     "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（1em 放不下整句的回退）" else "1em（透明框折算到可见字缘）"}"

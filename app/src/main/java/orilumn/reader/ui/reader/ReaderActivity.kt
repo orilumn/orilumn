@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -969,7 +970,7 @@ class ReaderActivity : ComponentActivity() {
     // ---- Settings commit / preview ----
 
     /**
-     * 统一入口：liveApply 后，排版变化走节流重排，否则重应用物理背光；随后持久化。
+     * 统一入口：liveApply 后，排版变化走节流重排，亮度输入真变才重应用物理背光；随后持久化。
      *
      * 旁注字体是**例外的一条**：它不进版式（`withoutNonLayout`），所以走「无重排」，
      * 但字形仍从共用池取 —— 先装池再应用，覆盖层首画就是新字形（见下面的分支）。
@@ -990,7 +991,7 @@ class ReaderActivity : ComponentActivity() {
                 commitNoteFont(next)
             } else {
                 liveApply(next)
-                applyPhysicalBrightness(next)
+                if (backlightChanged(prev, next)) applyPhysicalBrightness(next)
                 persistSettings(next)
             }
             return
@@ -998,7 +999,11 @@ class ReaderActivity : ComponentActivity() {
         liveApply(next)
         // 排版提交先刷新字库池再重排：换选已导入字体只改槽，不断行也可能同分页，
         // 池不跟进则新族名无处解析、画出来只能回退（切字体无效的根因）。
-        if (typographyChanged) refreshFontsThenRelayout() else applyPhysicalBrightness(next)
+        if (typographyChanged) {
+            refreshFontsThenRelayout()
+        } else if (backlightChanged(prev, next)) {
+            applyPhysicalBrightness(next)
+        }
         persistSettings(next)
     }
 
@@ -1018,8 +1023,9 @@ class ReaderActivity : ComponentActivity() {
         noteFontCommitJob?.cancel()
         noteFontCommitJob = lifecycleScope.launch {
             syncSkiaPool(orilumn.reader.engine.css.FontDemand.EMPTY, noteSettings = next)
+            val prev = effective
             liveApply(next)
-            applyPhysicalBrightness(next)
+            if (backlightChanged(prev, next)) applyPhysicalBrightness(next)
             persistSettings(next)
         }
     }
@@ -1048,10 +1054,16 @@ class ReaderActivity : ComponentActivity() {
         scheduleRelayout()
     }
 
-    /** 亮度手势提交：应用 + 物理背光 + 持久化（无重排）。 */
+    /**
+     * 亮度/护眼等「无重排」提交（含批注偏好：上次类别 / 线型 / 默认色槽）：
+     * 只有背光输入（跟随系统 / 偏移 / 自定义亮度）真变才动窗口背光。
+     * 批注偏好也会走这条回调，若每次都重写 window.screenBrightness，自动亮度会被
+     * 一次性快照覆盖成固定值（Settings.System 的值与当前自适应亮度常不一致），屏幕突然变亮。
+     */
     private fun commitBrightness(next: ReaderSettings) {
+        val prev = effective
         effective = next
-        applyPhysicalBrightness(next)
+        if (backlightChanged(prev, next)) applyPhysicalBrightness(next)
         persistSettings(next)
         syncBarIconTone()
     }
@@ -1140,15 +1152,16 @@ class ReaderActivity : ComponentActivity() {
     /**
      * 应用物理背光（跟随系统 = 系统% + 偏移；自定义 0..100 直写；<0 收敛到 0，剩余压暗交给遮罩）。
      * 纯绘制遮罩（压暗/护眼暖色）在 shared-ui [ReaderLightMask]，本层只动 window 背光。
+     *
+     * 跟随系统且偏移为 0 时不写死窗口亮度（BRIGHTNESS_OVERRIDE_NONE），交给系统自动亮度；
+     * 否则会拿 Settings.System 的一次性读数覆盖自适应结果，环境变暗后屏幕仍卡在旧亮度。
      */
     private fun applyPhysicalBrightness(s: ReaderSettings) {
-        val target: Float = if (s.brightnessFollowSystem) {
-            (readSystemBrightnessPercent() + s.brightnessOffset).coerceIn(0f, 100f)
-        } else {
-            s.brightness.coerceIn(0, 100).toFloat()
-        }
+        val value = backlightTargetPercent(s, readSystemBrightnessPercent())
+            ?.let { it / 100f }
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = window.attributes.apply {
-            screenBrightness = target / 100f
+            screenBrightness = value
         }
     }
 

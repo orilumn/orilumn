@@ -492,6 +492,8 @@ fun ReaderView(
             reviewActive = reviewActive,
             onLightChange = { onSettingsChange(it) },
             onLightCommit = { commit(it) },
+            // 批注偏好记忆：桌面无背光通路，与亮度通道同落通用提交。
+            onSettingsCommit = { commit(it) },
             // 桌面不提供亮度调节（没有背光控制通路）：手势整组禁用，设置面板也不出现亮度页。
             brightnessAdjustable = false,
             externalPos = externalPos,

@@ -4762,6 +4762,9 @@ class NoteBubblesTest {
      *
      * 版面按真机（Kotlin 中文文档「函数体」）缩排：左边那条整句比本行还宽（遮住右侧
      * 那条的选区，规则第 8 条里的「来让位的那条」），以前它连请人让一让的资格都没有。
+     *
+     * 2026-12-19 更新：相邻优先键去掉——让位那条的次选按名次距离，r2 行带右侧的远角位
+     * 不再压过「隔行正上」。
      */
     @Test
     fun `a sliver of overlap leaves the shorter note right above the row`() {
@@ -4805,13 +4808,15 @@ class NoteBubblesTest {
         assertEquals("两条都要留住：$both", 2, both.size)
         val wide = both.first { it.annotationId == 1L }
         val neighbour = both.first { it.annotationId == 2L }
-        // 新口径（§1 / §2.2）：整行宽行之间没有空白区，行距也不单独建区；长批注落到**上一行
-        // 行带右侧**那块空白里（它是侧位 / 相邻里最近的一块），仍在本行上方、不压任何一行字。
+        // 新口径（2026-12-19 去掉相邻优先键）：让出右侧位后的次选按名次距离——r2 行带
+        // 右侧的相邻角位离锚字 16 字宽（d=8），让位给「隔行正上」：r0 行带右侧那块
+        // （横向 2 字宽、隔 2 行，d=2）赢过 r1 行带右侧的正上（横向 6 字宽、隔 1 行，d=3）。
+        // 框仍在本行上方；不压任何一行字由本用例末尾的统一断言兜住。
         assertTrue(
-            "长批注应落在本行上方那块空白（top≈950），实际 top=${wide.topPx}",
-            wide.topPx < row.top && wide.topPx >= r1.bottom - 0.5f,
+            "长批注应落在隔行正上（r0 行带右侧，top 在 r0 上缘与 r1 上缘之间），实际 top=${wide.topPx}",
+            wide.topPx >= r0.top && wide.topPx < r1.top,
         )
-        assertTrue("长批注要在正文右缘之外：left=${wide.leftPx}", wide.leftPx >= r2.right - 0.5f)
+        assertTrue("长批注要在 r0 行带右缘之外：left=${wide.leftPx}", wide.leftPx >= r0.right - 0.5f)
         assertTrue(
             "右侧那条不跳到隔段去（单独 top=${alone.topPx}，现在 ${neighbour.topPx}）；两条=$both",
             neighbour.topPx < row.bottom + noteLine,

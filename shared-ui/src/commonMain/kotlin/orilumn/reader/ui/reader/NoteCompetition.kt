@@ -69,7 +69,7 @@ internal fun packNoteRegion(
     if (claims.isEmpty() || area.width <= 0f || area.height <= 0f) return emptyList()
     val fitting = claims
         .filter { it.candidate.rect.width <= area.width + NOTE_GEOM_EPS }
-        .filter { it.candidate.rect.height <= area.height + NOTE_GEOM_EPS }
+        .filter { fitsVertically(it.candidate.rect, it.candidate.lines, area, metrics) }
     if (fitting.isEmpty()) return emptyList()
     val sourceOrdered = fitting.sortedWith(claimSourceOrder())
     val priorityOrdered = fitting.sortedWith(claimPriority())
@@ -224,7 +224,7 @@ private fun tryPackOrder(
     val occupied = ArrayList<NoteSlotCandidate>(order.size + blockers.size)
     occupied += blockers
     for (claim in order) {
-        var rect = legalize(claim.candidate.rect, claim.candidate, area) ?: continue
+        var rect = legalize(claim.candidate.rect, claim.candidate, area, metrics) ?: continue
         var fits = false
         var guard = 0
         while (guard++ < 64) {
@@ -258,15 +258,12 @@ private fun tryPackOrder(
                             max(it.rect.bottom, it.corridor.at(it.rect).bottom)
                         } ?: area.top
                         val top = max(rect.top, rowBottom + noteGapY(metrics))
-                        if (top + rect.height > area.bottom + NOTE_GEOM_EPS) {
-                            null
-                        } else {
-                            Rect(area.left, top, area.left + rect.width, top + rect.height)
-                        }
+                        val next = Rect(area.left, top, area.left + rect.width, top + rect.height)
+                        if (verticalInkFits(next, claim.candidate.lines, area, metrics)) next else null
                     }
                 }
             } ?: break
-            val nextRect = legalize(next, claim.candidate, area) ?: break
+            val nextRect = legalize(next, claim.candidate, area, metrics) ?: break
             if (nextRect == rect) break // 推不动：避免原地打转
             rect = nextRect
         }
@@ -367,14 +364,21 @@ internal fun assignNoteSlots(
         for (note in notes) {
             val id = note.annotationId
             // 本轮被挤掉的不再本轮抢位：先回第一阶段按单区候选重竞。
-            if (id in placed || id in evictedThisPass) continue
+            if (id in evictedThisPass) continue
             val list = candidatesByNote[id].orEmpty()
-            for (candidate in list) {
+            val current = placed[id]
+            // 扩展框是候选链里名次更高的位置时（例如段间距区第一候选是扩展框、单区候选排在它后面），
+            // 第一阶段先把这条批注放到了较差的单区候选；第二阶段仍要回头试它更好的扩展框，
+            // 否则「扩展框」退成了「单区全失败才试」，名次更高的段间距会在第一阶段被跳过。
+            val currentIdx = if (current == null) list.size else list.indexOfFirst { it === current }
+            for ((idx, candidate) in list.withIndex()) {
                 if (!candidate.expanded) continue
+                // 已放批注只试名次比当前落位更靠前的扩展框；同一条链后面的扩展框不改已落好的位置。
+                if (current != null && idx >= currentIdx) break
                 // 扩展框就是一个矩形：按它自己避让（§3.5：框 = 各区并集里的最大矩形，
                 // 不压任何一行的墨迹）。
                 val clashes = placed.values.filter { other ->
-                    conflicts(candidate.rect, candidate, other, metrics)
+                    other.annotationId != id && conflicts(candidate.rect, candidate, other, metrics)
                 }
                 // §4.1：冲突的已放批注**全部**输给它才落位；有更强的挡着就跳过这个候选。
                 val losers = clashes.filter { other ->
@@ -384,12 +388,13 @@ internal fun assignNoteSlots(
                     ) < 0
                 }
                 if (losers.size != clashes.size) continue
+                if (current != null) placed.remove(id)
                 for (other in losers) {
                     val loserId = other.annotationId
                     placed.remove(loserId)
                     // 输家回自己的候选链：从让出的位置往后起算（§4.1 第 6 条），回第一阶段重竞。
-                    val idx = candidatesByNote[loserId].orEmpty().indexOfFirst { it === other }
-                    if (idx >= 0) cursor[loserId] = max(cursor[loserId] ?: 0, idx + 1)
+                    val loserIdx = candidatesByNote[loserId].orEmpty().indexOfFirst { it === other }
+                    if (loserIdx >= 0) cursor[loserId] = max(cursor[loserId] ?: 0, loserIdx + 1)
                     pending.add(loserId)
                     evictedThisPass += loserId
                     evictedBy?.put(loserId, id)
@@ -447,9 +452,17 @@ private fun conflicts(
     other: NoteSlotCandidate,
     metrics: NoteMetrics,
 ): Boolean {
-    if (noteRectsConflict(rect, other.rect, metrics.marginX, noteGapY(metrics))) return true
-    if (overlapsWithEps(rect, other.corridor.at(other.rect))) return true
-    if (overlapsWithEps(candidate.corridor.at(rect), other.rect)) return true
+    // 同一区内的两条批注之间仍按整行行盒留默认间距；跨区来挡路的框里，透明框上下那段
+    // 行距什么都不画（§2.2：区高按字墨迹收），只按看得见的字墨迹判相撞——否则相邻行侧区
+    // 的透明框底会把段间距区整条可行位置挡掉（真机 ch=373：324 的透明框底压住段间距区顶，
+    // 段间距区只剩一个位置，313 / 322 只能落一条）。
+    val sameRegion = candidate.regionId == other.regionId &&
+        !candidate.expanded && !other.expanded
+    val a = if (sameRegion) rect else metrics.solidRect(rect, candidate.lines)
+    val b = if (sameRegion) other.rect else metrics.solidRect(other.rect, other.lines)
+    if (noteRectsConflict(a, b, metrics.marginX, noteGapY(metrics))) return true
+    if (overlapsWithEps(a, other.corridor.at(other.rect))) return true
+    if (overlapsWithEps(candidate.corridor.at(rect), b)) return true
     return false
 }
 
@@ -471,8 +484,9 @@ private fun pushDown(
     val bottom = conflictBottom(rect, candidate, hit, metrics)
     val top = max(rect.top, bottom + noteGapY(metrics))
     if (top <= rect.top + NOTE_GEOM_EPS) return null
-    if (top + rect.height > area.bottom + NOTE_GEOM_EPS) return null
-    return Rect(rect.left, top, rect.right, top + rect.height)
+    val next = Rect(rect.left, top, rect.right, top + rect.height)
+    if (!verticalInkFits(next, candidate.lines, area, metrics)) return null
+    return next
 }
 
 /** 竖向往上让：框底挪到冲突块上缘 − 最小间距；出区就返回 null。 */
@@ -486,8 +500,9 @@ private fun pushUp(
     val top = conflictTop(rect, candidate, hit, metrics)
     val newTop = min(rect.top, top - noteGapY(metrics) - rect.height)
     if (newTop >= rect.top - NOTE_GEOM_EPS) return null
-    if (newTop < area.top - NOTE_GEOM_EPS) return null
-    return Rect(rect.left, newTop, rect.right, newTop + rect.height)
+    val next = Rect(rect.left, newTop, rect.right, newTop + rect.height)
+    if (!verticalInkFits(next, candidate.lines, area, metrics)) return null
+    return next
 }
 
 /** 横向推开：框左缘挪到冲突块右缘 + 最小间距；出区就返回 null。 */
@@ -643,17 +658,40 @@ private fun leftBounds(
     return lo to max(lo, hi)
 }
 
+/**
+ * 批注在区内「放不放得下」按**看得见的高度**量（方案 §2：区高 = 可用矩形高）：
+ * 带底色 / 边框时框本身是实心的，按整行行盒；框透明时按字墨迹（[NoteMetrics.solidRect]），
+ * 框多出来的透明行距允许探出区外。否则段间距 / 空行区按字墨迹高收进来，
+ * 一行框却仍是整行行盒高，候选会被这里按框高误判成放不下（真机 ch=373）。
+ */
+private fun fitsVertically(rect: Rect, lines: Int, area: Rect, metrics: NoteMetrics): Boolean =
+    metrics.solidRect(rect, lines).height <= area.height + NOTE_GEOM_EPS
+
+/** 框（含透明行距）挪到 [rect] 后，字墨迹是否整个落在 [area] 的纵向范围内。 */
+private fun verticalInkFits(rect: Rect, lines: Int, area: Rect, metrics: NoteMetrics): Boolean {
+    val solid = metrics.solidRect(rect, lines)
+    return solid.height <= area.height + NOTE_GEOM_EPS &&
+        solid.top >= area.top - NOTE_GEOM_EPS &&
+        solid.bottom <= area.bottom + NOTE_GEOM_EPS
+}
+
 /** 把框夹回区里，并守住该方向的 1em 边界；夹不进去返回 null。 */
 private fun legalize(
     rect: Rect,
     candidate: NoteSlotCandidate,
     area: Rect,
+    metrics: NoteMetrics,
 ): Rect? {
     val w = rect.width
-    val h = rect.height
-    if (w > area.width + NOTE_GEOM_EPS || h > area.height + NOTE_GEOM_EPS) return null
+    val solid = metrics.solidRect(rect, candidate.lines)
+    if (w > area.width + NOTE_GEOM_EPS || solid.height > area.height + NOTE_GEOM_EPS) return null
     val (lo, hi) = leftBounds(candidate, w, area) ?: return null
     val left = rect.left.coerceIn(lo, hi)
-    val top = rect.top.coerceIn(area.top, max(area.top, area.bottom - h))
-    return Rect(left, top, left + w, top + h)
+    // 只把**字墨迹**夹回区里：透明框上下那段行距看不见，允许探出区外（框高仍保持整行行盒）。
+    val inkTopOffset = solid.top - rect.top
+    val minTop = area.top - inkTopOffset
+    val maxTop = area.bottom - inkTopOffset - solid.height
+    if (maxTop + NOTE_GEOM_EPS < minTop) return null
+    val top = rect.top.coerceIn(minTop, max(minTop, maxTop))
+    return Rect(left, top, left + w, top + rect.height)
 }

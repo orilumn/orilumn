@@ -75,6 +75,74 @@ class NoteCompetitionTest {
         packNoteRegion(region, claims.toList(), metrics)
 
     @Test
+    fun `透明框按字墨迹高放进矮段间距区，带框仍按整行行盒`() {
+        // 真机 ch=373：段间距区高 56.3（按字墨迹高 39.15 收进区表），透明框一行仍是整行行盒
+        // 56.9；若按框高判放不下，段间距候选会被整条筛掉，批注只能退回上一行行侧区。
+        val body = 57.22f
+        val unframed = NoteMetrics(NoteStyle.forBody(body), framed = false)
+        val framed = NoteMetrics(NoteStyle.forBody(body), framed = true)
+        val area = region(kind = NoteRegionKind.PARAGRAPH_GAP, rect = Rect(0f, 1157f, 1800f, 1213.3f))
+        val c = candidate(
+            1L,
+            Rect(100f, 1213.3f - unframed.lineH, 700f, 1213.3f),
+            side = NoteSide.ABOVE,
+            corridor = Rect(100f, 1213.3f, 700f, 1213.3f + unframed.em),
+        )
+        val placed = packNoteRegion(area, listOf(claim(1L, 10, c)), unframed)
+        assertEquals("透明框应按字墨迹高放下", 1, placed.size)
+        assertEquals("框高仍是整行行盒，不缩成字墨迹", unframed.lineH, placed[0].rect.height, 0.01f)
+        val solid = unframed.solidRect(placed[0].rect, 1)
+        assertTrue("字墨迹要在段间距区内：$solid", solid.top >= area.rect.top - NOTE_GEOM_EPS)
+        assertTrue("字墨迹要在段间距区内：$solid", solid.bottom <= area.rect.bottom + NOTE_GEOM_EPS)
+
+        val framedPlaced = packNoteRegion(area, listOf(claim(1L, 10, c)), framed)
+        assertTrue("带底色 / 边框按整行行盒判，挤不进矮区：$framedPlaced", framedPlaced.isEmpty())
+    }
+
+    @Test
+    fun `跨区透明框只按字墨迹判相撞，相邻段间距区不被行侧框的行距挡掉`() {
+        // 真机 ch=373：行侧区透明批注的框底压住段间距区顶，按整框 + 默认间距会拦下段间距里的
+        // 候选；透明框上下那段行距什么都不画，只按字墨迹判相撞。
+        val unframed = NoteMetrics(NoteStyle.forBody(16f), framed = false)
+        val gapTop = 100f
+        val gap = region(
+            id = 0,
+            kind = NoteRegionKind.PARAGRAPH_GAP,
+            rect = Rect(0f, gapTop, 1000f, gapTop + unframed.lineH + 20f),
+            lineIndex = 8,
+        )
+        val note = candidate(
+            313L,
+            Rect(100f, gapTop, 400f, gapTop + unframed.lineH),
+            side = NoteSide.ABOVE,
+            regionId = 0,
+            corridor = Rect(100f, gapTop + unframed.lineH, 400f, gapTop + unframed.lineH + unframed.em),
+        )
+        // 字墨迹之间还留出 marginY + 2px，但整框已咬进默认间距（整框判会相撞）。
+        val blockerRect = Rect(
+            0f,
+            gapTop + unframed.inkH + unframed.marginY + 2f,
+            99.9f,
+            gapTop + unframed.inkH + unframed.marginY + 2f + unframed.lineH,
+        )
+        val blocker = candidate(
+            324L,
+            blockerRect,
+            side = NoteSide.RIGHT,
+            regionId = 1,
+            corridor = Rect(
+                blockerRect.left - unframed.em,
+                blockerRect.top,
+                blockerRect.left,
+                blockerRect.bottom,
+            ),
+        )
+        val placed = packNoteRegion(gap, listOf(claim(313L, 12, note)), unframed, listOf(blocker))
+        assertEquals("透明框不该被别的区透明框的行距挡住：$placed", 1, placed.size)
+        assertEquals(note.rect, placed[0].rect)
+    }
+
+    @Test
     fun `长短混合且放不下全部时长者先占，短的不放`() {
         val area = region(rect = Rect(200f, 0f, 500f, 40f))
         val short = candidate(1L, Rect(216f, 5f, 300f, 25f))
@@ -373,6 +441,38 @@ class NoteCompetitionTest {
         assertEquals("通道冲突也要按长优先裁决", expanded.rect, placed.getValue(1L).rect)
         assertEquals("被挤掉的是短批注、挤它的是长扩展框", 1L, evictedBy[2L])
         assertEquals("挤掉的走次优", shortNext.rect, placed.getValue(2L).rect)
+    }
+
+    @Test
+    fun `名次更高的扩展框会从第一阶段的单区落位提升回来，挤掉更弱的已放批注`() {
+        // 候选链里扩展框排第一（如段间距区），单区候选排第二（第一阶段先放到这里）；
+        // 扩展框仍要参与第二阶段竞争，不能在第一批装箱后就被「已放」挡在门外。
+        val tight = region(id = 0, rect = Rect(200f, 0f, 320f, 40f))
+        val roomy = region(id = 1, rect = Rect(200f, 60f, 500f, 100f))
+        val far = region(id = 2, rect = Rect(200f, 300f, 500f, 340f))
+        val shortC = candidate(2L, Rect(216f, 5f, 300f, 25f), regionId = 0)
+        val shortNext = candidate(2L, Rect(216f, 65f, 300f, 85f), regionId = 1)
+        val longFallback = candidate(1L, Rect(216f, 305f, 420f, 325f), regionId = 2)
+        val expanded = expandedCandidate(1L, Rect(216f, 5f, 420f, 25f), regionId = 0)
+        val notes = listOf(
+            NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
+            NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
+        )
+        val evictedBy = HashMap<Long, Long>()
+        val placed = assignNoteSlots(
+            notes,
+            mapOf(
+                1L to listOf(expanded, longFallback),
+                2L to listOf(shortC, shortNext),
+            ),
+            listOf(tight, roomy, far),
+            metrics,
+            evictedBy,
+        )
+        assertEquals(setOf(1L, 2L), placed.keys)
+        assertEquals("扩展框排第一时，已放单区落位要提升回扩展框", expanded.rect, placed.getValue(1L).rect)
+        assertEquals("被挤掉的短批注走次优", shortNext.rect, placed.getValue(2L).rect)
+        assertEquals(1L, evictedBy[2L])
     }
 
     @Test

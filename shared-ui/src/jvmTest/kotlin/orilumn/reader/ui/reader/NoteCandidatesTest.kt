@@ -286,6 +286,52 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `同名次时段间距区优先于伸进它的行侧区`() {
+        // 真机 ch=373：「弹簧」上方同时有上一块末行「去的。」的行侧区（顶得更高、区序号更小）
+        // 与两块之间的段间距区，两者同属上方相邻、同横向距离；不按区类型优先，区序号会让
+        // 行侧区永远赢，批注仍被摆在上一行字旁边，段间距区形同虚设。
+        val lines = listOf(
+            line(0f, 40f, blockId = 0),
+            line(80f, 120f, blockId = 1, index = 1),
+        )
+        val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10)
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 600f, 80f), lineIndex = 0),
+                region(1, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 80f), lineIndex = 0),
+            ),
+        )
+        val above = list.filter { it.side.isAboveSlot && it.slotClass == NoteSlotClass.ADJACENT }
+        assertTrue("上方相邻候选应至少有行侧与段间距两个：$list", above.size >= 2)
+        assertEquals("段间距区排在行侧区前", NoteRegionKind.PARAGRAPH_GAP, above[0].regionKind)
+        assertEquals(1, above[0].regionId)
+        assertTrue("行侧区仍留在候选链里兜底", above.any { it.regionKind == NoteRegionKind.LINE_SIDE })
+    }
+
+    @Test
+    fun `下方同名次时也优先用段间距区而不是下一行行侧区`() {
+        val lines = listOf(
+            line(0f, 40f, blockId = 0),
+            line(80f, 120f, blockId = 1, index = 1),
+        )
+        val note = ink(rect(100f, 0f, 140f, 40f), charStart = 5, charEnd = 10)
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                region(0, NoteRegionKind.LINE_SIDE, rect(0f, 40f, 600f, 120f), lineIndex = 1),
+                region(1, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 80f), lineIndex = 0),
+            ),
+        )
+        val below = list.filter { !it.side.isAboveSlot && it.slotClass == NoteSlotClass.ADJACENT }
+        assertTrue("下方相邻候选应至少有行侧与段间距两个：$list", below.size >= 2)
+        assertEquals("段间距区排在下一行行侧区前", NoteRegionKind.PARAGRAPH_GAP, below[0].regionKind)
+        assertEquals(1, below[0].regionId)
+    }
+
+    @Test
     fun `隔行先比行数，再比上下`() {
         val lines = (0 until 6).map { i -> line(i * 40f, i * 40f + 40f, blockId = i, index = i) }
         val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10)

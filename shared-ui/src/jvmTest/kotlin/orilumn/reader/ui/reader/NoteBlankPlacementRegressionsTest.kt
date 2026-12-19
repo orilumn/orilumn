@@ -379,4 +379,69 @@ class NoteBlankPlacementRegressionsTest {
             maxOf(short.topPx, long.topPx)
         assertTrue("两条批注不该叠在一起（重叠 ${overlapX}×${overlapY}）", overlapX <= 0f || overlapY <= 0f)
     }
+
+    @Test
+    fun `透明框落进比旁注行高矮一点的段间距区，而不是上一行行侧区`() {
+        // 真机 ch=373「多小？」（id=320）：上一段末行与下一段首行之间的段间距高 56.3px，
+        // 按字墨迹高 39.1px 收进区表、够一行透明框；整行行盒高 56.9px 比区高 0.6px。
+        // 旧逻辑在竞争按框高筛候选，段间距区第一候选被整条丢掉，只能落上一行行侧区。
+        val body = 57.22f
+        val m = NoteMetrics(NoteStyle.forBody(body), framed = false)
+        val lines = listOf(
+            NoteTextLine(
+                rect = rect(125f, 1092f, 493f, 1157f),
+                blockId = 184,
+                index = 0,
+                charFirst = 0,
+                charLast = 8,
+                baseline = 1140.3f,
+                inkTop = 1092f,
+                inkBottom = 1157f,
+                inkLeft = 127f,
+                inkRight = 465f,
+            ),
+            NoteTextLine(
+                rect = rect(125f, 1203f, 1715f, 1268f),
+                blockId = 186,
+                index = 1,
+                charFirst = 0,
+                charLast = 40,
+                baseline = 1251.3f,
+                inkTop = 1213.3f,
+                inkBottom = 1260.3f,
+                inkLeft = 127f,
+                inkRight = 1713f,
+            ),
+        )
+        val textInk = lines.map { rect(it.inkLeft, it.inkTop, it.inkRight, it.inkBottom) }
+        val notes = listOf(
+            NoteInk(
+                annotationId = 320L,
+                text = "多小？",
+                argb = 0xff3366cc.toInt(),
+                rects = listOf(rect(1435.1f, 1203f, 1574.6f, 1268f)),
+                charStart = 30,
+                charEnd = 33,
+            ),
+        )
+        val bubble = noteBubblePlacements(
+            noteInk = notes,
+            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = textInk),
+            contentLeft = 125f,
+            contentRight = 1715f,
+            contentBottom = 1268f,
+            pageRight = 1840f,
+            fontPx = body,
+            pageBottom = 1400f,
+            noteFramed = false,
+            contentTop = 1092f,
+        ).single()
+        assertFalse("不能退回小图标：$bubble", bubble.compact)
+        val inkTop = bubble.topPx + m.inkTopInset
+        val inkBottom = inkTop + m.inkHeight(bubble.maxLines)
+        assertTrue(
+            "字墨迹要落进段间距区 1157.0–1213.3（上一行行侧区在 1099.5）：top=$inkTop bottom=$inkBottom",
+            inkTop >= 1157f - 0.5f && inkBottom <= 1213.3f + 0.5f,
+        )
+    }
 }

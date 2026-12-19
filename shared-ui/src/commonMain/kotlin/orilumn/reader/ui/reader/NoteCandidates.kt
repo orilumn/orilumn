@@ -70,6 +70,9 @@ internal data class NoteCorridor(
  *
  * @property annotationId 批注 id（竞争与回填用）。
  * @property regionId 来自哪个区（[NoteBlankRegion.id]）。
+ * @property regionKind 区的类型（方案 §2：行侧 / 空行 / 段间距）。同为空档、其它名次键
+ *   全平时，空行区 / 段间距区优先于行侧区：相邻行带会伸进段间距与空行，若让行侧区靠
+ *   区序号赢，批注会被摆到上一行字旁边而不是整段空白里。
  * @property rect 批注框（已按行数定好高、按 1em 规则定好横向）。
  * @property side 框相对原文的方向。
  * @property charDistance 侧位的字数距离（其他类别为 0）。
@@ -85,6 +88,7 @@ internal data class NoteCorridor(
 internal data class NoteSlotCandidate(
     val annotationId: Long,
     val regionId: Int,
+    val regionKind: NoteRegionKind = NoteRegionKind.LINE_SIDE,
     val rect: Rect,
     val side: NoteSide,
     val slotClass: NoteSlotClass,
@@ -126,7 +130,7 @@ private class VerticalSlot(
 )
 
 /**
- * 方案 §3.2 的候选排序：类别 → 距离 → 侧位优先 → 上优先下 → 右优先左 → 与原文 x 轴重叠大的优先 → 区序号。
+ * 方案 §3.2 的候选排序：类别 → 距离 → 侧位优先 → 上优先下 → 右优先左 → 与原文 x 轴重叠大的优先 → 区类型 → 区序号。
  *
  * 侧位之间比字数、相邻 / 隔行比行数；「上 / 下」对侧位无意义（两侧都算 0），
  * 「左 / 右」对上下候选无意义，所以这两项只会真正分出先后。
@@ -156,6 +160,9 @@ internal fun noteSlotOrder(demoteRightExpanded: Boolean = false): Comparator<Not
         { if (it.side.isRightSlot) 0 else 1 },
         // 同一条链上，单区候选排在跨区扩展框之前（§3.6：扩展是放不下时的退路）。
         { if (it.expanded) 1 else 0 },
+        // 区类型：空行 / 段间距区是整段空白，优先于伸进同一片空白的行侧区
+        // （行侧区顶得更高、区序号更小；不摆在前面就永远用不上段间距）。
+        { if (it.regionKind == NoteRegionKind.LINE_SIDE) 1 else 0 },
         { it.regionId },
         { it.rect.top },
     )
@@ -398,6 +405,7 @@ private fun slot(
     return NoteSlotCandidate(
         annotationId = annotationId,
         regionId = region.id,
+        regionKind = region.kind,
         rect = rect,
         side = side,
         slotClass = slotClass,
@@ -726,6 +734,7 @@ private fun addVertical(
         out += NoteSlotCandidate(
             annotationId = ink.annotationId,
             regionId = region.id,
+            regionKind = region.kind,
             rect = v.rect,
             side = v.side,
             slotClass = slotClass,

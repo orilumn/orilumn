@@ -1814,6 +1814,13 @@ class BoxChapterLayouter(
         deviceScale: Float = 1f,
         /** 行首全角空格零宽（排版策略：现代 / 传统开、原书关；见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
+        /**
+         * 块号基址：窗口首叶的**全局块序号**（即调用方 `prepare.blocks(lo, hi)` 的 `lo`）。
+         * 每行块号 = 基址 + 叶的窗口内序号：一叶即一块、同叶同号、异叶异号（与 canonical
+         * [orilumn.reader.engine.skia.DrawLineBuilder] 的 `leafIndex` 同口径）。漏填则整页行
+         * 恒同号，空白区模型切不出段间距区，批注布点在临时 / 增量页用不上段间距。
+         */
+        blockIdBase: Int = 0,
     ): Map<Int, orilumn.reader.engine.skia.DrawLine>? {
         val out = HashMap<Int, orilumn.reader.engine.skia.DrawLine>()
         for (i in leafList.indices) {
@@ -1950,6 +1957,8 @@ class BoxChapterLayouter(
                     clip = leafClip,
                     // 行首全角空格零宽：与断行侧（shapeGeometry）同一个排版策略。
                     ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
+                    // 一叶即一块的全局块号（与 canonical DrawLineBuilder 的 leafIndex 同口径）。
+                    blockId = blockIdBase + i,
                 )
             }
         }
@@ -2121,6 +2130,7 @@ class BoxChapterLayouter(
             prepare.letterSpacingEm, profile.cjkLatinSpacingEm, profile.fgColor, clipOf,
             deviceScale = profile.density,
             ignoreLeadingFullWidthSpace = profile.ignoreLeadingFullWidthSpace,
+            blockIdBase = blockLo,
         )
         val tSkia1 = orilumn.reader.time.platformNowMs()
         // 表格行展开进窗口（与 canonical/临时页同源 helper；行顶/行首取本窗 FlowedLine，char 章内；
@@ -3735,6 +3745,7 @@ class BoxChapterLayouter(
             prepare.letterSpacingEm, prepare.profile.cjkLatinSpacingEm, prepare.profile.fgColor, clipOf,
             deviceScale = prepare.profile.density,
             ignoreLeadingFullWidthSpace = prepare.profile.ignoreLeadingFullWidthSpace,
+            blockIdBase = blockStart,
         )
         // 表格行展开进窗口（与 canonical 同源 helper；行顶/行首取本窗 FlowedLine，char 章内；
         // 相邻同表行成组，rowspan 格边框跨行）。

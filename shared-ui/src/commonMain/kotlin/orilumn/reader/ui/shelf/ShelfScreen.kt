@@ -663,7 +663,7 @@ fun ShelfScreen(
                                 )
                             } else if (remoteAtFeed) {
                                 // 目录浏览顶栏与书架编辑态同款：返回帽在左（还能上一级显「上一级」，否则回书库首页），
-                                // 标题显当前目录（根目录即服务器名）；刷新左侧是分类下拉（书库分类同款样式，
+                                // 标题恒显服务器名；刷新左侧是分类下拉（书库分类同款样式，
                                 // 当前目录没有分类就不显示）。
                                 BackChip(label = if (remoteFeedCanGoBack) "上一级" else "书库首页") { remoteBackToken++ }
                                 Text(

@@ -137,8 +137,8 @@ internal data class RemoteFeedCategory(val title: String, val href: String)
  * 只在书库首页显示）；「搜索」也收在底栏中间：本页用 [onSearchAvailableChange] 上报当前
  * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；目录顶栏（返回帽/标题/刷新）由宿主
  * 画在与书架编辑态同一行上——本页用 [onFeedHeaderChange] 上报返回帽状态与标题，返回与刷新
- * 由 [backRequestToken] / [refreshRequestToken] 触发；分类下拉画在刷新左侧，本页用
- * [onFeedCategoriesChange] 上报当前目录的分类（导航条目）与当前地址，选中由
+ * 由 [backRequestToken] / [refreshRequestToken] 触发；顶栏标题恒显服务器名；分类下拉画在刷新左侧，
+ * 本页用 [onFeedCategoriesChange] 上报当前目录的分类（导航条目）与当前地址，选中由
  * [categoryRequestToken] + [categoryRequest] 触发；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
  * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
@@ -229,12 +229,15 @@ internal fun RemoteLibraryPage(
     // 向宿主上报是否在浏览目录：宿主底栏据此排按钮（最左视图切换 vs「添加书库」）。
     LaunchedEffect(activeSource) { onFeedBrowsingChange(activeSource != null) }
 
-    // 向宿主上报目录顶栏内容：返回帽状态（还能不能上一级）+ 当前目录标题（根目录显服务器名，
-    // 深层显目录标题；服务器没给标题回退「远程书库」，用户自定义的书库名不上顶栏）。
-    LaunchedEffect(backStack, feedState, currentTitle) {
+    // 向宿主上报目录顶栏内容：返回帽状态（还能不能上一级）+ 标题。标题恒显服务器名
+    // （根目录 feed 的标题；没进过根目录时补抓一次填上）；服务器没给标题回退「远程书库」，
+    // 用户自定义的书库名不上顶栏，目录名也不顶掉服务器名。
+    var serverName by remember(activeSource?.id) { mutableStateOf("") }
+    var rootProbeDone by remember(activeSource?.id) { mutableStateOf(false) }
+    LaunchedEffect(backStack, feedState, currentTitle, serverName) {
         val feedTitle = (feedState as? OpdsUiState.Loaded)?.feed?.title
             ?.takeIf { it.isNotBlank() && it != "未命名书库" }
-        onFeedHeaderChange(backStack.isNotEmpty(), currentTitle.ifEmpty { feedTitle ?: "远程书库" })
+        onFeedHeaderChange(backStack.isNotEmpty(), serverName.ifEmpty { feedTitle ?: "远程书库" })
     }
 
     // 向宿主上报当前目录的分类列表（导航条目）与当前地址：宿主顶栏在刷新左侧画分类下拉。
@@ -253,17 +256,19 @@ internal fun RemoteLibraryPage(
         } ?: emptyList()
         if (current.isNotEmpty()) lastFeedCategories = current
         onFeedCategoriesChange(current.ifEmpty { lastFeedCategories.ifEmpty { rootCategories } }, currentUrl)
-        // 书列表且没有可沿用的祖先列表（冷启动直落这里）：补抓一次根目录填上下拉分类。
-        if (
-            feedState is OpdsUiState.Loaded && current.isEmpty() &&
-            lastFeedCategories.isEmpty() && rootCategories.isEmpty()
-        ) {
-            val rootUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
+        // 服务器名还没拿到（没进过根目录）：补抓一次根目录，填顶栏的服务器名与下拉分类；
+        // 一次进源只补抓一次。
+        val rootUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
+        if (feedState is OpdsUiState.Loaded && serverName.isEmpty() && !rootProbeDone) {
+            rootProbeDone = true
             scope.launch {
                 val result = client.fetch(rootUrl, source.username, source.password)
                 if (result is OpdsFetchResult.Success) {
-                    rootCategories = result.feed.entries.mapNotNull { entry ->
-                        entry.navigationHref?.let { RemoteFeedCategory(entry.title, it) }
+                    result.feed.title.takeIf { it.isNotBlank() && it != "未命名书库" }?.let { serverName = it }
+                    if (rootCategories.isEmpty()) {
+                        rootCategories = result.feed.entries.mapNotNull { entry ->
+                            entry.navigationHref?.let { RemoteFeedCategory(entry.title, it) }
+                        }
                     }
                 }
             }
@@ -315,6 +320,11 @@ internal fun RemoteLibraryPage(
         feedState = OpdsUiState.Loading
         feedState = when (val result = client.fetch(url, source.username, source.password)) {
             is OpdsFetchResult.Success -> {
+                // 顶栏恒显服务器名：落在根目录时直接取根 feed 的标题。
+                val rootUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
+                if (url == rootUrl) {
+                    result.feed.title.takeIf { it.isNotBlank() && it != "未命名书库" }?.let { serverName = it }
+                }
                 // 记「最后使用的目录」（分类或搜索结果的地址 + 当前标题），下次进源直接到这里。
                 repository.updateSourceLastFeed(source.id, url, currentTitle)
                 // 首次进入（没有上次使用的目录）且根目录带「最近添加」类分类 → 自动进入该分类

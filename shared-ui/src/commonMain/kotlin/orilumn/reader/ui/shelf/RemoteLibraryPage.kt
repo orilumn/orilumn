@@ -75,9 +75,11 @@ import orilumn.reader.data.opds.OpdsFetchResult
 import orilumn.reader.data.opds.OpdsLogoStore
 import orilumn.reader.data.opds.acquisitionLinks
 import orilumn.reader.data.opds.authorText
+import orilumn.reader.data.opds.buildSearchUrl
 import orilumn.reader.data.opds.coverHref
 import orilumn.reader.data.opds.formatLabel
 import orilumn.reader.data.opds.nextHref
+import orilumn.reader.data.opds.searchHref
 import orilumn.reader.data.opds.navigationHref
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
@@ -148,6 +150,8 @@ internal fun RemoteLibraryPage(
 
     var editor by remember { mutableStateOf<SourceEditorState?>(null) }
     var savingSource by remember { mutableStateOf(false) }
+    // 搜索弹窗：null 为关闭，字符串为打开（值即已输入的关键词）。
+    var searchQuery by remember { mutableStateOf<String?>(null) }
 
     var activeSource by remember { mutableStateOf<BookSource?>(null) }
     var currentUrl by remember { mutableStateOf<String?>(null) }
@@ -254,6 +258,19 @@ internal fun RemoteLibraryPage(
         currentUrl = href
     }
 
+    /** 搜索：用当前 feed 的搜索模板拼查询地址推进导航栈，标题显「搜索：关键词」；「上一级」回搜索前的页。 */
+    fun openSearch(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        val feed = (feedState as? OpdsUiState.Loaded)?.feed ?: return
+        val url = feed.buildSearchUrl(q) ?: return
+        val fromUrl = currentUrl ?: return
+        backStack = backStack + FeedBackItem(fromUrl, currentTitle)
+        currentUrl = url
+        currentTitle = "搜索：$q"
+        searchQuery = null
+    }
+
     fun goBack() {
         val prev = backStack.lastOrNull()
         if (prev == null) {
@@ -331,6 +348,7 @@ internal fun RemoteLibraryPage(
                 onRefresh = { reloadToken++ },
                 onOpenEntry = { openEntry(it) },
                 onNextPage = { openPage(it) },
+                onSearch = { searchQuery = "" },
                 p = p,
             )
         }
@@ -342,6 +360,15 @@ internal fun RemoteLibraryPage(
                 onChange = { editor = it.copy(error = null) },
                 onDismiss = { if (!savingSource) editor = null },
                 onConfirm = { saveEditor() },
+            )
+        }
+
+        searchQuery?.let { query ->
+            SearchDialog(
+                query = query,
+                onChange = { searchQuery = it },
+                onDismiss = { searchQuery = null },
+                onConfirm = { openSearch(query) },
             )
         }
     }
@@ -641,6 +668,7 @@ private fun FeedBrowser(
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
     onNextPage: (String) -> Unit,
+    onSearch: () -> Unit,
     p: AppPalette,
 ) {
     val feedTitle = (state as? OpdsUiState.Loaded)?.feed?.title
@@ -711,6 +739,20 @@ private fun FeedBrowser(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            // 搜索入口随数据走：当前 feed 带搜索模板（rel="search" 含 {searchTerms}）才显示；
+            // 搜索结果 feed 同样带模板，结果页里可以继续搜。
+            if ((state as? OpdsUiState.Loaded)?.feed?.searchHref != null) {
+                Text(
+                    text = "搜索",
+                    color = if (enabled) p.accent else p.panelMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = enabled, onClick = onSearch)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+                Spacer(Modifier.width(8.dp))
             }
             Text(
                 text = "刷新",
@@ -1089,6 +1131,44 @@ private fun SourceEditorDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") }
+        },
+    )
+}
+
+/** 搜索弹窗：在当前书库内按关键词检索；输入框与书库添加/编辑弹窗同款。 */
+@Composable
+private fun SearchDialog(
+    query: String,
+    onChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val p = appPalette()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.panelBg,
+        titleContentColor = p.panelFg,
+        textContentColor = p.panelFg,
+        title = { Text("搜索书库") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth().widthIn(max = AppDialogMaxWidth)) {
+                SourceField(
+                    label = "关键词",
+                    value = query,
+                    placeholder = "书名、作者等",
+                    enabled = true,
+                    p = p,
+                    imeAction = ImeAction.Done,
+                    onValueChange = onChange,
+                    onDone = { if (query.isNotBlank()) onConfirm() },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = query.isNotBlank()) { Text("搜索") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
 }

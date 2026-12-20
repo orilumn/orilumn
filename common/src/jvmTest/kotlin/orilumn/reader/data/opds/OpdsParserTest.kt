@@ -278,6 +278,42 @@ class OpdsParserTest {
     }
 
     @Test
+    fun percentEncodeKeepsUnreservedAndEncodesUtf8() {
+        assertEquals("aZ0-._~", percentEncode("aZ0-._~"))
+        // 已知向量：对真实 Calibre-Web 实测「茅盾」搜索用的就是这个编码，且取回了结果。
+        assertEquals("%E8%8C%85%E7%9B%BE", percentEncode("茅盾"))
+        assertEquals("%20", percentEncode(" "))
+        // 路径段里的敏感字符也编：/ 与 ? 都不放行。
+        assertEquals("a%2Fb%3Fc", percentEncode("a/b?c"))
+        assertEquals("", percentEncode(""))
+    }
+
+    @Test
+    fun searchUrlReplacesTemplateWithEncodedQuery() {
+        // 真实形态：同一 feed 里既有带 {searchTerms} 占位符的搜索模板，又有指向 OSD 文档的 search 链接。
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>书单</title>
+              <link rel="search" type="application/atom+xml" href="/opds/search/{searchTerms}"/>
+              <link rel="search" type="application/opensearchdescription+xml" href="/opds/osd"/>
+            </feed>
+        """.trimIndent()
+        val feed = OpdsParser().parse(xml, "https://lib.example/opds/")
+        // OSD 文档链接不含占位符，不当模板。
+        assertEquals("https://lib.example/opds/search/{searchTerms}", feed.searchHref)
+        assertEquals("https://lib.example/opds/search/%E8%8C%85%E7%9B%BE", feed.buildSearchUrl("茅盾"))
+        assertEquals("https://lib.example/opds/search/a%20b", feed.buildSearchUrl("  a b  "))
+        // 无模板（或空白词）返回 null，调用方据此隐藏入口/拒绝搜索。
+        val noSearch = OpdsParser().parse(
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>t</title></feed>",
+            "http://x/",
+        )
+        assertNull(noSearch.searchHref)
+        assertNull(noSearch.buildSearchUrl("x"))
+        assertNull(feed.buildSearchUrl("   "))
+    }
+
+    @Test
     fun clientFetchCoverBytesFiltersBadResponsesAndPassesCredentials() = runBlocking {
         val image = byteArrayOf(1, 2, 3)
         var seenUrl: String? = null

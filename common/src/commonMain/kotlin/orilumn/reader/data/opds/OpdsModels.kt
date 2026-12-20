@@ -43,6 +43,44 @@ val OpdsFeed.nextHref: String?
         ?: links.firstOrNull { it.rel?.contains("next", ignoreCase = true) == true }?.href
 
 /**
+ * 搜索模板链接（OPDS 搜索约定）：rel="search" 且 href 含 `{searchTerms}` 占位符。
+ * 指向 OSD 描述文档的 search 链接不含占位符、不算模板。服务器没给返回 null，
+ * 调用方据此决定显不显示搜索入口。地址已由解析器解析成绝对 URL（占位符原样保留）。
+ */
+val OpdsFeed.searchHref: String?
+    get() = links.firstOrNull { it.rel == "search" && it.href.contains("{searchTerms}") }?.href
+
+/** 用搜索模板拼查询地址：关键词 trim 后按 RFC 3986 百分号编码替换 `{searchTerms}`；无模板返回 null。 */
+fun OpdsFeed.buildSearchUrl(query: String): String? {
+    val template = searchHref ?: return null
+    val q = query.trim()
+    if (q.isEmpty()) return null
+    return template.replace("{searchTerms}", percentEncode(q))
+}
+
+private const val PERCENT_HEX = "0123456789ABCDEF"
+
+/**
+ * RFC 3986 百分号编码：非保留字符 `[A-Za-z0-9-._~]` 原样保留，其余按 UTF-8 字节编成 `%XX`。
+ * 搜索词进的是 URL 路径段（`/opds/search/<词>`），按最严口径编码对路径与查询都安全。
+ */
+internal fun percentEncode(text: String): String {
+    val out = StringBuilder(text.length)
+    for (byte in text.encodeToByteArray()) {
+        val v = byte.toInt() and 0xFF
+        val ch = v.toChar()
+        val keep = ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' ||
+            ch == '-' || ch == '.' || ch == '_' || ch == '~'
+        if (keep) {
+            out.append(ch)
+        } else {
+            out.append('%').append(PERCENT_HEX[v ushr 4]).append(PERCENT_HEX[v and 0x0F])
+        }
+    }
+    return out.toString()
+}
+
+/**
  * 进入下一级目录的链接：优先 `rel="subsection"`，退而求其次接受指向 Atom feed 的链接。
  * 指向当前条目的 `alternate` 链接不当作目录入口。
  */

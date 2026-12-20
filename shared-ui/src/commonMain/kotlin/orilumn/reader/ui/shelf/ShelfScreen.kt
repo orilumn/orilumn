@@ -186,14 +186,18 @@ fun ShelfScreen(
     // 搜索：页面回传当前目录带不带搜索模板，底栏按钮据此显示；令牌触发页面的搜索弹窗。
     var remoteSearchAvailable by remember { mutableStateOf(false) }
     var remoteSearchToken by remember { mutableStateOf(0) }
-    // 目录浏览顶栏（与书架编辑态同一行）：页面回传顶栏标题（恒显服务器名）；返回/刷新由令牌触发。
+    // 目录浏览顶栏（与书架编辑态同一行）：页面回传顶栏标题（恒显服务器名）与选中分类名
+    // （分类下拉触发器显它）；返回/刷新由令牌触发。
     var remoteFeedTitle by remember { mutableStateOf("") }
+    var remoteFeedSelected by remember { mutableStateOf("") }
+    // 当前目录内容是不是非图书分类（导航条目）：是则仅列表模式，视图切换禁用。
+    var remoteFeedIsDirectories by remember { mutableStateOf(false) }
+    val remoteEffectiveView = if (remoteFeedIsDirectories) ShelfView.CoverList else remoteView
     var remoteBackToken by remember { mutableStateOf(0) }
     var remoteRefreshToken by remember { mutableStateOf(0) }
     // 分类下拉（顶栏刷新左侧）：页面回传当前目录的分类（导航条目）与当前地址；
     // 选中由令牌+下标触发页面导航；没有分类（空列表）不显示。
     var remoteFeedCategories by remember { mutableStateOf<List<RemoteFeedCategory>>(emptyList()) }
-    var remoteFeedCurrentHref by remember { mutableStateOf<String?>(null) }
     var remoteCategoryPick by remember { mutableStateOf<RemoteFeedCategory?>(null) }
     var remoteCategoryToken by remember { mutableStateOf(0) }
     var remoteCategoryMenuExpanded by remember { mutableStateOf(false) }
@@ -676,7 +680,7 @@ fun ShelfScreen(
                                 if (remoteFeedCategories.isNotEmpty()) {
                                     RemoteFeedCategoryControl(
                                         categories = remoteFeedCategories,
-                                        currentHref = remoteFeedCurrentHref,
+                                        selectedName = remoteFeedSelected,
                                         expanded = remoteCategoryMenuExpanded,
                                         enabled = shelfInteractive,
                                         onOpen = { remoteCategoryMenuExpanded = true },
@@ -836,9 +840,10 @@ fun ShelfScreen(
                                 // 与书架同款排布：视图切换在最左（书库首页与目录共用同一视图）；
                                 // 「添加书库」只在书库首页，「搜索」在目录页居中（当前目录带搜索模板才显示）。
                                 BottomBarToolItem(
-                                    icon = if (remoteView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
-                                    label = if (remoteView == ShelfView.Grid) "网格" else "列表",
-                                    enabled = shelfInteractive,
+                                    icon = if (remoteEffectiveView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
+                                    label = if (remoteEffectiveView == ShelfView.Grid) "网格" else "列表",
+                                    // 非图书分类仅列表模式：切换禁用。
+                                    enabled = shelfInteractive && !remoteFeedIsDirectories,
                                     onClick = {
                                         remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
                                     },
@@ -1042,19 +1047,20 @@ fun ShelfScreen(
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
                             coverWidth = coverWidth,
-                            view = remoteView,
+                            view = remoteEffectiveView,
                             onFeedBrowsingChange = {
                                 remoteAtFeed = it
                                 // 离开目录浏览就收掉分类下拉，免得回来时菜单还开着。
                                 if (!it) remoteCategoryMenuExpanded = false
                             },
-                            onFeedHeaderChange = { title ->
+                            onFeedHeaderChange = { title, selected ->
                                 remoteFeedTitle = title
+                                remoteFeedSelected = selected
                             },
-                            onFeedCategoriesChange = { categories, currentHref ->
+                            onFeedCategoriesChange = { categories ->
                                 remoteFeedCategories = categories
-                                remoteFeedCurrentHref = currentHref
                             },
+                            onFeedDirectoriesChange = { remoteFeedIsDirectories = it },
                             onSearchAvailableChange = { remoteSearchAvailable = it },
                             selectedSourceIds = remoteSelectedIds,
                             onSourceListChange = { remoteSources = it },
@@ -1655,11 +1661,11 @@ private fun ShelfTagFilterControl(
     }
 }
 
-/** 远程书库的分类下拉（用户层·共享）：触发器与书架「分类显示 ▼」同款，放目录顶栏刷新左侧。 */
+/** 远程书库的分类下拉（用户层·共享）：触发器显选中分类名（没选显「分类」），放目录顶栏刷新左侧。 */
 @Composable
 private fun RemoteFeedCategoryControl(
     categories: List<RemoteFeedCategory>,
-    currentHref: String?,
+    selectedName: String,
     expanded: Boolean,
     enabled: Boolean,
     onOpen: () -> Unit,
@@ -1669,9 +1675,11 @@ private fun RemoteFeedCategoryControl(
     val p = appPalette()
     Box {
         Text(
-            text = "分类 ▼",
+            text = selectedName.ifEmpty { "分类" } + " ▼",
             fontSize = 14.sp,
             color = p.barFg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(enabled = enabled) { onOpen() }
@@ -1681,19 +1689,17 @@ private fun RemoteFeedCategoryControl(
             expanded = expanded && enabled,
             onDismiss = onDismiss,
             categories = categories,
-            currentHref = currentHref,
             onSelect = onSelect,
         )
     }
 }
 
-/** 分类列表下拉：单选导航（选中即进入该分类），当前所在分类打勾；面板样式与书架分类下拉同款。 */
+/** 分类列表下拉：恒显第一级分类，选中即把下方网格换成该分类的内容；面板样式与书架分类下拉同款。 */
 @Composable
 private fun RemoteFeedCategoryDropdown(
     expanded: Boolean,
     onDismiss: () -> Unit,
     categories: List<RemoteFeedCategory>,
-    currentHref: String?,
     onSelect: (RemoteFeedCategory) -> Unit,
 ) {
     val p = appPalette()
@@ -1719,20 +1725,6 @@ private fun RemoteFeedCategoryDropdown(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    },
-                    trailingIcon = if (category.href.substringBefore('?') ==
-                        currentHref?.substringBefore('?')
-                    ) {
-                        {
-                            Icon(
-                                ShelfIcons.CheckBox,
-                                contentDescription = null,
-                                tint = p.panelFg,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    } else {
-                        null
                     },
                     onClick = { onSelect(category) },
                 )

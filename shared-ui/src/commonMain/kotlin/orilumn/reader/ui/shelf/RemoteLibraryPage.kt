@@ -136,7 +136,8 @@ internal data class RemoteFeedCategory(val title: String, val href: String)
  * 画在与书架编辑态同一行上——本页用 [onFeedHeaderChange] 上报返回帽状态与标题，返回与刷新
  * 由 [backRequestToken] / [refreshRequestToken] 触发（返回帽恒显「远程书库」回书库列表，
  * 平铺模型没有逐级回退）；顶栏标题恒显服务器名；分类下拉恒显第一级分类、画在刷新左侧，
- * 本页用 [onFeedCategoriesChange] 上报分类与当前地址，选中由
+ * 触发器显选中分类名；本页用 [onFeedCategoriesChange] 上报分类、[onFeedDirectoriesChange]
+ * 上报当前内容是否非图书分类（宿主据此强制列表模式），选中由
  * [categoryRequestToken] + [categoryRequest] 触发；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
  * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
@@ -159,8 +160,9 @@ internal fun RemoteLibraryPage(
     coverWidth: Dp,
     view: ShelfView,
     onFeedBrowsingChange: (Boolean) -> Unit,
-    onFeedHeaderChange: (title: String) -> Unit,
-    onFeedCategoriesChange: (categories: List<RemoteFeedCategory>, currentHref: String?) -> Unit,
+    onFeedHeaderChange: (title: String, selectedCategory: String) -> Unit,
+    onFeedCategoriesChange: (categories: List<RemoteFeedCategory>) -> Unit,
+    onFeedDirectoriesChange: (isDirectories: Boolean) -> Unit,
     onSearchAvailableChange: (Boolean) -> Unit,
     selectedSourceIds: Set<Long>,
     onSourceListChange: (List<BookSource>) -> Unit,
@@ -226,14 +228,16 @@ internal fun RemoteLibraryPage(
     // 向宿主上报是否在浏览目录：宿主底栏据此排按钮（最左视图切换 vs「添加书库」）。
     LaunchedEffect(activeSource) { onFeedBrowsingChange(activeSource != null) }
 
-    // 向宿主上报目录顶栏标题：恒显服务器名（根目录 feed 的标题；没进过根目录时补抓一次填上）；
-    // 服务器没给标题回退「远程书库」，用户自定义的书库名不上顶栏。
+    // 向宿主上报目录顶栏内容：标题恒显服务器名（根目录 feed 的标题；没进过根目录时补抓一次填上）；
+    // 服务器没给标题回退「远程书库」，用户自定义的书库名不上顶栏。selectedCategory 是分类下拉
+    // 触发器显的选中分类名（没选或搜索态回空，触发器显「分类」）。
     var serverName by remember(activeSource?.id) { mutableStateOf("") }
     var rootProbeDone by remember(activeSource?.id) { mutableStateOf(false) }
-    LaunchedEffect(feedState, serverName) {
+    LaunchedEffect(feedState, serverName, currentTitle) {
         val feedTitle = (feedState as? OpdsUiState.Loaded)?.feed?.title
             ?.takeIf { it.isNotBlank() && it != "未命名书库" }
-        onFeedHeaderChange(serverName.ifEmpty { feedTitle ?: "远程书库" })
+        val selected = currentTitle.takeUnless { it.startsWith("搜索：") } ?: ""
+        onFeedHeaderChange(serverName.ifEmpty { feedTitle ?: "远程书库" }, selected)
     }
 
     // 向宿主上报当前目录的分类列表（导航条目）与当前地址：宿主顶栏在刷新左侧画分类下拉。
@@ -251,7 +255,9 @@ internal fun RemoteLibraryPage(
         val rootUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
         val isRoot = url == rootUrl
         if (isRoot) rootCategories = current
-        onFeedCategoriesChange(if (isRoot) current else rootCategories, url)
+        onFeedCategoriesChange(if (isRoot) current else rootCategories)
+        // 当前目录内容是非图书分类（导航条目）→ 宿主强制列表模式。
+        onFeedDirectoriesChange(current.isNotEmpty())
         // 还没拿到根目录（没落在根目录）：补抓一次填下拉的第一级分类与顶栏服务器名；
         // 一次进源只补抓一次。
         if (feedState is OpdsUiState.Loaded && !isRoot && rootCategories.isEmpty() && !rootProbeDone) {
@@ -350,7 +356,8 @@ internal fun RemoteLibraryPage(
 
     fun openSource(source: BookSource) {
         activeSource = source
-        currentTitle = ""
+        // 记住的目录标题恢复成「选中分类名」（分类下拉触发器显它）；根目录/没记住为空。
+        currentTitle = source.lastFeedTitle ?: ""
         // 有上次使用的目录（分类或搜索结果）就直接到那里；首次进入走根目录。
         val saved = source.lastFeedUrl?.let { runCatching { normalizeBookSourceUrl(it) }.getOrNull() }
         currentUrl = saved ?: runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }

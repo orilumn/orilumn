@@ -644,161 +644,166 @@ fun ShelfScreen(
             topBar = {
                 Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
                     Spacer(modifier = Modifier.windowInsetsTopHeight(WindowInsets.statusBars).background(p.barBg))
-                    Row(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Start,
                     ) {
-                        if (!onShelfPage) {
-                            if (remoteSelecting) {
-                                // 选中态顶栏与书架编辑态同款：返回帽退出选中（去向后仍是远程书库，文案随之一改），标题改「编辑书库」。
-                                BackChip(label = "远程书库") { remoteSelectedIds = emptySet() }
-                                Text(
-                                    text = "编辑书库",
-                                    color = p.barFg,
-                                    fontSize = 15.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(start = 8.dp),
-                                )
-                            } else if (remoteAtFeed) {
-                                // 目录浏览顶栏与书架编辑态同款：返回帽恒显「远程书库」（回书库列表，
-                                // 平铺模型没有逐级回退），标题恒显服务器名；刷新左侧是分类下拉
-                                // （恒显第一级分类，书库分类同款样式，无分类不显示）。
-                                BackChip(label = "远程书库") { remoteBackToken++ }
-                                Text(
-                                    text = remoteFeedTitle,
-                                    color = p.barFg,
-                                    fontSize = 15.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(start = 8.dp),
-                                )
-                                if (remoteFeedCategories.isNotEmpty()) {
-                                    RemoteFeedCategoryControl(
-                                        categories = remoteFeedCategories,
-                                        selectedName = remoteFeedSelected,
-                                        expanded = remoteCategoryMenuExpanded,
-                                        enabled = shelfInteractive,
-                                        onOpen = { remoteCategoryMenuExpanded = true },
-                                        onDismiss = { remoteCategoryMenuExpanded = false },
-                                        onSelect = { category ->
-                                            remoteCategoryPick = category
-                                            remoteCategoryToken++
-                                            remoteCategoryMenuExpanded = false
-                                        },
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Start,
+                        ) {
+                            if (!onShelfPage) {
+                                if (remoteSelecting) {
+                                    // 选中态顶栏与书架编辑态同款：返回帽退出选中（去向后仍是远程书库，文案随之一改），标题改「编辑书库」。
+                                    BackChip(label = "远程书库") { remoteSelectedIds = emptySet() }
+                                    Text(
+                                        text = "编辑书库",
+                                        color = p.barFg,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                                    )
+                                } else if (remoteAtFeed) {
+                                    // 目录浏览顶栏与书架编辑态同款：返回帽恒显「远程书库」（回书库列表，
+                                    // 平铺模型没有逐级回退），标题恒显服务器名；刷新左侧是分类下拉
+                                    // （恒显第一级分类，书库分类同款样式，无分类不显示）。
+                                    BackChip(label = "远程书库") { remoteBackToken++ }
+                                    Text(
+                                        text = remoteFeedTitle,
+                                        color = p.barFg,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                                    )
+                                    if (remoteFeedCategories.isNotEmpty()) {
+                                        RemoteFeedCategoryControl(
+                                            categories = remoteFeedCategories,
+                                            selectedName = remoteFeedSelected,
+                                            expanded = remoteCategoryMenuExpanded,
+                                            enabled = shelfInteractive,
+                                            onOpen = { remoteCategoryMenuExpanded = true },
+                                            onDismiss = { remoteCategoryMenuExpanded = false },
+                                            onSelect = { category ->
+                                                remoteCategoryPick = category
+                                                remoteCategoryToken++
+                                                remoteCategoryMenuExpanded = false
+                                            },
+                                        )
+                                    }
+                                    Text(
+                                        text = "刷新",
+                                        color = if (shelfInteractive) p.accent else p.panelMuted,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(enabled = shelfInteractive) { remoteRefreshToken++ }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    )
+                                } else {
+                                    Text(
+                                        text = "远程书库",
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = p.barFg,
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
+                            } else if (editMode) {
+                                BackChip {
+                                    if (shelfInteractive) selected = emptySet()
+                                }
                                 Text(
-                                    text = "刷新",
-                                    color = if (shelfInteractive) p.accent else p.panelMuted,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable(enabled = shelfInteractive) { remoteRefreshToken++ }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    text = "编辑书架",
+                                    color = p.barFg,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(start = 8.dp),
                                 )
                             } else {
                                 Text(
-                                    text = "远程书库",
+                                    text = "书架",
                                     fontSize = 19.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = p.barFg,
                                     modifier = Modifier.weight(1f),
                                 )
+                                ShelfTagFilterControl(
+                                    tags = tags,
+                                    selectedIds = tagFilterIds,
+                                    expanded = tagMenuExpanded,
+                                    enabled = shelfInteractive,
+                                    onOpen = {
+                                        tagMenuExpanded = true
+                                    },
+                                    onDismiss = { tagMenuExpanded = false },
+                                    onToggle = { id -> toggleTagFilter(id) },
+                                    onSelectAll = { selectAllTagFilters() },
+                                    onInvert = { invertTagFilters() },
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = sort.label() + " ▼",
+                                    fontSize = 14.sp,
+                                    color = p.barFg,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = shelfInteractive) {
+                                            val next = sort.next()
+                                            sortName = next.name
+                                            onPersistSort(next)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
                             }
-                        } else if (editMode) {
-                            BackChip {
-                                if (shelfInteractive) selected = emptySet()
+                            if (onShelfPage && editMode) {
+                                Spacer(modifier = Modifier.weight(1f))
+                                // 编辑态也要能切分类，否则只能退出编辑再筛，选中状态会白选。
+                                ShelfTagFilterControl(
+                                    tags = tags,
+                                    selectedIds = tagFilterIds,
+                                    expanded = tagMenuExpanded,
+                                    enabled = shelfInteractive,
+                                    onOpen = {
+                                        tagMenuExpanded = true
+                                    },
+                                    onDismiss = { tagMenuExpanded = false },
+                                    onToggle = { id -> toggleTagFilter(id) },
+                                    onSelectAll = { selectAllTagFilters() },
+                                    onInvert = { invertTagFilters() },
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "已选 ${selected.size}",
+                                    fontSize = 13.sp,
+                                    color = p.barFg,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                )
                             }
-                            Text(
-                                text = "编辑书架",
-                                color = p.barFg,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(start = 8.dp),
-                            )
-                        } else {
-                            Text(
-                                text = "书架",
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = p.barFg,
-                                modifier = Modifier.weight(1f),
-                            )
-                            ShelfTagFilterControl(
-                                tags = tags,
-                                selectedIds = tagFilterIds,
-                                expanded = tagMenuExpanded,
-                                enabled = shelfInteractive,
-                                onOpen = {
-                                    tagMenuExpanded = true
-                                },
-                                onDismiss = { tagMenuExpanded = false },
-                                onToggle = { id -> toggleTagFilter(id) },
-                                onSelectAll = { selectAllTagFilters() },
-                                onInvert = { invertTagFilters() },
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = sort.label() + " ▼",
-                                fontSize = 14.sp,
-                                color = p.barFg,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = shelfInteractive) {
-                                        val next = sort.next()
-                                        sortName = next.name
-                                        onPersistSort(next)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
                         }
-                        if (onShelfPage && editMode) {
-                            Spacer(modifier = Modifier.weight(1f))
-                            // 编辑态也要能切分类，否则只能退出编辑再筛，选中状态会白选。
-                            ShelfTagFilterControl(
-                                tags = tags,
-                                selectedIds = tagFilterIds,
-                                expanded = tagMenuExpanded,
-                                enabled = shelfInteractive,
-                                onOpen = {
-                                    tagMenuExpanded = true
-                                },
-                                onDismiss = { tagMenuExpanded = false },
-                                onToggle = { id -> toggleTagFilter(id) },
-                                onSelectAll = { selectAllTagFilters() },
-                                onInvert = { invertTagFilters() },
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "已选 ${selected.size}",
-                                fontSize = 13.sp,
-                                color = p.barFg,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                            )
-                        }
-                    }
-                    // 页码圆点：左右滑动在书架/远程书库间切换，圆点示意「还有别的页」，当前页橙色。
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        repeat(pagerState.pageCount) { page ->
-                            val current = pagerState.currentPage == page
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 3.dp)
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (current) PageDotOrange else p.panelMuted),
-                            )
+                        // 页码圆点：左右滑动在书架/远程书库间切换，圆点示意「还有别的页」，当前页橙色；
+                        // 叠在顶栏同一行正中（不挡点击：纯展示、不接指针）。
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            repeat(pagerState.pageCount) { page ->
+                                val current = pagerState.currentPage == page
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 3.dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (current) PageDotOrange else p.panelMuted),
+                                )
+                            }
                         }
                     }
                 }

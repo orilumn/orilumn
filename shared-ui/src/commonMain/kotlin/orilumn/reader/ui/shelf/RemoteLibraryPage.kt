@@ -139,7 +139,7 @@ internal data class RemoteFeedCategory(val title: String, val href: String)
  * 画在与书架编辑态同一行上——本页用 [onFeedHeaderChange] 上报返回帽状态与标题，返回与刷新
  * 由 [backRequestToken] / [refreshRequestToken] 触发；分类下拉画在刷新左侧，本页用
  * [onFeedCategoriesChange] 上报当前目录的分类（导航条目）与当前地址，选中由
- * [categoryRequestToken] + [categoryRequestIndex] 触发；网格瓦片宽度沿用书架封面宽。
+ * [categoryRequestToken] + [categoryRequest] 触发；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
  * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
@@ -155,7 +155,7 @@ internal fun RemoteLibraryPage(
     backRequestToken: Int,
     refreshRequestToken: Int,
     categoryRequestToken: Int,
-    categoryRequestIndex: Int,
+    categoryRequest: RemoteFeedCategory?,
     pageActive: Boolean,
     enabled: Boolean,
     coverWidth: Dp,
@@ -237,14 +237,20 @@ internal fun RemoteLibraryPage(
         onFeedHeaderChange(backStack.isNotEmpty(), currentTitle.ifEmpty { feedTitle ?: "远程书库" })
     }
 
-    // 向宿主上报当前目录的分类列表（导航条目）与当前地址：宿主顶栏在刷新左侧画分类下拉，
-    // 没有分类（列表空）就不显示；currentHref 用于给当前所在分类打勾。
+    // 向宿主上报当前目录的分类列表（导航条目）与当前地址：宿主顶栏在刷新左侧画分类下拉。
+    // 当前目录是书籍列表（没有导航条目）时沿用最近一次非空的分类列表（祖先目录的），
+    // 进书列表也能直接换分类；全链路都没有分类的 OPDS 始终不显示。
+    // currentHref 用于给当前所在分类打勾。
+    var lastFeedCategories by remember(activeSource?.id) {
+        mutableStateOf(emptyList<RemoteFeedCategory>())
+    }
     LaunchedEffect(feedState, currentUrl) {
         val feed = (feedState as? OpdsUiState.Loaded)?.feed
-        val categories = feed?.entries?.mapNotNull { entry ->
+        val current = feed?.entries?.mapNotNull { entry ->
             entry.navigationHref?.let { RemoteFeedCategory(entry.title, it) }
         } ?: emptyList()
-        onFeedCategoriesChange(categories, currentUrl)
+        if (current.isNotEmpty()) lastFeedCategories = current
+        onFeedCategoriesChange(current.ifEmpty { lastFeedCategories }, currentUrl)
     }
 
     // 向宿主上报当前目录带不带搜索模板：底栏「搜索」按钮只在带的时候显示（与旧顶栏入口同口径）；
@@ -391,13 +397,15 @@ internal fun RemoteLibraryPage(
         if (refreshRequestToken > 0) reloadToken++
     }
 
-    // 宿主顶栏分类下拉的选中：按上报时的同一映射（导航条目过滤后）取条目，走与点分类同款的 openEntry。
+    // 宿主顶栏分类下拉的选中：按上报的同一份列表解析出的分类对象直接进（书籍列表里沿用
+    // 祖先目录的分类时，当前 feed 没有导航条目，不能靠下标现算）。
     LaunchedEffect(categoryRequestToken) {
         if (categoryRequestToken <= 0) return@LaunchedEffect
-        val entries = (feedState as? OpdsUiState.Loaded)?.feed?.entries ?: return@LaunchedEffect
-        val navEntries = entries.filter { it.navigationHref != null }
-        val entry = navEntries.getOrNull(categoryRequestIndex) ?: return@LaunchedEffect
-        openEntry(entry)
+        val category = categoryRequest ?: return@LaunchedEffect
+        val fromUrl = currentUrl ?: return@LaunchedEffect
+        backStack = backStack + FeedBackItem(fromUrl, currentTitle)
+        currentUrl = category.href
+        currentTitle = category.title
     }
 
     /**

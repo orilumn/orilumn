@@ -195,7 +195,7 @@ fun ShelfScreen(
     // 选中由令牌+下标触发页面导航；没有分类（空列表）不显示。
     var remoteFeedCategories by remember { mutableStateOf<List<RemoteFeedCategory>>(emptyList()) }
     var remoteFeedCurrentHref by remember { mutableStateOf<String?>(null) }
-    var remoteCategoryPickIndex by remember { mutableStateOf(0) }
+    var remoteCategoryPick by remember { mutableStateOf<RemoteFeedCategory?>(null) }
     var remoteCategoryToken by remember { mutableStateOf(0) }
     var remoteCategoryMenuExpanded by remember { mutableStateOf(false) }
     // 远程书库首页的选中态：与书架编辑态同一套交互（长按进选中、底栏全选/反选/删除、确认弹窗）。
@@ -682,8 +682,8 @@ fun ShelfScreen(
                                         enabled = shelfInteractive,
                                         onOpen = { remoteCategoryMenuExpanded = true },
                                         onDismiss = { remoteCategoryMenuExpanded = false },
-                                        onSelect = { index ->
-                                            remoteCategoryPickIndex = index
+                                        onSelect = { category ->
+                                            remoteCategoryPick = category
                                             remoteCategoryToken++
                                             remoteCategoryMenuExpanded = false
                                         },
@@ -1039,7 +1039,7 @@ fun ShelfScreen(
                             backRequestToken = remoteBackToken,
                             refreshRequestToken = remoteRefreshToken,
                             categoryRequestToken = remoteCategoryToken,
-                            categoryRequestIndex = remoteCategoryPickIndex,
+                            categoryRequest = remoteCategoryPick,
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
                             coverWidth = coverWidth,
@@ -1666,7 +1666,7 @@ private fun RemoteFeedCategoryControl(
     enabled: Boolean,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
-    onSelect: (Int) -> Unit,
+    onSelect: (RemoteFeedCategory) -> Unit,
 ) {
     val p = appPalette()
     Box {
@@ -1696,7 +1696,7 @@ private fun RemoteFeedCategoryDropdown(
     onDismiss: () -> Unit,
     categories: List<RemoteFeedCategory>,
     currentHref: String?,
-    onSelect: (Int) -> Unit,
+    onSelect: (RemoteFeedCategory) -> Unit,
 ) {
     val p = appPalette()
     val shelfPanelPalette = readerPanelPalette(p.dark)
@@ -1711,7 +1711,7 @@ private fun RemoteFeedCategoryDropdown(
                 .heightIn(max = 360.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            categories.forEachIndexed { index, category ->
+            categories.forEach { category ->
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -1734,7 +1734,7 @@ private fun RemoteFeedCategoryDropdown(
                     } else {
                         null
                     },
-                    onClick = { onSelect(index) },
+                    onClick = { onSelect(category) },
                 )
             }
         }

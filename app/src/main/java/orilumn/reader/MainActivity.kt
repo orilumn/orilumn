@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
             ShelfScreenClass.Phone
         }
         val initialShelfCoverSize = settingsStore.load().shelfCoverSize
+        val initialRemoteCoverSize = settingsStore.load().remoteCoverSize
         val initialExportRevisedEpub = settingsStore.load().exportRevisedEpub
 
         setContent {
@@ -170,6 +171,10 @@ class MainActivity : ComponentActivity() {
                     shelfCoverSize = initialShelfCoverSize,
                     onShelfCoverSizeChange = { size ->
                         settingsStore.save(settingsStore.load().copy(shelfCoverSize = size))
+                    },
+                    remoteCoverSize = initialRemoteCoverSize,
+                    onRemoteCoverSizeChange = { size ->
+                        settingsStore.save(settingsStore.load().copy(remoteCoverSize = size))
                     },
                     exportRevisedEpub = initialExportRevisedEpub,
                     onExportRevisedEpubChange = { enabled ->

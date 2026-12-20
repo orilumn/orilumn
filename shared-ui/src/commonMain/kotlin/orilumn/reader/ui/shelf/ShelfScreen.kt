@@ -161,6 +161,9 @@ fun ShelfScreen(
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
+    /** 远程书库封面尺寸（独立档位，与书架互不影响；设置面板按当前页改对应档位）。 */
+    remoteCoverSize: Int = 50,
+    onRemoteCoverSizeChange: (Int) -> Unit = {},
     /** 导出/下载书籍时是否写入读者修订（书架设置里的开关）。 */
     exportRevisedEpub: Boolean = true,
     onExportRevisedEpubChange: (Boolean) -> Unit = {},
@@ -214,9 +217,12 @@ fun ShelfScreen(
     var viewName by rememberSaveable { mutableStateOf(initialView.name) }
     var sortName by rememberSaveable { mutableStateOf(initialSort.name) }
     // 拖动时先改本地预览，松手/步进才落盘；宿主改了档位（例如外部恢复设置）时同步过来。
+    // 书架与远程书库各自一份档位：面板那根滑块管当前显示页对应的值。
     var coverSize by remember(shelfCoverSize) { mutableStateOf(shelfCoverSize) }
+    var remoteCover by remember(remoteCoverSize) { mutableStateOf(remoteCoverSize) }
     var exportRevised by remember(exportRevisedEpub) { mutableStateOf(exportRevisedEpub) }
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
+    val remoteCoverWidth = shelfCoverWidth(screenClass, remoteCover)
     // 离屏条目会被 Lazy 列表丢弃；位图留在书架层，滚回来不再先闪占位符。
     val coverCache = remember { ShelfCoverCache() }
     var selected by rememberSaveable { mutableStateOf(emptySet<Long>()) }
@@ -1048,7 +1054,7 @@ fun ShelfScreen(
                             refreshRequestToken = remoteRefreshToken,
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
-                            coverWidth = coverWidth,
+                            coverWidth = remoteCoverWidth,
                             // 传用户视图、不传强制视图：目录的仅列表由页面渲染侧按条目
                             // 有无导航链接首帧同步判（见 RemoteLibraryPage 的 isDirectoryFeed）。
                             // 若传宿主强制视图，回书库首页时强制标记要等页面下一拍上报才
@@ -1407,11 +1413,13 @@ fun ShelfScreen(
                 ShelfSettingsPanel(
                     visible = settingsOpen,
                     colorTheme = colorTheme,
-                    shelfCoverSize = coverSize,
+                    // 一根滑块管两个值：显/改当前显示页对应的封面档位。面板带全屏遮罩，
+                    // 开着时切不了页；值在重组时取，打开必然落在当前页的档位上。
+                    coverSize = if (onShelfPage) coverSize else remoteCover,
                     exportRevisedEpub = exportRevised,
                     onPickTheme = { mode -> onColorThemeChange(mode) },
-                    onCoverSizePreview = { coverSize = it },
-                    onCoverSizeCommit = { onShelfCoverSizeChange(it) },
+                    onCoverSizePreview = { if (onShelfPage) coverSize = it else remoteCover = it },
+                    onCoverSizeCommit = { if (onShelfPage) onShelfCoverSizeChange(it) else onRemoteCoverSizeChange(it) },
                     onExportRevisedEpubChange = { exportRevised = it; onExportRevisedEpubChange(it) },
                     networkServiceHost = networkServiceHost,
                     onDismiss = { settingsOpen = false },

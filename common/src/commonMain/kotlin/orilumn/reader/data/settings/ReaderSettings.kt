@@ -330,6 +330,13 @@ data class ReaderSettings(
     val shelfCoverSize: Int = 50,
 
     /**
+     * 远程书库封面尺寸（0..100，默认 50）：与 [shelfCoverSize] 同款相对档位，但**独立落盘**——
+     * 书库首页与目录页的网格瓦片、封面解码都按它换算，改它不动本地书架。
+     * 纯界面偏好，不进版式管线；旧档缺键即默认，不需要迁移。
+     */
+    val remoteCoverSize: Int = 50,
+
+    /**
      * 导出/下载书籍时把读者已保存的正文修订一起写进导出的 EPUB（默认开）。
      *
      * 只影响文件产物，与阅读排版无关：原始书库文件永远不改，导出的是一份临时副本。
@@ -491,8 +498,9 @@ data class ReaderSettings(
         noteBorder = true,
         noteBackground = true,
         noteTextSameColor = false,
-        // 书架封面档位：只影响书架网格，与阅读排版无关；-1 是非法档位，仅作中性值。
+        // 书架/远程书库封面档位：只影响网格呈现，与阅读排版无关；-1 是非法档位，仅作中性值。
         shelfCoverSize = -1,
+        remoteCoverSize = -1,
         // 导出时是否写入修订：只影响导出文件，与阅读排版无关。
         exportRevisedEpub = false,
         // 开书探针的只读读数：只给面板显示，永不参与渲染。
@@ -741,6 +749,7 @@ data class ReaderSettings(
                     fontScale = fontScale,
                     colorTheme = colorTheme,
                     shelfCoverSize = SettingsJson.optInt(o, "shelfCoverSize", d.shelfCoverSize).coerceIn(0, 100),
+                    remoteCoverSize = SettingsJson.optInt(o, "remoteCoverSize", d.remoteCoverSize).coerceIn(0, 100),
                     scheme = scheme,
                     bgOverride = bgOverride,
                     fgOverride = SettingsJson.optString(o, "fgOverride", d.fgOverride),

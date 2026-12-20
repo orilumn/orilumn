@@ -238,19 +238,36 @@ internal fun RemoteLibraryPage(
     }
 
     // 向宿主上报当前目录的分类列表（导航条目）与当前地址：宿主顶栏在刷新左侧画分类下拉。
-    // 当前目录是书籍列表（没有导航条目）时沿用最近一次非空的分类列表（祖先目录的），
-    // 进书列表也能直接换分类；全链路都没有分类的 OPDS 始终不显示。
-    // currentHref 用于给当前所在分类打勾。
+    // 以当前目录为准；当前目录是书籍列表（没有导航条目）时先沿用最近一次非空的分类列表
+    // （祖先目录的），也没有（冷启动直落书列表）就补抓一次根目录填上；全链路都没有分类的
+    // OPDS 始终不显示。currentHref 用于给当前所在分类打勾。
     var lastFeedCategories by remember(activeSource?.id) {
         mutableStateOf(emptyList<RemoteFeedCategory>())
     }
-    LaunchedEffect(feedState, currentUrl) {
+    var rootCategories by remember(activeSource?.id) { mutableStateOf(emptyList<RemoteFeedCategory>()) }
+    LaunchedEffect(feedState, currentUrl, activeSource, rootCategories) {
+        val source = activeSource ?: return@LaunchedEffect
         val feed = (feedState as? OpdsUiState.Loaded)?.feed
         val current = feed?.entries?.mapNotNull { entry ->
             entry.navigationHref?.let { RemoteFeedCategory(entry.title, it) }
         } ?: emptyList()
         if (current.isNotEmpty()) lastFeedCategories = current
-        onFeedCategoriesChange(current.ifEmpty { lastFeedCategories }, currentUrl)
+        onFeedCategoriesChange(current.ifEmpty { lastFeedCategories.ifEmpty { rootCategories } }, currentUrl)
+        // 书列表且没有可沿用的祖先列表（冷启动直落这里）：补抓一次根目录填上下拉分类。
+        if (
+            feedState is OpdsUiState.Loaded && current.isEmpty() &&
+            lastFeedCategories.isEmpty() && rootCategories.isEmpty()
+        ) {
+            val rootUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
+            scope.launch {
+                val result = client.fetch(rootUrl, source.username, source.password)
+                if (result is OpdsFetchResult.Success) {
+                    rootCategories = result.feed.entries.mapNotNull { entry ->
+                        entry.navigationHref?.let { RemoteFeedCategory(entry.title, it) }
+                    }
+                }
+            }
+        }
     }
 
     // 向宿主上报当前目录带不带搜索模板：底栏「搜索」按钮只在带的时候显示（与旧顶栏入口同口径）；

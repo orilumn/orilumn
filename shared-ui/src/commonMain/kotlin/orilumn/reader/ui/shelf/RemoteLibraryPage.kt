@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -103,7 +104,7 @@ private sealed interface OpdsUiState {
  * 逐级浏览导航 feed；数据读写走 [ShelfRepository]，HTTP 与解析走数据层 OpdsClient。
  *
  * 本页自己管理「书库列表 / 某书库目录」两级状态，注册在书架的左右滑动分页里；
- * 目录浏览支持网格/列表两种视图：切换按钮与书架同款、放底栏最左（按钮由宿主渲染，
+ * 书库首页与目录浏览共用网格/列表两种视图：切换按钮与书架同款、放底栏最左（按钮由宿主渲染，
  * 本页提供视图状态，并用 [onFeedBrowsingChange] 上报是否在浏览目录——宿主的「添加书库」
  * 只在书库首页显示）；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
@@ -249,6 +250,8 @@ internal fun RemoteLibraryPage(
             SourceList(
                 sources = sources,
                 enabled = enabled,
+                view = view,
+                coverWidth = coverWidth,
                 selectedSourceIds = selectedSourceIds,
                 onOpen = { openSource(it) },
                 onEdit = { savingSource = false; editor = it.toEditorState() },
@@ -297,6 +300,8 @@ private fun BookSource.toEditorState(): SourceEditorState = SourceEditorState(
 private fun SourceList(
     sources: List<BookSource>,
     enabled: Boolean,
+    view: ShelfView,
+    coverWidth: Dp,
     selectedSourceIds: Set<Long>,
     onOpen: (BookSource) -> Unit,
     onEdit: (BookSource) -> Unit,
@@ -333,83 +338,171 @@ private fun SourceList(
         }
         return
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Text(
-                "点击书库链接进入 OPDS 主页；左右滑动切换书架与远程书库；长按可选择删除。",
-                color = p.panelMuted,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-            )
+    if (view == ShelfView.Grid) {
+        // 与书架网格、目录网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽。
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = coverWidth),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) { SourceListHint(p) }
+            items(sources, key = { it.id }) { source ->
+                SourceGridItem(
+                    source = source,
+                    selected = source.id in selectedSourceIds,
+                    enabled = enabled,
+                    tileWidth = coverWidth,
+                    onClick = {
+                        if (selectedSourceIds.isNotEmpty()) onToggleSelect(source.id) else onOpen(source)
+                    },
+                    onLongClick = { onLongPressSelect(source.id) },
+                    p = p,
+                )
+            }
         }
-        items(sources, key = { it.id }) { source ->
-            val sel = source.id in selectedSourceIds
-            val selecting = selectedSourceIds.isNotEmpty()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        if (sel) p.pressed else p.panelCardBg,
-                        RoundedCornerShape(10.dp),
-                    )
-                    .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
-                    // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
-                    .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
-                    .combinedClickable(
-                        enabled = enabled,
-                        onClick = {
-                            if (selecting) onToggleSelect(source.id) else onOpen(source)
-                        },
-                        onLongClick = { onLongPressSelect(source.id) },
-                    )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = source.name,
-                            color = p.barFg,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item { SourceListHint(p) }
+            items(sources, key = { it.id }) { source ->
+                val sel = source.id in selectedSourceIds
+                val selecting = selectedSourceIds.isNotEmpty()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (sel) p.pressed else p.panelCardBg,
+                            RoundedCornerShape(10.dp),
                         )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = source.baseUrl,
-                            color = p.panelMuted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
+                        // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
+                        .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
+                        .combinedClickable(
+                            enabled = enabled,
+                            onClick = {
+                                if (selecting) onToggleSelect(source.id) else onOpen(source)
+                            },
+                            onLongClick = { onLongPressSelect(source.id) },
                         )
-                        if (!source.username.isNullOrBlank()) {
-                            Spacer(Modifier.height(2.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "已设置登录账号",
+                                text = source.name,
+                                color = p.barFg,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = source.baseUrl,
                                 color = p.panelMuted,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!source.username.isNullOrBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "已设置登录账号",
+                                    color = p.panelMuted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
+                        if (!selecting) {
+                            Text(
+                                text = "编辑",
+                                color = p.accent,
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = enabled) { onEdit(source) }
+                                    .padding(horizontal = 7.dp, vertical = 6.dp),
                             )
                         }
                     }
-                    Spacer(Modifier.width(6.dp))
-                    // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
-                    if (!selecting) {
-                        Text(
-                            text = "编辑",
-                            color = p.accent,
-                            fontSize = 13.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(enabled = enabled) { onEdit(source) }
-                                .padding(horizontal = 7.dp, vertical = 6.dp),
-                        )
-                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SourceListHint(p: AppPalette) {
+    Text(
+        "点击书库链接进入 OPDS 主页；左右滑动切换书架与远程书库；长按可选择删除。",
+        color = p.panelMuted,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+    )
+}
+
+/**
+ * 网格条目：2:3 占位瓦片（书库名首字）+ 下方书库名与地址，与书架/目录网格条目同款结构。
+ * 书库链接没有封面图，用占位字撑住版面；选中金框套在瓦片上（与书架网格封面同款位置）。
+ */
+@Composable
+private fun SourceGridItem(
+    source: BookSource,
+    selected: Boolean,
+    enabled: Boolean,
+    tileWidth: Dp,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    p: AppPalette,
+) {
+    val monogram = source.name.firstOrNull { !it.isWhitespace() }?.toString().orEmpty()
+    // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .width(tileWidth)
+                .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (selected) p.pressed else p.panelCardBg)
+                    .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
+                    // 金框外扩画在瓦片边界外，瓦片自身不 clip，避免切掉描边。
+                    .then(if (selected) Modifier.selectionFrame(cornerRadius = 6.dp) else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = monogram,
+                    color = p.panelMuted,
+                    fontSize = (tileWidth.value * 0.22f).coerceIn(20f, 44f).sp,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = source.name,
+                color = p.barFg,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = source.baseUrl,
+                color = p.panelMuted,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

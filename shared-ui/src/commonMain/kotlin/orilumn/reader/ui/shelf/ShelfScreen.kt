@@ -754,17 +754,16 @@ fun ShelfScreen(
                                     onClick = { remoteDeleteConfirm = true },
                                 )
                             } else {
-                                // 与书架同款排布：视图切换在最左；「添加书库」只在书库首页，浏览目录时隐藏。
-                                if (remoteAtFeed) {
-                                    BottomBarToolItem(
-                                        icon = if (remoteView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
-                                        label = if (remoteView == ShelfView.Grid) "网格" else "列表",
-                                        enabled = shelfInteractive,
-                                        onClick = {
-                                            remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
-                                        },
-                                    )
-                                } else {
+                                // 与书架同款排布：视图切换在最左（书库首页与目录共用同一视图）；「添加书库」只在书库首页。
+                                BottomBarToolItem(
+                                    icon = if (remoteView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
+                                    label = if (remoteView == ShelfView.Grid) "网格" else "列表",
+                                    enabled = shelfInteractive,
+                                    onClick = {
+                                        remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
+                                    },
+                                )
+                                if (!remoteAtFeed) {
                                     BottomBarToolItem(
                                         icon = ShelfIcons.Import, label = "添加书库", enabled = shelfInteractive,
                                         onClick = { remoteAddToken++ },

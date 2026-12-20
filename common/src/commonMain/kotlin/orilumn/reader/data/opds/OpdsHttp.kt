@@ -51,6 +51,9 @@ class OpdsClient(
     companion object {
         /** logo 字节上限：超过按抓取失败处理，防把超大图拉进内存。 */
         const val MAX_LOGO_BYTES = 2 * 1024 * 1024
+
+        /** 封面字节上限：Calibre-Web 实测全尺寸封面单张约 1.7MB（thumbnail 与 image 同图），2MB 太紧，封面单独放宽。 */
+        const val MAX_COVER_BYTES = 8 * 1024 * 1024
     }
 
     /**
@@ -64,16 +67,35 @@ class OpdsClient(
         password: String? = null,
     ): ByteArray? {
         val logoUri = (fetch(url, username, password) as? OpdsFetchResult.Success)?.feed?.logo ?: return null
-        return when (val result = transport.getBytes(logoUri, username, password)) {
+        return imageBytes(logoUri, username, password, MAX_LOGO_BYTES)
+    }
+
+    /**
+     * 抓取单张条目封面（href 来自条目的 [coverHref]，已是绝对地址）：类型不是 image 系、
+     * 或超过 [MAX_COVER_BYTES] 都返回 null，由调用方保持占位；不抛异常。
+     */
+    suspend fun fetchCoverBytes(
+        href: String,
+        username: String? = null,
+        password: String? = null,
+    ): ByteArray? = imageBytes(href, username, password, MAX_COVER_BYTES)
+
+    /** 二进制抓取 + image 系过滤 + 大小上限：任一不满足返回 null。 */
+    private suspend fun imageBytes(
+        url: String,
+        username: String?,
+        password: String?,
+        maxBytes: Int,
+    ): ByteArray? =
+        when (val result = transport.getBytes(url, username, password)) {
             is OpdsBytesResult.Failure -> null
             is OpdsBytesResult.Success -> {
                 val response = result.response
                 val type = response.contentType?.substringBefore(';')?.trim()?.lowercase()
                 if (type != null && !type.startsWith("image/")) null
-                else response.bytes.takeIf { it.isNotEmpty() && it.size <= MAX_LOGO_BYTES }
+                else response.bytes.takeIf { it.isNotEmpty() && it.size <= maxBytes }
             }
         }
-    }
     suspend fun fetch(
         url: String,
         username: String? = null,

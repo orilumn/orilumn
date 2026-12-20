@@ -46,6 +46,15 @@ val OpdsEntry.navigationHref: String?
                 it.type?.contains("application/atom+xml", ignoreCase = true) == true
         }?.href
 
+/**
+ * 封面图链接：优先 thumbnail、退而求其次全尺寸 image（OPDS 标准 rel
+ * `http://opds-spec.org/image/thumbnail` / `http://opds-spec.org/image`）；href 已由解析器
+ * 解析成绝对地址。服务器没给返回 null，由调用方回退占位。
+ */
+val OpdsEntry.coverHref: String?
+    get() = links.firstOrNull { it.rel?.contains("image/thumbnail", ignoreCase = true) == true }?.href
+        ?: links.firstOrNull { it.rel?.endsWith("image", ignoreCase = true) == true }?.href
+
 /** 下载类链接（OPDS acquisition 系列 rel）。 */
 val OpdsEntry.acquisitionLinks: List<OpdsLink>
     get() = links.filter { it.rel?.contains("acquisition", ignoreCase = true) == true }

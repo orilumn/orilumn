@@ -94,6 +94,20 @@ class OpdsParserTest {
         // xlink:href 也能取到，并相对 feed 地址解析成绝对地址。
         val cover = book.links.first { it.rel == "http://opds-spec.org/image" }
         assertEquals("https://lib.example/opds/cover/2.jpg", cover.href)
+        // coverHref 走 image rel 链接，地址已解析成绝对。
+        assertEquals("https://lib.example/opds/cover/2.jpg", book.coverHref)
+    }
+
+    @Test
+    fun coverHrefPrefersThumbnailThenImage() {
+        val image = OpdsLink(rel = "http://opds-spec.org/image", href = "http://x/cover/1", type = "image/jpeg")
+        val thumb = OpdsLink(rel = "http://opds-spec.org/image/thumbnail", href = "http://x/thumb/1", type = "image/jpeg")
+        val download = OpdsLink(rel = "http://opds-spec.org/acquisition", href = "http://x/dl/1.epub")
+        assertEquals("http://x/cover/1", OpdsEntry(title = "t", links = listOf(download, image)).coverHref)
+        assertEquals("http://x/thumb/1", OpdsEntry(title = "t", links = listOf(image, thumb)).coverHref)
+        assertEquals("http://x/thumb/1", OpdsEntry(title = "t", links = listOf(thumb, image)).coverHref)
+        assertNull(OpdsEntry(title = "t", links = listOf(download)).coverHref)
+        assertNull(OpdsEntry(title = "t").coverHref)
     }
 
     @Test
@@ -240,5 +254,34 @@ class OpdsParserTest {
         })
         assertNull(silent.fetchLogoBytes("http://x/opds"))
         assertTrue(!asked)
+    }
+
+    @Test
+    fun clientFetchCoverBytesFiltersBadResponsesAndPassesCredentials() = runBlocking {
+        val image = byteArrayOf(1, 2, 3)
+        var seenUrl: String? = null
+        var seenUser: String? = null
+        var seenPass: String? = null
+        fun clientWith(type: String?, bytes: ByteArray) = OpdsClient(object : OpdsHttpTransport {
+            override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
+                OpdsHttpResult.Failure("本用例用不到 get")
+
+            override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult {
+                seenUrl = url
+                seenUser = username
+                seenPass = password
+                return OpdsBytesResult.Success(OpdsBytesResponse(200, bytes, type, url))
+            }
+        })
+        assertArrayEquals(image, clientWith("image/jpeg", image).fetchCoverBytes("http://x/opds/cover/1", "alice", "pw"))
+        assertEquals("http://x/opds/cover/1", seenUrl)
+        assertEquals("alice", seenUser)
+        assertEquals("pw", seenPass)
+        // 非 image 类型拒收。
+        assertNull(clientWith("text/html", image).fetchCoverBytes("http://x/opds/cover/1"))
+        // 封面用放宽后的 8MB 上限：超过拒收；比 logo 的 2MB 上限大的图仍收。
+        assertNull(clientWith("image/jpeg", ByteArray(OpdsClient.MAX_COVER_BYTES + 1)).fetchCoverBytes("http://x/opds/cover/1"))
+        val betweenLimits = ByteArray(OpdsClient.MAX_LOGO_BYTES + 1)
+        assertArrayEquals(betweenLimits, clientWith("image/jpeg", betweenLimits).fetchCoverBytes("http://x/opds/cover/1"))
     }
 }

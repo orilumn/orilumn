@@ -52,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -64,20 +65,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import orilumn.reader.data.opds.OpdsClient
+import orilumn.reader.data.opds.OpdsCoverStore
 import orilumn.reader.data.opds.OpdsEntry
 import orilumn.reader.data.opds.OpdsFeed
 import orilumn.reader.data.opds.OpdsFetchResult
 import orilumn.reader.data.opds.OpdsLogoStore
 import orilumn.reader.data.opds.acquisitionLinks
 import orilumn.reader.data.opds.authorText
+import orilumn.reader.data.opds.coverHref
 import orilumn.reader.data.opds.formatLabel
 import orilumn.reader.data.opds.navigationHref
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.imageBitmapOf
+import orilumn.reader.ui.sampledImageBitmapOf
 import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
@@ -307,6 +312,7 @@ internal fun RemoteLibraryPage(
         } else {
             FeedBrowser(
                 source = source,
+                client = client,
                 title = currentTitle,
                 state = feedState,
                 canGoBack = backStack.isNotEmpty(),
@@ -615,6 +621,7 @@ private fun SourceGridItem(
 @Composable
 private fun FeedBrowser(
     source: BookSource,
+    client: OpdsClient,
     title: String,
     state: OpdsUiState,
     canGoBack: Boolean,
@@ -629,6 +636,33 @@ private fun FeedBrowser(
     val feedTitle = (state as? OpdsUiState.Loaded)?.feed?.title
         ?.takeIf { it.isNotBlank() && it != "未命名书库" }
     val displayTitle = title.ifEmpty { feedTitle ?: source.name }
+    val scope = rememberCoroutineScope()
+    // 条目封面缓存：内存按书架同款 LRU 上限（ShelfCoverCache）；抓取失败的 href 记永久负表不重试；
+    // LRU 逐出后再见从磁盘重读、不走网络。解码按网格瓦片宽采样，与书架封面同口径。
+    val coverCache = remember(source.id) { ShelfCoverCache() }
+    val coverFailed = remember(source.id) { mutableSetOf<String>() }
+    val coverInFlight = remember(source.id) { mutableSetOf<String>() }
+    val coverTargetPx = with(LocalDensity.current) { coverWidth.roundToPx() }
+
+    /** 先读磁盘；缺失走网络并落盘；解码成功入缓存，失败记负表；协程被取消原样抛出、不记失败。 */
+    fun ensureCover(href: String) {
+        if (coverCache.peek(href) != null || href in coverFailed || !coverInFlight.add(href)) return
+        scope.launch {
+            try {
+                val disk = OpdsCoverStore.load(source.id, href)
+                val fetched = runCatching {
+                    if (disk != null) null else client.fetchCoverBytes(href, source.username, source.password)
+                }
+                (fetched.exceptionOrNull() as? CancellationException)?.let { throw it }
+                val bytes = disk ?: fetched.getOrNull()?.also { OpdsCoverStore.save(source.id, href, it) }
+                val bitmap = bytes?.let { sampledImageBitmapOf(it, coverTargetPx) }
+                if (bitmap != null) coverCache.put(href, bitmap) else coverFailed += href
+            } finally {
+                coverInFlight.remove(href)
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -732,10 +766,16 @@ private fun FeedBrowser(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         items(entries) { entry ->
+                            val coverHref = entry.coverHref
+                            if (coverHref != null) {
+                                // 可见条目组合即触发抓取（内存→磁盘→网络）；Lazy 只组合可见屏，天然限流。
+                                LaunchedEffect(coverHref) { ensureCover(coverHref) }
+                            }
                             OpdsEntryGridItem(
                                 entry = entry,
                                 enabled = enabled,
                                 tileWidth = coverWidth,
+                                cover = coverHref?.let { coverCache.peek(it) },
                                 onClick = { onOpenEntry(entry) },
                                 p = p,
                             )
@@ -748,9 +788,14 @@ private fun FeedBrowser(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         itemsIndexed(entries) { _, entry ->
+                            val coverHref = entry.coverHref
+                            if (coverHref != null) {
+                                LaunchedEffect(coverHref) { ensureCover(coverHref) }
+                            }
                             OpdsEntryRow(
                                 entry = entry,
                                 enabled = enabled,
+                                cover = coverHref?.let { coverCache.peek(it) },
                                 onClick = { onOpenEntry(entry) },
                                 p = p,
                             )
@@ -766,6 +811,7 @@ private fun FeedBrowser(
 private fun OpdsEntryRow(
     entry: OpdsEntry,
     enabled: Boolean,
+    cover: ImageBitmap?,
     onClick: () -> Unit,
     p: AppPalette,
 ) {
@@ -782,6 +828,25 @@ private fun OpdsEntryRow(
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // 有封面时行首加 2:3 小缩略；没有就保持纯文字（与书库首页列表行 logo 同口径）。
+            if (cover != null) {
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(p.panelCardBg)
+                        .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
+                ) {
+                    Image(
+                        bitmap = cover,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = entry.title,
@@ -852,15 +917,16 @@ private fun OpdsEntryRow(
 }
 
 /**
- * 网格条目：2:3 占位封面（书名首字）+ 下方书名，与书架网格条目同款结构。
- * 远端目录的封面要取二进制图片，本版本还没做，先用占位字撑住版面；
- * 没有目录入口的条目不可点，与列表行同一口径。
+ * 网格条目：2:3 封面瓦片 + 下方书名，与书架网格条目同款结构。
+ * 封面来自条目 image 链接（懒抓 + 磁盘缓存，见 [orilumn.reader.data.opds.OpdsCoverStore]），
+ * 缺失时回退书名首字占位；没有目录入口的条目不可点，与列表行同一口径。
  */
 @Composable
 private fun OpdsEntryGridItem(
     entry: OpdsEntry,
     enabled: Boolean,
     tileWidth: Dp,
+    cover: ImageBitmap?,
     onClick: () -> Unit,
     p: AppPalette,
 ) {
@@ -882,12 +948,22 @@ private fun OpdsEntryGridItem(
                     .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = monogram,
-                    color = p.panelMuted,
-                    fontSize = (tileWidth.value * 0.22f).coerceIn(20f, 44f).sp,
-                    maxLines = 1,
-                )
+                if (cover != null) {
+                    // 与书架网格封面同口径：Crop 铺满 2:3，圆角由外层 clip 收住。
+                    Image(
+                        bitmap = cover,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        text = monogram,
+                        color = p.panelMuted,
+                        fontSize = (tileWidth.value * 0.22f).coerceIn(20f, 44f).sp,
+                        maxLines = 1,
+                    )
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(

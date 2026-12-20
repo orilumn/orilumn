@@ -98,6 +98,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.filemanager.FileManagerCopy
+import orilumn.reader.data.opds.OpdsCoverStore
 import orilumn.reader.data.opds.OpdsLogoStore
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.ui.filemanager.FileManagerHost
@@ -406,6 +407,7 @@ fun ShelfScreen(
                 toDelete.forEach {
                     repository.deleteBookSource(it.id)
                     OpdsLogoStore.delete(it.id)
+                    OpdsCoverStore.delete(it.id)
                 }
             }
                 .onSuccess {

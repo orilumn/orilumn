@@ -171,6 +171,10 @@ fun ShelfScreen(
     val currentPage = pagerState.currentPage
     val onShelfPage = currentPage == 0
     var remoteAddToken by remember { mutableStateOf(0) }
+    // 远程书库页：当前目录视图（切换按钮与书架同款）与是否正在浏览目录——宿主底栏据此排布：
+    // 目录页最左是视图切换，「添加书库」只在书库首页显示。
+    var remoteView by remember { mutableStateOf(ShelfView.Grid) }
+    var remoteAtFeed by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var fileManagerRequest by remember { mutableStateOf<FileManagerRequest?>(null) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
@@ -683,10 +687,23 @@ fun ShelfScreen(
                 Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
                     Row(modifier = Modifier.fillMaxWidth().height(56.dp)) {
                         if (!onShelfPage) {
-                            BottomBarToolItem(
-                                icon = ShelfIcons.Import, label = "添加书库", enabled = shelfInteractive,
-                                onClick = { remoteAddToken++ },
-                            )
+                            // 与书架同款排布：视图切换在最左；「添加书库」只在书库首页，浏览目录时隐藏。
+                            if (remoteAtFeed) {
+                                BottomBarToolItem(
+                                    icon = if (remoteView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
+                                    label = if (remoteView == ShelfView.Grid) "网格" else "列表",
+                                    enabled = shelfInteractive,
+                                    onClick = {
+                                        remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
+                                    },
+                                )
+                            }
+                            if (!remoteAtFeed) {
+                                BottomBarToolItem(
+                                    icon = ShelfIcons.Import, label = "添加书库", enabled = shelfInteractive,
+                                    onClick = { remoteAddToken++ },
+                                )
+                            }
                             BottomBarToolItem(
                                 icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
                                 onClick = { settingsOpen = true },
@@ -873,6 +890,9 @@ fun ShelfScreen(
                             addRequestToken = remoteAddToken,
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
+                            coverWidth = coverWidth,
+                            view = remoteView,
+                            onFeedBrowsingChange = { remoteAtFeed = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

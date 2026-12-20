@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -96,6 +101,9 @@ private sealed interface OpdsUiState {
  * 逐级浏览导航 feed；数据读写走 [ShelfRepository]，HTTP 与解析走数据层 OpdsClient。
  *
  * 本页自己管理「书库列表 / 某书库目录」两级状态，注册在书架的左右滑动分页里；
+ * 目录浏览支持网格/列表两种视图：切换按钮与书架同款、放底栏最左（按钮由宿主渲染，
+ * 本页提供视图状态，并用 [onFeedBrowsingChange] 上报是否在浏览目录——宿主的「添加书库」
+ * 只在书库首页显示）；网格瓦片宽度沿用书架封面宽。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
  */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -106,6 +114,9 @@ internal fun RemoteLibraryPage(
     addRequestToken: Int,
     pageActive: Boolean,
     enabled: Boolean,
+    coverWidth: Dp,
+    view: ShelfView,
+    onFeedBrowsingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = appPalette()
@@ -123,6 +134,9 @@ internal fun RemoteLibraryPage(
     var backStack by remember { mutableStateOf<List<FeedBackItem>>(emptyList()) }
     var reloadToken by remember { mutableStateOf(0) }
     var feedState by remember { mutableStateOf<OpdsUiState>(OpdsUiState.Idle) }
+
+    // 向宿主上报是否在浏览目录：宿主底栏据此排按钮（最左视图切换 vs「添加书库」）。
+    LaunchedEffect(activeSource) { onFeedBrowsingChange(activeSource != null) }
 
     // 底栏「添加书库」按钮在书架根组件里，用递增令牌触发这里的弹窗；
     // 正在浏览某书库目录时先回到书库列表，避免弹窗盖在目录上、保存后不知去向。
@@ -248,6 +262,8 @@ internal fun RemoteLibraryPage(
                 state = feedState,
                 canGoBack = backStack.isNotEmpty(),
                 enabled = enabled,
+                view = view,
+                coverWidth = coverWidth,
                 onBack = { goBack() },
                 onRefresh = { reloadToken++ },
                 onOpenEntry = { openEntry(it) },
@@ -410,6 +426,8 @@ private fun FeedBrowser(
     state: OpdsUiState,
     canGoBack: Boolean,
     enabled: Boolean,
+    view: ShelfView,
+    coverWidth: Dp,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
@@ -510,6 +528,25 @@ private fun FeedBrowser(
                 if (entries.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("这个目录里没有条目", color = p.panelMuted, fontSize = 14.sp)
+                    }
+                } else if (view == ShelfView.Grid) {
+                    // 与书架网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽，格内居中。
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = coverWidth),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        items(entries) { entry ->
+                            OpdsEntryGridItem(
+                                entry = entry,
+                                enabled = enabled,
+                                tileWidth = coverWidth,
+                                onClick = { onOpenEntry(entry) },
+                                p = p,
+                            )
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -617,6 +654,56 @@ private fun OpdsEntryRow(
             // 已识别为可下载书目，但本版本远端页只负责浏览目录，不在列表里提供无效按钮。
             Spacer(Modifier.height(4.dp))
             Text("目录条目", color = p.panelMuted, fontSize = 11.sp)
+        }
+    }
+}
+
+/**
+ * 网格条目：2:3 占位封面（书名首字）+ 下方书名，与书架网格条目同款结构。
+ * 远端目录的封面要取二进制图片，本版本还没做，先用占位字撑住版面；
+ * 没有目录入口的条目不可点，与列表行同一口径。
+ */
+@Composable
+private fun OpdsEntryGridItem(
+    entry: OpdsEntry,
+    enabled: Boolean,
+    tileWidth: Dp,
+    onClick: () -> Unit,
+    p: AppPalette,
+) {
+    val canClick = enabled && entry.navigationHref != null
+    val monogram = entry.title.firstOrNull { !it.isWhitespace() }?.toString().orEmpty()
+    // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .width(tileWidth)
+                .clickable(enabled = canClick, onClick = onClick),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(p.panelCardBg)
+                    .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = monogram,
+                    color = p.panelMuted,
+                    fontSize = (tileWidth.value * 0.22f).coerceIn(20f, 44f).sp,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = entry.title,
+                color = p.barFg,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

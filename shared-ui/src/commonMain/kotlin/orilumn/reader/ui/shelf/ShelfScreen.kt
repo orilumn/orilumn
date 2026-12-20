@@ -200,8 +200,10 @@ fun ShelfScreen(
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
     // 离屏条目会被 Lazy 列表丢弃；位图留在书架层，滚回来不再先闪占位符。
     val coverCache = remember { ShelfCoverCache() }
-    var editMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<Long>()) }
+    // 编辑态与远程书库的 remoteSelecting 同款：由选中集派生，没有独立开关——
+    // 长按进选中，取消选中到零自动退回书架常态，不存在「已选 0」的停留态。
+    val editMode = selected.isNotEmpty()
     // 分类筛选：多选，空集 = 未选中（显示空列表）；首次按有没有分类决定默认全选还是只选未分类。
     var tagFilterIds by remember { mutableStateOf(initialTagFilterIds ?: setOf(ShelfTagFilter.Untagged)) }
     var filterInitialized by remember { mutableStateOf(initialTagFilterIds != null) }
@@ -392,7 +394,6 @@ fun ShelfScreen(
         val toDelete = books.filter { it.id in selected }
         scope.launch { toDelete.forEach { repository.delete(it.id) } }
         selected = emptySet()
-        editMode = false
     }
 
     /** 远程书库首页的删除，与书架同款流程：先清空选中退选中态，后台落库，成功/失败都回提示。 */
@@ -654,10 +655,7 @@ fun ShelfScreen(
                             }
                         } else if (editMode) {
                             BackChip {
-                                if (shelfInteractive) {
-                                    editMode = false
-                                    selected = emptySet()
-                                }
+                                if (shelfInteractive) selected = emptySet()
                             }
                             Text(
                                 text = "编辑书架",
@@ -871,12 +869,6 @@ fun ShelfScreen(
                                 },
                             )
                             BottomBarToolItem(
-                                icon = ShelfIcons.EditMode, label = "编辑", enabled = shelfInteractive, onClick = {
-                                    editMode = !editMode
-                                    if (!editMode) selected = emptySet()
-                                },
-                            )
-                            BottomBarToolItem(
                                 icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
                                 onClick = { settingsOpen = true },
                             )
@@ -940,7 +932,6 @@ fun ShelfScreen(
                                         }
                                     },
                                     onLongClick = {
-                                        if (!editMode) editMode = true
                                         selected = selected + book.id
                                     },
                                 )
@@ -969,7 +960,6 @@ fun ShelfScreen(
                                         }
                                     },
                                     onLongClick = {
-                                        if (!editMode) editMode = true
                                         selected = selected + book.id
                                     },
                                 )

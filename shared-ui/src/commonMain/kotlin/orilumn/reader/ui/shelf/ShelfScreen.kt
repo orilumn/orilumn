@@ -162,7 +162,7 @@ fun ShelfScreen(
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
     /** 远程书库封面尺寸（独立档位，与书架互不影响；设置面板按当前页改对应档位）。 */
-    remoteCoverSize: Int = 50,
+    remoteCoverSize: Int = 0,
     onRemoteCoverSizeChange: (Int) -> Unit = {},
     /** 导出/下载书籍时是否写入读者修订（书架设置里的开关）。 */
     exportRevisedEpub: Boolean = true,

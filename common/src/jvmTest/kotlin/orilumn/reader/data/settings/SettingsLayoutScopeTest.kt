@@ -123,7 +123,7 @@ class SettingsLayoutScopeTest {
         "noteBackground" -> s.copy(noteBackground = !s.noteBackground)
         "noteTextSameColor" -> s.copy(noteTextSameColor = !s.noteTextSameColor)
         "shelfCoverSize" -> s.copy(shelfCoverSize = if (s.shelfCoverSize == 50) 80 else 50)
-        "remoteCoverSize" -> s.copy(remoteCoverSize = if (s.remoteCoverSize == 50) 80 else 50)
+        "remoteCoverSize" -> s.copy(remoteCoverSize = if (s.remoteCoverSize == 0) 80 else 0)
         "exportRevisedEpub" -> s.copy(exportRevisedEpub = !s.exportRevisedEpub)
         "probeIndent" -> s.copy(probeIndent = if (s.probeIndent == null) 2.0 else null)
         "probeLineSpacing" -> s.copy(probeLineSpacing = if (s.probeLineSpacing == null) 1.7 else null)

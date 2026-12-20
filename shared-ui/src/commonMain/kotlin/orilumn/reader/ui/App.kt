@@ -44,7 +44,7 @@ fun App(
     screenClass: ShelfScreenClass = ShelfScreenClass.Desktop,
     shelfCoverSize: Int = 50,
     onShelfCoverSizeChange: (Int) -> Unit = {},
-    remoteCoverSize: Int = 50,
+    remoteCoverSize: Int = 0,
     onRemoteCoverSizeChange: (Int) -> Unit = {},
     exportRevisedEpub: Boolean = true,
     onExportRevisedEpubChange: (Boolean) -> Unit = {},

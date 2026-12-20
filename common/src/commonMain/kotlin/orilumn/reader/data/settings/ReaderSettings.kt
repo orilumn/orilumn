@@ -330,11 +330,11 @@ data class ReaderSettings(
     val shelfCoverSize: Int = 50,
 
     /**
-     * 远程书库封面尺寸（0..100，默认 50）：与 [shelfCoverSize] 同款相对档位，但**独立落盘**——
+     * 远程书库封面尺寸（0..100，默认 0 = 最小档）：与 [shelfCoverSize] 同款相对档位，但**独立落盘**——
      * 书库首页与目录页的网格瓦片、封面解码都按它换算，改它不动本地书架。
      * 纯界面偏好，不进版式管线；旧档缺键即默认，不需要迁移。
      */
-    val remoteCoverSize: Int = 50,
+    val remoteCoverSize: Int = 0,
 
     /**
      * 导出/下载书籍时把读者已保存的正文修订一起写进导出的 EPUB（默认开）。

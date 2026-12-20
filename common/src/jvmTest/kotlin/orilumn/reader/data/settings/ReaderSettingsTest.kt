@@ -311,18 +311,18 @@ class ReaderSettingsTest {
 
     @Test
     fun `远程书库封面档位独立落盘、缺键即默认且越界夹紧`() {
-        assertEquals(50, ReaderSettings.DEFAULT.remoteCoverSize)
-        assertEquals(50, ReaderSettings.fromJson("{}").remoteCoverSize)
+        assertEquals(0, ReaderSettings.DEFAULT.remoteCoverSize)
+        assertEquals(0, ReaderSettings.fromJson("{}").remoteCoverSize)
         assertEquals(80, ReaderSettings.fromJson("""{"remoteCoverSize":80}""").remoteCoverSize)
         assertEquals(0, ReaderSettings.fromJson("""{"remoteCoverSize":-7}""").remoteCoverSize)
         assertEquals(100, ReaderSettings.fromJson("""{"remoteCoverSize":180}""").remoteCoverSize)
         // 两个档位互不牵连：改一个不动另一个。
         val s = ReaderSettings.fromJson("""{"shelfCoverSize":80}""")
         assertEquals(80, s.shelfCoverSize)
-        assertEquals(50, s.remoteCoverSize)
+        assertEquals(0, s.remoteCoverSize)
         val roundTrip = ReaderSettings.fromJson(s.fullJson())
         assertEquals(80, roundTrip.shelfCoverSize)
-        assertEquals(50, roundTrip.remoteCoverSize)
+        assertEquals(0, roundTrip.remoteCoverSize)
     }
 
     @Test

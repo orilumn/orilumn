@@ -208,7 +208,6 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                     password = row.password,
                     createdAt = row.createdAt,
                     lastFeedUrl = row.lastFeedUrl,
-                    lastFeedTitle = row.lastFeedTitle,
                 )
             }
         }
@@ -223,7 +222,6 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                 password = row.password,
                 createdAt = row.createdAt,
                 lastFeedUrl = row.lastFeedUrl,
-                lastFeedTitle = row.lastFeedTitle,
             )
         }
     }
@@ -277,10 +275,11 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         }
     }
 
-    /** 记录该源最后使用的目录（分类或搜索结果地址 + 标题）；再次进入该源时直接到那里。空标题存 null。 */
-    suspend fun updateSourceLastFeed(sourceId: Long, url: String, title: String?) {
+    /** 记录该源最后使用的目录；再次进入该源时直接到那里。 */
+    suspend fun updateSourceLastFeed(sourceId: Long, url: String) {
         withContext(Dispatchers.IO) {
-            bookSources.updateSourceLastFeed(url, title?.trim()?.ifEmpty { null }, sourceId)
+            // lastFeedTitle 列留在 schema 里（不动迁移）；分类下拉退役后不再写它，恒为 null。
+            bookSources.updateSourceLastFeed(url, null, sourceId)
         }
     }
 

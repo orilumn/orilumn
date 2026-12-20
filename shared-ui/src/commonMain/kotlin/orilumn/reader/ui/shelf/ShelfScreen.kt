@@ -196,18 +196,11 @@ fun ShelfScreen(
     // 目录浏览顶栏（与书架编辑态同一行）：页面回传顶栏标题（恒显服务器名）与选中分类名
     // （分类下拉触发器显它）；返回/刷新由令牌触发。
     var remoteFeedTitle by remember { mutableStateOf("") }
-    var remoteFeedSelected by remember { mutableStateOf("") }
     // 当前目录内容是不是非图书分类（导航条目）：是则仅列表模式，视图切换禁用。
     var remoteFeedIsDirectories by remember { mutableStateOf(false) }
     val remoteEffectiveView = if (remoteFeedIsDirectories) ShelfView.CoverList else remoteView
     var remoteBackToken by remember { mutableStateOf(0) }
     var remoteRefreshToken by remember { mutableStateOf(0) }
-    // 分类下拉（顶栏刷新左侧）：页面回传当前目录的分类（导航条目）与当前地址；
-    // 选中由令牌+下标触发页面导航；没有分类（空列表）不显示。
-    var remoteFeedCategories by remember { mutableStateOf<List<RemoteFeedCategory>>(emptyList()) }
-    var remoteCategoryPick by remember { mutableStateOf<RemoteFeedCategory?>(null) }
-    var remoteCategoryToken by remember { mutableStateOf(0) }
-    var remoteCategoryMenuExpanded by remember { mutableStateOf(false) }
     // 远程书库首页的选中态：与书架编辑态同一套交互（长按进选中、底栏全选/反选/删除、确认弹窗）。
     // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染金框与回传点按。
     var remoteSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
@@ -675,9 +668,9 @@ fun ShelfScreen(
                                         modifier = Modifier.weight(1f).padding(start = 8.dp),
                                     )
                                 } else if (remoteAtFeed) {
-                                    // 目录浏览顶栏与书架编辑态同款：返回帽恒显「远程书库」（回书库列表，
-                                    // 平铺模型没有逐级回退），标题恒显服务器名；刷新左侧是分类下拉
-                                    // （恒显第一级分类，书库分类同款样式，无分类不显示）。
+                                    // 目录浏览顶栏与书架编辑态同款：返回帽恒显「远程书库」
+                                    // （回书库列表），标题恒显服务器名，刷新在右。目录浏览
+                                    // 没有额外的分类层——服务器给什么目录就呈现什么。
                                     BackChip(label = "远程书库") { remoteBackToken++ }
                                     Text(
                                         text = remoteFeedTitle,
@@ -687,21 +680,6 @@ fun ShelfScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f).padding(start = 8.dp),
                                     )
-                                    if (remoteFeedCategories.isNotEmpty()) {
-                                        RemoteFeedCategoryControl(
-                                            categories = remoteFeedCategories,
-                                            selectedName = remoteFeedSelected,
-                                            expanded = remoteCategoryMenuExpanded,
-                                            enabled = shelfInteractive,
-                                            onOpen = { remoteCategoryMenuExpanded = true },
-                                            onDismiss = { remoteCategoryMenuExpanded = false },
-                                            onSelect = { category ->
-                                                remoteCategoryPick = category
-                                                remoteCategoryToken++
-                                                remoteCategoryMenuExpanded = false
-                                            },
-                                        )
-                                    }
                                     Text(
                                         text = "刷新",
                                         color = if (shelfInteractive) p.accent else p.panelMuted,
@@ -1068,24 +1046,12 @@ fun ShelfScreen(
                             nextPageRequestToken = remoteNextPageToken,
                             backRequestToken = remoteBackToken,
                             refreshRequestToken = remoteRefreshToken,
-                            categoryRequestToken = remoteCategoryToken,
-                            categoryRequest = remoteCategoryPick,
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
                             coverWidth = coverWidth,
                             view = remoteEffectiveView,
-                            onFeedBrowsingChange = {
-                                remoteAtFeed = it
-                                // 离开目录浏览就收掉分类下拉，免得回来时菜单还开着。
-                                if (!it) remoteCategoryMenuExpanded = false
-                            },
-                            onFeedHeaderChange = { title, selected ->
-                                remoteFeedTitle = title
-                                remoteFeedSelected = selected
-                            },
-                            onFeedCategoriesChange = { categories ->
-                                remoteFeedCategories = categories
-                            },
+                            onFeedBrowsingChange = { remoteAtFeed = it },
+                            onFeedHeaderChange = { title -> remoteFeedTitle = title },
                             onFeedDirectoriesChange = { remoteFeedIsDirectories = it },
                             onSearchAvailableChange = { remoteSearchAvailable = it },
                             onFeedPagingChange = { canGoBack, canGoForward ->
@@ -1688,78 +1654,6 @@ private fun ShelfTagFilterControl(
             onSelectAll = onSelectAll,
             onInvert = onInvert,
         )
-    }
-}
-
-/** 远程书库的分类下拉（用户层·共享）：触发器显选中分类名（没选显「分类」），放目录顶栏刷新左侧。 */
-@Composable
-private fun RemoteFeedCategoryControl(
-    categories: List<RemoteFeedCategory>,
-    selectedName: String,
-    expanded: Boolean,
-    enabled: Boolean,
-    onOpen: () -> Unit,
-    onDismiss: () -> Unit,
-    onSelect: (RemoteFeedCategory) -> Unit,
-) {
-    val p = appPalette()
-    Box {
-        Text(
-            text = selectedName.ifEmpty { "分类" } + " ▼",
-            fontSize = 14.sp,
-            color = p.barFg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = enabled) { onOpen() }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-        )
-        RemoteFeedCategoryDropdown(
-            expanded = expanded && enabled,
-            onDismiss = onDismiss,
-            categories = categories,
-            onSelect = onSelect,
-        )
-    }
-}
-
-/** 分类列表下拉：恒显第一级分类，选中即把下方网格换成该分类的内容；面板样式与书架分类下拉同款。 */
-@Composable
-private fun RemoteFeedCategoryDropdown(
-    expanded: Boolean,
-    onDismiss: () -> Unit,
-    categories: List<RemoteFeedCategory>,
-    onSelect: (RemoteFeedCategory) -> Unit,
-) {
-    val p = appPalette()
-    val shelfPanelPalette = readerPanelPalette(p.dark)
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss,
-        modifier = Modifier.width(220.dp),
-        containerColor = shelfPanelPalette.bg,
-    ) {
-        Column(
-            modifier = Modifier
-                .heightIn(max = 360.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            categories.forEach { category ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = category.title,
-                            color = p.panelFg,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    onClick = { onSelect(category) },
-                )
-            }
-        }
     }
 }
 

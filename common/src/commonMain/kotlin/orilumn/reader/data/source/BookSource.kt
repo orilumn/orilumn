@@ -13,10 +13,8 @@ data class BookSource(
     val username: String? = null,
     val password: String? = null,
     val createdAt: Long = 0,
-    /** 该源最后停留的目录地址（分类或搜索结果的绝对 URL）；为空表示首次进入，走根目录。 */
+    /** 该源最后停留的目录地址（绝对 URL）；为空表示首次进入，走根目录。 */
     val lastFeedUrl: String? = null,
-    /** 上述目录的标题；根目录为 null（显示时回退服务器名）。 */
-    val lastFeedTitle: String? = null,
 )
 
 /**

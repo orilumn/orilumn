@@ -339,8 +339,8 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
 
     override suspend fun deleteBookSource(id: Long) = requireDb().deleteBookSource(id)
 
-    override suspend fun updateSourceLastFeed(sourceId: Long, url: String, title: String?) =
-        requireDb().updateSourceLastFeed(sourceId, url, title)
+    override suspend fun updateSourceLastFeed(sourceId: Long, url: String) =
+        requireDb().updateSourceLastFeed(sourceId, url)
 
     override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
         requireDb().observeSourceRemoteIds(sourceId)

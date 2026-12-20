@@ -32,27 +32,6 @@ class ShelfLogicTest {
     }
 
     @Test
-    fun backFloorStopsAtCurrentCategoryFirstPage() {
-        // 没选分类：一律允许回退（含根目录）；目标为空一律不允许。
-        assertTrue(isBackTargetAllowed(null, "http://h/opds"))
-        assertTrue(isBackTargetAllowed(null, "http://h/opds/category/7"))
-        assertFalse(isBackTargetAllowed(null, null))
-        // 选了分类：同路径（忽略查询，翻页参数不算）与其子路径允许。
-        val floor = "http://h/opds/category/7"
-        assertTrue(isBackTargetAllowed(floor, "http://h/opds/category/7"))
-        assertTrue(isBackTargetAllowed(floor, "http://h/opds/category/7?offset=60"))
-        assertTrue(isBackTargetAllowed(floor, "http://h/opds/category/7?offset=0"))
-        assertTrue(isBackTargetAllowed(floor, "http://h/opds/category/7/sub"))
-        // 根目录、分类索引等高于地板的不允许；相似前缀（72 vs 7）不许误放。
-        assertFalse(isBackTargetAllowed(floor, "http://h/opds"))
-        assertFalse(isBackTargetAllowed(floor, "http://h/opds/category"))
-        assertFalse(isBackTargetAllowed(floor, "http://h/opds/category/72"))
-        // 末尾斜杠变体视为同一路径（服务器给法不定）。
-        assertTrue(isBackTargetAllowed("http://h/opds/language/", "http://h/opds/language"))
-        assertTrue(isBackTargetAllowed("http://h/opds/books", "http://h/opds/books/"))
-    }
-
-    @Test
     fun shelfCoverWidth_adaptsToDeviceClassWithoutReadingWindowSize() {
         assertEquals(96f, shelfCoverWidth(ShelfScreenClass.Phone, 0).value)
         assertEquals(132f, shelfCoverWidth(ShelfScreenClass.Phone, 50).value)
@@ -404,10 +383,10 @@ private class FakeRepo(existing: List<ShelfBook>) : ShelfRepository {
         sources.removeAll { it.id == id }
     }
 
-    override suspend fun updateSourceLastFeed(sourceId: Long, url: String, title: String?) {
+    override suspend fun updateSourceLastFeed(sourceId: Long, url: String) {
         val index = sources.indexOfFirst { it.id == sourceId }
         if (index >= 0) {
-            sources[index] = sources[index].copy(lastFeedUrl = url, lastFeedTitle = title)
+            sources[index] = sources[index].copy(lastFeedUrl = url)
         }
     }
 

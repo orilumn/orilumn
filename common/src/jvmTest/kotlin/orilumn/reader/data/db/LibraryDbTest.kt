@@ -1290,11 +1290,9 @@ class LibraryDbTest {
         val db = LibraryDb(OrilumnDb(driver))
         val source = db.createBookSource("我的书库", "http://x/opds")
         assertNull(source.lastFeedUrl)
-        assertNull(source.lastFeedTitle)
-        db.updateSourceLastFeed(source.id, "http://x/opds/new", "最近添加的书籍")
+        db.updateSourceLastFeed(source.id, "http://x/opds/new")
         val updated = db.allBookSources().first { it.id == source.id }
         assertEquals("http://x/opds/new", updated.lastFeedUrl)
-        assertEquals("最近添加的书籍", updated.lastFeedTitle)
     }
 
     @Test
@@ -1303,18 +1301,14 @@ class LibraryDbTest {
         val source = db.createBookSource("书库", "http://x/opds")
         assertNull(source.lastFeedUrl)
 
-        // 空标题存 null（根目录不需要标题，显示时回退服务器名）；观察流与全量查询同一份数据。
-        db.updateSourceLastFeed(source.id, "http://x/opds/books", "")
-        assertEquals(null, db.allBookSources().single().lastFeedTitle)
-        db.updateSourceLastFeed(source.id, "http://x/opds/search/foo", "搜索：foo")
+        // 观察流与全量查询同一份数据。
+        db.updateSourceLastFeed(source.id, "http://x/opds/books")
         val observed = db.observeBookSources().first().single()
-        assertEquals("http://x/opds/search/foo", observed.lastFeedUrl)
-        assertEquals("搜索：foo", observed.lastFeedTitle)
+        assertEquals("http://x/opds/books", observed.lastFeedUrl)
 
         // 后一次覆盖前一次（只留最后使用的目录）。
-        db.updateSourceLastFeed(source.id, "http://x/opds/author", "作者")
+        db.updateSourceLastFeed(source.id, "http://x/opds/author")
         val latest = db.allBookSources().single()
         assertEquals("http://x/opds/author", latest.lastFeedUrl)
-        assertEquals("作者", latest.lastFeedTitle)
     }
 }

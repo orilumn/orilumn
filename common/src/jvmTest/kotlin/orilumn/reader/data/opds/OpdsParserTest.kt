@@ -369,6 +369,30 @@ class OpdsParserTest {
     }
 
     @Test
+    fun feedBackRelsReadPreviousFirstUp() {
+        // 真实形态（Calibre-Web 第二页）：previous/first/up 都带；根目录只有 self，三个都回 null。
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>书单</title>
+              <link rel="up" href="/opds"/>
+              <link rel="first" href="/opds/category/7"/>
+              <link rel="previous" href="/opds/category/7?offset=0"/>
+            </feed>
+        """.trimIndent()
+        val feed = OpdsParser().parse(xml, "http://base/opds/category/7?offset=60")
+        assertEquals("http://base/opds", feed.upHref)
+        assertEquals("http://base/opds/category/7", feed.firstHref)
+        assertEquals("http://base/opds/category/7?offset=0", feed.previousHref)
+        val root = OpdsParser().parse(
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>t</title><link rel=\"self\" href=\"/opds\"/></feed>",
+            "http://base/opds",
+        )
+        assertNull(root.upHref)
+        assertNull(root.firstHref)
+        assertNull(root.previousHref)
+    }
+
+    @Test
     fun percentEncodeKeepsUnreservedAndEncodesUtf8() {
         assertEquals("aZ0-._~", percentEncode("aZ0-._~"))
         // 已知向量：对真实 Calibre-Web 实测「茅盾」搜索用的就是这个编码，且取回了结果。

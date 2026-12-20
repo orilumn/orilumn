@@ -42,6 +42,18 @@ val OpdsFeed.nextHref: String?
     get() = links.firstOrNull { it.rel == "next" }?.href
         ?: links.firstOrNull { it.rel?.contains("next", ignoreCase = true) == true }?.href
 
+/** 上一页链接（OPDS 分页约定 rel="previous"）；服务器没给返回 null。地址已解析成绝对 URL。 */
+val OpdsFeed.previousHref: String?
+    get() = links.firstOrNull { it.rel == "previous" }?.href
+
+/** 首页链接（rel="first"）；服务器没给返回 null。地址已解析成绝对 URL。 */
+val OpdsFeed.firstHref: String?
+    get() = links.firstOrNull { it.rel == "first" }?.href
+
+/** 上级目录链接（rel="up"）：当前 feed 的上一级目录；服务器没给返回 null。地址已解析成绝对 URL。 */
+val OpdsFeed.upHref: String?
+    get() = links.firstOrNull { it.rel == "up" }?.href
+
 /**
  * 搜索模板链接（OPDS 搜索约定）：rel="search" 且 href 含 `{searchTerms}` 占位符。
  * 指向 OSD 描述文档的 search 链接不含占位符、不算模板。服务器没给返回 null，

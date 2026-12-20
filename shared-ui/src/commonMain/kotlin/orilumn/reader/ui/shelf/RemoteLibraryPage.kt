@@ -90,6 +90,9 @@ import orilumn.reader.data.opds.searchHref
 import orilumn.reader.data.opds.navigationHref
 import orilumn.reader.data.opds.recentlyAddedHint
 import orilumn.reader.data.opds.isSingleCharIndex
+import orilumn.reader.data.opds.previousHref
+import orilumn.reader.data.opds.firstHref
+import orilumn.reader.data.opds.upHref
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.ui.icons.AppIcons
@@ -138,7 +141,8 @@ internal data class RemoteFeedNavStep(val url: String, val topCategory: String)
  * 只在书库首页显示）；「搜索」也收在底栏：本页用 [onSearchAvailableChange] 上报当前
  * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；搜索左右是「上一页/下一页」，两枚
  * 恒显（不可用置灰、不删除）：上一页沿目录历史栈逐级后退（进子目录、翻页、搜索、切分类
- * 各记一步），下一页进当前目录的下一页、没有下一页时充当「前进」（沿前进栈走回去）；
+ * 各记一步），直接落在深层目录没有历史可退时改走 feed 自带的上一页/首页/上一级；
+ * 下一页进当前目录的下一页、没有下一页时充当「前进」（沿前进栈走回去）；
  * 都由 [prevPageRequestToken] / [nextPageRequestToken] 触发，本页用 [onFeedPagingChange]
  * 上报两者可用性，加载中冻结上报（底栏不重排）；目录顶栏（返回帽/标题/刷新）由宿主
  * 画在与书架编辑态同一行上——本页用 [onFeedHeaderChange] 上报返回帽状态与标题，返回与刷新
@@ -207,7 +211,9 @@ internal fun RemoteLibraryPage(
     // 逐级后退/前进栈（浏览器历史同款）：目录内每次导航（进子目录/翻页/搜索/切分类/
     // 首次自动落点）前，把跳转前的地址与顶级分类名压后退栈、同时清空前进栈；「上一页」
     // 弹后退栈一步回退（feed 本身没有上一页链接，后退靠历史实现），并把来路压前进栈；
-    // 「下一页」在 feed 没有下一页时弹前进栈前进一步。换源或回书库列表时随源 id 键控重置为空。
+    // 「下一页」在 feed 没有下一页时弹前进栈前进一步。没有历史可退时（如进源直接落在
+    // 「最后使用的目录」深层），「上一页」改走 feed 自带的上一页/首页/上一级链接（见
+    // [feedBackHref]）。换源或回书库列表时随源 id 键控重置为空。
     val navSteps = remember(activeSource?.id) { mutableStateListOf<RemoteFeedNavStep>() }
     val fwdSteps = remember(activeSource?.id) { mutableStateListOf<RemoteFeedNavStep>() }
 
@@ -218,13 +224,29 @@ internal fun RemoteLibraryPage(
         fwdSteps.clear()
     }
 
-    /** 「上一页」：弹一步后退栈回退，地址与顶级分类名一并还原；来路压前进栈供「下一页」前进回来；栈空什么都不做。 */
+    /**
+     * feed 自带的「往回走」地址：上一页（rel=previous）→ 首页（rel=first）→ 上一级（rel=up），
+     * 只认与当前地址不同的；feed 没加载或三样都没有（如根目录）返回 null。
+     */
+    fun feedBackHref(): String? {
+        val feed = (feedState as? OpdsUiState.Loaded)?.feed ?: return null
+        val cur = currentUrl
+        return listOf(feed.previousHref, feed.firstHref, feed.upHref)
+            .firstOrNull { it != null && it != cur }
+    }
+
+    /**
+     * 「上一页」：优先弹一步后退栈；没有历史（直接落在深层目录/搜索结果）时退回
+     * [feedBackHref] 的上一页/首页/上一级。来路都压前进栈供「下一页」前进回来；
+     * 两样都没有什么都不做（此时按钮已置灰）。
+     */
     fun goBackOneStep() {
-        val prev = navSteps.removeLastOrNull() ?: return
+        val prev = navSteps.removeLastOrNull()
+        val backUrl = prev?.url ?: feedBackHref() ?: return
         val cur = currentUrl
         if (cur != null) fwdSteps.add(RemoteFeedNavStep(cur, selectedTopCategory))
-        selectedTopCategory = prev.topCategory
-        currentUrl = prev.url
+        if (prev != null) selectedTopCategory = prev.topCategory
+        currentUrl = backUrl
     }
 
     /** 「下一页」（feed 没有下一页时）：弹一步前进栈前进，来路压回后退栈；栈空什么都不做。 */
@@ -336,14 +358,15 @@ internal fun RemoteLibraryPage(
         onSearchAvailableChange((feedState as? OpdsUiState.Loaded)?.feed?.searchHref != null)
     }
 
-    // 向宿主上报「上一页/下一页」可用性：两枚按钮恒显、不可用置灰（不删除）。上一页要后退栈
-    // 非空；下一页要 feed 带下一页、或前进栈非空（没有下一页时它充当「前进」）。加载中不上报：
+    // 向宿主上报「上一页/下一页」可用性：两枚按钮恒显、不可用置灰（不删除）。上一页要
+    // 后退栈非空、或 feed 自带上一页/首页/上一级链接（直接落在深层目录没历史也能退）；
+    // 下一页要 feed 带下一页、或前进栈非空（没有下一页时它充当「前进」）。加载中不上报：
     // 维持跳转前的值，底栏不重排；离开目录浏览（activeSource=null）两者都回 false。
-    LaunchedEffect(feedState, navSteps.size, fwdSteps.size, activeSource) {
+    LaunchedEffect(feedState, navSteps.size, fwdSteps.size, currentUrl, activeSource) {
         if (feedState is OpdsUiState.Loading) return@LaunchedEffect
         val hasNext = (feedState as? OpdsUiState.Loaded)?.feed?.nextHref != null
         onFeedPagingChange(
-            activeSource != null && navSteps.isNotEmpty(),
+            activeSource != null && (navSteps.isNotEmpty() || feedBackHref() != null),
             activeSource != null && (hasNext || fwdSteps.isNotEmpty()),
         )
     }

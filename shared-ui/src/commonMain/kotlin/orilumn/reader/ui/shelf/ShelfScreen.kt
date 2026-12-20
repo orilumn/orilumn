@@ -186,8 +186,7 @@ fun ShelfScreen(
     // 搜索：页面回传当前目录带不带搜索模板，底栏按钮据此显示；令牌触发页面的搜索弹窗。
     var remoteSearchAvailable by remember { mutableStateOf(false) }
     var remoteSearchToken by remember { mutableStateOf(0) }
-    // 目录浏览顶栏（与书架编辑态同一行）：页面回传返回帽状态与当前目录标题；返回/刷新由令牌触发。
-    var remoteFeedCanGoBack by remember { mutableStateOf(false) }
+    // 目录浏览顶栏（与书架编辑态同一行）：页面回传顶栏标题（恒显服务器名）；返回/刷新由令牌触发。
     var remoteFeedTitle by remember { mutableStateOf("") }
     var remoteBackToken by remember { mutableStateOf(0) }
     var remoteRefreshToken by remember { mutableStateOf(0) }
@@ -662,10 +661,10 @@ fun ShelfScreen(
                                     modifier = Modifier.weight(1f).padding(start = 8.dp),
                                 )
                             } else if (remoteAtFeed) {
-                                // 目录浏览顶栏与书架编辑态同款：返回帽在左（还能上一级显「上一级」，否则回书库首页），
-                                // 标题恒显服务器名；刷新左侧是分类下拉（书库分类同款样式，
-                                // 当前目录没有分类就不显示）。
-                                BackChip(label = if (remoteFeedCanGoBack) "上一级" else "书库首页") { remoteBackToken++ }
+                                // 目录浏览顶栏与书架编辑态同款：返回帽恒显「远程书库」（回书库列表，
+                                // 平铺模型没有逐级回退），标题恒显服务器名；刷新左侧是分类下拉
+                                // （恒显第一级分类，书库分类同款样式，无分类不显示）。
+                                BackChip(label = "远程书库") { remoteBackToken++ }
                                 Text(
                                     text = remoteFeedTitle,
                                     color = p.barFg,
@@ -1049,8 +1048,7 @@ fun ShelfScreen(
                                 // 离开目录浏览就收掉分类下拉，免得回来时菜单还开着。
                                 if (!it) remoteCategoryMenuExpanded = false
                             },
-                            onFeedHeaderChange = { canGoBack, title ->
-                                remoteFeedCanGoBack = canGoBack
+                            onFeedHeaderChange = { title ->
                                 remoteFeedTitle = title
                             },
                             onFeedCategoriesChange = { categories, currentHref ->
@@ -1722,7 +1720,9 @@ private fun RemoteFeedCategoryDropdown(
                             overflow = TextOverflow.Ellipsis,
                         )
                     },
-                    trailingIcon = if (category.href == currentHref) {
+                    trailingIcon = if (category.href.substringBefore('?') ==
+                        currentHref?.substringBefore('?')
+                    ) {
                         {
                             Icon(
                                 ShelfIcons.CheckBox,

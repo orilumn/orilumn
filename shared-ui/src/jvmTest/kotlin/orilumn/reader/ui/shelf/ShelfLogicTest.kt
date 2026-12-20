@@ -383,6 +383,13 @@ private class FakeRepo(existing: List<ShelfBook>) : ShelfRepository {
         sources.removeAll { it.id == id }
     }
 
+    override suspend fun updateSourceLastFeed(sourceId: Long, url: String, title: String?) {
+        val index = sources.indexOfFirst { it.id == sourceId }
+        if (index >= 0) {
+            sources[index] = sources[index].copy(lastFeedUrl = url, lastFeedTitle = title)
+        }
+    }
+
     override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = flowOf(emptySet())
 
     override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {

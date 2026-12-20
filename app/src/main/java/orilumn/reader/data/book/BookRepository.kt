@@ -86,6 +86,9 @@ class BookRepository(
 
     suspend fun deleteBookSource(id: Long) = db.deleteBookSource(id)
 
+    suspend fun updateSourceLastFeed(sourceId: Long, url: String, title: String?) =
+        db.updateSourceLastFeed(sourceId, url, title)
+
     // ---- 远程书绑定（schema v21） ----
 
     fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = db.observeSourceRemoteIds(sourceId)

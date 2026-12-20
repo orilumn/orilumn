@@ -195,7 +195,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         bookTags.bookTagByName(name).executeAsOneOrNull()?.let { BookTag(id = it.id, name = it.name) }
     }
 
-    // ---- 书库源（schema v20；远程 OPDS 链接，只存配置） ----
+    // ---- 书库源（schema v20，v22 追加最后使用目录；远程 OPDS 链接，只存配置） ----
 
     fun observeBookSources(): Flow<List<BookSource>> =
         bookSources.observeBookSources().asFlow().mapToList(Dispatchers.IO).map { list ->
@@ -207,6 +207,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                     username = row.username,
                     password = row.password,
                     createdAt = row.createdAt,
+                    lastFeedUrl = row.lastFeedUrl,
+                    lastFeedTitle = row.lastFeedTitle,
                 )
             }
         }
@@ -220,6 +222,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                 username = row.username,
                 password = row.password,
                 createdAt = row.createdAt,
+                lastFeedUrl = row.lastFeedUrl,
+                lastFeedTitle = row.lastFeedTitle,
             )
         }
     }
@@ -270,6 +274,13 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             // 删源连带清掉它的书绑定（书本身保留，方案 §66）。
             sourceLinks.deleteSourceLinksForSource(id)
             bookSources.deleteBookSource(id)
+        }
+    }
+
+    /** 记录该源最后使用的目录（分类或搜索结果地址 + 标题）；再次进入该源时直接到那里。空标题存 null。 */
+    suspend fun updateSourceLastFeed(sourceId: Long, url: String, title: String?) {
+        withContext(Dispatchers.IO) {
+            bookSources.updateSourceLastFeed(url, title?.trim()?.ifEmpty { null }, sourceId)
         }
     }
 

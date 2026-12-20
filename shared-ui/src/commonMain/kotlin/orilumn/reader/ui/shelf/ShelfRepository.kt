@@ -62,6 +62,9 @@ interface ShelfRepository {
     /** 删除书库链接：只删配置，本地书与阅读记录不受影响。 */
     suspend fun deleteBookSource(id: Long)
 
+    /** 记录该源最后使用的目录（分类或搜索结果的地址 + 标题）；再次进入该源时直接到那里。 */
+    suspend fun updateSourceLastFeed(sourceId: Long, url: String, title: String?)
+
     /** 该远程书库下已导入本地的书的条目 remoteId 集合（随库变化推送；目录条目「已在本地」标记用）。 */
     fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>>
 

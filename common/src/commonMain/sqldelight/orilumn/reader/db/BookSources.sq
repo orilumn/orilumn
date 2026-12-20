@@ -1,5 +1,5 @@
--- 书库源（schema v20；迁移见 19.sqm）：远程书库链接（OPDS 地址与可选 Basic 认证）。
--- 只存配置，不改 books；密码仅存本机，界面不展示明文。
+-- 书库源（schema v20；迁移见 19.sqm；v22 追加 lastFeedUrl/lastFeedTitle，迁移见 21.sqm）：
+-- 远程书库链接（OPDS 地址与可选 Basic 认证）。只存配置，不改 books；密码仅存本机，界面不展示明文。
 
 CREATE TABLE book_sources(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -7,19 +7,21 @@ CREATE TABLE book_sources(
   baseUrl TEXT NOT NULL,
   username TEXT,
   password TEXT,
-  createdAt INTEGER NOT NULL
+  createdAt INTEGER NOT NULL,
+  lastFeedUrl TEXT,
+  lastFeedTitle TEXT
 );
 
 observeBookSources:
-SELECT id, name, baseUrl, username, password, createdAt FROM book_sources
+SELECT id, name, baseUrl, username, password, createdAt, lastFeedUrl, lastFeedTitle FROM book_sources
 ORDER BY name COLLATE NOCASE ASC, id ASC;
 
 allBookSources:
-SELECT id, name, baseUrl, username, password, createdAt FROM book_sources
+SELECT id, name, baseUrl, username, password, createdAt, lastFeedUrl, lastFeedTitle FROM book_sources
 ORDER BY name COLLATE NOCASE ASC, id ASC;
 
 bookSourceById:
-SELECT id, name, baseUrl, username, password, createdAt FROM book_sources
+SELECT id, name, baseUrl, username, password, createdAt, lastFeedUrl, lastFeedTitle FROM book_sources
 WHERE id = ?;
 
 insertBookSource:
@@ -28,6 +30,10 @@ VALUES (?, ?, ?, ?, ?);
 
 updateBookSource:
 UPDATE book_sources SET name = ?, baseUrl = ?, username = ?, password = ? WHERE id = ?;
+
+-- 记录该源最后使用的目录（分类或搜索结果的绝对地址 + 标题；根目录标题存 null）。
+updateSourceLastFeed:
+UPDATE book_sources SET lastFeedUrl = ?, lastFeedTitle = ? WHERE id = ?;
 
 deleteBookSource:
 DELETE FROM book_sources WHERE id = ?;

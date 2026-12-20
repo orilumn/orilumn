@@ -1,0 +1,4 @@
+-- 书库源最后使用的目录（21→22）：记录该源上次停留的目录地址与标题（分类或搜索结果）；
+-- 再次进入该源时直接到那里，首次进入（两列为空）走根目录。
+ALTER TABLE book_sources ADD COLUMN lastFeedUrl TEXT;
+ALTER TABLE book_sources ADD COLUMN lastFeedTitle TEXT;

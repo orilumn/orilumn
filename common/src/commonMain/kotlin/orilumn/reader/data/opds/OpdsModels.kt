@@ -129,3 +129,16 @@ val OpdsEntry.formatLabel: String?
             else -> type.substringAfter('/').substringAfter('+').uppercase().takeIf { it.isNotEmpty() }
         }
     }
+
+/**
+ * 是否像「最近添加」分类条目：标题含「最近」，或含英文 recent / new 系词。
+ * 首次进入书库的默认落点用：服务器根目录给了这样的分类就自动进入，没给就留在根目录
+ * （服务器自己的默认呈现）。只看标题、不写死任何服务器的路径。
+ */
+val OpdsEntry.recentlyAddedHint: Boolean
+    get() {
+        val t = title.trim()
+        if (t.contains("最近")) return true
+        val lower = t.lowercase()
+        return lower.contains("recent") || lower.contains("new")
+    }

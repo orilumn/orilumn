@@ -88,6 +88,7 @@ import orilumn.reader.data.opds.formatLabel
 import orilumn.reader.data.opds.nextHref
 import orilumn.reader.data.opds.searchHref
 import orilumn.reader.data.opds.navigationHref
+import orilumn.reader.data.opds.recentlyAddedHint
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.ui.icons.AppIcons
@@ -268,7 +269,23 @@ internal fun RemoteLibraryPage(
         val url = currentUrl ?: return@LaunchedEffect
         feedState = OpdsUiState.Loading
         feedState = when (val result = client.fetch(url, source.username, source.password)) {
-            is OpdsFetchResult.Success -> OpdsUiState.Loaded(result.feed, result.finalUrl)
+            is OpdsFetchResult.Success -> {
+                // 记「最后使用的目录」（分类或搜索结果的地址 + 当前标题），下次进源直接到这里。
+                repository.updateSourceLastFeed(source.id, url, currentTitle)
+                // 首次进入（没有上次使用的目录）且根目录带「最近添加」类分类 → 自动进入该分类
+                // （与点分类同款导航：推进导航栈、可退回根目录）；没有分类或没有该分类，
+                // 留在根目录（服务器自己的默认呈现）。
+                if (source.lastFeedUrl == null) {
+                    val recent = result.feed.entries.firstOrNull { it.recentlyAddedHint }
+                    val href = recent?.navigationHref
+                    if (recent != null && href != null) {
+                        backStack = backStack + FeedBackItem(url, currentTitle)
+                        currentUrl = href
+                        currentTitle = recent.title
+                    }
+                }
+                OpdsUiState.Loaded(result.feed, result.finalUrl)
+            }
             is OpdsFetchResult.Failure -> OpdsUiState.Failed(result.message)
         }
     }
@@ -286,7 +303,9 @@ internal fun RemoteLibraryPage(
         activeSource = source
         backStack = emptyList()
         currentTitle = ""
-        currentUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
+        // 有上次使用的目录（分类或搜索结果）就直接到那里；首次进入走根目录。
+        val saved = source.lastFeedUrl?.let { runCatching { normalizeBookSourceUrl(it) }.getOrNull() }
+        currentUrl = saved ?: runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
         feedState = OpdsUiState.Idle
         reloadToken++
         // 打开目录补缺：老书库（功能上线前添加）或上次抓取失败时，这里再抓一次 logo。

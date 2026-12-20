@@ -1221,7 +1221,15 @@ class LibraryDbTest {
     fun migrate20to21AddsBookSourceLinks() = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
+        // 伪装 v20：绑定表退掉，book_sources 退回无「最后使用目录」两列的形状（否则 21.sqm 撞重复列）。
         driver.execute(null, "DROP TABLE book_source_links;", 0)
+        driver.execute(null, "DROP TABLE book_sources;", 0)
+        driver.execute(
+            null,
+            "CREATE TABLE book_sources(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL," +
+                " baseUrl TEXT NOT NULL, username TEXT, password TEXT, createdAt INTEGER NOT NULL);",
+            0,
+        )
         driver.execute(null, "PRAGMA user_version = 20;", 0)
 
         OrilumnDb.Schema.migrate(driver, 20, OrilumnDb.Schema.version)
@@ -1261,5 +1269,52 @@ class LibraryDbTest {
         db.recordSourceLink(b2, s2.id, "urn:uuid:f", "epub")
         db.removeBookAndData(b1)
         assertEquals(setOf("urn:uuid:f"), db.observeSourceRemoteIds(s2.id).first())
+    }
+
+    @Test
+    fun migrate21to22AddsSourceLastFeed() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        // 把 book_sources 退回 v21 形状（没有最后使用目录两列），再迁到最新。
+        driver.execute(null, "DROP TABLE book_sources;", 0)
+        driver.execute(
+            null,
+            "CREATE TABLE book_sources(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL," +
+                " baseUrl TEXT NOT NULL, username TEXT, password TEXT, createdAt INTEGER NOT NULL);",
+            0,
+        )
+        driver.execute(null, "PRAGMA user_version = 21;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 21, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        val source = db.createBookSource("我的书库", "http://x/opds")
+        assertNull(source.lastFeedUrl)
+        assertNull(source.lastFeedTitle)
+        db.updateSourceLastFeed(source.id, "http://x/opds/new", "最近添加的书籍")
+        val updated = db.allBookSources().first { it.id == source.id }
+        assertEquals("http://x/opds/new", updated.lastFeedUrl)
+        assertEquals("最近添加的书籍", updated.lastFeedTitle)
+    }
+
+    @Test
+    fun sourceLastFeedRecordAndObserve() = runBlocking {
+        val db = freshDb()
+        val source = db.createBookSource("书库", "http://x/opds")
+        assertNull(source.lastFeedUrl)
+
+        // 空标题存 null（根目录不需要标题，显示时回退服务器名）；观察流与全量查询同一份数据。
+        db.updateSourceLastFeed(source.id, "http://x/opds/books", "")
+        assertEquals(null, db.allBookSources().single().lastFeedTitle)
+        db.updateSourceLastFeed(source.id, "http://x/opds/search/foo", "搜索：foo")
+        val observed = db.observeBookSources().first().single()
+        assertEquals("http://x/opds/search/foo", observed.lastFeedUrl)
+        assertEquals("搜索：foo", observed.lastFeedTitle)
+
+        // 后一次覆盖前一次（只留最后使用的目录）。
+        db.updateSourceLastFeed(source.id, "http://x/opds/author", "作者")
+        val latest = db.allBookSources().single()
+        assertEquals("http://x/opds/author", latest.lastFeedUrl)
+        assertEquals("作者", latest.lastFeedTitle)
     }
 }

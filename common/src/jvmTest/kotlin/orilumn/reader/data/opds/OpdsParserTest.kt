@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import orilumn.reader.data.source.normalizeBookSourceUrl
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -124,6 +125,20 @@ class OpdsParserTest {
         assertNull(OpdsEntry(title = "t").epubAcquisition)
         // 非 acquisition rel 的 epub+zip 链接不算下载链接。
         assertNull(OpdsEntry(title = "t", links = listOf(OpdsLink(rel = "alternate", href = "http://x/1.epub", type = "application/epub+zip"))).epubAcquisition)
+    }
+
+    @Test
+    fun recentlyAddedHintMatchesRecentTitles() {
+        // 「最近添加」类分类的标题判定（首次进入的默认落点）：中文「最近」与英文 recent/new 系都认。
+        assertTrue(OpdsEntry(title = "最近添加的书籍").recentlyAddedHint)
+        assertTrue(OpdsEntry(title = "最近添加").recentlyAddedHint)
+        assertTrue(OpdsEntry(title = "Recently Added Books").recentlyAddedHint)
+        assertTrue(OpdsEntry(title = "New Releases").recentlyAddedHint)
+        // 其他分类不误认。
+        assertFalse(OpdsEntry(title = "字母排序书籍").recentlyAddedHint)
+        assertFalse(OpdsEntry(title = "热门书籍").recentlyAddedHint)
+        assertFalse(OpdsEntry(title = "作者").recentlyAddedHint)
+        assertFalse(OpdsEntry(title = "").recentlyAddedHint)
     }
 
     @Test

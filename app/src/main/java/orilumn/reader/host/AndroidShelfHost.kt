@@ -87,6 +87,9 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
 
     override suspend fun deleteBookSource(id: Long) = delegate.deleteBookSource(id)
 
+    override suspend fun updateSourceLastFeed(sourceId: Long, url: String, title: String?) =
+        delegate.updateSourceLastFeed(sourceId, url, title)
+
     override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
         delegate.observeSourceRemoteIds(sourceId)
 

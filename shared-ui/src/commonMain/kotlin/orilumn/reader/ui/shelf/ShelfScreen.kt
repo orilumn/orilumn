@@ -1049,7 +1049,11 @@ fun ShelfScreen(
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
                             coverWidth = coverWidth,
-                            view = remoteEffectiveView,
+                            // 传用户视图、不传强制视图：目录的仅列表由页面渲染侧按条目
+                            // 有无导航链接首帧同步判（见 RemoteLibraryPage 的 isDirectoryFeed）。
+                            // 若传宿主强制视图，回书库首页时强制标记要等页面下一拍上报才
+                            // 复位，首页会按列表视图闪一帧再弹回用户视图。
+                            view = remoteView,
                             onFeedBrowsingChange = { remoteAtFeed = it },
                             onFeedHeaderChange = { title -> remoteFeedTitle = title },
                             onFeedDirectoriesChange = { remoteFeedIsDirectories = it },

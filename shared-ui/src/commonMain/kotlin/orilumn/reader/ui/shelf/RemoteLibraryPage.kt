@@ -93,7 +93,6 @@ import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.imageBitmapOf
 import orilumn.reader.ui.sampledImageBitmapOf
-import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.SelectedScrim
@@ -132,7 +131,9 @@ private sealed interface OpdsUiState {
  * 书库首页与目录浏览共用网格/列表两种视图：切换按钮与书架同款、放底栏最左（按钮由宿主渲染，
  * 本页提供视图状态，并用 [onFeedBrowsingChange] 上报是否在浏览目录——宿主的「添加书库」
  * 只在书库首页显示）；「搜索」也收在底栏中间：本页用 [onSearchAvailableChange] 上报当前
- * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；网格瓦片宽度沿用书架封面宽。
+ * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；目录顶栏（返回帽/标题/刷新）由宿主
+ * 画在与书架编辑态同一行上——本页用 [onFeedHeaderChange] 上报返回帽状态与标题，返回与刷新
+ * 由 [backRequestToken] / [refreshRequestToken] 触发；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
  * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
@@ -145,11 +146,14 @@ internal fun RemoteLibraryPage(
     snackbarHostState: SnackbarHostState,
     addRequestToken: Int,
     searchRequestToken: Int,
+    backRequestToken: Int,
+    refreshRequestToken: Int,
     pageActive: Boolean,
     enabled: Boolean,
     coverWidth: Dp,
     view: ShelfView,
     onFeedBrowsingChange: (Boolean) -> Unit,
+    onFeedHeaderChange: (canGoBack: Boolean, title: String) -> Unit,
     onSearchAvailableChange: (Boolean) -> Unit,
     selectedSourceIds: Set<Long>,
     onSourceListChange: (List<BookSource>) -> Unit,
@@ -211,6 +215,14 @@ internal fun RemoteLibraryPage(
 
     // 向宿主上报是否在浏览目录：宿主底栏据此排按钮（最左视图切换 vs「添加书库」）。
     LaunchedEffect(activeSource) { onFeedBrowsingChange(activeSource != null) }
+
+    // 向宿主上报目录顶栏内容：返回帽状态（还能不能上一级）+ 当前目录标题（根目录显服务器名，
+    // 深层显目录标题；服务器没给标题回退「远程书库」，用户自定义的书库名不上顶栏）。
+    LaunchedEffect(backStack, feedState, currentTitle) {
+        val feedTitle = (feedState as? OpdsUiState.Loaded)?.feed?.title
+            ?.takeIf { it.isNotBlank() && it != "未命名书库" }
+        onFeedHeaderChange(backStack.isNotEmpty(), currentTitle.ifEmpty { feedTitle ?: "远程书库" })
+    }
 
     // 向宿主上报当前目录带不带搜索模板：底栏「搜索」按钮只在带的时候显示（与旧顶栏入口同口径）；
     // 搜索结果 feed 同样带模板，结果页里按钮照常在。
@@ -326,6 +338,15 @@ internal fun RemoteLibraryPage(
             currentUrl = prev.url
             currentTitle = prev.title
         }
+    }
+
+    // 宿主顶栏的返回帽 / 刷新按钮：递增令牌触发回退与重新抓取（与「添加书库」同机制）。
+    LaunchedEffect(backRequestToken) {
+        if (backRequestToken > 0) goBack()
+    }
+
+    LaunchedEffect(refreshRequestToken) {
+        if (refreshRequestToken > 0) reloadToken++
     }
 
     /**
@@ -453,15 +474,12 @@ internal fun RemoteLibraryPage(
             FeedBrowser(
                 source = source,
                 client = client,
-                title = currentTitle,
                 state = feedState,
-                canGoBack = backStack.isNotEmpty(),
                 enabled = enabled,
                 view = view,
                 coverWidth = coverWidth,
                 localRemoteIds = localRemoteIds,
                 downloads = downloads,
-                onBack = { goBack() },
                 onRefresh = { reloadToken++ },
                 onOpenEntry = { openEntry(it) },
                 onNextPage = { openPage(it) },
@@ -797,24 +815,18 @@ private fun SourceGridItem(
 private fun FeedBrowser(
     source: BookSource,
     client: OpdsClient,
-    title: String,
     state: OpdsUiState,
-    canGoBack: Boolean,
     enabled: Boolean,
     view: ShelfView,
     coverWidth: Dp,
     localRemoteIds: Set<String>,
     downloads: Map<String, RemoteDownloadProgress>,
-    onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
     onNextPage: (String) -> Unit,
     onDownloadClick: (OpdsEntry) -> Unit,
     p: AppPalette,
 ) {
-    val feedTitle = (state as? OpdsUiState.Loaded)?.feed?.title
-        ?.takeIf { it.isNotBlank() && it != "未命名书库" }
-    val displayTitle = title.ifEmpty { feedTitle ?: source.name }
     val scope = rememberCoroutineScope()
     // 条目封面缓存：内存按书架同款 LRU 上限（ShelfCoverCache）；抓取失败的 href 记永久负表不重试；
     // LRU 逐出后再见从磁盘重读、不走网络。解码按网格瓦片宽采样，与书架封面同口径。
@@ -842,58 +854,8 @@ private fun FeedBrowser(
         }
     }
 
+    // 顶栏（返回帽/标题/刷新）由宿主 ShelfScreen 画在与书架编辑态同一行上；本页只管内容。
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .border(1.dp, p.barFg.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-                    .clickable(enabled = enabled, onClick = onBack)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    AppIcons.ChevronLeft,
-                    contentDescription = null,
-                    tint = p.barFg,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(if (canGoBack) "上一级" else "返回", color = p.barFg, fontSize = 13.sp)
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = displayTitle,
-                    color = p.barFg,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = source.name,
-                    color = p.panelMuted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            // 搜索入口已移到宿主底栏中间（按钮由 ShelfScreen 渲染、令牌触发本页弹窗）；
-            // 顶栏只留返回与刷新。
-            Text(
-                text = "刷新",
-                color = if (enabled) p.accent else p.panelMuted,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(enabled = enabled, onClick = onRefresh)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-            )
-        }
-        PanelHLine(p.divider)
         when (state) {
             OpdsUiState.Idle, OpdsUiState.Loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

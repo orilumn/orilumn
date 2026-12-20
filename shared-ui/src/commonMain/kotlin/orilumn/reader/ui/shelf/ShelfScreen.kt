@@ -186,6 +186,11 @@ fun ShelfScreen(
     // 搜索：页面回传当前目录带不带搜索模板，底栏按钮据此显示；令牌触发页面的搜索弹窗。
     var remoteSearchAvailable by remember { mutableStateOf(false) }
     var remoteSearchToken by remember { mutableStateOf(0) }
+    // 目录浏览顶栏（与书架编辑态同一行）：页面回传返回帽状态与当前目录标题；返回/刷新由令牌触发。
+    var remoteFeedCanGoBack by remember { mutableStateOf(false) }
+    var remoteFeedTitle by remember { mutableStateOf("") }
+    var remoteBackToken by remember { mutableStateOf(0) }
+    var remoteRefreshToken by remember { mutableStateOf(0) }
     // 远程书库首页的选中态：与书架编辑态同一套交互（长按进选中、底栏全选/反选/删除、确认弹窗）。
     // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染金框与回传点按。
     var remoteSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
@@ -649,6 +654,27 @@ fun ShelfScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f).padding(start = 8.dp),
                                 )
+                            } else if (remoteAtFeed) {
+                                // 目录浏览顶栏与书架编辑态同款：返回帽在左（还能上一级显「上一级」，否则回书库首页），
+                                // 标题显当前目录（根目录即服务器名）；右侧刷新。分类下拉后续加在刷新左侧。
+                                BackChip(label = if (remoteFeedCanGoBack) "上一级" else "书库首页") { remoteBackToken++ }
+                                Text(
+                                    text = remoteFeedTitle,
+                                    color = p.barFg,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                                )
+                                Text(
+                                    text = "刷新",
+                                    color = if (shelfInteractive) p.accent else p.panelMuted,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = shelfInteractive) { remoteRefreshToken++ }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
                             } else {
                                 Text(
                                     text = "远程书库",
@@ -987,11 +1013,17 @@ fun ShelfScreen(
                             snackbarHostState = snackbarHostState,
                             addRequestToken = remoteAddToken,
                             searchRequestToken = remoteSearchToken,
+                            backRequestToken = remoteBackToken,
+                            refreshRequestToken = remoteRefreshToken,
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
                             coverWidth = coverWidth,
                             view = remoteView,
                             onFeedBrowsingChange = { remoteAtFeed = it },
+                            onFeedHeaderChange = { canGoBack, title ->
+                                remoteFeedCanGoBack = canGoBack
+                                remoteFeedTitle = title
+                            },
                             onSearchAvailableChange = { remoteSearchAvailable = it },
                             selectedSourceIds = remoteSelectedIds,
                             onSourceListChange = { remoteSources = it },

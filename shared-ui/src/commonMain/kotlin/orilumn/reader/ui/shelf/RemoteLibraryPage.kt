@@ -3,6 +3,7 @@ package orilumn.reader.ui.shelf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +76,7 @@ import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.appPalette
+import orilumn.reader.ui.theme.selectionFrame
 
 /** 添加/编辑书库弹窗的草稿；id 为 null 表示新建。 */
 private data class SourceEditorState(
@@ -104,6 +106,8 @@ private sealed interface OpdsUiState {
  * 目录浏览支持网格/列表两种视图：切换按钮与书架同款、放底栏最左（按钮由宿主渲染，
  * 本页提供视图状态，并用 [onFeedBrowsingChange] 上报是否在浏览目录——宿主的「添加书库」
  * 只在书库首页显示）；网格瓦片宽度沿用书架封面宽。
+ * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
+ * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
  */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -117,6 +121,10 @@ internal fun RemoteLibraryPage(
     coverWidth: Dp,
     view: ShelfView,
     onFeedBrowsingChange: (Boolean) -> Unit,
+    selectedSourceIds: Set<Long>,
+    onSourceListChange: (List<BookSource>) -> Unit,
+    onToggleSourceSelect: (Long) -> Unit,
+    onLongPressSourceSelect: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = appPalette()
@@ -126,7 +134,6 @@ internal fun RemoteLibraryPage(
 
     var editor by remember { mutableStateOf<SourceEditorState?>(null) }
     var savingSource by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<BookSource?>(null) }
 
     var activeSource by remember { mutableStateOf<BookSource?>(null) }
     var currentUrl by remember { mutableStateOf<String?>(null) }
@@ -137,6 +144,9 @@ internal fun RemoteLibraryPage(
 
     // 向宿主上报是否在浏览目录：宿主底栏据此排按钮（最左视图切换 vs「添加书库」）。
     LaunchedEffect(activeSource) { onFeedBrowsingChange(activeSource != null) }
+
+    // 向宿主上报书库链接列表：宿主的选中态要做全选/反选/删除确认，需要这份清单。
+    LaunchedEffect(sources) { onSourceListChange(sources) }
 
     // 底栏「添加书库」按钮在书架根组件里，用递增令牌触发这里的弹窗；
     // 正在浏览某书库目录时先回到书库列表，避免弹窗盖在目录上、保存后不知去向。
@@ -233,25 +243,17 @@ internal fun RemoteLibraryPage(
         }
     }
 
-    fun confirmDelete() {
-        val source = deleting ?: return
-        deleting = null
-        scope.launch {
-            runCatching { repository.deleteBookSource(source.id) }
-                .onSuccess { snackbarHostState.showSnackbar("已删除书库「${source.name}」") }
-                .onFailure { snackbarHostState.showSnackbar("删除失败：${it.message ?: "未知错误"}") }
-        }
-    }
-
     Box(modifier = modifier.fillMaxSize()) {
         val source = activeSource
         if (source == null) {
             SourceList(
                 sources = sources,
                 enabled = enabled,
+                selectedSourceIds = selectedSourceIds,
                 onOpen = { openSource(it) },
                 onEdit = { savingSource = false; editor = it.toEditorState() },
-                onDelete = { deleting = it },
+                onToggleSelect = onToggleSourceSelect,
+                onLongPressSelect = onLongPressSourceSelect,
                 onAdd = { savingSource = false; editor = SourceEditorState() },
                 p = p,
             )
@@ -280,21 +282,6 @@ internal fun RemoteLibraryPage(
                 onConfirm = { saveEditor() },
             )
         }
-
-        deleting?.let { sourceToDelete ->
-            AlertDialog(
-                onDismissRequest = { deleting = null },
-                containerColor = p.panelBg,
-                titleContentColor = p.panelFg,
-                textContentColor = p.panelFg,
-                title = { Text("删除书库链接") },
-                text = {
-                    Text("确定删除「${sourceToDelete.name}」吗？只删除链接配置，不影响已下载到本地的书。")
-                },
-                confirmButton = { TextButton(onClick = { confirmDelete() }) { Text("删除") } },
-                dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
-            )
-        }
     }
 }
 
@@ -310,9 +297,11 @@ private fun BookSource.toEditorState(): SourceEditorState = SourceEditorState(
 private fun SourceList(
     sources: List<BookSource>,
     enabled: Boolean,
+    selectedSourceIds: Set<Long>,
     onOpen: (BookSource) -> Unit,
     onEdit: (BookSource) -> Unit,
-    onDelete: (BookSource) -> Unit,
+    onToggleSelect: (Long) -> Unit,
+    onLongPressSelect: (Long) -> Unit,
     onAdd: () -> Unit,
     p: AppPalette,
 ) {
@@ -351,20 +340,32 @@ private fun SourceList(
     ) {
         item {
             Text(
-                "点击书库链接进入 OPDS 主页；左右滑动切换书架与远程书库。",
+                "点击书库链接进入 OPDS 主页；左右滑动切换书架与远程书库；长按可选择删除。",
                 color = p.panelMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             )
         }
         items(sources, key = { it.id }) { source ->
+            val sel = source.id in selectedSourceIds
+            val selecting = selectedSourceIds.isNotEmpty()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(p.panelCardBg)
+                    .background(
+                        if (sel) p.pressed else p.panelCardBg,
+                        RoundedCornerShape(10.dp),
+                    )
                     .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
-                    .clickable(enabled = enabled) { onOpen(source) }
+                    // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
+                    .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
+                    .combinedClickable(
+                        enabled = enabled,
+                        onClick = {
+                            if (selecting) onToggleSelect(source.id) else onOpen(source)
+                        },
+                        onLongClick = { onLongPressSelect(source.id) },
+                    )
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -395,24 +396,18 @@ private fun SourceList(
                         }
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "编辑",
-                        color = p.accent,
-                        fontSize = 13.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = enabled) { onEdit(source) }
-                            .padding(horizontal = 7.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = "删除",
-                        color = Color(0xFFC0392B),
-                        fontSize = 13.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = enabled) { onDelete(source) }
-                            .padding(horizontal = 7.dp, vertical = 6.dp),
-                    )
+                    // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
+                    if (!selecting) {
+                        Text(
+                            text = "编辑",
+                            color = p.accent,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = enabled) { onEdit(source) }
+                                .padding(horizontal = 7.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }

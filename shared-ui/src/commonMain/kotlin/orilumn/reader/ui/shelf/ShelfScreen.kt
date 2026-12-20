@@ -97,6 +97,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.filemanager.FileManagerCopy
+import orilumn.reader.data.source.BookSource
 import orilumn.reader.ui.filemanager.FileManagerHost
 import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
@@ -175,6 +176,12 @@ fun ShelfScreen(
     // 目录页最左是视图切换，「添加书库」只在书库首页显示。
     var remoteView by remember { mutableStateOf(ShelfView.Grid) }
     var remoteAtFeed by remember { mutableStateOf(false) }
+    // 远程书库首页的选中态：与书架编辑态同一套交互（长按进选中、底栏全选/反选/删除、确认弹窗）。
+    // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染金框与回传点按。
+    var remoteSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    var remoteSources by remember { mutableStateOf(emptyList<BookSource>()) }
+    var remoteDeleteConfirm by remember { mutableStateOf(false) }
+    val remoteSelecting = remoteSelectedIds.isNotEmpty()
     var settingsOpen by remember { mutableStateOf(false) }
     var fileManagerRequest by remember { mutableStateOf<FileManagerRequest?>(null) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
@@ -380,6 +387,23 @@ fun ShelfScreen(
         scope.launch { toDelete.forEach { repository.delete(it.id) } }
         selected = emptySet()
         editMode = false
+    }
+
+    /** 远程书库首页的删除，与书架同款流程：先清空选中退选中态，后台落库，成功/失败都回提示。 */
+    fun deleteRemoteSelected() {
+        val toDelete = remoteSources.filter { it.id in remoteSelectedIds }
+        if (toDelete.isEmpty()) return
+        remoteSelectedIds = emptySet()
+        scope.launch {
+            runCatching { toDelete.forEach { repository.deleteBookSource(it.id) } }
+                .onSuccess {
+                    snackbarHostState.showSnackbar(
+                        if (toDelete.size == 1) "已删除书库「${toDelete[0].name}」"
+                        else "已删除 ${toDelete.size} 个书库",
+                    )
+                }
+                .onFailure { snackbarHostState.showSnackbar("删除失败：${it.message ?: "未知错误"}") }
+        }
     }
 
     // 分类设置和管理用同一副勾选状态：全带黑勾、全不带空框、部分带灰勾；没选书就纯管理，不显示勾选。
@@ -597,13 +621,26 @@ fun ShelfScreen(
                         horizontalArrangement = Arrangement.Start,
                     ) {
                         if (!onShelfPage) {
-                            Text(
-                                text = "远程书库",
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = p.barFg,
-                                modifier = Modifier.weight(1f),
-                            )
+                            if (remoteSelecting) {
+                                // 选中态顶栏与书架编辑态同款：返回帽退出选中，标题改「编辑书库」。
+                                BackChip { remoteSelectedIds = emptySet() }
+                                Text(
+                                    text = "编辑书库",
+                                    color = p.barFg,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = "远程书库",
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = p.barFg,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         } else if (editMode) {
                             BackChip {
                                 if (shelfInteractive) {
@@ -687,22 +724,52 @@ fun ShelfScreen(
                 Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
                     Row(modifier = Modifier.fillMaxWidth().height(56.dp)) {
                         if (!onShelfPage) {
-                            // 与书架同款排布：视图切换在最左；「添加书库」只在书库首页，浏览目录时隐藏。
-                            if (remoteAtFeed) {
+                            if (remoteSelecting) {
+                                // 选中态底栏与书架编辑态同款：全选/反选/删除，删除先过确认弹窗。
                                 BottomBarToolItem(
-                                    icon = if (remoteView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
-                                    label = if (remoteView == ShelfView.Grid) "网格" else "列表",
+                                    icon = ShelfIcons.SelectAll,
+                                    label = "全选",
                                     enabled = shelfInteractive,
                                     onClick = {
-                                        remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
+                                        if (remoteSelectedIds.size != remoteSources.size) {
+                                            remoteSelectedIds = remoteSources.mapTo(mutableSetOf()) { it.id }
+                                        }
                                     },
                                 )
-                            }
-                            if (!remoteAtFeed) {
                                 BottomBarToolItem(
-                                    icon = ShelfIcons.Import, label = "添加书库", enabled = shelfInteractive,
-                                    onClick = { remoteAddToken++ },
+                                    icon = ShelfIcons.Invert,
+                                    label = "反选",
+                                    enabled = shelfInteractive,
+                                    onClick = {
+                                        remoteSources.forEach { s ->
+                                            remoteSelectedIds =
+                                                if (s.id in remoteSelectedIds) remoteSelectedIds - s.id
+                                                else remoteSelectedIds + s.id
+                                        }
+                                    },
                                 )
+                                BottomBarToolItem(
+                                    icon = ShelfIcons.Delete, label = "删除",
+                                    enabled = shelfInteractive && remoteSelectedIds.isNotEmpty(),
+                                    onClick = { remoteDeleteConfirm = true },
+                                )
+                            } else {
+                                // 与书架同款排布：视图切换在最左；「添加书库」只在书库首页，浏览目录时隐藏。
+                                if (remoteAtFeed) {
+                                    BottomBarToolItem(
+                                        icon = if (remoteView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
+                                        label = if (remoteView == ShelfView.Grid) "网格" else "列表",
+                                        enabled = shelfInteractive,
+                                        onClick = {
+                                            remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
+                                        },
+                                    )
+                                } else {
+                                    BottomBarToolItem(
+                                        icon = ShelfIcons.Import, label = "添加书库", enabled = shelfInteractive,
+                                        onClick = { remoteAddToken++ },
+                                    )
+                                }
                             }
                             BottomBarToolItem(
                                 icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
@@ -797,7 +864,7 @@ fun ShelfScreen(
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    userScrollEnabled = shelfInteractive && !editMode,
+                    userScrollEnabled = shelfInteractive && !editMode && !remoteSelecting,
                     beyondViewportPageCount = 1,
                 ) { page ->
                     if (page == 0) {
@@ -893,6 +960,13 @@ fun ShelfScreen(
                             coverWidth = coverWidth,
                             view = remoteView,
                             onFeedBrowsingChange = { remoteAtFeed = it },
+                            selectedSourceIds = remoteSelectedIds,
+                            onSourceListChange = { remoteSources = it },
+                            onToggleSourceSelect = { id ->
+                                remoteSelectedIds =
+                                    if (id in remoteSelectedIds) remoteSelectedIds - id else remoteSelectedIds + id
+                            },
+                            onLongPressSourceSelect = { id -> remoteSelectedIds = remoteSelectedIds + id },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -944,6 +1018,33 @@ fun ShelfScreen(
                             }) { Text("删除") }
                         },
                         dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } },
+                    )
+                }
+
+                // 远程书库首页的删除确认弹窗：与书架删除弹窗同款排布，只删链接配置。
+                if (remoteDeleteConfirm) {
+                    val one = remoteSources.firstOrNull { it.id in remoteSelectedIds }
+                    AlertDialog(
+                        onDismissRequest = { remoteDeleteConfirm = false },
+                        containerColor = shelfPanelBg,
+                        titleContentColor = shelfPanelPalette.text,
+                        textContentColor = shelfPanelPalette.text,
+                        title = { Text("删除书库链接") },
+                        text = {
+                            Text(
+                                if (remoteSelectedIds.size == 1 && one != null)
+                                    "确定删除「${one.name}」吗？只删除链接配置，不影响已下载到本地的书。"
+                                else
+                                    "确定删除选中的 ${remoteSelectedIds.size} 个书库链接吗？只删除链接配置，不影响已下载到本地的书，且无法恢复。",
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                remoteDeleteConfirm = false
+                                deleteRemoteSelected()
+                            }) { Text("删除") }
+                        },
+                        dismissButton = { TextButton(onClick = { remoteDeleteConfirm = false }) { Text("取消") } },
                     )
                 }
 

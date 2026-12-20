@@ -124,6 +124,9 @@ private sealed interface OpdsUiState {
     data class Failed(val message: String) : OpdsUiState
 }
 
+/** 目录里的一个分类条目（导航链接）：宿主顶栏的分类下拉用；title 显名字，href 是进入地址。 */
+internal data class RemoteFeedCategory(val title: String, val href: String)
+
 /**
  * 远程书库页（用户层·共享 UI）：书库链接列表（增删改）→ 点链接进入该服务器的 OPDS 主页，
  * 逐级浏览导航 feed；数据读写走 [ShelfRepository]，HTTP 与解析走数据层 OpdsClient。
@@ -134,7 +137,9 @@ private sealed interface OpdsUiState {
  * 只在书库首页显示）；「搜索」也收在底栏中间：本页用 [onSearchAvailableChange] 上报当前
  * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；目录顶栏（返回帽/标题/刷新）由宿主
  * 画在与书架编辑态同一行上——本页用 [onFeedHeaderChange] 上报返回帽状态与标题，返回与刷新
- * 由 [backRequestToken] / [refreshRequestToken] 触发；网格瓦片宽度沿用书架封面宽。
+ * 由 [backRequestToken] / [refreshRequestToken] 触发；分类下拉画在刷新左侧，本页用
+ * [onFeedCategoriesChange] 上报当前目录的分类（导航条目）与当前地址，选中由
+ * [categoryRequestToken] + [categoryRequestIndex] 触发；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
  * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
@@ -149,12 +154,15 @@ internal fun RemoteLibraryPage(
     searchRequestToken: Int,
     backRequestToken: Int,
     refreshRequestToken: Int,
+    categoryRequestToken: Int,
+    categoryRequestIndex: Int,
     pageActive: Boolean,
     enabled: Boolean,
     coverWidth: Dp,
     view: ShelfView,
     onFeedBrowsingChange: (Boolean) -> Unit,
     onFeedHeaderChange: (canGoBack: Boolean, title: String) -> Unit,
+    onFeedCategoriesChange: (categories: List<RemoteFeedCategory>, currentHref: String?) -> Unit,
     onSearchAvailableChange: (Boolean) -> Unit,
     selectedSourceIds: Set<Long>,
     onSourceListChange: (List<BookSource>) -> Unit,
@@ -227,6 +235,16 @@ internal fun RemoteLibraryPage(
         val feedTitle = (feedState as? OpdsUiState.Loaded)?.feed?.title
             ?.takeIf { it.isNotBlank() && it != "未命名书库" }
         onFeedHeaderChange(backStack.isNotEmpty(), currentTitle.ifEmpty { feedTitle ?: "远程书库" })
+    }
+
+    // 向宿主上报当前目录的分类列表（导航条目）与当前地址：宿主顶栏在刷新左侧画分类下拉，
+    // 没有分类（列表空）就不显示；currentHref 用于给当前所在分类打勾。
+    LaunchedEffect(feedState, currentUrl) {
+        val feed = (feedState as? OpdsUiState.Loaded)?.feed
+        val categories = feed?.entries?.mapNotNull { entry ->
+            entry.navigationHref?.let { RemoteFeedCategory(entry.title, it) }
+        } ?: emptyList()
+        onFeedCategoriesChange(categories, currentUrl)
     }
 
     // 向宿主上报当前目录带不带搜索模板：底栏「搜索」按钮只在带的时候显示（与旧顶栏入口同口径）；
@@ -371,6 +389,15 @@ internal fun RemoteLibraryPage(
 
     LaunchedEffect(refreshRequestToken) {
         if (refreshRequestToken > 0) reloadToken++
+    }
+
+    // 宿主顶栏分类下拉的选中：按上报时的同一映射（导航条目过滤后）取条目，走与点分类同款的 openEntry。
+    LaunchedEffect(categoryRequestToken) {
+        if (categoryRequestToken <= 0) return@LaunchedEffect
+        val entries = (feedState as? OpdsUiState.Loaded)?.feed?.entries ?: return@LaunchedEffect
+        val navEntries = entries.filter { it.navigationHref != null }
+        val entry = navEntries.getOrNull(categoryRequestIndex) ?: return@LaunchedEffect
+        openEntry(entry)
     }
 
     /**

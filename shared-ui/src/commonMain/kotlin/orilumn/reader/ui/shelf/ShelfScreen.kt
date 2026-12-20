@@ -191,6 +191,13 @@ fun ShelfScreen(
     var remoteFeedTitle by remember { mutableStateOf("") }
     var remoteBackToken by remember { mutableStateOf(0) }
     var remoteRefreshToken by remember { mutableStateOf(0) }
+    // 分类下拉（顶栏刷新左侧）：页面回传当前目录的分类（导航条目）与当前地址；
+    // 选中由令牌+下标触发页面导航；没有分类（空列表）不显示。
+    var remoteFeedCategories by remember { mutableStateOf<List<RemoteFeedCategory>>(emptyList()) }
+    var remoteFeedCurrentHref by remember { mutableStateOf<String?>(null) }
+    var remoteCategoryPickIndex by remember { mutableStateOf(0) }
+    var remoteCategoryToken by remember { mutableStateOf(0) }
+    var remoteCategoryMenuExpanded by remember { mutableStateOf(false) }
     // 远程书库首页的选中态：与书架编辑态同一套交互（长按进选中、底栏全选/反选/删除、确认弹窗）。
     // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染金框与回传点按。
     var remoteSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
@@ -656,7 +663,8 @@ fun ShelfScreen(
                                 )
                             } else if (remoteAtFeed) {
                                 // 目录浏览顶栏与书架编辑态同款：返回帽在左（还能上一级显「上一级」，否则回书库首页），
-                                // 标题显当前目录（根目录即服务器名）；右侧刷新。分类下拉后续加在刷新左侧。
+                                // 标题显当前目录（根目录即服务器名）；刷新左侧是分类下拉（书库分类同款样式，
+                                // 当前目录没有分类就不显示）。
                                 BackChip(label = if (remoteFeedCanGoBack) "上一级" else "书库首页") { remoteBackToken++ }
                                 Text(
                                     text = remoteFeedTitle,
@@ -666,6 +674,21 @@ fun ShelfScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f).padding(start = 8.dp),
                                 )
+                                if (remoteFeedCategories.isNotEmpty()) {
+                                    RemoteFeedCategoryControl(
+                                        categories = remoteFeedCategories,
+                                        currentHref = remoteFeedCurrentHref,
+                                        expanded = remoteCategoryMenuExpanded,
+                                        enabled = shelfInteractive,
+                                        onOpen = { remoteCategoryMenuExpanded = true },
+                                        onDismiss = { remoteCategoryMenuExpanded = false },
+                                        onSelect = { index ->
+                                            remoteCategoryPickIndex = index
+                                            remoteCategoryToken++
+                                            remoteCategoryMenuExpanded = false
+                                        },
+                                    )
+                                }
                                 Text(
                                     text = "刷新",
                                     color = if (shelfInteractive) p.accent else p.panelMuted,
@@ -1015,14 +1038,24 @@ fun ShelfScreen(
                             searchRequestToken = remoteSearchToken,
                             backRequestToken = remoteBackToken,
                             refreshRequestToken = remoteRefreshToken,
+                            categoryRequestToken = remoteCategoryToken,
+                            categoryRequestIndex = remoteCategoryPickIndex,
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
                             coverWidth = coverWidth,
                             view = remoteView,
-                            onFeedBrowsingChange = { remoteAtFeed = it },
+                            onFeedBrowsingChange = {
+                                remoteAtFeed = it
+                                // 离开目录浏览就收掉分类下拉，免得回来时菜单还开着。
+                                if (!it) remoteCategoryMenuExpanded = false
+                            },
                             onFeedHeaderChange = { canGoBack, title ->
                                 remoteFeedCanGoBack = canGoBack
                                 remoteFeedTitle = title
+                            },
+                            onFeedCategoriesChange = { categories, currentHref ->
+                                remoteFeedCategories = categories
+                                remoteFeedCurrentHref = currentHref
                             },
                             onSearchAvailableChange = { remoteSearchAvailable = it },
                             selectedSourceIds = remoteSelectedIds,
@@ -1621,6 +1654,90 @@ private fun ShelfTagFilterControl(
             onSelectAll = onSelectAll,
             onInvert = onInvert,
         )
+    }
+}
+
+/** 远程书库的分类下拉（用户层·共享）：触发器与书架「分类显示 ▼」同款，放目录顶栏刷新左侧。 */
+@Composable
+private fun RemoteFeedCategoryControl(
+    categories: List<RemoteFeedCategory>,
+    currentHref: String?,
+    expanded: Boolean,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    onSelect: (Int) -> Unit,
+) {
+    val p = appPalette()
+    Box {
+        Text(
+            text = "分类 ▼",
+            fontSize = 14.sp,
+            color = p.barFg,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = enabled) { onOpen() }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+        RemoteFeedCategoryDropdown(
+            expanded = expanded && enabled,
+            onDismiss = onDismiss,
+            categories = categories,
+            currentHref = currentHref,
+            onSelect = onSelect,
+        )
+    }
+}
+
+/** 分类列表下拉：单选导航（选中即进入该分类），当前所在分类打勾；面板样式与书架分类下拉同款。 */
+@Composable
+private fun RemoteFeedCategoryDropdown(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    categories: List<RemoteFeedCategory>,
+    currentHref: String?,
+    onSelect: (Int) -> Unit,
+) {
+    val p = appPalette()
+    val shelfPanelPalette = readerPanelPalette(p.dark)
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.width(220.dp),
+        containerColor = shelfPanelPalette.bg,
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            categories.forEachIndexed { index, category ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = category.title,
+                            color = p.panelFg,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    trailingIcon = if (category.href == currentHref) {
+                        {
+                            Icon(
+                                ShelfIcons.CheckBox,
+                                contentDescription = null,
+                                tint = p.panelFg,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = { onSelect(index) },
+                )
+            }
+        }
     }
 }
 

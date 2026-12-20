@@ -186,6 +186,12 @@ fun ShelfScreen(
     // 搜索：页面回传当前目录带不带搜索模板，底栏按钮据此显示；令牌触发页面的搜索弹窗。
     var remoteSearchAvailable by remember { mutableStateOf(false) }
     var remoteSearchToken by remember { mutableStateOf(0) }
+    // 上一页/下一页：页面回传「能不能沿历史后退一步」与「feed 有没有下一页」；
+    // 上一页恒显（无可退置灰）、下一页只在有下一页时显示；点击用令牌触发页面执行后退/翻页。
+    var remoteCanGoBack by remember { mutableStateOf(false) }
+    var remoteHasNextPage by remember { mutableStateOf(false) }
+    var remotePrevPageToken by remember { mutableStateOf(0) }
+    var remoteNextPageToken by remember { mutableStateOf(0) }
     // 目录浏览顶栏（与书架编辑态同一行）：页面回传顶栏标题（恒显服务器名）与选中分类名
     // （分类下拉触发器显它）；返回/刷新由令牌触发。
     var remoteFeedTitle by remember { mutableStateOf("") }
@@ -843,7 +849,9 @@ fun ShelfScreen(
                                 )
                             } else {
                                 // 与书架同款排布：视图切换在最左（书库首页与目录共用同一视图）；
-                                // 「添加书库」只在书库首页，「搜索」在目录页居中（当前目录带搜索模板才显示）。
+                                // 「添加书库」只在书库首页；目录页在视图切换后排「上一页」（后退）、
+                                // 「搜索」、「下一页」（翻页）：搜索只在当前目录带搜索模板时显示，
+                                // 下一页只在有下一页时显示，上一页恒显（无可退置灰）。
                                 BottomBarToolItem(
                                     icon = if (remoteEffectiveView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
                                     label = if (remoteEffectiveView == ShelfView.Grid) "网格" else "列表",
@@ -854,10 +862,22 @@ fun ShelfScreen(
                                     },
                                 )
                                 if (remoteAtFeed) {
+                                    BottomBarToolItem(
+                                        icon = ShelfIcons.ArrowBackIos, label = "上一页",
+                                        enabled = shelfInteractive && remoteCanGoBack,
+                                        onClick = { remotePrevPageToken++ },
+                                    )
                                     if (remoteSearchAvailable) {
                                         BottomBarToolItem(
                                             icon = ShelfIcons.Search, label = "搜索", enabled = shelfInteractive,
                                             onClick = { remoteSearchToken++ },
+                                        )
+                                    }
+                                    if (remoteHasNextPage) {
+                                        BottomBarToolItem(
+                                            icon = ShelfIcons.ArrowForwardIos, label = "下一页",
+                                            enabled = shelfInteractive,
+                                            onClick = { remoteNextPageToken++ },
                                         )
                                     }
                                 } else {
@@ -1045,6 +1065,8 @@ fun ShelfScreen(
                             snackbarHostState = snackbarHostState,
                             addRequestToken = remoteAddToken,
                             searchRequestToken = remoteSearchToken,
+                            prevPageRequestToken = remotePrevPageToken,
+                            nextPageRequestToken = remoteNextPageToken,
                             backRequestToken = remoteBackToken,
                             refreshRequestToken = remoteRefreshToken,
                             categoryRequestToken = remoteCategoryToken,
@@ -1067,6 +1089,10 @@ fun ShelfScreen(
                             },
                             onFeedDirectoriesChange = { remoteFeedIsDirectories = it },
                             onSearchAvailableChange = { remoteSearchAvailable = it },
+                            onFeedPagingChange = { canGoBack, hasNext ->
+                                remoteCanGoBack = canGoBack
+                                remoteHasNextPage = hasNext
+                            },
                             selectedSourceIds = remoteSelectedIds,
                             onSourceListChange = { remoteSources = it },
                             onToggleSourceSelect = { id ->

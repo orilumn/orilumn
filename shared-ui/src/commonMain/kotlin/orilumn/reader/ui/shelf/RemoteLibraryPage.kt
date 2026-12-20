@@ -89,6 +89,7 @@ import orilumn.reader.data.opds.nextHref
 import orilumn.reader.data.opds.searchHref
 import orilumn.reader.data.opds.navigationHref
 import orilumn.reader.data.opds.recentlyAddedHint
+import orilumn.reader.data.opds.isSingleCharIndex
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.ui.icons.AppIcons
@@ -124,6 +125,9 @@ private sealed interface OpdsUiState {
 /** 目录里的一个分类条目（导航链接）：宿主顶栏的分类下拉用；title 显名字，href 是进入地址。 */
 internal data class RemoteFeedCategory(val title: String, val href: String)
 
+/** 目录内历史的一步：跳转前的地址与当时的选中顶级分类名；底栏「上一页」弹一步即回到这里。 */
+internal data class RemoteFeedNavStep(val url: String, val topCategory: String)
+
 /**
  * 远程书库页（用户层·共享 UI）：书库链接列表（增删改）→ 点链接进入该服务器的 OPDS 主页，
  * 逐级浏览导航 feed；数据读写走 [ShelfRepository]，HTTP 与解析走数据层 OpdsClient。
@@ -131,14 +135,19 @@ internal data class RemoteFeedCategory(val title: String, val href: String)
  * 本页自己管理「书库列表 / 某书库目录」两级状态，注册在书架的左右滑动分页里；
  * 书库首页与目录浏览共用网格/列表两种视图：切换按钮与书架同款、放底栏最左（按钮由宿主渲染，
  * 本页提供视图状态，并用 [onFeedBrowsingChange] 上报是否在浏览目录——宿主的「添加书库」
- * 只在书库首页显示）；「搜索」也收在底栏中间：本页用 [onSearchAvailableChange] 上报当前
- * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；目录顶栏（返回帽/标题/刷新）由宿主
+ * 只在书库首页显示）；「搜索」也收在底栏：本页用 [onSearchAvailableChange] 上报当前
+ * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；搜索左右是「上一页/下一页」：
+ * 上一页沿目录历史栈逐级后退（进子目录、翻页、搜索、切分类各记一步），下一页进当前目录
+ * 的下一页，都由 [prevPageRequestToken] / [nextPageRequestToken] 触发，本页用
+ * [onFeedPagingChange] 上报两者可用性；目录顶栏（返回帽/标题/刷新）由宿主
  * 画在与书架编辑态同一行上——本页用 [onFeedHeaderChange] 上报返回帽状态与标题，返回与刷新
- * 由 [backRequestToken] / [refreshRequestToken] 触发（返回帽恒显「远程书库」回书库列表，
- * 平铺模型没有逐级回退）；顶栏标题恒显服务器名；分类下拉恒显第一级分类、画在刷新左侧，
+ * 由 [backRequestToken] / [refreshRequestToken] 触发（返回帽恒显「远程书库」直接回书库列表，
+ * 逐级后退归底栏「上一页」）；顶栏标题恒显服务器名；分类下拉恒显第一级分类、画在刷新左侧，
  * 触发器仅显选中的顶级分类名；本页用 [onFeedCategoriesChange] 上报分类、[onFeedDirectoriesChange]
  * 上报当前内容是否非图书分类（宿主据此强制列表模式），选中由
- * [categoryRequestToken] + [categoryRequest] 触发；网格瓦片宽度沿用书架封面宽。
+ * [categoryRequestToken] + [categoryRequest] 触发；单字条目占绝大多数的字母索引目录
+ * （书籍/作者/分类按字母排，混着「全部」这类个别条目也算）改画成围绕单个字的小网格、
+ * 不出右箭头；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
  * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
@@ -151,6 +160,8 @@ internal fun RemoteLibraryPage(
     snackbarHostState: SnackbarHostState,
     addRequestToken: Int,
     searchRequestToken: Int,
+    prevPageRequestToken: Int,
+    nextPageRequestToken: Int,
     backRequestToken: Int,
     refreshRequestToken: Int,
     categoryRequestToken: Int,
@@ -164,6 +175,7 @@ internal fun RemoteLibraryPage(
     onFeedCategoriesChange: (categories: List<RemoteFeedCategory>) -> Unit,
     onFeedDirectoriesChange: (isDirectories: Boolean) -> Unit,
     onSearchAvailableChange: (Boolean) -> Unit,
+    onFeedPagingChange: (canGoBack: Boolean, hasNextPage: Boolean) -> Unit,
     selectedSourceIds: Set<Long>,
     onSourceListChange: (List<BookSource>) -> Unit,
     onToggleSourceSelect: (Long) -> Unit,
@@ -190,6 +202,24 @@ internal fun RemoteLibraryPage(
     // 重新加载时它仍为空，不设闸会自动落点再次触发、把用户弹回分类（上一级回不去）。
     // 键控源 id：回书库列表（activeSource=null）再进同一源时重新放行。
     var autoLandAttempted by remember(activeSource?.id) { mutableStateOf(false) }
+
+    // 逐级后退栈：目录内每次导航（进子目录/翻页/搜索/切分类/首次自动落点）前，
+    // 把跳转前的地址与顶级分类名压栈；底栏「上一页」弹一步回退（feed 本身没有
+    // 上一页链接，后退靠历史实现）。换源或回书库列表时随源 id 键控重置为空。
+    val navSteps = remember(activeSource?.id) { mutableStateListOf<RemoteFeedNavStep>() }
+
+    /** 跳转前把当前这一步记进后退栈；没有当前地址就不记。 */
+    fun pushNavStep() {
+        val url = currentUrl ?: return
+        navSteps.add(RemoteFeedNavStep(url, selectedTopCategory))
+    }
+
+    /** 「上一页」：弹一步后退栈，地址与顶级分类名一并还原；栈空什么都不做。 */
+    fun goBackOneStep() {
+        val prev = navSteps.removeLastOrNull() ?: return
+        selectedTopCategory = prev.topCategory
+        currentUrl = prev.url
+    }
 
     // ---- 远程书下载（键 = 源id:条目id，跨源同 id 互不干扰） ----
     // 下载状态：有键即下载中（芯片显进度、点按取消），完成/失败/取消即移除。
@@ -287,6 +317,15 @@ internal fun RemoteLibraryPage(
         onSearchAvailableChange((feedState as? OpdsUiState.Loaded)?.feed?.searchHref != null)
     }
 
+    // 向宿主上报「上一页/下一页」可用性：后退栈非空才能退（上一页恒显、无可退置灰），
+    // feed 带下一页才显示下一页；离开目录浏览（activeSource=null）两者都回 false。
+    LaunchedEffect(feedState, navSteps.size, activeSource) {
+        onFeedPagingChange(
+            activeSource != null && navSteps.isNotEmpty(),
+            (feedState as? OpdsUiState.Loaded)?.feed?.nextHref != null,
+        )
+    }
+
     // 向宿主上报书库链接列表（宿主的全选/反选/删除确认需要这份清单）；
     // 同时维护 logo 基线：基线之后新出现的 id 即本次新增的书库，立即抓 logo。
     LaunchedEffect(sources) {
@@ -340,6 +379,7 @@ internal fun RemoteLibraryPage(
                     val recent = result.feed.entries.firstOrNull { it.recentlyAddedHint }
                     val href = recent?.navigationHref
                     if (recent != null && href != null) {
+                        pushNavStep()
                         currentUrl = href
                         selectedTopCategory = recent.title
                     }
@@ -379,32 +419,35 @@ internal fun RemoteLibraryPage(
         feedState = OpdsUiState.Idle
     }
 
-    /** 进条目指向的目录：内容直接换到下方网格里（平铺模型，不记逐级来源）。 */
+    /** 进条目指向的目录：内容直接换到下方网格里；跳转前记进后退栈，「上一页」可回到这里。 */
     fun openEntry(entry: OpdsEntry) {
         val href = entry.navigationHref ?: return
+        pushNavStep()
         // 只有从根目录点进去的才算选中顶级分类；子目录里的钻取不改触发器名字。
         val rootUrl = runCatching { normalizeBookSourceUrl(activeSource?.baseUrl ?: "") }.getOrNull()
         if (rootUrl != null && currentUrl == rootUrl) selectedTopCategory = entry.title
         currentUrl = href
     }
 
-    /** 翻页：进同一目录的下一页；回第一页靠分类下拉重选或回书库列表。 */
+    /** 翻页：进同一目录的下一页；回上一页靠底栏「上一页」（历史栈后退）。 */
     fun openPage(href: String) {
+        pushNavStep()
         currentUrl = href
     }
 
-    /** 搜索：用当前 feed 的搜索模板拼查询地址换内容；回退靠分类下拉重选或回书库列表。 */
+    /** 搜索：用当前 feed 的搜索模板拼查询地址换内容；回搜索前的目录靠底栏「上一页」。 */
     fun openSearch(query: String) {
         val q = query.trim()
         if (q.isEmpty()) return
         val feed = (feedState as? OpdsUiState.Loaded)?.feed ?: return
         val url = feed.buildSearchUrl(q) ?: return
+        pushNavStep()
         currentUrl = url
         searchQuery = null
     }
 
     // 宿主顶栏的返回帽 / 刷新按钮：递增令牌触发回书库列表与重新抓取（与「添加书库」同机制）。
-    // 返回帽恒显「远程书库」：平铺模型没有逐级回退。
+    // 返回帽恒显「远程书库」直接回书库列表；逐级后退归底栏「上一页」（后退栈）。
     LaunchedEffect(backRequestToken) {
         if (backRequestToken > 0) goBackToSources()
     }
@@ -413,10 +456,22 @@ internal fun RemoteLibraryPage(
         if (refreshRequestToken > 0) reloadToken++
     }
 
-    // 宿主顶栏分类下拉的选中：直接换内容到下方网格（平铺模型，不记来源）。
+    // 底栏「上一页/下一页」按钮在书架根组件里，用递增令牌触发这里的后退/翻页（与「搜索」同机制）。
+    LaunchedEffect(prevPageRequestToken) {
+        if (prevPageRequestToken > 0) goBackOneStep()
+    }
+
+    LaunchedEffect(nextPageRequestToken) {
+        if (nextPageRequestToken > 0) {
+            (feedState as? OpdsUiState.Loaded)?.feed?.nextHref?.let { openPage(it) }
+        }
+    }
+
+    // 宿主顶栏分类下拉的选中：直接换内容到下方网格；跳转前记进后退栈。
     LaunchedEffect(categoryRequestToken) {
         if (categoryRequestToken <= 0) return@LaunchedEffect
         val category = categoryRequest ?: return@LaunchedEffect
+        pushNavStep()
         selectedTopCategory = category.title
         currentUrl = category.href
     }
@@ -554,7 +609,6 @@ internal fun RemoteLibraryPage(
                 downloads = downloads,
                 onRefresh = { reloadToken++ },
                 onOpenEntry = { openEntry(it) },
-                onNextPage = { openPage(it) },
                 onDownloadClick = { entry -> startDownload(source, entry) },
                 p = p,
             )
@@ -895,7 +949,6 @@ private fun FeedBrowser(
     downloads: Map<String, RemoteDownloadProgress>,
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
-    onNextPage: (String) -> Unit,
     onDownloadClick: (OpdsEntry) -> Unit,
     p: AppPalette,
 ) {
@@ -967,84 +1020,79 @@ private fun FeedBrowser(
             }
             is OpdsUiState.Loaded -> {
                 val entries = state.feed.entries
-                val nextHref = state.feed.nextHref
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (entries.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("这个目录里没有条目", color = p.panelMuted, fontSize = 14.sp)
-                            }
-                        } else if (view == ShelfView.Grid) {
-                            // 与书架网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽，格内居中。
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = coverWidth),
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
-                            ) {
-                                items(entries) { entry ->
-                                    val coverHref = entry.coverHref
-                                    if (coverHref != null) {
-                                        // 可见条目组合即触发抓取（内存→磁盘→网络）；Lazy 只组合可见屏，天然限流。
-                                        LaunchedEffect(coverHref) { ensureCover(coverHref) }
-                                    }
-                                    OpdsEntryGridItem(
-                                        entry = entry,
-                                        enabled = enabled,
-                                        tileWidth = coverWidth,
-                                        cover = coverHref?.let { coverCache.peek(it) },
-                                        downloadState = entry.downloadState(source.id, localRemoteIds, downloads),
-                                        onClick = { onOpenEntry(entry) },
-                                        onDownloadClick = { onDownloadClick(entry) },
-                                        p = p,
-                                    )
-                                }
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                itemsIndexed(entries) { _, entry ->
-                                    val coverHref = entry.coverHref
-                                    if (coverHref != null) {
-                                        LaunchedEffect(coverHref) { ensureCover(coverHref) }
-                                    }
-                                    OpdsEntryRow(
-                                        entry = entry,
-                                        enabled = enabled,
-                                        cover = coverHref?.let { coverCache.peek(it) },
-                                        downloadState = entry.downloadState(source.id, localRemoteIds, downloads),
-                                        onClick = { onOpenEntry(entry) },
-                                        onDownloadClick = { onDownloadClick(entry) },
-                                        p = p,
-                                    )
-                                }
+                // 翻页入口在宿主底栏「下一页」（「搜索」右侧），本页只渲染内容；
+                // 翻页时整页走 Loading 再回 Loaded，网格/列表重建、自然回到顶部，不用另控滚动位置。
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (entries.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("这个目录里没有条目", color = p.panelMuted, fontSize = 14.sp)
+                        }
+                    } else if (state.feed.isSingleCharIndex) {
+                        // 字母索引类目录（书籍/作者/分类按字母排、单字条目占绝大多数，
+                        // 「全部」这类个别混排条目照画）：围绕单个字的小网格排列，不出右箭头、
+                        // 不抓封面；格子可点进对应子目录。
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 80.dp),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(entries) { entry ->
+                                OpdsCharCell(
+                                    entry = entry,
+                                    enabled = enabled,
+                                    onClick = { onOpenEntry(entry) },
+                                    p = p,
+                                )
                             }
                         }
-                    }
-                    if (nextHref != null) {
-                        // 分页：服务器一页只给一段（Calibre-Web 实测 60 条），有下一页就出底栏按钮。
-                        // 翻页时整页走 Loading 再回 Loaded，网格/列表重建、自然回到顶部，不用另控滚动位置。
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
+                    } else if (view == ShelfView.Grid) {
+                        // 与书架网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽，格内居中。
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = coverWidth),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
-                                    .clickable(enabled = enabled) { onNextPage(nextHref) }
-                                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    text = "下一页",
-                                    color = if (enabled) p.accent else p.panelMuted,
-                                    fontSize = 14.sp,
+                            items(entries) { entry ->
+                                val coverHref = entry.coverHref
+                                if (coverHref != null) {
+                                    // 可见条目组合即触发抓取（内存→磁盘→网络）；Lazy 只组合可见屏，天然限流。
+                                    LaunchedEffect(coverHref) { ensureCover(coverHref) }
+                                }
+                                OpdsEntryGridItem(
+                                    entry = entry,
+                                    enabled = enabled,
+                                    tileWidth = coverWidth,
+                                    cover = coverHref?.let { coverCache.peek(it) },
+                                    downloadState = entry.downloadState(source.id, localRemoteIds, downloads),
+                                    onClick = { onOpenEntry(entry) },
+                                    onDownloadClick = { onDownloadClick(entry) },
+                                    p = p,
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            itemsIndexed(entries) { _, entry ->
+                                val coverHref = entry.coverHref
+                                if (coverHref != null) {
+                                    LaunchedEffect(coverHref) { ensureCover(coverHref) }
+                                }
+                                OpdsEntryRow(
+                                    entry = entry,
+                                    enabled = enabled,
+                                    cover = coverHref?.let { coverCache.peek(it) },
+                                    downloadState = entry.downloadState(source.id, localRemoteIds, downloads),
+                                    onClick = { onOpenEntry(entry) },
+                                    onDownloadClick = { onDownloadClick(entry) },
+                                    p = p,
                                 )
                             }
                         }
@@ -1240,6 +1288,38 @@ private fun OpdsEntryGridItem(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+/**
+ * 单字索引格：字母索引类目录（单字条目占绝大多数）里一个字一格、小网格排列；
+ * 没有右箭头也没有封面/下载件——格子只在带目录入口时可点，与列表行同一口径。
+ */
+@Composable
+private fun OpdsCharCell(
+    entry: OpdsEntry,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    p: AppPalette,
+) {
+    val canClick = enabled && entry.navigationHref != null
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(p.panelCardBg)
+            .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
+            .clickable(enabled = canClick, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = entry.title.trim(),
+            color = p.barFg,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 

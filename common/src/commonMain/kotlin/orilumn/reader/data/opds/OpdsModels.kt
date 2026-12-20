@@ -142,3 +142,17 @@ val OpdsEntry.recentlyAddedHint: Boolean
         val lower = t.lowercase()
         return lower.contains("recent") || lower.contains("new")
     }
+
+/**
+ * 是否「单字索引」目录：单字条目至少占整列的 4/5——书籍/作者/分类按字母排的索引，
+ * 条目基本都是单个字母/数字/汉字，允许混进「全部」这类显示名多个字、实际同属索引的
+ * 个别条目（Calibre-Web 的「字母排序书籍」即 59 个单字 + 1 个「全部」，后者指向
+ * letter/00，与其余字母格同构）。UI 据此把这类目录画成围绕单个字的小网格（不出
+ * 右箭头）；单字条目少的普通目录不算。标题带空格的按 trim 后算一个字。
+ */
+val OpdsFeed.isSingleCharIndex: Boolean
+    get() {
+        if (entries.isEmpty()) return false
+        val singles = entries.count { it.title.trim().length == 1 }
+        return singles * 5 >= entries.size * 4
+    }

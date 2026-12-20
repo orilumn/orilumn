@@ -28,6 +28,12 @@ internal object ShelfIcons {
             "q-1.875 0-3.1875 1.3125T5 9.5q0 1.875 1.3125 3.1875T9.5 14Z",
     )
 
+    /** 上一页（目录内后退）：Material Symbols `arrow_back_ios`（Outlined、填充 0、字重 400、等级 0、光学尺寸 24）；960 视口 ÷40、y 轴 +24 换算到 24 网格。 */
+    val ArrowBackIos = pathIcon("M10 22 0 12l10-10 1.4 1.425-8.575 8.575 8.575 8.575-1.4 1.425Z")
+
+    /** 下一页（目录翻页）：Material Symbols `arrow_forward_ios`（与上同口径换算）。 */
+    val ArrowForwardIos = pathIcon("m7.6 21.95-1.4-1.425 8.575-8.575-8.575-8.575 1.4-1.425 10 10L7.6 21.95Z")
+
     /** 导入：`add`（与字体面板的「本地导入」共用同一份路径）。 */
     val Import = AppIcons.Add
 

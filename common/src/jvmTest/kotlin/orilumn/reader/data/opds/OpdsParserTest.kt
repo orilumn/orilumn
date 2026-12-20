@@ -142,6 +142,26 @@ class OpdsParserTest {
     }
 
     @Test
+    fun singleCharIndexRequiresDominantSingleCharEntries() {
+        fun feed(vararg titles: String) = OpdsFeed(entries = titles.map { OpdsEntry(title = it) })
+        // 单字条目占绝大多数（≥4/5）才算：字母、数字、汉字都认，标题带空格按 trim 后算。
+        assertTrue(feed("A", "B", "C").isSingleCharIndex)
+        assertTrue(feed("0", "1", "9").isSingleCharIndex)
+        assertTrue(feed("甲", "乙").isSingleCharIndex)
+        assertTrue(feed(" A ").isSingleCharIndex)
+        // 真实形态：Calibre-Web「字母排序书籍」59 个单字混 1 个「全部」，仍算单字索引。
+        val realShape = OpdsFeed(entries = List(59) { OpdsEntry(title = "字") } + OpdsEntry(title = "全部"))
+        assertTrue(realShape.isSingleCharIndex)
+        // 恰好 4/5 算；再少就不算。
+        assertTrue(feed("A", "B", "C", "D", "全部").isSingleCharIndex)
+        assertFalse(feed("A", "B", "C", "全部", "热门").isSingleCharIndex)
+        // 空目录不算；单字条目少的普通目录不算；空标题按多字算。
+        assertFalse(feed().isSingleCharIndex)
+        assertFalse(feed("A", "B 类").isSingleCharIndex)
+        assertFalse(feed("A", "").isSingleCharIndex)
+    }
+
+    @Test
     fun xlinkPrefixedHrefIsRead() {
         val xml = """
             <feed xmlns="http://www.w3.org/2005/Atom" xmlns:xl="http://www.w3.org/1999/xlink">

@@ -245,6 +245,10 @@ private class FakeRepo(private val existing: List<ShelfBook>) : ShelfRepository 
     override suspend fun deleteBookSource(id: Long) {
         sources.removeAll { it.id == id }
     }
+
+    override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = flowOf(emptySet())
+
+    override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {}
 }
 
 private class FakeHost(

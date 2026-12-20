@@ -124,4 +124,68 @@ class OpdsHttpTransportTest {
         assertTrue(failure is OpdsBytesResult.Failure)
         assertTrue((failure as OpdsBytesResult.Failure).message.contains("404"))
     }
+
+    @Test
+    fun jvmTransportDownloadStreamsBodyWithProgressAndReportsHttpFailure() = runBlocking {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        // 比块大小（64KB）大：强制多块读取、多次进度上报。
+        val body = ByteArray(200 * 1024) { (it % 251).toByte() }
+        val worker = thread(isDaemon = true, name = "opds-download-test-server") {
+            try {
+                repeat(2) { index ->
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = socket.getOutputStream()
+                        if (index == 0) {
+                            out.write(
+                                ("HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/epub+zip\r\n" +
+                                    "Content-Length: ${body.size}\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1),
+                            )
+                            out.write(body)
+                        } else {
+                            out.write(
+                                ("HTTP/1.1 404 Not Found\r\n" +
+                                    "Content-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1),
+                            )
+                        }
+                        out.flush()
+                    }
+                }
+            } finally {
+                runCatching { server.close() }
+            }
+        }
+
+        val transport = createOpdsHttpTransport()
+        val progress = mutableListOf<Pair<Long, Long?>>()
+        val buffer = okio.Buffer()
+        val success = transport.download("http://127.0.0.1:$port/book.epub", null, null, buffer) {
+            written, total -> progress += written to total
+        }
+        val failure = transport.download("http://127.0.0.1:$port/missing.epub", null, null, okio.Buffer()) { _, _ -> }
+        worker.join(5000)
+
+        // 成功：字节一不少一不多落进 sink，进度累计到总量、总数即 Content-Length、单调不减。
+        assertTrue(success is OpdsDownloadResult.Success)
+        val ok = success as OpdsDownloadResult.Success
+        assertEquals(body.size.toLong(), ok.bytes)
+        assertEquals("http://127.0.0.1:$port/book.epub", ok.finalUrl)
+        assertTrue(buffer.readByteArray().contentEquals(body))
+        assertTrue(progress.size > 1)
+        assertTrue(progress.map { it.first } == progress.map { it.first }.sorted())
+        assertEquals(body.size.toLong(), progress.last().first)
+        assertTrue(progress.all { it.second == body.size.toLong() })
+        // 非 2xx：Failure 带状态码文案，不抛。
+        assertTrue(failure is OpdsDownloadResult.Failure)
+        assertTrue((failure as OpdsDownloadResult.Failure).message.contains("404"))
+    }
 }

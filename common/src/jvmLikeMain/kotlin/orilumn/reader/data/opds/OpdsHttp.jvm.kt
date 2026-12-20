@@ -1,6 +1,7 @@
 package orilumn.reader.data.opds
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okio.ByteString.Companion.encodeUtf8
 import java.io.IOException
@@ -13,6 +14,9 @@ actual fun createOpdsHttpTransport(): OpdsHttpTransport = JvmOpdsHttpTransport()
 private const val TEXT_ACCEPT =
     "application/atom+xml, application/opds+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
 private const val BINARY_ACCEPT = "image/*,*/*;q=0.8"
+
+/** 下载循环的内部产出（字节数、最终地址），由外层 fold 成 [OpdsDownloadResult]。 */
+private data class DownloadOutcome(val bytes: Long, val url: String)
 
 /** 传输层内部失败：消息直接进 UI 文案，与 [OpdsHttpResult.Failure] 同口径。 */
 private class TransportFailure(message: String) : RuntimeException(message)
@@ -56,13 +60,45 @@ private class JvmOpdsHttpTransport : OpdsHttpTransport {
             )
         }
 
+    override suspend fun download(
+        url: String,
+        username: String?,
+        password: String?,
+        sink: okio.BufferedSink,
+        onProgress: (Long, Long?) -> Unit,
+    ): OpdsDownloadResult =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                execute(url, username, password, BINARY_ACCEPT) { connection, current ->
+                    val total = connection.contentLengthLong.takeIf { it > 0 }
+                    val input = connection.inputStream
+                    val chunk = ByteArray(64 * 1024)
+                    var written = 0L
+                    while (true) {
+                        // InputStream.read(ByteArray)：至多搬一块、阻塞到有数据、源耗尽回 -1——块间查取消、报进度。
+                        val read = input.read(chunk)
+                        if (read < 0) break
+                        sink.write(chunk, 0, read)
+                        written += read
+                        onProgress(written, total)
+                        // 阻塞读打断不了，但块间能：取消在这里生效，残文件由调用方清。
+                        coroutineContext.ensureActive()
+                    }
+                    DownloadOutcome(written, current)
+                }
+            }.fold(
+                onSuccess = { OpdsDownloadResult.Success(it.bytes, it.url) },
+                onFailure = { OpdsDownloadResult.Failure(it.message ?: "下载失败") },
+            )
+        }
+
     /** 重定向/超时/认证共用循环：只有最终 2xx 才回调 [handle]（拿到连接与最终地址）；失败抛 [TransportFailure]。 */
-    private fun <T> execute(
+    private suspend fun <T> execute(
         initialUrl: String,
         username: String?,
         password: String?,
         accept: String,
-        handle: (connection: HttpURLConnection, finalUrl: String) -> T,
+        handle: suspend (connection: HttpURLConnection, finalUrl: String) -> T,
     ): T {
         var current = initialUrl
         var redirects = 0

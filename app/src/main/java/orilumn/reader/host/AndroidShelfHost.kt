@@ -87,6 +87,12 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
 
     override suspend fun deleteBookSource(id: Long) = delegate.deleteBookSource(id)
 
+    override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
+        delegate.observeSourceRemoteIds(sourceId)
+
+    override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) =
+        delegate.recordSourceLink(bookId, sourceId, remoteId, format)
+
     private fun orilumn.reader.data.book.BookTag.toShelf(): ShelfTag = ShelfTag(id = id, name = name)
 
     private fun orilumn.reader.data.book.BookTagLink.toShelf(): ShelfBookTagLink =

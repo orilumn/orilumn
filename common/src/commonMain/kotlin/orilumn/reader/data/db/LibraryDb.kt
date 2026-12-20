@@ -53,6 +53,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val corrections = db.correctionDictionaryQueries
     private val bookTags = db.bookTagsQueries
     private val bookSources = db.bookSourcesQueries
+    private val sourceLinks = db.bookSourceLinksQueries
 
     init {
         // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
@@ -125,7 +126,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     }
 
     /**
-     * 删书并在**同一事务**里清掉阅读进度、标注、正文修订、书签与分组关联（没有外键级联，必须一起删）。
+     * 删书并在**同一事务**里清掉阅读进度、标注、正文修订、书签、分组关联与远程书绑定（没有外键级联，必须一起删）。
      * 两个平台都走这一条，避免「删了书、留了孤儿」。
      */
     suspend fun removeBookAndData(id: Long) = withContext(Dispatchers.IO) {
@@ -135,6 +136,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             bookmarks.deleteBookmarksForBook(id)
             progress.clearReadingState(id)
             bookTags.deleteBookTagLinksForBook(id)
+            sourceLinks.deleteSourceLinksForBook(id)
             books.deleteBook(id)
         }
     }
@@ -264,7 +266,24 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     }
 
     suspend fun deleteBookSource(id: Long) {
-        withContext(Dispatchers.IO) { bookSources.deleteBookSource(id) }
+        withContext(Dispatchers.IO) {
+            // 删源连带清掉它的书绑定（书本身保留，方案 §66）。
+            sourceLinks.deleteSourceLinksForSource(id)
+            bookSources.deleteBookSource(id)
+        }
+    }
+
+    // ---- 远程书绑定（schema v21；迁移见 20.sqm；「已在本地」标记与删源/删书清理） ----
+
+    /** 该源下已导入本地的书的 remoteId 集合（随库变化推送）。 */
+    fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
+        sourceLinks.observeRemoteIdsForSource(sourceId).asFlow().mapToList(Dispatchers.IO).map { it.toSet() }
+
+    /** 远程书下载导入成功后记绑定；同一本书重复导入会替换旧绑定（主键 book+source）。 */
+    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {
+        withContext(Dispatchers.IO) {
+            sourceLinks.insertSourceLink(bookId, sourceId, remoteId, format, platformNowMs())
+        }
     }
 
     // ---- 阅读进度（S34a；schema v3） ----

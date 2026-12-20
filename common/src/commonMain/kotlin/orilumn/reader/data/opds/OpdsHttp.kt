@@ -26,6 +26,12 @@ sealed interface OpdsBytesResult {
     data class Failure(val message: String) : OpdsBytesResult
 }
 
+/** 一次流式下载的结果：bytes = 写入目标的总字节数；finalUrl = 重定向后的最终地址。 */
+sealed interface OpdsDownloadResult {
+    data class Success(val bytes: Long, val finalUrl: String) : OpdsDownloadResult
+    data class Failure(val message: String) : OpdsDownloadResult
+}
+
 /**
  * 出站 HTTP 传输（平台适配层）：common 只定义契约，JVM 系平台（Android/桌面）
  * 共用 jvmLikeMain 的 HttpURLConnection 实现。
@@ -35,6 +41,19 @@ interface OpdsHttpTransport {
 
     /** 二进制抓取（logo 图片等）：与 [get] 同一套重定向/认证语义，响应体保留原始字节。 */
     suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult
+
+    /**
+     * 流式下载（书文件等大响应体）：响应体分块写入 [sink]（sink 生命周期由调用方持有），
+     * 进度经 [onProgress] 上报（已写字节、Content-Length 或 null）；与 [get] 同一套重定向/认证语义。
+     * 取消在块之间生效；失败或取消后的残文件由调用方清理。
+     */
+    suspend fun download(
+        url: String,
+        username: String?,
+        password: String?,
+        sink: okio.BufferedSink,
+        onProgress: (written: Long, total: Long?) -> Unit,
+    ): OpdsDownloadResult
 }
 
 expect fun createOpdsHttpTransport(): OpdsHttpTransport
@@ -79,6 +98,19 @@ class OpdsClient(
         username: String? = null,
         password: String? = null,
     ): ByteArray? = imageBytes(href, username, password, MAX_COVER_BYTES)
+
+    /**
+     * 流式下载（书文件本体）：认证/重定向语义与 [fetch] 一致；进度经 [onProgress]
+     * 上报（已写字节、总字节或 null，总字节来自 Content-Length，分块传输时没有）。
+     * 失败回 [OpdsDownloadResult.Failure]，不抛。
+     */
+    suspend fun download(
+        href: String,
+        username: String? = null,
+        password: String? = null,
+        sink: okio.BufferedSink,
+        onProgress: (written: Long, total: Long?) -> Unit = { _, _ -> },
+    ): OpdsDownloadResult = transport.download(href, username, password, sink, onProgress)
 
     /** 二进制抓取 + image 系过滤 + 大小上限：任一不满足返回 null。 */
     private suspend fun imageBytes(

@@ -86,6 +86,13 @@ class BookRepository(
 
     suspend fun deleteBookSource(id: Long) = db.deleteBookSource(id)
 
+    // ---- 远程书绑定（schema v21） ----
+
+    fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = db.observeSourceRemoteIds(sourceId)
+
+    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) =
+        db.recordSourceLink(bookId, sourceId, remoteId, format)
+
     // ---- Reading progress (SQLDelight；S34a) ----
 
     suspend fun saveReadingState(state: BookReadingState) = db.saveReadingState(state)

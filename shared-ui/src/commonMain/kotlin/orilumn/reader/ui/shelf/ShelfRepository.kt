@@ -61,4 +61,10 @@ interface ShelfRepository {
 
     /** 删除书库链接：只删配置，本地书与阅读记录不受影响。 */
     suspend fun deleteBookSource(id: Long)
+
+    /** 该远程书库下已导入本地的书的条目 remoteId 集合（随库变化推送；目录条目「已在本地」标记用）。 */
+    fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>>
+
+    /** 远程书下载导入成功后记绑定（remoteId ↔ 本地书 id）；删源或删书时连带清理。 */
+    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?)
 }

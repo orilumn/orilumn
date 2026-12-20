@@ -186,6 +186,14 @@ class OpdsParserTest {
 
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Failure("本用例用不到")
+
+            override suspend fun download(
+                url: String,
+                username: String?,
+                password: String?,
+                sink: okio.BufferedSink,
+                onProgress: (Long, Long?) -> Unit,
+            ): OpdsDownloadResult = error("本用例用不到 download")
         }
         val success = OpdsClient(okTransport).fetch("final.example/opds", "alice", "pw")
         assertTrue(success is OpdsFetchResult.Success)
@@ -202,6 +210,14 @@ class OpdsParserTest {
 
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Failure("本用例用不到")
+
+            override suspend fun download(
+                url: String,
+                username: String?,
+                password: String?,
+                sink: okio.BufferedSink,
+                onProgress: (Long, Long?) -> Unit,
+            ): OpdsDownloadResult = error("本用例用不到 download")
         }).fetch("http://x/")
         assertEquals(OpdsFetchResult.Failure("网络连接失败"), networkFailure)
 
@@ -211,6 +227,14 @@ class OpdsParserTest {
 
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Failure("本用例用不到")
+
+            override suspend fun download(
+                url: String,
+                username: String?,
+                password: String?,
+                sink: okio.BufferedSink,
+                onProgress: (Long, Long?) -> Unit,
+            ): OpdsDownloadResult = error("本用例用不到 download")
         }).fetch("http://x/")
         assertTrue(badFormat is OpdsFetchResult.Failure)
         assertNotNull((badFormat as OpdsFetchResult.Failure).message)
@@ -231,6 +255,14 @@ class OpdsParserTest {
 
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Success(OpdsBytesResponse(200, bytes, type, url))
+
+            override suspend fun download(
+                url: String,
+                username: String?,
+                password: String?,
+                sink: okio.BufferedSink,
+                onProgress: (Long, Long?) -> Unit,
+            ): OpdsDownloadResult = error("本用例用不到 download")
         })
         assertArrayEquals(image, clientWith("image/png", image).fetchLogoBytes("http://x/opds"))
         // 非 image 类型、超上限都拒收。
@@ -251,6 +283,14 @@ class OpdsParserTest {
                 asked = true
                 return OpdsBytesResult.Success(OpdsBytesResponse(200, image, "image/png", url))
             }
+
+            override suspend fun download(
+                url: String,
+                username: String?,
+                password: String?,
+                sink: okio.BufferedSink,
+                onProgress: (Long, Long?) -> Unit,
+            ): OpdsDownloadResult = error("本用例用不到 download")
         })
         assertNull(silent.fetchLogoBytes("http://x/opds"))
         assertTrue(!asked)
@@ -329,6 +369,14 @@ class OpdsParserTest {
                 seenPass = password
                 return OpdsBytesResult.Success(OpdsBytesResponse(200, bytes, type, url))
             }
+
+            override suspend fun download(
+                url: String,
+                username: String?,
+                password: String?,
+                sink: okio.BufferedSink,
+                onProgress: (Long, Long?) -> Unit,
+            ): OpdsDownloadResult = error("本用例用不到 download")
         })
         assertArrayEquals(image, clientWith("image/jpeg", image).fetchCoverBytes("http://x/opds/cover/1", "alice", "pw"))
         assertEquals("http://x/opds/cover/1", seenUrl)

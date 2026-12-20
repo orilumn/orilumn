@@ -30,11 +30,12 @@ class LibraryDbTest {
         return LibraryDb(OrilumnDb(driver))
     }
 
-    /** 伪装旧库时必须连新表一起退回，否则 v19/v20 迁移会撞 "table ... already exists"。 */
+    /** 伪装旧库时必须把比退回版本新的表一起退掉，否则一路迁到最新会撞 "table ... already exists"。 */
     private fun dropBookTagTables(driver: JdbcSqliteDriver) {
         driver.execute(null, "DROP TABLE IF EXISTS book_tag_links;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS book_tags;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS book_sources;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS book_source_links;", 0)
     }
 
     @Test
@@ -1159,11 +1160,9 @@ class LibraryDbTest {
     fun migrate18to19AddsBookTags() = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
-        driver.execute(null, "DROP TABLE book_tag_links;", 0)
-        driver.execute(null, "DROP TABLE book_tags;", 0)
-        driver.execute(null, "DROP TABLE book_sources;", 0)
         driver.execute(null, "PRAGMA user_version = 18;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 18, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -1179,6 +1178,7 @@ class LibraryDbTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
         driver.execute(null, "DROP TABLE book_sources;", 0)
+        driver.execute(null, "DROP TABLE book_source_links;", 0)
         driver.execute(null, "PRAGMA user_version = 19;", 0)
 
         OrilumnDb.Schema.migrate(driver, 19, OrilumnDb.Schema.version)
@@ -1215,5 +1215,51 @@ class LibraryDbTest {
         assertTrue(urlError is IllegalArgumentException)
         val missingError = runCatching { db.updateBookSource(9999, "x", "http://x/") }.exceptionOrNull()
         assertTrue(missingError is IllegalArgumentException)
+    }
+
+    @Test
+    fun migrate20to21AddsBookSourceLinks() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        driver.execute(null, "DROP TABLE book_source_links;", 0)
+        driver.execute(null, "PRAGMA user_version = 20;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 20, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        val source = db.createBookSource("我的书库", "http://x/opds")
+        val bookId = db.addBook("书", null, "/tmp/x.epub", addedAt = 1L)
+        db.recordSourceLink(bookId, source.id, "urn:uuid:1", "epub")
+        assertEquals(setOf("urn:uuid:1"), db.observeSourceRemoteIds(source.id).first())
+    }
+
+    @Test
+    fun bookSourceLinksRecordObserveAndCleanup() = runBlocking {
+        val db = freshDb()
+        val source = db.createBookSource("书库", "http://x/opds")
+        val bookId = db.addBook("书一", "作者", "/tmp/1.epub", addedAt = 1L)
+
+        db.recordSourceLink(bookId, source.id, "urn:uuid:a", "epub")
+        assertEquals(setOf("urn:uuid:a"), db.observeSourceRemoteIds(source.id).first())
+        // 同一本书重复导入替换旧绑定（主键 book+source），不留双份。
+        db.recordSourceLink(bookId, source.id, "urn:uuid:b", "epub")
+        assertEquals(setOf("urn:uuid:b"), db.observeSourceRemoteIds(source.id).first())
+        // 同源两本书各记各的。
+        val bookId2 = db.addBook("书二", null, "/tmp/2.epub", addedAt = 2L)
+        db.recordSourceLink(bookId2, source.id, "urn:uuid:c", "epub")
+        assertEquals(setOf("urn:uuid:b", "urn:uuid:c"), db.observeSourceRemoteIds(source.id).first())
+        // 删源连带清绑定，书保留。
+        db.deleteBookSource(source.id)
+        assertEquals(emptySet<String>(), db.observeSourceRemoteIds(source.id).first())
+        assertEquals(2, db.allBooks().size)
+
+        // 删书连带清那本的绑定，别本不受影响。
+        val s2 = db.createBookSource("书库二", "http://y/opds")
+        val b1 = db.addBook("书三", null, "/tmp/3.epub", addedAt = 3L)
+        val b2 = db.addBook("书四", null, "/tmp/4.epub", addedAt = 4L)
+        db.recordSourceLink(b1, s2.id, "urn:uuid:e", "epub")
+        db.recordSourceLink(b2, s2.id, "urn:uuid:f", "epub")
+        db.removeBookAndData(b1)
+        assertEquals(setOf("urn:uuid:f"), db.observeSourceRemoteIds(s2.id).first())
     }
 }

@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -144,7 +146,7 @@ internal data class RemoteFeedNavStep(val url: String, val topCategory: String)
  * 各记一步），直接落在深层目录没有历史可退时改走 feed 自带的上一页/首页/上一级；
  * 下一页进当前目录的下一页、没有下一页时充当「前进」（沿前进栈走回去）；
  * 都由 [prevPageRequestToken] / [nextPageRequestToken] 触发，本页用 [onFeedPagingChange]
- * 上报两者可用性，加载中冻结上报（底栏不重排）；目录顶栏（返回帽/标题/刷新）由宿主
+ * 上报两者可用性，加载中冻结上报（底栏不重排、内容也不空白——继续渲染上一页）；目录顶栏（返回帽/标题/刷新）由宿主
  * 画在与书架编辑态同一行上——本页用 [onFeedHeaderChange] 上报返回帽状态与标题，返回与刷新
  * 由 [backRequestToken] / [refreshRequestToken] 触发（返回帽恒显「远程书库」直接回书库列表，
  * 逐级后退归底栏「上一页」）；顶栏标题恒显服务器名；分类下拉恒显第一级分类、画在刷新左侧，
@@ -203,6 +205,10 @@ internal fun RemoteLibraryPage(
     var selectedTopCategory by remember(activeSource?.id) { mutableStateOf("") }
     var reloadToken by remember { mutableStateOf(0) }
     var feedState by remember { mutableStateOf<OpdsUiState>(OpdsUiState.Idle) }
+    // 最近一次成功加载的页面：切换目录（Loading）期间继续渲染它，页面只变一次
+    // （旧内容 → 新内容，中间不插「正在加载目录…」占位）；换源/回书库列表/离开添加
+    // 弹窗时清空，首次加载才出占位。
+    var lastLoaded by remember { mutableStateOf<OpdsUiState.Loaded?>(null) }
     // 首次进入的自动落点只试一次：source.lastFeedUrl 是进源时的快照，退回根目录后根目录
     // 重新加载时它仍为空，不设闸会自动落点再次触发、把用户弹回分类（上一级回不去）。
     // 键控源 id：回书库列表（activeSource=null）再进同一源时重新放行。
@@ -394,6 +400,7 @@ internal fun RemoteLibraryPage(
             currentUrl = null
             selectedTopCategory = ""
             feedState = OpdsUiState.Idle
+            lastLoaded = null
             editor = SourceEditorState()
         }
     }
@@ -429,7 +436,10 @@ internal fun RemoteLibraryPage(
                         selectedTopCategory = recent.title
                     }
                 }
-                OpdsUiState.Loaded(result.feed, result.finalUrl)
+                val loaded = OpdsUiState.Loaded(result.feed, result.finalUrl)
+                // 记下这次加载成功的页面：下一次切换目录期间继续渲染它，内容不空白。
+                lastLoaded = loaded
+                loaded
             }
             is OpdsFetchResult.Failure -> OpdsUiState.Failed(result.message)
         }
@@ -452,6 +462,7 @@ internal fun RemoteLibraryPage(
         val saved = source.lastFeedUrl?.let { runCatching { normalizeBookSourceUrl(it) }.getOrNull() }
         currentUrl = saved ?: runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
         feedState = OpdsUiState.Idle
+        lastLoaded = null
         reloadToken++
         // 打开目录补缺：老书库（功能上线前添加）或上次抓取失败时，这里再抓一次 logo。
         ensureLogo(source, allowFetch = true)
@@ -462,6 +473,7 @@ internal fun RemoteLibraryPage(
         currentUrl = null
         selectedTopCategory = ""
         feedState = OpdsUiState.Idle
+        lastLoaded = null
     }
 
     /** 进条目指向的目录：内容直接换到下方网格里；跳转前记进后退栈，「上一页」可回到这里。 */
@@ -649,7 +661,9 @@ internal fun RemoteLibraryPage(
             FeedBrowser(
                 source = source,
                 client = client,
-                state = feedState,
+                // 切换目录期间继续渲染最近一次成功的页面：页面只变一次（旧内容 → 新内容），
+                // 中间不闪「正在加载目录…」占位；还没有上一页内容时（首次进源等）才出占位。
+                state = if (feedState is OpdsUiState.Loading) lastLoaded ?: feedState else feedState,
                 enabled = enabled,
                 view = view,
                 coverWidth = coverWidth,
@@ -1069,7 +1083,11 @@ private fun FeedBrowser(
             is OpdsUiState.Loaded -> {
                 val entries = state.feed.entries
                 // 翻页入口在宿主底栏「下一页」（「搜索」右侧），本页只渲染内容；
-                // 翻页时整页走 Loading 再回 Loaded，网格/列表重建、自然回到顶部，不用另控滚动位置。
+                // 加载期间宿主递上一页过来（内容不空白、页面只变一次）；滚动状态按
+                // finalUrl 键控（网格/列表各一份）：新页到手即重建、自然回到顶部，
+                // 不用另控滚动位置；切换视图也各回顶部，与既往行为一致。
+                val gridState = remember(state.finalUrl) { LazyGridState() }
+                val listState = remember(state.finalUrl) { LazyListState() }
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (entries.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1080,6 +1098,7 @@ private fun FeedBrowser(
                         // 「全部」这类个别混排条目照画）：围绕单个字的小网格排列，不出右箭头、
                         // 不抓封面；格子可点进对应子目录。
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = 80.dp),
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(16.dp),
@@ -1098,6 +1117,7 @@ private fun FeedBrowser(
                     } else if (view == ShelfView.Grid) {
                         // 与书架网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽，格内居中。
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = coverWidth),
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(16.dp),
@@ -1124,6 +1144,7 @@ private fun FeedBrowser(
                         }
                     } else {
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),

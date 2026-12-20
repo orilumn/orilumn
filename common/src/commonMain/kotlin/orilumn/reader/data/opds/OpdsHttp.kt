@@ -8,9 +8,22 @@ data class OpdsHttpResponse(
     val finalUrl: String,
 )
 
+/** 一次 HTTP GET 成功拿到的二进制响应（已跟随重定向）；字节不解码，原样交给调用方。 */
+class OpdsBytesResponse(
+    val status: Int,
+    val bytes: ByteArray,
+    val contentType: String?,
+    val finalUrl: String,
+)
+
 sealed interface OpdsHttpResult {
     data class Success(val response: OpdsHttpResponse) : OpdsHttpResult
     data class Failure(val message: String) : OpdsHttpResult
+}
+
+sealed interface OpdsBytesResult {
+    data class Success(val response: OpdsBytesResponse) : OpdsBytesResult
+    data class Failure(val message: String) : OpdsBytesResult
 }
 
 /**
@@ -19,6 +32,9 @@ sealed interface OpdsHttpResult {
  */
 interface OpdsHttpTransport {
     suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult
+
+    /** 二进制抓取（logo 图片等）：与 [get] 同一套重定向/认证语义，响应体保留原始字节。 */
+    suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult
 }
 
 expect fun createOpdsHttpTransport(): OpdsHttpTransport
@@ -32,6 +48,32 @@ sealed interface OpdsFetchResult {
 class OpdsClient(
     private val transport: OpdsHttpTransport = createOpdsHttpTransport(),
 ) {
+    companion object {
+        /** logo 字节上限：超过按抓取失败处理，防把超大图拉进内存。 */
+        const val MAX_LOGO_BYTES = 2 * 1024 * 1024
+    }
+
+    /**
+     * 抓取书库 logo 字节：根 feed → feed 级 logo/icon → 图片字节。
+     * 任一环节缺失、类型不是 image 系、或超过 [MAX_LOGO_BYTES] 都返回 null，由调用方回退占位；
+     * 不抛异常——logo 是锦上添花，不该让添加/浏览主流程失败。
+     */
+    suspend fun fetchLogoBytes(
+        url: String,
+        username: String? = null,
+        password: String? = null,
+    ): ByteArray? {
+        val logoUri = (fetch(url, username, password) as? OpdsFetchResult.Success)?.feed?.logo ?: return null
+        return when (val result = transport.getBytes(logoUri, username, password)) {
+            is OpdsBytesResult.Failure -> null
+            is OpdsBytesResult.Success -> {
+                val response = result.response
+                val type = response.contentType?.substringBefore(';')?.trim()?.lowercase()
+                if (type != null && !type.startsWith("image/")) null
+                else response.bytes.takeIf { it.isNotEmpty() && it.size <= MAX_LOGO_BYTES }
+            }
+        }
+    }
     suspend fun fetch(
         url: String,
         username: String? = null,

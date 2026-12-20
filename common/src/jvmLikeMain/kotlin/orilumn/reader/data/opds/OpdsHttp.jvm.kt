@@ -10,11 +10,60 @@ import java.net.URL
 /** JVM 系平台实际：HttpURLConnection，支持 Basic 认证与跨协议重定向。 */
 actual fun createOpdsHttpTransport(): OpdsHttpTransport = JvmOpdsHttpTransport()
 
+private const val TEXT_ACCEPT =
+    "application/atom+xml, application/opds+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
+private const val BINARY_ACCEPT = "image/*,*/*;q=0.8"
+
+/** 传输层内部失败：消息直接进 UI 文案，与 [OpdsHttpResult.Failure] 同口径。 */
+private class TransportFailure(message: String) : RuntimeException(message)
+
 private class JvmOpdsHttpTransport : OpdsHttpTransport {
     override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
-        withContext(Dispatchers.IO) { execute(url, username, password) }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                execute(url, username, password, TEXT_ACCEPT) { connection, current ->
+                    val contentType = connection.contentType
+                    val body = connection.inputStream.use { stream ->
+                        String(stream.readBytes(), charset(contentTypeName(contentType)))
+                    }
+                    OpdsHttpResponse(
+                        status = connection.responseCode,
+                        body = body,
+                        contentType = contentType,
+                        finalUrl = current,
+                    )
+                }
+            }.fold(
+                onSuccess = { OpdsHttpResult.Success(it) },
+                onFailure = { OpdsHttpResult.Failure(it.message ?: "请求失败") },
+            )
+        }
 
-    private fun execute(initialUrl: String, username: String?, password: String?): OpdsHttpResult {
+    override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                execute(url, username, password, BINARY_ACCEPT) { connection, current ->
+                    OpdsBytesResponse(
+                        status = connection.responseCode,
+                        bytes = connection.inputStream.use { it.readBytes() },
+                        contentType = connection.contentType,
+                        finalUrl = current,
+                    )
+                }
+            }.fold(
+                onSuccess = { OpdsBytesResult.Success(it) },
+                onFailure = { OpdsBytesResult.Failure(it.message ?: "请求失败") },
+            )
+        }
+
+    /** 重定向/超时/认证共用循环：只有最终 2xx 才回调 [handle]（拿到连接与最终地址）；失败抛 [TransportFailure]。 */
+    private fun <T> execute(
+        initialUrl: String,
+        username: String?,
+        password: String?,
+        accept: String,
+        handle: (connection: HttpURLConnection, finalUrl: String) -> T,
+    ): T {
         var current = initialUrl
         var redirects = 0
         try {
@@ -24,10 +73,7 @@ private class JvmOpdsHttpTransport : OpdsHttpTransport {
                     instanceFollowRedirects = false
                     connectTimeout = 10_000
                     readTimeout = 20_000
-                    setRequestProperty(
-                        "Accept",
-                        "application/atom+xml, application/opds+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-                    )
+                    setRequestProperty("Accept", accept)
                     setRequestProperty("Accept-Encoding", "identity")
                     setRequestProperty("User-Agent", "Orilumn")
                     if (!username.isNullOrEmpty() || !password.isNullOrEmpty()) {
@@ -40,47 +86,37 @@ private class JvmOpdsHttpTransport : OpdsHttpTransport {
                     if (code in 300..399) {
                         val location = connection.getHeaderField("Location")
                         if (location.isNullOrBlank()) {
-                            return OpdsHttpResult.Failure("服务器重定向缺少地址（HTTP $code）")
+                            throw TransportFailure("服务器重定向缺少地址（HTTP $code）")
                         }
                         if (redirects >= 5) {
-                            return OpdsHttpResult.Failure("重定向次数过多")
+                            throw TransportFailure("重定向次数过多")
                         }
                         current = resolveUrl(current, location)
                         redirects++
                         continue
                     }
                     if (code !in 200..299) {
-                        return OpdsHttpResult.Failure(httpErrorMessage(code))
+                        throw TransportFailure(httpErrorMessage(code))
                     }
-                    val contentType = connection.contentType
-                    val charsetName = contentType
-                        ?.substringAfter("charset=", "")
-                        ?.substringBefore(';')
-                        ?.trim()
-                        ?.trim('"')
-                        ?.takeIf { it.isNotEmpty() }
-                        ?: "UTF-8"
-                    val body = connection.inputStream.use { stream ->
-                        String(stream.readBytes(), charset(charsetName))
-                    }
-                    return OpdsHttpResult.Success(
-                        OpdsHttpResponse(
-                            status = code,
-                            body = body,
-                            contentType = contentType,
-                            finalUrl = current,
-                        ),
-                    )
+                    return handle(connection, current)
                 } finally {
                     connection.disconnect()
                 }
             }
         } catch (e: IOException) {
-            return OpdsHttpResult.Failure("网络连接失败：${e.message ?: "无法连接服务器"}")
+            throw TransportFailure("网络连接失败：${e.message ?: "无法连接服务器"}")
         } catch (e: IllegalArgumentException) {
-            return OpdsHttpResult.Failure("书库地址无效：${e.message ?: "格式不正确"}")
+            throw TransportFailure("书库地址无效：${e.message ?: "格式不正确"}")
         }
     }
+
+    private fun contentTypeName(contentType: String?): String = contentType
+        ?.substringAfter("charset=", "")
+        ?.substringBefore(';')
+        ?.trim()
+        ?.trim('"')
+        ?.takeIf { it.isNotEmpty() }
+        ?: "UTF-8"
 
     private fun charset(name: String): java.nio.charset.Charset =
         runCatching { java.nio.charset.Charset.forName(name) }.getOrDefault(Charsets.UTF_8)

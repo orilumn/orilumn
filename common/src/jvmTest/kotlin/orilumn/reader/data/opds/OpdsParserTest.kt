@@ -2,6 +2,7 @@ package orilumn.reader.data.opds
 
 import kotlinx.coroutines.runBlocking
 import orilumn.reader.data.source.normalizeBookSourceUrl
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -9,6 +10,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpdsParserTest {
+
+    @Test
+    fun parsesFeedLevelLogoWithIconFallback() {
+        val both = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>t</title>
+              <logo>images/logo.png</logo>
+              <icon>images/icon.png</icon>
+            </feed>
+        """.trimIndent()
+        assertEquals(
+            "http://base/opds/images/logo.png",
+            OpdsParser().parse(both, "http://base/opds/").logo,
+        )
+        val iconOnly = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>t</title>
+              <icon>images/icon.png</icon>
+            </feed>
+        """.trimIndent()
+        assertEquals(
+            "http://base/opds/images/icon.png",
+            OpdsParser().parse(iconOnly, "http://base/opds/").logo,
+        )
+        val none = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>t</title>
+            </feed>
+        """.trimIndent()
+        assertNull(OpdsParser().parse(none, "http://base/opds/").logo)
+    }
 
     @Test
     fun parsesAtomFeedWithRelativeLinksAndMetadata() {
@@ -137,6 +169,9 @@ class OpdsParserTest {
                     OpdsHttpResponse(200, xml, "application/atom+xml", "https://final.example/opds/"),
                 )
             }
+
+            override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
+                OpdsBytesResult.Failure("本用例用不到")
         }
         val success = OpdsClient(okTransport).fetch("final.example/opds", "alice", "pw")
         assertTrue(success is OpdsFetchResult.Success)
@@ -150,14 +185,60 @@ class OpdsParserTest {
         val networkFailure = OpdsClient(object : OpdsHttpTransport {
             override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
                 OpdsHttpResult.Failure("网络连接失败")
+
+            override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
+                OpdsBytesResult.Failure("本用例用不到")
         }).fetch("http://x/")
         assertEquals(OpdsFetchResult.Failure("网络连接失败"), networkFailure)
 
         val badFormat = OpdsClient(object : OpdsHttpTransport {
             override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
                 OpdsHttpResult.Success(OpdsHttpResponse(200, "<html/>", null, url))
+
+            override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
+                OpdsBytesResult.Failure("本用例用不到")
         }).fetch("http://x/")
         assertTrue(badFormat is OpdsFetchResult.Failure)
         assertNotNull((badFormat as OpdsFetchResult.Failure).message)
+    }
+
+    @Test
+    fun clientFetchLogoBytesFollowsFeedLogoAndFiltersBadResponses() = runBlocking {
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>t</title>
+              <logo>logo.png</logo>
+            </feed>
+        """.trimIndent()
+        val image = byteArrayOf(1, 2, 3)
+        fun clientWith(type: String?, bytes: ByteArray) = OpdsClient(object : OpdsHttpTransport {
+            override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
+                OpdsHttpResult.Success(OpdsHttpResponse(200, xml, "application/atom+xml", "http://x/opds/"))
+
+            override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
+                OpdsBytesResult.Success(OpdsBytesResponse(200, bytes, type, url))
+        })
+        assertArrayEquals(image, clientWith("image/png", image).fetchLogoBytes("http://x/opds"))
+        // 非 image 类型、超上限都拒收。
+        assertNull(clientWith("text/html", image).fetchLogoBytes("http://x/opds"))
+        assertNull(clientWith("image/png", ByteArray(OpdsClient.MAX_LOGO_BYTES + 1)).fetchLogoBytes("http://x/opds"))
+        // feed 没有 logo 时连字节都不请求。
+        val noLogo = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>t</title>
+            </feed>
+        """.trimIndent()
+        var asked = false
+        val silent = OpdsClient(object : OpdsHttpTransport {
+            override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
+                OpdsHttpResult.Success(OpdsHttpResponse(200, noLogo, "application/atom+xml", "http://x/opds/"))
+
+            override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult {
+                asked = true
+                return OpdsBytesResult.Success(OpdsBytesResponse(200, image, "image/png", url))
+            }
+        })
+        assertNull(silent.fetchLogoBytes("http://x/opds"))
+        assertTrue(!asked)
     }
 }

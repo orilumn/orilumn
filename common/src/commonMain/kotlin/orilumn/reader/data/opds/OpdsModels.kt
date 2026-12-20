@@ -8,6 +8,8 @@ data class OpdsFeed(
     val id: String? = null,
     val title: String = "",
     val updated: String? = null,
+    /** feed 级 logo/icon（Atom 标准字段），已解析成绝对地址；服务器没给为 null。 */
+    val logo: String? = null,
     val links: List<OpdsLink> = emptyList(),
     val entries: List<OpdsEntry> = emptyList(),
 )

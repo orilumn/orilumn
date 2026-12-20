@@ -72,4 +72,56 @@ class OpdsHttpTransportTest {
         assertEquals("GET /opds/ HTTP/1.1", requests[1].first())
         assertTrue(requests[1].any { it.equals("Authorization: Basic YWxpY2U6cHc=", ignoreCase = true) })
     }
+
+    @Test
+    fun jvmTransportgetBytesReturnsImageBytesAndFailureMessages() = runBlocking {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val worker = thread(isDaemon = true, name = "opds-bytes-test-server") {
+            try {
+                repeat(2) { index ->
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = socket.getOutputStream()
+                        if (index == 0) {
+                            out.write(
+                                ("HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: image/png\r\n" +
+                                    "Content-Length: ${bytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1),
+                            )
+                            out.write(bytes)
+                        } else {
+                            out.write(
+                                ("HTTP/1.1 404 Not Found\r\n" +
+                                    "Content-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1),
+                            )
+                        }
+                        out.flush()
+                    }
+                }
+            } finally {
+                runCatching { server.close() }
+            }
+        }
+
+        val transport = createOpdsHttpTransport()
+        val success = transport.getBytes("http://127.0.0.1:$port/logo.png", null, null)
+        val failure = transport.getBytes("http://127.0.0.1:$port/missing.png", null, null)
+        worker.join(5000)
+
+        assertTrue(success is OpdsBytesResult.Success)
+        val ok = success as OpdsBytesResult.Success
+        assertTrue(ok.response.bytes.contentEquals(bytes))
+        assertEquals("image/png", ok.response.contentType)
+        assertTrue(failure is OpdsBytesResult.Failure)
+        assertTrue((failure as OpdsBytesResult.Failure).message.contains("404"))
+    }
 }

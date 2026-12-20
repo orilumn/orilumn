@@ -21,12 +21,18 @@ class OpdsParser {
             throw OpdsFormatException("不是有效的 OPDS 目录")
         }
         val rawTitle = cleanText(root.elementChildren("title").firstOrNull()?.textContent)
+        // feed 级 logo 优先、icon 兜底（Atom 标准字段）；相对地址按 feed 最终 URL 解析。
+        val logoUri = root.elementChildren("logo").firstOrNull()?.textContent
+            ?.let(::cleanText)?.ifEmpty { null }
+            ?: root.elementChildren("icon").firstOrNull()?.textContent
+                ?.let(::cleanText)?.ifEmpty { null }
         val links = root.elementChildren("link").mapNotNull { parseLink(it, baseUrl) }
         val entries = root.elementChildren("entry").map { parseEntry(it, baseUrl) }
         return OpdsFeed(
             id = cleanText(root.elementChildren("id").firstOrNull()?.textContent).ifEmpty { null },
             title = rawTitle.ifEmpty { "未命名书库" },
             updated = cleanText(root.elementChildren("updated").firstOrNull()?.textContent).ifEmpty { null },
+            logo = logoUri?.let { resolveUrl(baseUrl, it) },
             links = links,
             entries = entries,
         )

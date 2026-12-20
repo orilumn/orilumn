@@ -257,6 +257,27 @@ class OpdsParserTest {
     }
 
     @Test
+    fun feedNextHrefReadsRelNext() {
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>书单</title>
+              <link rel="self" href="/opds/new"/>
+              <link rel="next" href="/opds/new?offset=60"/>
+            </feed>
+        """.trimIndent()
+        assertEquals(
+            "http://base/opds/new?offset=60",
+            OpdsParser().parse(xml, "http://base/opds/").nextHref,
+        )
+        val noNext = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>书单</title>
+            </feed>
+        """.trimIndent()
+        assertNull(OpdsParser().parse(noNext, "http://base/opds/").nextHref)
+    }
+
+    @Test
     fun clientFetchCoverBytesFiltersBadResponsesAndPassesCredentials() = runBlocking {
         val image = byteArrayOf(1, 2, 3)
         var seenUrl: String? = null

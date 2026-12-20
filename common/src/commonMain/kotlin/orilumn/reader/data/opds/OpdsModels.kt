@@ -35,6 +35,14 @@ val OpdsEntry.authorText: String
     get() = authors.joinToString("、")
 
 /**
+ * 当前页的下一页链接（OPDS 标准 rel="next"）；没有下一页返回 null。
+ * 地址已由解析器解析成绝对 URL，调用方直接拿去 fetch 即可翻页。
+ */
+val OpdsFeed.nextHref: String?
+    get() = links.firstOrNull { it.rel == "next" }?.href
+        ?: links.firstOrNull { it.rel?.contains("next", ignoreCase = true) == true }?.href
+
+/**
  * 进入下一级目录的链接：优先 `rel="subsection"`，退而求其次接受指向 Atom feed 的链接。
  * 指向当前条目的 `alternate` 链接不当作目录入口。
  */

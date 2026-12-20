@@ -77,6 +77,7 @@ import orilumn.reader.data.opds.acquisitionLinks
 import orilumn.reader.data.opds.authorText
 import orilumn.reader.data.opds.coverHref
 import orilumn.reader.data.opds.formatLabel
+import orilumn.reader.data.opds.nextHref
 import orilumn.reader.data.opds.navigationHref
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
@@ -246,6 +247,13 @@ internal fun RemoteLibraryPage(
         currentTitle = entry.title
     }
 
+    /** 翻页：进同一目录的下一页。标题不变（还是同一目录），「上一级」逐页退回。 */
+    fun openPage(href: String) {
+        val fromUrl = currentUrl ?: return
+        backStack = backStack + FeedBackItem(fromUrl, currentTitle)
+        currentUrl = href
+    }
+
     fun goBack() {
         val prev = backStack.lastOrNull()
         if (prev == null) {
@@ -322,6 +330,7 @@ internal fun RemoteLibraryPage(
                 onBack = { goBack() },
                 onRefresh = { reloadToken++ },
                 onOpenEntry = { openEntry(it) },
+                onNextPage = { openPage(it) },
                 p = p,
             )
         }
@@ -631,6 +640,7 @@ private fun FeedBrowser(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
+    onNextPage: (String) -> Unit,
     p: AppPalette,
 ) {
     val feedTitle = (state as? OpdsUiState.Loaded)?.feed?.title
@@ -752,53 +762,82 @@ private fun FeedBrowser(
             }
             is OpdsUiState.Loaded -> {
                 val entries = state.feed.entries
-                if (entries.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("这个目录里没有条目", color = p.panelMuted, fontSize = 14.sp)
-                    }
-                } else if (view == ShelfView.Grid) {
-                    // 与书架网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽，格内居中。
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = coverWidth),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        items(entries) { entry ->
-                            val coverHref = entry.coverHref
-                            if (coverHref != null) {
-                                // 可见条目组合即触发抓取（内存→磁盘→网络）；Lazy 只组合可见屏，天然限流。
-                                LaunchedEffect(coverHref) { ensureCover(coverHref) }
+                val nextHref = state.feed.nextHref
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (entries.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("这个目录里没有条目", color = p.panelMuted, fontSize = 14.sp)
                             }
-                            OpdsEntryGridItem(
-                                entry = entry,
-                                enabled = enabled,
-                                tileWidth = coverWidth,
-                                cover = coverHref?.let { coverCache.peek(it) },
-                                onClick = { onOpenEntry(entry) },
-                                p = p,
-                            )
+                        } else if (view == ShelfView.Grid) {
+                            // 与书架网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽，格内居中。
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = coverWidth),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                items(entries) { entry ->
+                                    val coverHref = entry.coverHref
+                                    if (coverHref != null) {
+                                        // 可见条目组合即触发抓取（内存→磁盘→网络）；Lazy 只组合可见屏，天然限流。
+                                        LaunchedEffect(coverHref) { ensureCover(coverHref) }
+                                    }
+                                    OpdsEntryGridItem(
+                                        entry = entry,
+                                        enabled = enabled,
+                                        tileWidth = coverWidth,
+                                        cover = coverHref?.let { coverCache.peek(it) },
+                                        onClick = { onOpenEntry(entry) },
+                                        p = p,
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                itemsIndexed(entries) { _, entry ->
+                                    val coverHref = entry.coverHref
+                                    if (coverHref != null) {
+                                        LaunchedEffect(coverHref) { ensureCover(coverHref) }
+                                    }
+                                    OpdsEntryRow(
+                                        entry = entry,
+                                        enabled = enabled,
+                                        cover = coverHref?.let { coverCache.peek(it) },
+                                        onClick = { onOpenEntry(entry) },
+                                        p = p,
+                                    )
+                                }
+                            }
                         }
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        itemsIndexed(entries) { _, entry ->
-                            val coverHref = entry.coverHref
-                            if (coverHref != null) {
-                                LaunchedEffect(coverHref) { ensureCover(coverHref) }
+                    if (nextHref != null) {
+                        // 分页：服务器一页只给一段（Calibre-Web 实测 60 条），有下一页就出底栏按钮。
+                        // 翻页时整页走 Loading 再回 Loaded，网格/列表重建、自然回到顶部，不用另控滚动位置。
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
+                                    .clickable(enabled = enabled) { onNextPage(nextHref) }
+                                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = "下一页",
+                                    color = if (enabled) p.accent else p.panelMuted,
+                                    fontSize = 14.sp,
+                                )
                             }
-                            OpdsEntryRow(
-                                entry = entry,
-                                enabled = enabled,
-                                cover = coverHref?.let { coverCache.peek(it) },
-                                onClick = { onOpenEntry(entry) },
-                                p = p,
-                            )
                         }
                     }
                 }

@@ -134,6 +134,20 @@ internal data class RemoteFeedCategory(val title: String, val href: String)
 internal data class RemoteFeedNavStep(val url: String, val topCategory: String)
 
 /**
+ * 回退目标地址是否允许：选中了顶级分类（floorUrl 非空）时，后退的地板是该分类的第一页——
+ * 与它同路径（忽略查询参数，翻页参数不算）或位于其子路径下才允许；高于它的（根目录、
+ * 分类索引等）不允许——一级分类页面已由顶栏分类下拉取代，不再作为回退站点。
+ * 未选中分类（floorUrl 为空）时一律允许。路径比较忽略末尾斜杠（服务器给法不定）。
+ */
+internal fun isBackTargetAllowed(floorUrl: String?, targetUrl: String?): Boolean {
+    if (targetUrl == null) return false
+    if (floorUrl == null) return true
+    val floorPath = floorUrl.substringBefore('?').trimEnd('/')
+    val targetPath = targetUrl.substringBefore('?').trimEnd('/')
+    return targetPath == floorPath || targetPath.startsWith("$floorPath/")
+}
+
+/**
  * 远程书库页（用户层·共享 UI）：书库链接列表（增删改）→ 点链接进入该服务器的 OPDS 主页，
  * 逐级浏览导航 feed；数据读写走 [ShelfRepository]，HTTP 与解析走数据层 OpdsClient。
  *
@@ -143,7 +157,8 @@ internal data class RemoteFeedNavStep(val url: String, val topCategory: String)
  * 只在书库首页显示）；「搜索」也收在底栏：本页用 [onSearchAvailableChange] 上报当前
  * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；搜索左右是「上一页/下一页」，两枚
  * 恒显（不可用置灰、不删除）：上一页沿目录历史栈逐级后退（进子目录、翻页、搜索、切分类
- * 各记一步），直接落在深层目录没有历史可退时改走 feed 自带的上一页/首页/上一级；
+ * 各记一步），直接落在深层目录没有历史可退时改走 feed 自带的上一页/首页/上一级；选中了
+ * 顶级分类时回退最多到该分类的第一页——一级分类页面已由顶栏分类下拉取代、不再作回退站点；
  * 下一页进当前目录的下一页、没有下一页时充当「前进」（沿前进栈走回去）；
  * 都由 [prevPageRequestToken] / [nextPageRequestToken] 触发，本页用 [onFeedPagingChange]
  * 上报两者可用性，加载中冻结上报（底栏不重排、内容也不空白——继续渲染上一页）；目录顶栏（返回帽/标题/刷新）由宿主
@@ -203,6 +218,10 @@ internal fun RemoteLibraryPage(
     var currentUrl by remember { mutableStateOf<String?>(null) }
     // 选中的顶级分类名（分类下拉触发器显它、并随最后使用目录持久化）：钻取子目录不改它。
     var selectedTopCategory by remember(activeSource?.id) { mutableStateOf("") }
+    // 选中顶级分类的第一页地址：「上一页」回退的地板——最多回到本分类第一页，不再往上
+    // （一级分类页面已由顶栏分类下拉取代，不作回退站点）。没选分类时为空；下拉选中/从
+    // 根目录进一级目录/自动落点时设定；重开源直接落深层页时，等根目录分类抓到后按名字认回。
+    var categoryFloorUrl by remember(activeSource?.id) { mutableStateOf<String?>(null) }
     var reloadToken by remember { mutableStateOf(0) }
     var feedState by remember { mutableStateOf<OpdsUiState>(OpdsUiState.Idle) }
     // 最近一次成功加载的页面：切换目录（Loading）期间继续渲染它，页面只变一次
@@ -219,7 +238,8 @@ internal fun RemoteLibraryPage(
     // 弹后退栈一步回退（feed 本身没有上一页链接，后退靠历史实现），并把来路压前进栈；
     // 「下一页」在 feed 没有下一页时弹前进栈前进一步。没有历史可退时（如进源直接落在
     // 「最后使用的目录」深层），「上一页」改走 feed 自带的上一页/首页/上一级链接（见
-    // [feedBackHref]）。换源或回书库列表时随源 id 键控重置为空。
+    // [feedBackHref]）。回退的地板是当前顶级分类的第一页（[categoryFloorUrl]）：不退回
+    // 一级分类页面（已由顶栏分类下拉取代）。换源或回书库列表时随源 id 键控重置为空。
     val navSteps = remember(activeSource?.id) { mutableStateListOf<RemoteFeedNavStep>() }
     val fwdSteps = remember(activeSource?.id) { mutableStateListOf<RemoteFeedNavStep>() }
 
@@ -242,16 +262,33 @@ internal fun RemoteLibraryPage(
     }
 
     /**
-     * 「上一页」：优先弹一步后退栈；没有历史（直接落在深层目录/搜索结果）时退回
-     * [feedBackHref] 的上一页/首页/上一级。来路都压前进栈供「下一页」前进回来；
-     * 两样都没有什么都不做（此时按钮已置灰）。
+     * 「上一页」实际会去地址：优先后退栈顶；栈顶高于当前分类第一页（被地板挡住）或
+     * 没有历史时，用 [feedBackHref] 的上一页/首页/上一级。都不允许返回 null（此时按钮置灰）。
+     */
+    fun backTargetHref(): String? {
+        val prev = navSteps.lastOrNull()
+        if (prev != null && isBackTargetAllowed(categoryFloorUrl, prev.url)) return prev.url
+        val feedBack = feedBackHref()
+        return if (isBackTargetAllowed(categoryFloorUrl, feedBack)) feedBack else null
+    }
+
+    /**
+     * 「上一页」：回退一步到 [backTargetHref]；地板是当前顶级分类的第一页——不退回一级
+     * 分类页面（已由顶栏分类下拉取代）。后退栈顶就是目标时弹出并还原分类名；目标来自
+     * feed 自带链接（栈顶被地板挡住或没有历史）时不弹栈。来路压前进栈供「下一页」前进
+     * 回来；没有目标什么都不做（此时按钮已置灰）。
      */
     fun goBackOneStep() {
-        val prev = navSteps.removeLastOrNull()
-        val backUrl = prev?.url ?: feedBackHref() ?: return
+        val backUrl = backTargetHref() ?: return
+        val prev = navSteps.lastOrNull()
+        if (prev != null && prev.url == backUrl) {
+            // 用 removeLastOrNull（标准库扩展，编译成 removeAt）：removeLast 会在部分
+            // 编译环境下解析成 SnapshotStateList 不存在的成员方法，真机上一按就崩。
+            navSteps.removeLastOrNull()
+            selectedTopCategory = prev.topCategory
+        }
         val cur = currentUrl
         if (cur != null) fwdSteps.add(RemoteFeedNavStep(cur, selectedTopCategory))
-        if (prev != null) selectedTopCategory = prev.topCategory
         currentUrl = backUrl
     }
 
@@ -336,6 +373,11 @@ internal fun RemoteLibraryPage(
             rootCategories.firstOrNull { it.href.substringBefore('?') == url.substringBefore('?') }
                 ?.let { selectedTopCategory = it.title }
         }
+        // 分类名记住了但没有第一页地址（重开源直接落深层页）：按名字认回回退地板——
+        // 「上一页」最多退回该分类的第一页，不再往上。
+        if (categoryFloorUrl == null && selectedTopCategory.isNotEmpty() && rootCategories.isNotEmpty()) {
+            categoryFloorUrl = rootCategories.firstOrNull { it.title == selectedTopCategory }?.href
+        }
         // 当前目录内容是非图书分类（导航条目）→ 宿主强制列表模式。
         onFeedDirectoriesChange(current.isNotEmpty())
         // 还没拿到根目录（没落在根目录）：补抓一次填下拉的第一级分类与顶栏服务器名；
@@ -365,14 +407,15 @@ internal fun RemoteLibraryPage(
     }
 
     // 向宿主上报「上一页/下一页」可用性：两枚按钮恒显、不可用置灰（不删除）。上一页要
-    // 后退栈非空、或 feed 自带上一页/首页/上一级链接（直接落在深层目录没历史也能退）；
-    // 下一页要 feed 带下一页、或前进栈非空（没有下一页时它充当「前进」）。加载中不上报：
-    // 维持跳转前的值，底栏不重排；离开目录浏览（activeSource=null）两者都回 false。
-    LaunchedEffect(feedState, navSteps.size, fwdSteps.size, currentUrl, activeSource) {
+    // 存在允许的回退目标（[backTargetHref] 非空：后退栈顶或 feed 自带的上一页/首页/
+    // 上一级，且不高于当前分类第一页）；下一页要 feed 带下一页、或前进栈非空（没有
+    // 下一页时它充当「前进」）。加载中不上报：维持跳转前的值，底栏不重排；离开目录
+    // 浏览（activeSource=null）两者都回 false。
+    LaunchedEffect(feedState, navSteps.size, fwdSteps.size, currentUrl, activeSource, categoryFloorUrl) {
         if (feedState is OpdsUiState.Loading) return@LaunchedEffect
         val hasNext = (feedState as? OpdsUiState.Loaded)?.feed?.nextHref != null
         onFeedPagingChange(
-            activeSource != null && (navSteps.isNotEmpty() || feedBackHref() != null),
+            activeSource != null && backTargetHref() != null,
             activeSource != null && (hasNext || fwdSteps.isNotEmpty()),
         )
     }
@@ -399,6 +442,7 @@ internal fun RemoteLibraryPage(
             activeSource = null
             currentUrl = null
             selectedTopCategory = ""
+            categoryFloorUrl = null
             feedState = OpdsUiState.Idle
             lastLoaded = null
             editor = SourceEditorState()
@@ -434,6 +478,7 @@ internal fun RemoteLibraryPage(
                         pushNavStep()
                         currentUrl = href
                         selectedTopCategory = recent.title
+                        categoryFloorUrl = href
                     }
                 }
                 val loaded = OpdsUiState.Loaded(result.feed, result.finalUrl)
@@ -456,8 +501,10 @@ internal fun RemoteLibraryPage(
 
     fun openSource(source: BookSource) {
         activeSource = source
-        // 记住的顶级分类名恢复成触发器显示；根目录/没记住为空。
+        // 记住的顶级分类名恢复成触发器显示；根目录/没记住为空。回退地板（第一页地址）
+        // 这里还不知道，等根目录分类抓到后按名字认回（见分类上报 effect）。
         selectedTopCategory = source.lastFeedTitle ?: ""
+        categoryFloorUrl = null
         // 有上次使用的目录（分类或搜索结果）就直接到那里；首次进入走根目录。
         val saved = source.lastFeedUrl?.let { runCatching { normalizeBookSourceUrl(it) }.getOrNull() }
         currentUrl = saved ?: runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
@@ -472,6 +519,7 @@ internal fun RemoteLibraryPage(
         activeSource = null
         currentUrl = null
         selectedTopCategory = ""
+        categoryFloorUrl = null
         feedState = OpdsUiState.Idle
         lastLoaded = null
     }
@@ -481,8 +529,12 @@ internal fun RemoteLibraryPage(
         val href = entry.navigationHref ?: return
         pushNavStep()
         // 只有从根目录点进去的才算选中顶级分类；子目录里的钻取不改触发器名字。
+        // 回退地板跟着定：最多退回本目录第一页，不再回到一级分类页面。
         val rootUrl = runCatching { normalizeBookSourceUrl(activeSource?.baseUrl ?: "") }.getOrNull()
-        if (rootUrl != null && currentUrl == rootUrl) selectedTopCategory = entry.title
+        if (rootUrl != null && currentUrl == rootUrl) {
+            selectedTopCategory = entry.title
+            categoryFloorUrl = href
+        }
         currentUrl = href
     }
 
@@ -533,6 +585,7 @@ internal fun RemoteLibraryPage(
         val category = categoryRequest ?: return@LaunchedEffect
         pushNavStep()
         selectedTopCategory = category.title
+        categoryFloorUrl = category.href
         currentUrl = category.href
     }
 

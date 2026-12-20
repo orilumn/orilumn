@@ -30,10 +30,11 @@ class LibraryDbTest {
         return LibraryDb(OrilumnDb(driver))
     }
 
-    /** 伪装旧库时必须连新表一起退回，否则 v19 迁移会撞 "table book_tags already exists"。 */
+    /** 伪装旧库时必须连新表一起退回，否则 v19/v20 迁移会撞 "table ... already exists"。 */
     private fun dropBookTagTables(driver: JdbcSqliteDriver) {
         driver.execute(null, "DROP TABLE IF EXISTS book_tag_links;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS book_tags;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS book_sources;", 0)
     }
 
     @Test
@@ -1160,6 +1161,7 @@ class LibraryDbTest {
         OrilumnDb.Schema.create(driver)
         driver.execute(null, "DROP TABLE book_tag_links;", 0)
         driver.execute(null, "DROP TABLE book_tags;", 0)
+        driver.execute(null, "DROP TABLE book_sources;", 0)
         driver.execute(null, "PRAGMA user_version = 18;", 0)
 
         OrilumnDb.Schema.migrate(driver, 18, OrilumnDb.Schema.version)
@@ -1170,5 +1172,48 @@ class LibraryDbTest {
         db.replaceBookTags(book, setOf(tag.id))
         assertEquals(tag.id, db.observeBookTagLinks().first().single().tagId)
         assertEquals("书", db.getBook(book)?.title)
+    }
+
+    @Test
+    fun migrate19to20AddsBookSources() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        driver.execute(null, "DROP TABLE book_sources;", 0)
+        driver.execute(null, "PRAGMA user_version = 19;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 19, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        val source = db.createBookSource("我的书库", "192.168.1.8:8080/opds", "user", "secret")
+        assertEquals("我的书库", source.name)
+        assertEquals("http://192.168.1.8:8080/opds", source.baseUrl)
+        assertEquals(listOf(source), db.allBookSources())
+    }
+
+    @Test
+    fun bookSourcesCrudAndValidation() = runBlocking {
+        val db = freshDb()
+        val a = db.createBookSource(" 书房 ", "http://example.com/opds/")
+        val b = db.createBookSource("Calibre", "https://example.org/opds", "alice", "pw")
+        assertEquals(listOf("Calibre", "书房"), db.observeBookSources().first().map { it.name })
+        assertEquals("alice", b.username)
+
+        db.updateBookSource(a.id, "我的书房", "example.com:8080/opds", "  ", "")
+        val updated = db.allBookSources().first { it.id == a.id }
+        assertEquals("我的书房", updated.name)
+        assertEquals("http://example.com:8080/opds", updated.baseUrl)
+        assertNull(updated.username)
+        assertNull(updated.password)
+        assertEquals("pw", db.allBookSources().first { it.id == b.id }.password)
+
+        db.deleteBookSource(b.id)
+        assertEquals(listOf(a.id), db.allBookSources().map { it.id })
+
+        val nameError = runCatching { db.createBookSource("  ", "http://x/") }.exceptionOrNull()
+        assertTrue(nameError is IllegalArgumentException)
+        val urlError = runCatching { db.createBookSource("x", "ftp://example.com/") }.exceptionOrNull()
+        assertTrue(urlError is IllegalArgumentException)
+        val missingError = runCatching { db.updateBookSource(9999, "x", "http://x/") }.exceptionOrNull()
+        assertTrue(missingError is IllegalArgumentException)
     }
 }

@@ -21,8 +21,11 @@ import orilumn.reader.data.font.SystemFontFace
 import orilumn.reader.data.revision.RevisionStyles
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.revision.TextRevisionStore
+import orilumn.reader.data.source.BookSource
+import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.db.OrilumnDb
 import orilumn.reader.io.Logger
+import orilumn.reader.time.platformNowMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -49,6 +52,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val bookmarks = db.bookmarksQueries
     private val corrections = db.correctionDictionaryQueries
     private val bookTags = db.bookTagsQueries
+    private val bookSources = db.bookSourcesQueries
 
     init {
         // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
@@ -187,6 +191,80 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
 
     private suspend fun bookTagByName(name: String): BookTag? = withContext(Dispatchers.IO) {
         bookTags.bookTagByName(name).executeAsOneOrNull()?.let { BookTag(id = it.id, name = it.name) }
+    }
+
+    // ---- 书库源（schema v20；远程 OPDS 链接，只存配置） ----
+
+    fun observeBookSources(): Flow<List<BookSource>> =
+        bookSources.observeBookSources().asFlow().mapToList(Dispatchers.IO).map { list ->
+            list.map { row ->
+                BookSource(
+                    id = row.id,
+                    name = row.name,
+                    baseUrl = row.baseUrl,
+                    username = row.username,
+                    password = row.password,
+                    createdAt = row.createdAt,
+                )
+            }
+        }
+
+    suspend fun allBookSources(): List<BookSource> = withContext(Dispatchers.IO) {
+        bookSources.allBookSources().executeAsList().map { row ->
+            BookSource(
+                id = row.id,
+                name = row.name,
+                baseUrl = row.baseUrl,
+                username = row.username,
+                password = row.password,
+                createdAt = row.createdAt,
+            )
+        }
+    }
+
+    /** 新建书库源：名称为空、地址不合法一律拒绝；地址缺协议头时补 http://。 */
+    suspend fun createBookSource(
+        rawName: String,
+        rawUrl: String,
+        username: String? = null,
+        password: String? = null,
+    ): BookSource = withContext(Dispatchers.IO) {
+        val name = rawName.trim()
+        require(name.isNotEmpty()) { "书库名称不能为空" }
+        val url = normalizeBookSourceUrl(rawUrl)
+        val user = username?.trim()?.ifEmpty { null }
+        val pass = password?.takeIf { it.isNotEmpty() }
+        val createdAt = platformNowMs()
+        bookSources.insertBookSource(name, url, user, pass, createdAt)
+        val id = bookSources.lastInsertBookSourceId().executeAsOneOrNull()?.max
+            ?: error("insertBookSource 未返回新行 id")
+        BookSource(id = id, name = name, baseUrl = url, username = user, password = pass, createdAt = createdAt)
+    }
+
+    suspend fun updateBookSource(
+        id: Long,
+        rawName: String,
+        rawUrl: String,
+        username: String? = null,
+        password: String? = null,
+    ) {
+        withContext(Dispatchers.IO) {
+            val name = rawName.trim()
+            require(name.isNotEmpty()) { "书库名称不能为空" }
+            val url = normalizeBookSourceUrl(rawUrl)
+            require(bookSources.bookSourceById(id).executeAsOneOrNull() != null) { "书库不存在" }
+            bookSources.updateBookSource(
+                name = name,
+                baseUrl = url,
+                username = username?.trim()?.ifEmpty { null },
+                password = password?.takeIf { it.isNotEmpty() },
+                id = id,
+            )
+        }
+    }
+
+    suspend fun deleteBookSource(id: Long) {
+        withContext(Dispatchers.IO) { bookSources.deleteBookSource(id) }
     }
 
     // ---- 阅读进度（S34a；schema v3） ----

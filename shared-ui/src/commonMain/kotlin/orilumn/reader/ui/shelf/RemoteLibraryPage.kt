@@ -1,0 +1,745 @@
+package orilumn.reader.ui.shelf
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import orilumn.reader.data.opds.OpdsClient
+import orilumn.reader.data.opds.OpdsEntry
+import orilumn.reader.data.opds.OpdsFeed
+import orilumn.reader.data.opds.OpdsFetchResult
+import orilumn.reader.data.opds.acquisitionLinks
+import orilumn.reader.data.opds.authorText
+import orilumn.reader.data.opds.formatLabel
+import orilumn.reader.data.opds.navigationHref
+import orilumn.reader.data.source.BookSource
+import orilumn.reader.data.source.normalizeBookSourceUrl
+import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.panel.PanelHLine
+import orilumn.reader.ui.theme.AppDialogMaxWidth
+import orilumn.reader.ui.theme.AppPalette
+import orilumn.reader.ui.theme.appPalette
+
+/** 添加/编辑书库弹窗的草稿；id 为 null 表示新建。 */
+private data class SourceEditorState(
+    val id: Long? = null,
+    val name: String = "",
+    val url: String = "",
+    val username: String = "",
+    val password: String = "",
+    val error: String? = null,
+)
+
+/** 远端目录的上一级位置：返回时恢复地址与页面标题。 */
+private data class FeedBackItem(val url: String, val title: String)
+
+private sealed interface OpdsUiState {
+    data object Idle : OpdsUiState
+    data object Loading : OpdsUiState
+    data class Loaded(val feed: OpdsFeed, val finalUrl: String) : OpdsUiState
+    data class Failed(val message: String) : OpdsUiState
+}
+
+/**
+ * 远程书库页（用户层·共享 UI）：书库链接列表（增删改）→ 点链接进入该服务器的 OPDS 主页，
+ * 逐级浏览导航 feed；数据读写走 [ShelfRepository]，HTTP 与解析走数据层 OpdsClient。
+ *
+ * 本页自己管理「书库列表 / 某书库目录」两级状态，注册在书架的左右滑动分页里；
+ * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+internal fun RemoteLibraryPage(
+    repository: ShelfRepository,
+    snackbarHostState: SnackbarHostState,
+    addRequestToken: Int,
+    pageActive: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val p = appPalette()
+    val client = remember { OpdsClient() }
+    val scope = rememberCoroutineScope()
+    val sources by remember(repository) { repository.bookSources() }.collectAsState(initial = emptyList())
+
+    var editor by remember { mutableStateOf<SourceEditorState?>(null) }
+    var savingSource by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<BookSource?>(null) }
+
+    var activeSource by remember { mutableStateOf<BookSource?>(null) }
+    var currentUrl by remember { mutableStateOf<String?>(null) }
+    var currentTitle by remember { mutableStateOf("") }
+    var backStack by remember { mutableStateOf<List<FeedBackItem>>(emptyList()) }
+    var reloadToken by remember { mutableStateOf(0) }
+    var feedState by remember { mutableStateOf<OpdsUiState>(OpdsUiState.Idle) }
+
+    // 底栏「添加书库」按钮在书架根组件里，用递增令牌触发这里的弹窗；
+    // 正在浏览某书库目录时先回到书库列表，避免弹窗盖在目录上、保存后不知去向。
+    LaunchedEffect(addRequestToken) {
+        if (addRequestToken > 0) {
+            savingSource = false
+            activeSource = null
+            currentUrl = null
+            currentTitle = ""
+            backStack = emptyList()
+            feedState = OpdsUiState.Idle
+            editor = SourceEditorState()
+        }
+    }
+
+    LaunchedEffect(activeSource, currentUrl, reloadToken) {
+        val source = activeSource ?: return@LaunchedEffect
+        val url = currentUrl ?: return@LaunchedEffect
+        feedState = OpdsUiState.Loading
+        feedState = when (val result = client.fetch(url, source.username, source.password)) {
+            is OpdsFetchResult.Success -> OpdsUiState.Loaded(result.feed, result.finalUrl)
+            is OpdsFetchResult.Failure -> OpdsUiState.Failed(result.message)
+        }
+    }
+
+    fun openSource(source: BookSource) {
+        activeSource = source
+        backStack = emptyList()
+        currentTitle = ""
+        currentUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
+        feedState = OpdsUiState.Idle
+        reloadToken++
+    }
+
+    fun goBackToSources() {
+        activeSource = null
+        currentUrl = null
+        currentTitle = ""
+        backStack = emptyList()
+        feedState = OpdsUiState.Idle
+    }
+
+    fun openEntry(entry: OpdsEntry) {
+        val href = entry.navigationHref ?: return
+        val fromUrl = currentUrl ?: return
+        backStack = backStack + FeedBackItem(fromUrl, currentTitle)
+        currentUrl = href
+        currentTitle = entry.title
+    }
+
+    fun goBack() {
+        val prev = backStack.lastOrNull()
+        if (prev == null) {
+            goBackToSources()
+        } else {
+            backStack = backStack.dropLast(1)
+            currentUrl = prev.url
+            currentTitle = prev.title
+        }
+    }
+
+    BackHandler(enabled = pageActive && enabled && activeSource != null) { goBack() }
+
+    fun saveEditor() {
+        val state = editor ?: return
+        if (savingSource) return
+        val name = state.name.trim()
+        val url = state.url.trim()
+        val missing = when {
+            name.isEmpty() -> "请输入书库名称"
+            url.isEmpty() -> "请输入书库地址"
+            else -> null
+        }
+        if (missing != null) {
+            editor = state.copy(error = missing)
+            return
+        }
+        savingSource = true
+        scope.launch {
+            runCatching {
+                if (state.id == null) {
+                    repository.createBookSource(name, url, state.username, state.password)
+                } else {
+                    repository.updateBookSource(state.id, name, url, state.username, state.password)
+                }
+            }.onSuccess {
+                savingSource = false
+                editor = null
+                snackbarHostState.showSnackbar(if (state.id == null) "已添加书库" else "已保存修改")
+            }.onFailure { error ->
+                savingSource = false
+                editor = state.copy(error = error.message ?: "保存失败")
+            }
+        }
+    }
+
+    fun confirmDelete() {
+        val source = deleting ?: return
+        deleting = null
+        scope.launch {
+            runCatching { repository.deleteBookSource(source.id) }
+                .onSuccess { snackbarHostState.showSnackbar("已删除书库「${source.name}」") }
+                .onFailure { snackbarHostState.showSnackbar("删除失败：${it.message ?: "未知错误"}") }
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        val source = activeSource
+        if (source == null) {
+            SourceList(
+                sources = sources,
+                enabled = enabled,
+                onOpen = { openSource(it) },
+                onEdit = { savingSource = false; editor = it.toEditorState() },
+                onDelete = { deleting = it },
+                onAdd = { savingSource = false; editor = SourceEditorState() },
+                p = p,
+            )
+        } else {
+            FeedBrowser(
+                source = source,
+                title = currentTitle,
+                state = feedState,
+                canGoBack = backStack.isNotEmpty(),
+                enabled = enabled,
+                onBack = { goBack() },
+                onRefresh = { reloadToken++ },
+                onOpenEntry = { openEntry(it) },
+                p = p,
+            )
+        }
+
+        editor?.let { state ->
+            SourceEditorDialog(
+                state = state,
+                saving = savingSource,
+                onChange = { editor = it.copy(error = null) },
+                onDismiss = { if (!savingSource) editor = null },
+                onConfirm = { saveEditor() },
+            )
+        }
+
+        deleting?.let { sourceToDelete ->
+            AlertDialog(
+                onDismissRequest = { deleting = null },
+                containerColor = p.panelBg,
+                titleContentColor = p.panelFg,
+                textContentColor = p.panelFg,
+                title = { Text("删除书库链接") },
+                text = {
+                    Text("确定删除「${sourceToDelete.name}」吗？只删除链接配置，不影响已下载到本地的书。")
+                },
+                confirmButton = { TextButton(onClick = { confirmDelete() }) { Text("删除") } },
+                dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+            )
+        }
+    }
+}
+
+private fun BookSource.toEditorState(): SourceEditorState = SourceEditorState(
+    id = id,
+    name = name,
+    url = baseUrl,
+    username = username.orEmpty(),
+    password = password.orEmpty(),
+)
+
+@Composable
+private fun SourceList(
+    sources: List<BookSource>,
+    enabled: Boolean,
+    onOpen: (BookSource) -> Unit,
+    onEdit: (BookSource) -> Unit,
+    onDelete: (BookSource) -> Unit,
+    onAdd: () -> Unit,
+    p: AppPalette,
+) {
+    if (sources.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("还没有书库链接", color = p.barFg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "点下方「添加书库」或下面的按钮，填入 OPDS 地址即可添加。",
+                    color = p.panelMuted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(16.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
+                        .clickable(enabled = enabled, onClick = onAdd)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text("添加书库", color = p.barFg, fontSize = 14.sp)
+                }
+            }
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Text(
+                "点击书库链接进入 OPDS 主页；左右滑动切换书架与远程书库。",
+                color = p.panelMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+        items(sources, key = { it.id }) { source ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.panelCardBg)
+                    .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
+                    .clickable(enabled = enabled) { onOpen(source) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = source.name,
+                            color = p.barFg,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = source.baseUrl,
+                            color = p.panelMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!source.username.isNullOrBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "已设置登录账号",
+                                color = p.panelMuted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "编辑",
+                        color = p.accent,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = enabled) { onEdit(source) }
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = "删除",
+                        color = Color(0xFFC0392B),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = enabled) { onDelete(source) }
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedBrowser(
+    source: BookSource,
+    title: String,
+    state: OpdsUiState,
+    canGoBack: Boolean,
+    enabled: Boolean,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenEntry: (OpdsEntry) -> Unit,
+    p: AppPalette,
+) {
+    val feedTitle = (state as? OpdsUiState.Loaded)?.feed?.title
+        ?.takeIf { it.isNotBlank() && it != "未命名书库" }
+    val displayTitle = title.ifEmpty { feedTitle ?: source.name }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .border(1.dp, p.barFg.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                    .clickable(enabled = enabled, onClick = onBack)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    AppIcons.ChevronLeft,
+                    contentDescription = null,
+                    tint = p.barFg,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(if (canGoBack) "上一级" else "返回", color = p.barFg, fontSize = 13.sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayTitle,
+                    color = p.barFg,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = source.name,
+                    color = p.panelMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = "刷新",
+                color = if (enabled) p.accent else p.panelMuted,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = enabled, onClick = onRefresh)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+        PanelHLine(p.divider)
+        when (state) {
+            OpdsUiState.Idle, OpdsUiState.Loading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = p.accent)
+                        Spacer(Modifier.height(10.dp))
+                        Text("正在加载目录…", color = p.panelMuted, fontSize = 13.sp)
+                    }
+                }
+            }
+            is OpdsUiState.Failed -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text("无法打开书库", color = p.barFg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = state.message,
+                            color = p.panelMuted,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
+                                .clickable(enabled = enabled, onClick = onRefresh)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text("重试", color = p.barFg, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+            is OpdsUiState.Loaded -> {
+                val entries = state.feed.entries
+                if (entries.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("这个目录里没有条目", color = p.panelMuted, fontSize = 14.sp)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        itemsIndexed(entries) { _, entry ->
+                            OpdsEntryRow(
+                                entry = entry,
+                                enabled = enabled,
+                                onClick = { onOpenEntry(entry) },
+                                p = p,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpdsEntryRow(
+    entry: OpdsEntry,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    p: AppPalette,
+) {
+    val hasNavigation = entry.navigationHref != null
+    val format = entry.formatLabel
+    val canClick = enabled && hasNavigation
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(p.panelCardBg)
+            .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
+            .clickable(enabled = canClick, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entry.title,
+                    color = p.barFg,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (entry.authors.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = entry.authorText,
+                        color = p.panelMuted,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (format != null) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .border(1.dp, p.panelBorder, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(format, color = p.panelMuted, fontSize = 11.sp)
+                }
+            }
+            if (hasNavigation) {
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    AppIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = p.panelMuted,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        val summary = entry.summary
+        if (!summary.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = summary,
+                color = p.panelMuted,
+                fontSize = 13.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (entry.categories.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = entry.categories.joinToString(" · "),
+                color = p.accent,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!hasNavigation && entry.acquisitionLinks.isNotEmpty()) {
+            // 已识别为可下载书目，但本版本远端页只负责浏览目录，不在列表里提供无效按钮。
+            Spacer(Modifier.height(4.dp))
+            Text("目录条目", color = p.panelMuted, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun SourceEditorDialog(
+    state: SourceEditorState,
+    saving: Boolean,
+    onChange: (SourceEditorState) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val p = appPalette()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.panelBg,
+        titleContentColor = p.panelFg,
+        textContentColor = p.panelFg,
+        title = { Text(if (state.id == null) "添加书库" else "编辑书库") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().widthIn(max = AppDialogMaxWidth),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SourceField(
+                    label = "名称",
+                    value = state.name,
+                    placeholder = "例如：我的书库",
+                    enabled = !saving,
+                    p = p,
+                    onValueChange = { onChange(state.copy(name = it)) },
+                )
+                SourceField(
+                    label = "地址",
+                    value = state.url,
+                    placeholder = "http://192.168.1.2:8080/opds",
+                    enabled = !saving,
+                    p = p,
+                    keyboardType = KeyboardType.Uri,
+                    onValueChange = { onChange(state.copy(url = it)) },
+                )
+                SourceField(
+                    label = "用户名（可选）",
+                    value = state.username,
+                    placeholder = "匿名访问可留空",
+                    enabled = !saving,
+                    p = p,
+                    onValueChange = { onChange(state.copy(username = it)) },
+                )
+                SourceField(
+                    label = "密码（可选）",
+                    value = state.password,
+                    placeholder = "仅保存在本机",
+                    enabled = !saving,
+                    p = p,
+                    password = true,
+                    imeAction = ImeAction.Done,
+                    onValueChange = { onChange(state.copy(password = it)) },
+                    onDone = { if (!saving) onConfirm() },
+                )
+                state.error?.let { error ->
+                    Text(error, color = Color(0xFFC0392B), fontSize = 13.sp)
+                }
+                Text(
+                    "地址以 http:// 或 https:// 开头；未写协议时自动补 http://。",
+                    color = p.panelMuted,
+                    fontSize = 11.sp,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = !saving) {
+                Text(if (state.id == null) "添加" else "保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun SourceField(
+    label: String,
+    value: String,
+    placeholder: String,
+    enabled: Boolean,
+    p: AppPalette,
+    onValueChange: (String) -> Unit,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    password: Boolean = false,
+    imeAction: ImeAction = ImeAction.Next,
+    onDone: () -> Unit = {},
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(label, color = p.panelMuted, fontSize = 12.sp)
+        Spacer(Modifier.height(4.dp))
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = true,
+            textStyle = TextStyle(
+                color = if (enabled) p.panelFg else p.panelMuted,
+                fontSize = 15.sp,
+            ),
+            cursorBrush = SolidColor(p.panelFg),
+            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(p.panelCardBg, RoundedCornerShape(6.dp))
+                .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            decorationBox = { innerTextField ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) {
+                        Text(placeholder, color = p.placeholderFg, fontSize = 15.sp)
+                    }
+                    innerTextField()
+                }
+            },
+        )
+    }
+}

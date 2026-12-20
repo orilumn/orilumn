@@ -1,0 +1,36 @@
+-- 书库源（schema v20；迁移见 19.sqm）：远程书库链接（OPDS 地址与可选 Basic 认证）。
+-- 只存配置，不改 books；密码仅存本机，界面不展示明文。
+
+CREATE TABLE book_sources(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  baseUrl TEXT NOT NULL,
+  username TEXT,
+  password TEXT,
+  createdAt INTEGER NOT NULL
+);
+
+observeBookSources:
+SELECT id, name, baseUrl, username, password, createdAt FROM book_sources
+ORDER BY name COLLATE NOCASE ASC, id ASC;
+
+allBookSources:
+SELECT id, name, baseUrl, username, password, createdAt FROM book_sources
+ORDER BY name COLLATE NOCASE ASC, id ASC;
+
+bookSourceById:
+SELECT id, name, baseUrl, username, password, createdAt FROM book_sources
+WHERE id = ?;
+
+insertBookSource:
+INSERT INTO book_sources(name, baseUrl, username, password, createdAt)
+VALUES (?, ?, ?, ?, ?);
+
+updateBookSource:
+UPDATE book_sources SET name = ?, baseUrl = ?, username = ?, password = ? WHERE id = ?;
+
+deleteBookSource:
+DELETE FROM book_sources WHERE id = ?;
+
+lastInsertBookSourceId:
+SELECT max(id) FROM book_sources;

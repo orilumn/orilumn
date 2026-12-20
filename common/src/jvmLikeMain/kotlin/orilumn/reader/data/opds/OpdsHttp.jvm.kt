@@ -1,0 +1,93 @@
+package orilumn.reader.data.opds
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okio.ByteString.Companion.encodeUtf8
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** JVM 系平台实际：HttpURLConnection，支持 Basic 认证与跨协议重定向。 */
+actual fun createOpdsHttpTransport(): OpdsHttpTransport = JvmOpdsHttpTransport()
+
+private class JvmOpdsHttpTransport : OpdsHttpTransport {
+    override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
+        withContext(Dispatchers.IO) { execute(url, username, password) }
+
+    private fun execute(initialUrl: String, username: String?, password: String?): OpdsHttpResult {
+        var current = initialUrl
+        var redirects = 0
+        try {
+            while (true) {
+                val connection = (URL(current).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
+                    setRequestProperty(
+                        "Accept",
+                        "application/atom+xml, application/opds+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+                    )
+                    setRequestProperty("Accept-Encoding", "identity")
+                    setRequestProperty("User-Agent", "Orilumn")
+                    if (!username.isNullOrEmpty() || !password.isNullOrEmpty()) {
+                        val token = "${username.orEmpty()}:${password.orEmpty()}".encodeUtf8().base64()
+                        setRequestProperty("Authorization", "Basic $token")
+                    }
+                }
+                try {
+                    val code = connection.responseCode
+                    if (code in 300..399) {
+                        val location = connection.getHeaderField("Location")
+                        if (location.isNullOrBlank()) {
+                            return OpdsHttpResult.Failure("服务器重定向缺少地址（HTTP $code）")
+                        }
+                        if (redirects >= 5) {
+                            return OpdsHttpResult.Failure("重定向次数过多")
+                        }
+                        current = resolveUrl(current, location)
+                        redirects++
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        return OpdsHttpResult.Failure(httpErrorMessage(code))
+                    }
+                    val contentType = connection.contentType
+                    val charsetName = contentType
+                        ?.substringAfter("charset=", "")
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.trim('"')
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: "UTF-8"
+                    val body = connection.inputStream.use { stream ->
+                        String(stream.readBytes(), charset(charsetName))
+                    }
+                    return OpdsHttpResult.Success(
+                        OpdsHttpResponse(
+                            status = code,
+                            body = body,
+                            contentType = contentType,
+                            finalUrl = current,
+                        ),
+                    )
+                } finally {
+                    connection.disconnect()
+                }
+            }
+        } catch (e: IOException) {
+            return OpdsHttpResult.Failure("网络连接失败：${e.message ?: "无法连接服务器"}")
+        } catch (e: IllegalArgumentException) {
+            return OpdsHttpResult.Failure("书库地址无效：${e.message ?: "格式不正确"}")
+        }
+    }
+
+    private fun charset(name: String): java.nio.charset.Charset =
+        runCatching { java.nio.charset.Charset.forName(name) }.getOrDefault(Charsets.UTF_8)
+
+    private fun httpErrorMessage(code: Int): String = when (code) {
+        401, 403 -> "认证失败（HTTP $code）"
+        404 -> "书库地址不存在（HTTP 404）"
+        else -> "服务器返回 HTTP $code"
+    }
+}

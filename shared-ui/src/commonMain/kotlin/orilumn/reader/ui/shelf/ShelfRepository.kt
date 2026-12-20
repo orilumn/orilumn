@@ -1,6 +1,7 @@
 package orilumn.reader.ui.shelf
 
 import kotlinx.coroutines.flow.Flow
+import orilumn.reader.data.source.BookSource
 
 /**
  * 书架数据源抽象：shared-ui 不依赖宿主数据库实现（Android/桌面均由 SQLDelight 的 LibraryDb 按此契约提供）。
@@ -35,4 +36,29 @@ interface ShelfRepository {
 
     /** 记录一次「打开阅读」时间戳（刷新「阅读优先」排序）。 */
     suspend fun touchRead(id: Long)
+
+    // ---- 远程书库（书库源链接；共享数据层 BookSource） ----
+
+    /** 已配置的远程书库链接流（按名称忽略大小写排序）。 */
+    fun bookSources(): Flow<List<BookSource>>
+
+    /** 新建书库链接；名称空或地址不合法抛 IllegalArgumentException。 */
+    suspend fun createBookSource(
+        name: String,
+        url: String,
+        username: String? = null,
+        password: String? = null,
+    ): BookSource
+
+    /** 编辑书库链接（id 不存在抛 IllegalArgumentException）。 */
+    suspend fun updateBookSource(
+        id: Long,
+        name: String,
+        url: String,
+        username: String? = null,
+        password: String? = null,
+    )
+
+    /** 删除书库链接：只删配置，本地书与阅读记录不受影响。 */
+    suspend fun deleteBookSource(id: Long)
 }

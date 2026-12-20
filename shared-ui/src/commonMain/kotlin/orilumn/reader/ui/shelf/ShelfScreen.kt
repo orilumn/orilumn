@@ -39,6 +39,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -164,6 +166,11 @@ fun ShelfScreen(
     val shelfPanelPalette = readerPanelPalette(p.dark)
     val tagInputBg = LightFieldBg
     val shelfPanelBg = shelfPanelPalette.bg
+    // 书架（本地）↔ 远程书库（书库链接与 OPDS 目录）左右滑动分页。
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val currentPage = pagerState.currentPage
+    val onShelfPage = currentPage == 0
+    var remoteAddToken by remember { mutableStateOf(0) }
     var settingsOpen by remember { mutableStateOf(false) }
     var fileManagerRequest by remember { mutableStateOf<FileManagerRequest?>(null) }
     // 抽屉打开时底层书架整体不可交互：遮罩挡住指针，这里同时关掉按钮/书目的点击与键盘焦点。
@@ -585,7 +592,15 @@ fun ShelfScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Start,
                     ) {
-                        if (editMode) {
+                        if (!onShelfPage) {
+                            Text(
+                                text = "远程书库",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.barFg,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else if (editMode) {
                             BackChip {
                                 if (shelfInteractive) {
                                     editMode = false
@@ -636,7 +651,7 @@ fun ShelfScreen(
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
-                        if (editMode) {
+                        if (onShelfPage && editMode) {
                             Spacer(modifier = Modifier.weight(1f))
                             // 编辑态也要能切分类，否则只能退出编辑再筛，选中状态会白选。
                             ShelfTagFilterControl(
@@ -667,7 +682,16 @@ fun ShelfScreen(
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
                     Row(modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                        if (editMode) {
+                        if (!onShelfPage) {
+                            BottomBarToolItem(
+                                icon = ShelfIcons.Import, label = "添加书库", enabled = shelfInteractive,
+                                onClick = { remoteAddToken++ },
+                            )
+                            BottomBarToolItem(
+                                icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
+                                onClick = { settingsOpen = true },
+                            )
+                        } else if (editMode) {
                             BottomBarToolItem(
                                 icon = ShelfIcons.SelectAll,
                                 label = "全选",
@@ -753,6 +777,13 @@ fun ShelfScreen(
             },
         ) { padding ->
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    userScrollEnabled = shelfInteractive && !editMode,
+                    beyondViewportPageCount = 1,
+                ) { page ->
+                    if (page == 0) {
                 if (books.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -835,9 +866,20 @@ fun ShelfScreen(
                         }
                     }
                 }
+                    } else {
+                        RemoteLibraryPage(
+                            repository = repository,
+                            snackbarHostState = snackbarHostState,
+                            addRequestToken = remoteAddToken,
+                            pageActive = !onShelfPage,
+                            enabled = shelfInteractive && !onShelfPage,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
 
                 // 顶部导入进度提示：纯透明覆盖层，不拦截触摸
-                if (importing) {
+                if (importing && onShelfPage) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Box(
                             modifier = Modifier

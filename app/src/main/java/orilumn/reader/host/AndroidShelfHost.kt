@@ -68,6 +68,25 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
     override suspend fun replaceBookTags(bookId: Long, tagIds: Set<Long>) =
         delegate.replaceBookTags(bookId, tagIds)
 
+    override fun bookSources(): Flow<List<orilumn.reader.data.source.BookSource>> = delegate.bookSources()
+
+    override suspend fun createBookSource(
+        name: String,
+        url: String,
+        username: String?,
+        password: String?,
+    ): orilumn.reader.data.source.BookSource = delegate.createBookSource(name, url, username, password)
+
+    override suspend fun updateBookSource(
+        id: Long,
+        name: String,
+        url: String,
+        username: String?,
+        password: String?,
+    ) = delegate.updateBookSource(id, name, url, username, password)
+
+    override suspend fun deleteBookSource(id: Long) = delegate.deleteBookSource(id)
+
     private fun orilumn.reader.data.book.BookTag.toShelf(): ShelfTag = ShelfTag(id = id, name = name)
 
     private fun orilumn.reader.data.book.BookTagLink.toShelf(): ShelfBookTagLink =

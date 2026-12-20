@@ -1,0 +1,163 @@
+package orilumn.reader.data.opds
+
+import kotlinx.coroutines.runBlocking
+import orilumn.reader.data.source.normalizeBookSourceUrl
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OpdsParserTest {
+
+    @Test
+    fun parsesAtomFeedWithRelativeLinksAndMetadata() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom" xmlns:xlink="http://www.w3.org/1999/xlink">
+              <id>urn:root</id>
+              <title>我的 &lt;b&gt;书库&lt;/b&gt;</title>
+              <updated>2026-12-20T00:00:00Z</updated>
+              <link rel="self" href="/opds" type="application/atom+xml"/>
+              <entry>
+                <id>urn:cat:1</id>
+                <title> 分类一 </title>
+                <link rel="subsection" href="categories/1" type="application/atom+xml;profile=opds-catalog"/>
+                <link rel="alternate" href="categories/1/alternate"/>
+                <summary type="html">&lt;p&gt;第一行&lt;/p&gt;&lt;p&gt;第二行&lt;/p&gt;</summary>
+                <category term="fiction" label="小说"/>
+              </entry>
+              <entry>
+                <id>urn:book:2</id>
+                <title>一本书</title>
+                <author><name>作者甲</name></author>
+                <author><name>作者乙</name></author>
+                <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/download/2.epub"/>
+                <link xlink:href="cover/2.jpg" rel="http://opds-spec.org/image" type="image/jpeg"/>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val feed = OpdsParser().parse(xml, "https://lib.example/opds/")
+
+        assertEquals("urn:root", feed.id)
+        assertEquals("我的 书库", feed.title)
+        assertEquals("https://lib.example/opds", feed.links.single().href)
+        assertEquals(2, feed.entries.size)
+
+        val cat = feed.entries[0]
+        assertEquals("分类一", cat.title)
+        assertEquals("https://lib.example/opds/categories/1", cat.navigationHref)
+        assertEquals("第一行 第二行", cat.summary)
+        assertEquals(listOf("小说"), cat.categories)
+        assertTrue(cat.acquisitionLinks.isEmpty())
+
+        val book = feed.entries[1]
+        assertEquals("作者甲、作者乙", book.authorText)
+        assertNull(book.navigationHref)
+        assertEquals("EPUB", book.formatLabel)
+        val downloads = book.acquisitionLinks
+        assertEquals(1, downloads.size)
+        assertEquals("https://lib.example/download/2.epub", downloads.single().href)
+        // xlink:href 也能取到，并相对 feed 地址解析成绝对地址。
+        val cover = book.links.first { it.rel == "http://opds-spec.org/image" }
+        assertEquals("https://lib.example/opds/cover/2.jpg", cover.href)
+    }
+
+    @Test
+    fun xlinkPrefixedHrefIsRead() {
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom" xmlns:xl="http://www.w3.org/1999/xlink">
+              <title>库</title>
+              <entry>
+                <title>子目录</title>
+                <link rel="subsection" xl:href="sub/" type="application/atom+xml"/>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val feed = OpdsParser().parse(xml, "http://host:8080/opds/")
+
+        assertEquals("http://host:8080/opds/sub/", feed.entries.single().navigationHref)
+    }
+
+    @Test
+    fun invalidRootOrMalformedXmlIsRejected() {
+        val parser = OpdsParser()
+        val notFeed = runCatching { parser.parse("<html><body>no</body></html>", "http://x/") }.exceptionOrNull()
+        assertTrue(notFeed is OpdsFormatException)
+        val malformed = runCatching { parser.parse("<feed><title>broken", "http://x/") }.exceptionOrNull()
+        assertTrue(malformed is OpdsFormatException)
+    }
+
+    @Test
+    fun resolveUrlHandlesAllRelativeForms() {
+        val base = "https://example.com:8443/base/dir/feed.xml?x=1#top"
+        assertEquals("http://other/a", resolveUrl(base, "http://other/a"))
+        assertEquals("https://cdn.example/a", resolveUrl(base, "//cdn.example/a"))
+        assertEquals("https://example.com:8443/root?q=2", resolveUrl(base, "/root?q=2"))
+        assertEquals("https://example.com:8443/base/dir/next", resolveUrl(base, "next"))
+        assertEquals("https://example.com:8443/base/up", resolveUrl(base, "../up"))
+        assertEquals("https://example.com:8443/base/dir/", resolveUrl(base, "./"))
+        assertEquals("https://example.com:8443/base/dir/feed.xml?y=2", resolveUrl(base, "?y=2"))
+        assertEquals("https://example.com:8443/base/dir/feed.xml?x=1#part", resolveUrl(base, "#part"))
+    }
+
+    @Test
+    fun bookSourceUrlNormalization() {
+        assertEquals("http://192.168.1.2:8080/opds", normalizeBookSourceUrl(" 192.168.1.2:8080/opds "))
+        assertEquals("https://example.com/", normalizeBookSourceUrl("https://example.com/"))
+        assertEquals("HTTP://example.com/opds", normalizeBookSourceUrl("HTTP://example.com/opds"))
+
+        val empty = runCatching { normalizeBookSourceUrl("   ") }.exceptionOrNull()
+        assertTrue(empty is IllegalArgumentException)
+        val ftp = runCatching { normalizeBookSourceUrl("ftp://example.com/") }.exceptionOrNull()
+        assertTrue(ftp is IllegalArgumentException)
+        val spaces = runCatching { normalizeBookSourceUrl("http://example.com/a b") }.exceptionOrNull()
+        assertTrue(spaces is IllegalArgumentException)
+    }
+
+    @Test
+    fun clientUsesFinalUrlForRelativeLinksAndReportsFailures() = runBlocking {
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>主页</title>
+              <entry><title>子目录</title><link rel="subsection" href="sub"/></entry>
+            </feed>
+        """.trimIndent()
+        var seenUrl: String? = null
+        var seenUser: String? = null
+        var seenPass: String? = null
+        val okTransport = object : OpdsHttpTransport {
+            override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult {
+                seenUrl = url
+                seenUser = username
+                seenPass = password
+                return OpdsHttpResult.Success(
+                    OpdsHttpResponse(200, xml, "application/atom+xml", "https://final.example/opds/"),
+                )
+            }
+        }
+        val success = OpdsClient(okTransport).fetch("final.example/opds", "alice", "pw")
+        assertTrue(success is OpdsFetchResult.Success)
+        val loaded = success as OpdsFetchResult.Success
+        assertEquals("https://final.example/opds/", loaded.finalUrl)
+        assertEquals("https://final.example/opds/sub", loaded.feed.entries.single().navigationHref)
+        assertEquals("http://final.example/opds", seenUrl)
+        assertEquals("alice", seenUser)
+        assertEquals("pw", seenPass)
+
+        val networkFailure = OpdsClient(object : OpdsHttpTransport {
+            override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
+                OpdsHttpResult.Failure("网络连接失败")
+        }).fetch("http://x/")
+        assertEquals(OpdsFetchResult.Failure("网络连接失败"), networkFailure)
+
+        val badFormat = OpdsClient(object : OpdsHttpTransport {
+            override suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult =
+                OpdsHttpResult.Success(OpdsHttpResponse(200, "<html/>", null, url))
+        }).fetch("http://x/")
+        assertTrue(badFormat is OpdsFetchResult.Failure)
+        assertNotNull((badFormat as OpdsFetchResult.Failure).message)
+    }
+}

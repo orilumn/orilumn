@@ -201,6 +201,50 @@ private class FakeRepo(private val existing: List<ShelfBook>) : ShelfRepository 
     override suspend fun allBooks(): List<ShelfBook> = existing
     override suspend fun delete(id: Long) {}
     override suspend fun touchRead(id: Long) {}
+
+    private val sources = mutableListOf<orilumn.reader.data.source.BookSource>()
+
+    override fun bookSources(): Flow<List<orilumn.reader.data.source.BookSource>> = flowOf(sources.toList())
+
+    override suspend fun createBookSource(
+        name: String,
+        url: String,
+        username: String?,
+        password: String?,
+    ): orilumn.reader.data.source.BookSource {
+        val source = orilumn.reader.data.source.BookSource(
+            id = (sources.maxOfOrNull { it.id } ?: 0L) + 1L,
+            name = name.trim(),
+            baseUrl = orilumn.reader.data.source.normalizeBookSourceUrl(url),
+            username = username,
+            password = password,
+            createdAt = 1L,
+        )
+        sources += source
+        return source
+    }
+
+    override suspend fun updateBookSource(
+        id: Long,
+        name: String,
+        url: String,
+        username: String?,
+        password: String?,
+    ) {
+        val index = sources.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            sources[index] = sources[index].copy(
+                name = name.trim(),
+                baseUrl = orilumn.reader.data.source.normalizeBookSourceUrl(url),
+                username = username,
+                password = password,
+            )
+        }
+    }
+
+    override suspend fun deleteBookSource(id: Long) {
+        sources.removeAll { it.id == id }
+    }
 }
 
 private class FakeHost(

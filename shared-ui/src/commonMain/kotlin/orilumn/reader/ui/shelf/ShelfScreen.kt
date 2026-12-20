@@ -122,6 +122,7 @@ import orilumn.reader.ui.reader.SwipeRevealRow
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.SelectionGold
+import orilumn.reader.ui.theme.SelectedScrim
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.selectionFrame
 
@@ -632,8 +633,8 @@ fun ShelfScreen(
                     ) {
                         if (!onShelfPage) {
                             if (remoteSelecting) {
-                                // 选中态顶栏与书架编辑态同款：返回帽退出选中，标题改「编辑书库」。
-                                BackChip { remoteSelectedIds = emptySet() }
+                                // 选中态顶栏与书架编辑态同款：返回帽退出选中（去向后仍是远程书库，文案随之一改），标题改「编辑书库」。
+                                BackChip(label = "远程书库") { remoteSelectedIds = emptySet() }
                                 Text(
                                     text = "编辑书库",
                                     color = p.barFg,
@@ -1403,9 +1404,6 @@ private fun CoverThumb(
         }
     }
 }
-
-/** 选中遮罩：约 38% 黑，压暗封面（网格里连同书名），封面与选中金色接近时也能分辨。 */
-private val SelectedScrim = Color(0x61000000)
 
 /** 网格条目：2:3 封面 + 下方书名；编辑态整格压暗并套金色粗框，不再用封面角落的圆圈。 */
 @Composable

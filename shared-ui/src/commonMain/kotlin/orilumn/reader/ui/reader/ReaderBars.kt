@@ -176,7 +176,7 @@ fun ReaderBars(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BackChip(onBack)
+                        BackChip(onClick = onBack)
                         Text(
                             text = bookTitle, color = p.barFg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
@@ -254,9 +254,9 @@ fun ReaderBars(
     }
 }
 
-/** 顶栏「书架」返回键：左侧用项目目录的左箭头图标，描边圆角，按下变灰。 */
+/** 顶栏返回键：左侧用项目目录的左箭头图标，描边圆角，按下变灰。默认文案「书架」，去向后不是书架的调用方自带 label。 */
 @Composable
-fun BackChip(onClick: () -> Unit) {
+fun BackChip(label: String = "书架", onClick: () -> Unit) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -278,7 +278,7 @@ fun BackChip(onClick: () -> Unit) {
             tint = p.barFg,
             modifier = Modifier.size(18.dp),
         )
-        Text("书架", color = p.barFg, fontSize = 14.sp)
+        Text(label, color = p.barFg, fontSize = 14.sp)
     }
 }
 

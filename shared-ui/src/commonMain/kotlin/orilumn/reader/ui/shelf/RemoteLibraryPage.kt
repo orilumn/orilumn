@@ -81,6 +81,8 @@ import orilumn.reader.ui.imageBitmapOf
 import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
+import orilumn.reader.ui.theme.SelectedScrim
+import orilumn.reader.ui.theme.SelectionGold
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.selectionFrame
 
@@ -504,7 +506,7 @@ private fun SourceList(
 /**
  * 网格条目：2:3 占位瓦片——有 logo 显示 logo，缺失时书库名居中当图标；
  * 瓦片下方书库名与地址；瓦片右下角编辑按钮（独立点击点，与整瓦片勾选/进入不冲突）。
- * 选中金框套在瓦片上（与书架网格封面同款位置）。
+ * 选中样式与书架网格条目完全一致：金色粗框套整格（8dp）+ 约 38% 黑遮罩盖整格，无底色变化。
  */
 @Composable
 private fun SourceGridItem(
@@ -520,22 +522,29 @@ private fun SourceGridItem(
 ) {
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Column(
+        Box(
             modifier = Modifier
                 .width(tileWidth)
+                // 金框套整格（瓦片+书库名+地址），与书架网格条目同款位置、颜色与圆角。
+                .then(
+                    if (selected) {
+                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionGold)
+                    } else {
+                        Modifier
+                    }
+                )
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (selected) p.pressed else p.panelCardBg)
-                    .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
-                    // 金框外扩画在瓦片边界外，瓦片自身不 clip，避免切掉描边。
-                    .then(if (selected) Modifier.selectionFrame(cornerRadius = 6.dp) else Modifier),
-                contentAlignment = Alignment.Center,
-            ) {
+            Column(modifier = Modifier.width(tileWidth)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(p.panelCardBg)
+                        .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
                 if (logo != null) {
                     Image(
                         bitmap = logo,
@@ -589,6 +598,16 @@ private fun SourceGridItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            }
+            // 选中遮罩：整格压暗（瓦片+书库名+地址），与书架网格条目同款；金框已由 selectionFrame 画在格子边界外。
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SelectedScrim),
+                )
+            }
         }
     }
 }

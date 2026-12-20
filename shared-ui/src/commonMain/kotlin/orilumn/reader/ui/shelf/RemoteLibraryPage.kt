@@ -127,6 +127,10 @@ private sealed interface OpdsUiState {
     data class Failed(val message: String) : OpdsUiState
 }
 
+/** 目录内容判定：条目里有导航链接（进子目录）即视为非图书分类目录——仅列表模式呈现。 */
+internal val OpdsFeed.isDirectoryFeed: Boolean
+    get() = entries.any { it.navigationHref != null }
+
 /**
  * 远程书库页（用户层·共享 UI）：书库链接列表（增删改）→ 点链接进入该服务器的 OPDS 主页，
  * 逐级浏览导航 feed；数据读写走 [ShelfRepository]，HTTP 与解析走数据层 OpdsClient。
@@ -300,17 +304,22 @@ internal fun RemoteLibraryPage(
         onFeedHeaderChange(serverName.ifEmpty { feedTitle ?: "远程书库" })
     }
 
-    // 向宿主上报当前目录内容是不是非图书分类（导航条目）：是则宿主强制列表模式。
+    // 向宿主上报当前目录内容是不是非图书分类（导航条目）：是则宿主禁用视图切换；
+    // 回书库首页时解除，首页恢复用户视图。页面渲染侧另按同口径（[isDirectoryFeed]）
+    // 同步判列表模式、不等本上报——否则目录内容先画一帧网格、上报到了才切列表，闪一下。
     // 目录浏览没有额外的分类层——服务器给什么目录就呈现什么（默认行为）。
     // 没落在根目录且还没见过根目录内容时补抓一次根目录，只为顶栏服务器名；
     // 一次进源只补抓一次。
     LaunchedEffect(feedState, currentUrl, activeSource) {
-        val source = activeSource ?: return@LaunchedEffect
+        val source = activeSource ?: run {
+            onFeedDirectoriesChange(false)
+            return@LaunchedEffect
+        }
         val url = currentUrl ?: return@LaunchedEffect
         // 加载中不上报：维持跳转前的值，「正在加载目录…」期间顶栏不闪。
         if (feedState is OpdsUiState.Loading) return@LaunchedEffect
         val feed = (feedState as? OpdsUiState.Loaded)?.feed
-        onFeedDirectoriesChange(feed?.entries?.any { it.navigationHref != null } == true)
+        onFeedDirectoriesChange(feed?.isDirectoryFeed == true)
         val rootUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
         // 落在根目录：服务器名已由加载 effect 取过，根目录内容也算见过，不用补抓。
         if (url == rootUrl) rootProbeDone = true
@@ -1034,6 +1043,9 @@ private fun FeedBrowser(
             }
             is OpdsUiState.Loaded -> {
                 val entries = state.feed.entries
+                // 目录内容同步判列表（与宿主上报同口径 [isDirectoryFeed]）：有导航条目就
+                // 不出网格，不等宿主标记回传——否则首帧按网格画、标记到了才切列表，闪一下。
+                val effectiveView = if (state.feed.isDirectoryFeed) ShelfView.CoverList else view
                 // 翻页入口在宿主底栏「下一页」（「搜索」右侧），本页只渲染内容；
                 // 加载期间宿主递上一页过来（内容不空白、页面只变一次）；滚动状态按
                 // finalUrl 键控（网格/列表各一份）：新页到手即重建、自然回到顶部，
@@ -1066,7 +1078,7 @@ private fun FeedBrowser(
                                 )
                             }
                         }
-                    } else if (view == ShelfView.Grid) {
+                    } else if (effectiveView == ShelfView.Grid) {
                         // 与书架网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽，格内居中。
                         LazyVerticalGrid(
                             state = gridState,

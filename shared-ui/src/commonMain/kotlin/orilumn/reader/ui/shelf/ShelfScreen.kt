@@ -972,6 +972,7 @@ fun ShelfScreen(
                     } else {
                         RemoteLibraryPage(
                             repository = repository,
+                            host = host,
                             snackbarHostState = snackbarHostState,
                             addRequestToken = remoteAddToken,
                             pageActive = !onShelfPage,

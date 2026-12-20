@@ -105,6 +105,16 @@ val OpdsEntry.coverHref: String?
 val OpdsEntry.acquisitionLinks: List<OpdsLink>
     get() = links.filter { it.rel?.contains("acquisition", ignoreCase = true) == true }
 
+/**
+ * EPUB 下载链接（首期只收 EPUB，承接方案 §8）：类型 `application/epub+zip` 的第一条
+ * acquisition 链接（分号后的参数如 charset 截掉再比）；服务器没给 EPUB 链接返回 null，
+ * 调用方据此不显示下载入口。href 已由解析器解析成绝对地址。
+ */
+val OpdsEntry.epubAcquisition: OpdsLink?
+    get() = acquisitionLinks.firstOrNull {
+        it.type?.substringBefore(';')?.trim()?.lowercase() == "application/epub+zip"
+    }
+
 /** 下载格式短标签（EPUB / PDF 等）；没有类型信息时返回 null。 */
 val OpdsEntry.formatLabel: String?
     get() {

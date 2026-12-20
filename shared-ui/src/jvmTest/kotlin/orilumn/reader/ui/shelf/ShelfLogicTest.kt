@@ -3,6 +3,7 @@ package orilumn.reader.ui.shelf
 import androidx.compose.ui.graphics.ImageBitmap
 import io.github.vinceglb.filekit.PlatformFile
 import io.github.vinceglb.filekit.name
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -14,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** S27 书架纯逻辑单测：摘要文案 / 排序 / 同名判定 / 导入编排（重复聚合·覆盖语义）。 */
+/** S27 书架纯逻辑单测：摘要文案 / 排序 / 同名判定 / 导入编排（重复聚合·覆盖语义）/ 远程下载导入编排。 */
 class ShelfLogicTest {
 
     private fun pf(name: String) = PlatformFile(File("/tmp/$name"))
@@ -163,15 +164,151 @@ class ShelfLogicTest {
         assertEquals(1, fail)
         assertEquals(listOf("a.epub" to true, "b.epub" to true), host.importCalls)
     }
+
+    @Test
+    fun remoteDownload_importsRecordsLinkAndDiscardsTemp() = runBlocking {
+        val repo = FakeRepo(emptyList())
+        val host = FakeHost(
+            scanMap = mapOf("book.epub" to ScannedShelfBook("书一", "作者")),
+            importOk = setOf("book.epub"),
+            onImported = { repo.bookList += ShelfBook(42, "书一", "作者", "/lib/book.epub") },
+        )
+        val progress = mutableListOf<Pair<Long, Long?>>()
+        var discarded = 0
+        val outcome = RemoteBookDownloader(
+            repository = repo,
+            host = host,
+            fetchToTemp = { onProgress ->
+                onProgress(50, 100)
+                TempFileDownload("/tmp/book.epub")
+            },
+            discardTemp = { discarded++ },
+        ).run(sourceId = 7, remoteId = "urn:uuid:1", onProgress = { w, t -> progress += w to t })
+
+        assertEquals(RemoteDownloadOutcome.Imported, outcome)
+        // 无重复 → overwrite=false 导入；进度透传；临时文件清理。
+        assertEquals(listOf("book.epub" to false), host.importCalls)
+        assertEquals(listOf(50L to 100L), progress)
+        assertEquals(listOf(SourceLinkRecord(42, 7, "urn:uuid:1", "epub")), repo.linkRecords)
+        assertEquals(1, discarded)
+    }
+
+    @Test
+    fun remoteDownload_duplicateOverwriteImportsWithFlag() = runBlocking {
+        val repo = FakeRepo(listOf(ShelfBook(1, "已有书", "作者A", "/x.epub")))
+        val host = FakeHost(
+            scanMap = mapOf("dup.epub" to ScannedShelfBook("已有书", "作者A")),
+            importOk = setOf("dup.epub"),
+            // 覆盖语义：宿主先删旧书再进新书，库里始终只有一本同名。
+            onImported = {
+                repo.bookList.removeAll { it.sameBookAs("已有书", "作者A") }
+                repo.bookList += ShelfBook(2, "已有书", "作者A", "/lib/dup.epub")
+            },
+        )
+        val asked = mutableListOf<String>()
+        val outcome = RemoteBookDownloader(repo, host, { TempFileDownload("/tmp/dup.epub") }, {})
+            .run(sourceId = 3, remoteId = "urn:uuid:2", onDuplicate = { asked += it.title; true })
+
+        assertEquals(RemoteDownloadOutcome.Imported, outcome)
+        assertEquals(listOf("已有书"), asked)
+        assertEquals(listOf("dup.epub" to true), host.importCalls)
+        assertEquals(listOf(SourceLinkRecord(2, 3, "urn:uuid:2", "epub")), repo.linkRecords)
+    }
+
+    @Test
+    fun remoteDownload_duplicateSkippedCancelsWithoutImport() = runBlocking {
+        val repo = FakeRepo(listOf(ShelfBook(1, "已有书", null, "/x.epub")))
+        val host = FakeHost(scanMap = mapOf("dup.epub" to ScannedShelfBook("已有书", null)), importOk = setOf("dup.epub"))
+        var discarded = 0
+        val outcome = RemoteBookDownloader(repo, host, { TempFileDownload("/tmp/dup.epub") }, { discarded++ })
+            .run(sourceId = 3, remoteId = "urn:uuid:3", onDuplicate = { false })
+
+        // 用户选「跳过」：不导入、记取消，临时文件照样清理。
+        assertEquals(RemoteDownloadOutcome.Cancelled, outcome)
+        assertTrue(host.importCalls.isEmpty())
+        assertEquals(1, discarded)
+    }
+
+    @Test
+    fun remoteDownload_fetchFailureReportsMessageAndTouchesNothing() = runBlocking {
+        val repo = FakeRepo(emptyList())
+        val host = FakeHost(emptyMap(), emptySet())
+        var discarded = 0
+        val outcome = RemoteBookDownloader(repo, host, { TempFileDownload(null, "404") }, { discarded++ })
+            .run(sourceId = 1, remoteId = "urn:uuid:4")
+
+        assertEquals(RemoteDownloadOutcome.Failed("404"), outcome)
+        assertTrue(host.importCalls.isEmpty())
+        assertEquals(1, discarded)
+    }
+
+    @Test
+    fun remoteDownload_scanFailureReportsAndDiscards() = runBlocking {
+        val repo = FakeRepo(emptyList())
+        val host = FakeHost(emptyMap(), emptySet())
+        var discarded = 0
+        val outcome = RemoteBookDownloader(repo, host, { TempFileDownload("/tmp/x.epub") }, { discarded++ })
+            .run(sourceId = 1, remoteId = "urn:uuid:5")
+
+        assertEquals(RemoteDownloadOutcome.Failed("无法解析书文件"), outcome)
+        assertTrue(host.importCalls.isEmpty())
+        assertEquals(1, discarded)
+    }
+
+    @Test
+    fun remoteDownload_importFailureReportsAndDiscards() = runBlocking {
+        val repo = FakeRepo(emptyList())
+        val host = FakeHost(mapOf("x.epub" to ScannedShelfBook("书", null)), importOk = emptySet())
+        var discarded = 0
+        val outcome = RemoteBookDownloader(repo, host, { TempFileDownload("/tmp/x.epub") }, { discarded++ })
+            .run(sourceId = 1, remoteId = "urn:uuid:6")
+
+        assertEquals(RemoteDownloadOutcome.Failed("导入失败"), outcome)
+        assertTrue(repo.linkRecords.isEmpty())
+        assertEquals(1, discarded)
+    }
+
+    @Test
+    fun remoteDownload_bookMissingAfterImportSkipsLink() = runBlocking {
+        val repo = FakeRepo(emptyList())
+        // onImported 不落库：导入成功但找回不了书目 → 不记绑定、也不挡「已导入」。
+        val host = FakeHost(mapOf("x.epub" to ScannedShelfBook("书", null)), importOk = setOf("x.epub"))
+        val outcome = RemoteBookDownloader(repo, host, { TempFileDownload("/tmp/x.epub") }, {})
+            .run(sourceId = 1, remoteId = "urn:uuid:7")
+
+        assertEquals(RemoteDownloadOutcome.Imported, outcome)
+        assertTrue(repo.linkRecords.isEmpty())
+    }
+
+    @Test
+    fun remoteDownload_cancellationPropagatesAndDiscards() = runBlocking {
+        val repo = FakeRepo(emptyList())
+        val host = FakeHost(emptyMap(), emptySet())
+        var discarded = 0
+        val thrown = runCatching {
+            RemoteBookDownloader(repo, host, { throw CancellationException("测试取消") }, { discarded++ })
+                .run(sourceId = 1, remoteId = "urn:uuid:8")
+        }.exceptionOrNull()
+
+        // 取消异常原样上抛（结构化取消语义），临时文件照样清理。
+        assertTrue(thrown is CancellationException)
+        assertEquals(1, discarded)
+    }
 }
 
 // ---- 测试替身 ----
 
-private class FakeRepo(private val existing: List<ShelfBook>) : ShelfRepository {
+/** FakeRepo 记下的 recordSourceLink 调用（供断言）。 */
+private data class SourceLinkRecord(val bookId: Long, val sourceId: Long, val remoteId: String, val format: String?)
+
+private class FakeRepo(existing: List<ShelfBook>) : ShelfRepository {
+    /** 可变书目：下载编排测试的 onImported 钩子往里加书，模拟宿主落库。 */
+    val bookList = existing.toMutableList()
+    val linkRecords = mutableListOf<SourceLinkRecord>()
     private val tags = mutableListOf<ShelfTag>()
     private val links = mutableListOf<ShelfBookTagLink>()
 
-    override fun books(sort: ShelfSort): Flow<List<ShelfBook>> = flowOf(existing)
+    override fun books(sort: ShelfSort): Flow<List<ShelfBook>> = flowOf(bookList.toList())
     override fun tags(): Flow<List<ShelfTag>> = flowOf(tags.toList())
     override fun bookTagLinks(): Flow<List<ShelfBookTagLink>> = flowOf(links.toList())
 
@@ -198,7 +335,7 @@ private class FakeRepo(private val existing: List<ShelfBook>) : ShelfRepository 
         tagIds.forEach { links += ShelfBookTagLink(bookId, it) }
     }
 
-    override suspend fun allBooks(): List<ShelfBook> = existing
+    override suspend fun allBooks(): List<ShelfBook> = bookList.toList()
     override suspend fun delete(id: Long) {}
     override suspend fun touchRead(id: Long) {}
 
@@ -248,12 +385,16 @@ private class FakeRepo(private val existing: List<ShelfBook>) : ShelfRepository 
 
     override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = flowOf(emptySet())
 
-    override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {}
+    override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {
+        linkRecords += SourceLinkRecord(bookId, sourceId, remoteId, format)
+    }
 }
 
 private class FakeHost(
     private val scanMap: Map<String, ScannedShelfBook>,
     private val importOk: Set<String>,
+    /** 导入成功后的钩子：下载编排测试用它把新书加进 FakeRepo，模拟宿主落库。 */
+    private val onImported: (PlatformFile) -> Unit = {},
 ) : ShelfHost {
     val imported = mutableSetOf<String>()
     val importCalls = mutableListOf<Pair<String, Boolean>>()
@@ -262,7 +403,10 @@ private class FakeHost(
     override suspend fun import(file: PlatformFile, overwrite: Boolean): Boolean {
         importCalls += file.name to overwrite
         val ok = file.name in importOk
-        if (ok) imported += file.name
+        if (ok) {
+            imported += file.name
+            onImported(file)
+        }
         return ok
     }
 

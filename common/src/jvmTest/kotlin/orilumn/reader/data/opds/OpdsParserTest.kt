@@ -111,6 +111,22 @@ class OpdsParserTest {
     }
 
     @Test
+    fun epubAcquisitionPicksEpubTypeOnly() {
+        val epub = OpdsLink(rel = "http://opds-spec.org/acquisition", href = "http://x/dl/1.epub", type = "application/epub+zip")
+        val epubWithParams = OpdsLink(rel = "http://opds-spec.org/acquisition", href = "http://x/dl/2.epub", type = "APPLICATION/EPUB+ZIP; charset=binary")
+        val pdf = OpdsLink(rel = "http://opds-spec.org/acquisition", href = "http://x/dl/1.pdf", type = "application/pdf")
+        val noType = OpdsLink(rel = "http://opds-spec.org/acquisition", href = "http://x/dl/3")
+        // 只认 epub+zip 类型：大小写与分号参数都不影响；PDF/无类型/非 acquisition 都不算。
+        assertEquals(epub, OpdsEntry(title = "t", links = listOf(epub)).epubAcquisition)
+        assertEquals(epubWithParams, OpdsEntry(title = "t", links = listOf(epubWithParams)).epubAcquisition)
+        assertEquals(epub, OpdsEntry(title = "t", links = listOf(pdf, noType, epub)).epubAcquisition)
+        assertNull(OpdsEntry(title = "t", links = listOf(pdf, noType)).epubAcquisition)
+        assertNull(OpdsEntry(title = "t").epubAcquisition)
+        // 非 acquisition rel 的 epub+zip 链接不算下载链接。
+        assertNull(OpdsEntry(title = "t", links = listOf(OpdsLink(rel = "alternate", href = "http://x/1.epub", type = "application/epub+zip"))).epubAcquisition)
+    }
+
+    @Test
     fun xlinkPrefixedHrefIsRead() {
         val xml = """
             <feed xmlns="http://www.w3.org/2005/Atom" xmlns:xl="http://www.w3.org/1999/xlink">

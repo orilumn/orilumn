@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -65,10 +66,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import orilumn.reader.data.opds.OpdsClient
 import orilumn.reader.data.opds.OpdsCoverStore
+import orilumn.reader.data.opds.OpdsDownloadResult
+import orilumn.reader.data.opds.OpdsDownloadStore
 import orilumn.reader.data.opds.OpdsEntry
 import orilumn.reader.data.opds.OpdsFeed
 import orilumn.reader.data.opds.OpdsFetchResult
@@ -77,6 +83,7 @@ import orilumn.reader.data.opds.acquisitionLinks
 import orilumn.reader.data.opds.authorText
 import orilumn.reader.data.opds.buildSearchUrl
 import orilumn.reader.data.opds.coverHref
+import orilumn.reader.data.opds.epubAcquisition
 import orilumn.reader.data.opds.formatLabel
 import orilumn.reader.data.opds.nextHref
 import orilumn.reader.data.opds.searchHref
@@ -107,6 +114,9 @@ private data class SourceEditorState(
 /** 远端目录的上一级位置：返回时恢复地址与页面标题。 */
 private data class FeedBackItem(val url: String, val title: String)
 
+/** 一次待确认的重复书：title 供弹窗显示，deferred 回用户选择（true=覆盖导入）。 */
+private data class DupConfirm(val title: String, val deferred: CompletableDeferred<Boolean>)
+
 private sealed interface OpdsUiState {
     data object Idle : OpdsUiState
     data object Loading : OpdsUiState
@@ -130,6 +140,7 @@ private sealed interface OpdsUiState {
 @Composable
 internal fun RemoteLibraryPage(
     repository: ShelfRepository,
+    host: ShelfHost,
     snackbarHostState: SnackbarHostState,
     addRequestToken: Int,
     pageActive: Boolean,
@@ -159,6 +170,18 @@ internal fun RemoteLibraryPage(
     var backStack by remember { mutableStateOf<List<FeedBackItem>>(emptyList()) }
     var reloadToken by remember { mutableStateOf(0) }
     var feedState by remember { mutableStateOf<OpdsUiState>(OpdsUiState.Idle) }
+
+    // ---- 远程书下载（键 = 源id:条目id，跨源同 id 互不干扰） ----
+    // 下载状态：有键即下载中（芯片显进度、点按取消），完成/失败/取消即移除。
+    val downloads = remember { mutableStateMapOf<String, RemoteDownloadProgress>() }
+    // 下载任务表：离页（enabled=false）时整体取消；任务自己的 finally 清条目。
+    val jobs = remember { mutableMapOf<String, Job>() }
+    // 重复确认队列：多个下载同时撞重复时弹窗只显第一个，其余排队。
+    val dupQueue = remember { mutableStateListOf<DupConfirm>() }
+    // 当前书库已导入本地的 remoteId 集合（随库变化推送）：「已在本地」勾判的依据。
+    val localRemoteIds by remember(activeSource?.id) {
+        activeSource?.let { repository.observeSourceRemoteIds(it.id) } ?: flowOf(emptySet<String>())
+    }.collectAsState(initial = emptySet())
 
     // logo 缓存：状态映射，后台抓完即时重组；值为 null 表示「抓过但没有可用图」，不再重试。
     val logoCache = remember { mutableStateMapOf<Long, ImageBitmap?>() }
@@ -224,6 +247,15 @@ internal fun RemoteLibraryPage(
         }
     }
 
+    // 离页即停：滑回书架页或进编辑态（enabled=false）时取消全部在途下载
+    // （临时文件由任务 finally 清理），并清掉未决的重复确认，避免弹窗滞留。
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            jobs.values.toList().forEach { it.cancel() }
+            dupQueue.clear()
+        }
+    }
+
     fun openSource(source: BookSource) {
         activeSource = source
         backStack = emptyList()
@@ -280,6 +312,75 @@ internal fun RemoteLibraryPage(
             currentUrl = prev.url
             currentTitle = prev.title
         }
+    }
+
+    /**
+     * 下载一本远程书进本地书架：点下载芯片启动，下载中再点即取消。
+     * 只有带条目 id 且有 EPUB 下载链接的条目可下（首期只收 EPUB）；进度写
+     * [downloads]（芯片显百分比），结果经 snackbar 反馈；临时文件由编排器负责清理。
+     */
+    fun startDownload(source: BookSource, entry: OpdsEntry) {
+        val remoteId = entry.id ?: return
+        val epub = entry.epubAcquisition ?: return
+        val key = downloadKey(source.id, remoteId)
+        val running = jobs[key]
+        if (running != null && running.isActive) {
+            running.cancel()
+            return
+        }
+        // 进度回调在 IO 线程：转回主线程写状态，且每变化 1% 最多写一次（块级回调太密）。
+        var lastPct = -1
+        val job = scope.launch {
+            try {
+                downloads[key] = RemoteDownloadProgress(0, null)
+                val downloader = RemoteBookDownloader(
+                    repository = repository,
+                    host = host,
+                    fetchToTemp = { onProgress ->
+                        when (val result = OpdsDownloadStore.download(
+                            client, epub.href, source.username, source.password, source.id, onProgress,
+                        )) {
+                            is OpdsDownloadResult.Success ->
+                                TempFileDownload(OpdsDownloadStore.tempFileFor(source.id, epub.href)?.toString())
+                            is OpdsDownloadResult.Failure -> TempFileDownload(null, result.message)
+                        }
+                    },
+                    discardTemp = { OpdsDownloadStore.discard(source.id, epub.href) },
+                )
+                val outcome = downloader.run(
+                    sourceId = source.id,
+                    remoteId = remoteId,
+                    onDuplicate = { scanned ->
+                        val deferred = CompletableDeferred<Boolean>()
+                        dupQueue += DupConfirm(scanned.title, deferred)
+                        deferred.await()
+                    },
+                    onProgress = { written, total ->
+                        val pct = total?.takeIf { it > 0 }?.let { ((written * 100) / it).toInt() } ?: -1
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            scope.launch {
+                                // 任务还活着才写：取消后迟到的进度写入会把已收尾的芯片复活。
+                                if (jobs[key]?.isActive == true) {
+                                    downloads[key] = RemoteDownloadProgress(written, total)
+                                }
+                            }
+                        }
+                    },
+                )
+                when (outcome) {
+                    RemoteDownloadOutcome.Imported ->
+                        snackbarHostState.showSnackbar("已加入书架《${entry.title}》")
+                    is RemoteDownloadOutcome.Failed ->
+                        snackbarHostState.showSnackbar("下载失败：${outcome.message}")
+                    RemoteDownloadOutcome.Cancelled -> Unit
+                }
+            } finally {
+                downloads.remove(key)
+                jobs.remove(key)
+            }
+        }
+        jobs[key] = job
     }
 
     BackHandler(enabled = pageActive && enabled && activeSource != null) { goBack() }
@@ -344,11 +445,14 @@ internal fun RemoteLibraryPage(
                 enabled = enabled,
                 view = view,
                 coverWidth = coverWidth,
+                localRemoteIds = localRemoteIds,
+                downloads = downloads,
                 onBack = { goBack() },
                 onRefresh = { reloadToken++ },
                 onOpenEntry = { openEntry(it) },
                 onNextPage = { openPage(it) },
                 onSearch = { searchQuery = "" },
+                onDownloadClick = { entry -> startDownload(source, entry) },
                 p = p,
             )
         }
@@ -369,6 +473,28 @@ internal fun RemoteLibraryPage(
                 onChange = { searchQuery = it },
                 onDismiss = { searchQuery = null },
                 onConfirm = { openSearch(query) },
+            )
+        }
+
+        // 重复书确认：队列头一个上屏，其余排队（文案与书架本地导入的重复弹窗同款）。
+        dupQueue.firstOrNull()?.let { prompt ->
+            AlertDialog(
+                onDismissRequest = { dupQueue.remove(prompt); prompt.deferred.complete(false) },
+                containerColor = p.panelBg,
+                titleContentColor = p.panelFg,
+                textContentColor = p.panelFg,
+                title = { Text("重复图书") },
+                text = { Text("《${prompt.title}》已存在，覆盖吗？") },
+                confirmButton = {
+                    TextButton(onClick = { dupQueue.remove(prompt); prompt.deferred.complete(true) }) {
+                        Text("覆盖")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { dupQueue.remove(prompt); prompt.deferred.complete(false) }) {
+                        Text("跳过")
+                    }
+                },
             )
         }
     }
@@ -664,11 +790,14 @@ private fun FeedBrowser(
     enabled: Boolean,
     view: ShelfView,
     coverWidth: Dp,
+    localRemoteIds: Set<String>,
+    downloads: Map<String, RemoteDownloadProgress>,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
     onNextPage: (String) -> Unit,
     onSearch: () -> Unit,
+    onDownloadClick: (OpdsEntry) -> Unit,
     p: AppPalette,
 ) {
     val feedTitle = (state as? OpdsUiState.Loaded)?.feed?.title
@@ -831,7 +960,9 @@ private fun FeedBrowser(
                                         enabled = enabled,
                                         tileWidth = coverWidth,
                                         cover = coverHref?.let { coverCache.peek(it) },
+                                        downloadState = entry.downloadState(source.id, localRemoteIds, downloads),
                                         onClick = { onOpenEntry(entry) },
+                                        onDownloadClick = { onDownloadClick(entry) },
                                         p = p,
                                     )
                                 }
@@ -851,7 +982,9 @@ private fun FeedBrowser(
                                         entry = entry,
                                         enabled = enabled,
                                         cover = coverHref?.let { coverCache.peek(it) },
+                                        downloadState = entry.downloadState(source.id, localRemoteIds, downloads),
                                         onClick = { onOpenEntry(entry) },
+                                        onDownloadClick = { onDownloadClick(entry) },
                                         p = p,
                                     )
                                 }
@@ -893,7 +1026,9 @@ private fun OpdsEntryRow(
     entry: OpdsEntry,
     enabled: Boolean,
     cover: ImageBitmap?,
+    downloadState: EntryDownloadState,
     onClick: () -> Unit,
+    onDownloadClick: () -> Unit,
     p: AppPalette,
 ) {
     val hasNavigation = entry.navigationHref != null
@@ -958,6 +1093,10 @@ private fun OpdsEntryRow(
                     Text(format, color = p.panelMuted, fontSize = 11.sp)
                 }
             }
+            if (downloadState !is EntryDownloadState.NotDownloadable) {
+                Spacer(Modifier.width(8.dp))
+                DownloadChip(downloadState, enabled, onDownloadClick, p)
+            }
             if (hasNavigation) {
                 Spacer(Modifier.width(4.dp))
                 Icon(
@@ -1008,7 +1147,9 @@ private fun OpdsEntryGridItem(
     enabled: Boolean,
     tileWidth: Dp,
     cover: ImageBitmap?,
+    downloadState: EntryDownloadState,
     onClick: () -> Unit,
+    onDownloadClick: () -> Unit,
     p: AppPalette,
 ) {
     val canClick = enabled && entry.navigationHref != null
@@ -1045,6 +1186,16 @@ private fun OpdsEntryGridItem(
                         maxLines = 1,
                     )
                 }
+                // 下载按钮在瓦片右下角：与书库卡片的编辑按钮同位置、同款小方块。
+                if (downloadState !is EntryDownloadState.NotDownloadable) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp),
+                    ) {
+                        DownloadChip(downloadState, enabled, onDownloadClick, p)
+                    }
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -1053,6 +1204,81 @@ private fun OpdsEntryGridItem(
                 fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** 条目下载按钮状态：NotDownloadable = 不显示按钮；Idle = 未下载（点按下载，失败后也是它、即重试）；Downloading = 下载中（点按取消）；Local = 已在本地。 */
+private sealed interface EntryDownloadState {
+    data object NotDownloadable : EntryDownloadState
+    data object Idle : EntryDownloadState
+    data class Downloading(val progress: RemoteDownloadProgress) : EntryDownloadState
+    data object Local : EntryDownloadState
+}
+
+/** 下载任务/状态表的键：源+条目 id（不同服务器的同 id 条目互不干扰）。 */
+private fun downloadKey(sourceId: Long, remoteId: String): String = "$sourceId:$remoteId"
+
+/** 由条目与当前下载/本地状态派生按钮状态：只有带 id 且有 EPUB 下载链接的条目可下载。 */
+private fun OpdsEntry.downloadState(
+    sourceId: Long,
+    localIds: Set<String>,
+    downloads: Map<String, RemoteDownloadProgress>,
+): EntryDownloadState {
+    val id = id ?: return EntryDownloadState.NotDownloadable
+    if (epubAcquisition == null) return EntryDownloadState.NotDownloadable
+    downloads[downloadKey(sourceId, id)]?.let { return EntryDownloadState.Downloading(it) }
+    return if (id in localIds) EntryDownloadState.Local else EntryDownloadState.Idle
+}
+
+/**
+ * 下载按钮芯片：与书库卡片编辑按钮同款小圆角方块。未下载显下载图标（点按下载）；
+ * 下载中显百分比（服务器没给总量则显转圈）且点按取消；已在本地显勾、不可点。
+ */
+@Composable
+private fun DownloadChip(
+    state: EntryDownloadState,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    p: AppPalette,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(p.barBg)
+            .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
+            .clickable(enabled = enabled && state !is EntryDownloadState.Local, onClick = onClick)
+            .padding(4.dp),
+    ) {
+        when (state) {
+            is EntryDownloadState.Downloading -> {
+                val total = state.progress.total
+                if (total != null && total > 0) {
+                    Text(
+                        text = "${(state.progress.written * 100) / total}%",
+                        color = p.barFg,
+                        fontSize = 10.sp,
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = p.accent,
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
+            }
+            EntryDownloadState.Local -> Icon(
+                AppIcons.Check,
+                contentDescription = "已在本地",
+                tint = p.accent,
+                modifier = Modifier.size(14.dp),
+            )
+            else -> Icon(
+                AppIcons.Download,
+                contentDescription = "下载",
+                tint = p.barFg,
+                modifier = Modifier.size(14.dp),
             )
         }
     }

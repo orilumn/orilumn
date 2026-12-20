@@ -43,6 +43,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -97,6 +98,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.filemanager.FileManagerCopy
+import orilumn.reader.data.opds.OpdsLogoStore
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.ui.filemanager.FileManagerHost
 import orilumn.reader.ui.filemanager.FileManagerKind
@@ -122,6 +124,9 @@ import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.SelectionGold
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.selectionFrame
+
+/** 页码圆点当前页色：用户定的鲜橙，浅深主题同色（主题 accent 偏青铜、不够橙）。 */
+private val PageDotOrange = Color(0xFFFF9800)
 
 /** 「重复图书」弹窗数据：聚合的重复项 + 此前已完成的成功/失败计数。 */
 private data class DupPromptState(
@@ -395,7 +400,12 @@ fun ShelfScreen(
         if (toDelete.isEmpty()) return
         remoteSelectedIds = emptySet()
         scope.launch {
-            runCatching { toDelete.forEach { repository.deleteBookSource(it.id) } }
+            runCatching {
+                toDelete.forEach {
+                    repository.deleteBookSource(it.id)
+                    OpdsLogoStore.delete(it.id)
+                }
+            }
                 .onSuccess {
                     snackbarHostState.showSnackbar(
                         if (toDelete.size == 1) "已删除书库「${toDelete[0].name}」"
@@ -715,6 +725,23 @@ fun ShelfScreen(
                                 color = p.barFg,
                                 textAlign = TextAlign.End,
                                 modifier = Modifier.padding(horizontal = 12.dp),
+                            )
+                        }
+                    }
+                    // 页码圆点：左右滑动在书架/远程书库间切换，圆点示意「还有别的页」，当前页橙色。
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        repeat(pagerState.pageCount) { page ->
+                            val current = pagerState.currentPage == page
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 3.dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (current) PageDotOrange else p.panelMuted),
                             )
                         }
                     }

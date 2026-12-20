@@ -1,5 +1,6 @@
 package orilumn.reader.ui.shelf
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -49,7 +50,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -66,6 +69,7 @@ import orilumn.reader.data.opds.OpdsClient
 import orilumn.reader.data.opds.OpdsEntry
 import orilumn.reader.data.opds.OpdsFeed
 import orilumn.reader.data.opds.OpdsFetchResult
+import orilumn.reader.data.opds.OpdsLogoStore
 import orilumn.reader.data.opds.acquisitionLinks
 import orilumn.reader.data.opds.authorText
 import orilumn.reader.data.opds.formatLabel
@@ -73,6 +77,7 @@ import orilumn.reader.data.opds.navigationHref
 import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.imageBitmapOf
 import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
@@ -143,11 +148,45 @@ internal fun RemoteLibraryPage(
     var reloadToken by remember { mutableStateOf(0) }
     var feedState by remember { mutableStateOf<OpdsUiState>(OpdsUiState.Idle) }
 
+    // logo 缓存：状态映射，后台抓完即时重组；值为 null 表示「抓过但没有可用图」，不再重试。
+    val logoCache = remember { mutableStateMapOf<Long, ImageBitmap?>() }
+    // 抓取去重与基线：流首次 emission 里的 id 记为基线（不回补抓），之后新出现的 id 是本次新增 → 立即抓。
+    val logoAttempted = remember { mutableSetOf<Long>() }
+    val knownSourceIds = remember { mutableSetOf<Long>() }
+    var knownIdsInitialized by remember { mutableStateOf(false) }
+
+    /** 先读落盘 logo；缺失且 [allowFetch] 时走根 feed → logo/icon → 图片字节并落盘。解码失败只缓存 null，不重试。 */
+    fun ensureLogo(source: BookSource, allowFetch: Boolean) {
+        if (!logoAttempted.add(source.id)) return
+        scope.launch {
+            val bytes = OpdsLogoStore.load(source.id)
+                ?: if (allowFetch) {
+                    runCatching { client.fetchLogoBytes(source.baseUrl, source.username, source.password) }
+                        .getOrNull()
+                        ?.also { OpdsLogoStore.save(source.id, it) }
+                } else {
+                    null
+                }
+            logoCache[source.id] = bytes?.let { imageBitmapOf(it) }
+        }
+    }
+
     // 向宿主上报是否在浏览目录：宿主底栏据此排按钮（最左视图切换 vs「添加书库」）。
     LaunchedEffect(activeSource) { onFeedBrowsingChange(activeSource != null) }
 
-    // 向宿主上报书库链接列表：宿主的选中态要做全选/反选/删除确认，需要这份清单。
-    LaunchedEffect(sources) { onSourceListChange(sources) }
+    // 向宿主上报书库链接列表（宿主的全选/反选/删除确认需要这份清单）；
+    // 同时维护 logo 基线：基线之后新出现的 id 即本次新增的书库，立即抓 logo。
+    LaunchedEffect(sources) {
+        onSourceListChange(sources)
+        if (!knownIdsInitialized) {
+            knownIdsInitialized = true
+            sources.forEach { knownSourceIds += it.id }
+            return@LaunchedEffect
+        }
+        sources.forEach { source ->
+            if (knownSourceIds.add(source.id)) ensureLogo(source, allowFetch = true)
+        }
+    }
 
     // 底栏「添加书库」按钮在书架根组件里，用递增令牌触发这里的弹窗；
     // 正在浏览某书库目录时先回到书库列表，避免弹窗盖在目录上、保存后不知去向。
@@ -180,6 +219,8 @@ internal fun RemoteLibraryPage(
         currentUrl = runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
         feedState = OpdsUiState.Idle
         reloadToken++
+        // 打开目录补缺：老书库（功能上线前添加）或上次抓取失败时，这里再抓一次 logo。
+        ensureLogo(source, allowFetch = true)
     }
 
     fun goBackToSources() {
@@ -253,6 +294,7 @@ internal fun RemoteLibraryPage(
                 view = view,
                 coverWidth = coverWidth,
                 selectedSourceIds = selectedSourceIds,
+                logoOf = { logoCache[it.id] },
                 onOpen = { openSource(it) },
                 onEdit = { savingSource = false; editor = it.toEditorState() },
                 onToggleSelect = onToggleSourceSelect,
@@ -305,6 +347,7 @@ private fun SourceList(
     selectedSourceIds: Set<Long>,
     onOpen: (BookSource) -> Unit,
     onEdit: (BookSource) -> Unit,
+    logoOf: (BookSource) -> ImageBitmap?,
     onToggleSelect: (Long) -> Unit,
     onLongPressSelect: (Long) -> Unit,
     onAdd: () -> Unit,
@@ -347,17 +390,18 @@ private fun SourceList(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item(span = { GridItemSpan(maxLineSpan) }) { SourceListHint(p) }
             items(sources, key = { it.id }) { source ->
                 SourceGridItem(
                     source = source,
                     selected = source.id in selectedSourceIds,
                     enabled = enabled,
+                    logo = logoOf(source),
                     tileWidth = coverWidth,
                     onClick = {
                         if (selectedSourceIds.isNotEmpty()) onToggleSelect(source.id) else onOpen(source)
                     },
                     onLongClick = { onLongPressSelect(source.id) },
+                    onEdit = { onEdit(source) },
                     p = p,
                 )
             }
@@ -368,7 +412,6 @@ private fun SourceList(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { SourceListHint(p) }
             items(sources, key = { it.id }) { source ->
                 val sel = source.id in selectedSourceIds
                 val selecting = selectedSourceIds.isNotEmpty()
@@ -392,6 +435,26 @@ private fun SourceList(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 有 logo 时行首加小图标；没有就保持原样（书库名本身就是行首文字）。
+                        val logo = logoOf(source)
+                        if (logo != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(p.panelCardBg)
+                                    .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = logo,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Inside,
+                                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = source.name,
@@ -438,31 +501,23 @@ private fun SourceList(
     }
 }
 
-@Composable
-private fun SourceListHint(p: AppPalette) {
-    Text(
-        "点击书库链接进入 OPDS 主页；左右滑动切换书架与远程书库；长按可选择删除。",
-        color = p.panelMuted,
-        fontSize = 12.sp,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-    )
-}
-
 /**
- * 网格条目：2:3 占位瓦片（书库名首字）+ 下方书库名与地址，与书架/目录网格条目同款结构。
- * 书库链接没有封面图，用占位字撑住版面；选中金框套在瓦片上（与书架网格封面同款位置）。
+ * 网格条目：2:3 占位瓦片——有 logo 显示 logo，缺失时书库名居中当图标；
+ * 瓦片下方书库名与地址；瓦片右下角编辑按钮（独立点击点，与整瓦片勾选/进入不冲突）。
+ * 选中金框套在瓦片上（与书架网格封面同款位置）。
  */
 @Composable
 private fun SourceGridItem(
     source: BookSource,
     selected: Boolean,
     enabled: Boolean,
+    logo: ImageBitmap?,
     tileWidth: Dp,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onEdit: () -> Unit,
     p: AppPalette,
 ) {
-    val monogram = source.name.firstOrNull { !it.isWhitespace() }?.toString().orEmpty()
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Column(
@@ -481,12 +536,43 @@ private fun SourceGridItem(
                     .then(if (selected) Modifier.selectionFrame(cornerRadius = 6.dp) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = monogram,
-                    color = p.panelMuted,
-                    fontSize = (tileWidth.value * 0.22f).coerceIn(20f, 44f).sp,
-                    maxLines = 1,
-                )
+                if (logo != null) {
+                    Image(
+                        bitmap = logo,
+                        contentDescription = null,
+                        contentScale = ContentScale.Inside,
+                        modifier = Modifier.fillMaxSize().padding(8.dp),
+                    )
+                } else {
+                    // logo 缺失时书库名当图标：居中、最多三行、超出省略。
+                    Text(
+                        text = source.name,
+                        color = p.panelMuted,
+                        fontSize = 12.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+                // 右下角编辑按钮：独立点击点，与整瓦片的勾选/进入互不干扰。
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(p.barBg)
+                        .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
+                        .clickable(enabled = enabled, onClick = onEdit)
+                        .padding(4.dp),
+                ) {
+                    Icon(
+                        imageVector = ShelfIcons.Edit,
+                        contentDescription = "编辑",
+                        tint = p.barFg,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(

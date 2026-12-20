@@ -178,6 +178,10 @@ internal fun RemoteLibraryPage(
     var backStack by remember { mutableStateOf<List<FeedBackItem>>(emptyList()) }
     var reloadToken by remember { mutableStateOf(0) }
     var feedState by remember { mutableStateOf<OpdsUiState>(OpdsUiState.Idle) }
+    // 首次进入的自动落点只试一次：source.lastFeedUrl 是进源时的快照，退回根目录后根目录
+    // 重新加载时它仍为空，不设闸会自动落点再次触发、把用户弹回分类（上一级回不去）。
+    // 键控源 id：回书库列表（activeSource=null）再进同一源时重新放行。
+    var autoLandAttempted by remember(activeSource?.id) { mutableStateOf(false) }
 
     // ---- 远程书下载（键 = 源id:条目id，跨源同 id 互不干扰） ----
     // 下载状态：有键即下载中（芯片显进度、点按取消），完成/失败/取消即移除。
@@ -274,8 +278,9 @@ internal fun RemoteLibraryPage(
                 repository.updateSourceLastFeed(source.id, url, currentTitle)
                 // 首次进入（没有上次使用的目录）且根目录带「最近添加」类分类 → 自动进入该分类
                 // （与点分类同款导航：推进导航栈、可退回根目录）；没有分类或没有该分类，
-                // 留在根目录（服务器自己的默认呈现）。
-                if (source.lastFeedUrl == null) {
+                // 留在根目录（服务器自己的默认呈现）。只试一次，退回根目录不再触发。
+                if (!autoLandAttempted && source.lastFeedUrl == null) {
+                    autoLandAttempted = true
                     val recent = result.feed.entries.firstOrNull { it.recentlyAddedHint }
                     val href = recent?.navigationHref
                     if (recent != null && href != null) {

@@ -131,7 +131,8 @@ private sealed interface OpdsUiState {
  * 本页自己管理「书库列表 / 某书库目录」两级状态，注册在书架的左右滑动分页里；
  * 书库首页与目录浏览共用网格/列表两种视图：切换按钮与书架同款、放底栏最左（按钮由宿主渲染，
  * 本页提供视图状态，并用 [onFeedBrowsingChange] 上报是否在浏览目录——宿主的「添加书库」
- * 只在书库首页显示）；网格瓦片宽度沿用书架封面宽。
+ * 只在书库首页显示）；「搜索」也收在底栏中间：本页用 [onSearchAvailableChange] 上报当前
+ * 目录带不带搜索模板，弹窗由 [searchRequestToken] 触发；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
  * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
@@ -143,11 +144,13 @@ internal fun RemoteLibraryPage(
     host: ShelfHost,
     snackbarHostState: SnackbarHostState,
     addRequestToken: Int,
+    searchRequestToken: Int,
     pageActive: Boolean,
     enabled: Boolean,
     coverWidth: Dp,
     view: ShelfView,
     onFeedBrowsingChange: (Boolean) -> Unit,
+    onSearchAvailableChange: (Boolean) -> Unit,
     selectedSourceIds: Set<Long>,
     onSourceListChange: (List<BookSource>) -> Unit,
     onToggleSourceSelect: (Long) -> Unit,
@@ -209,6 +212,12 @@ internal fun RemoteLibraryPage(
     // 向宿主上报是否在浏览目录：宿主底栏据此排按钮（最左视图切换 vs「添加书库」）。
     LaunchedEffect(activeSource) { onFeedBrowsingChange(activeSource != null) }
 
+    // 向宿主上报当前目录带不带搜索模板：底栏「搜索」按钮只在带的时候显示（与旧顶栏入口同口径）；
+    // 搜索结果 feed 同样带模板，结果页里按钮照常在。
+    LaunchedEffect(feedState) {
+        onSearchAvailableChange((feedState as? OpdsUiState.Loaded)?.feed?.searchHref != null)
+    }
+
     // 向宿主上报书库链接列表（宿主的全选/反选/删除确认需要这份清单）；
     // 同时维护 logo 基线：基线之后新出现的 id 即本次新增的书库，立即抓 logo。
     LaunchedEffect(sources) {
@@ -235,6 +244,11 @@ internal fun RemoteLibraryPage(
             feedState = OpdsUiState.Idle
             editor = SourceEditorState()
         }
+    }
+
+    // 底栏「搜索」按钮在书架根组件里，用递增令牌触发这里的搜索弹窗（与「添加书库」同机制）。
+    LaunchedEffect(searchRequestToken) {
+        if (searchRequestToken > 0) searchQuery = ""
     }
 
     LaunchedEffect(activeSource, currentUrl, reloadToken) {
@@ -451,7 +465,6 @@ internal fun RemoteLibraryPage(
                 onRefresh = { reloadToken++ },
                 onOpenEntry = { openEntry(it) },
                 onNextPage = { openPage(it) },
-                onSearch = { searchQuery = "" },
                 onDownloadClick = { entry -> startDownload(source, entry) },
                 p = p,
             )
@@ -796,7 +809,6 @@ private fun FeedBrowser(
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
     onNextPage: (String) -> Unit,
-    onSearch: () -> Unit,
     onDownloadClick: (OpdsEntry) -> Unit,
     p: AppPalette,
 ) {
@@ -869,20 +881,8 @@ private fun FeedBrowser(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            // 搜索入口随数据走：当前 feed 带搜索模板（rel="search" 含 {searchTerms}）才显示；
-            // 搜索结果 feed 同样带模板，结果页里可以继续搜。
-            if ((state as? OpdsUiState.Loaded)?.feed?.searchHref != null) {
-                Text(
-                    text = "搜索",
-                    color = if (enabled) p.accent else p.panelMuted,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(enabled = enabled, onClick = onSearch)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-            }
+            // 搜索入口已移到宿主底栏中间（按钮由 ShelfScreen 渲染、令牌触发本页弹窗）；
+            // 顶栏只留返回与刷新。
             Text(
                 text = "刷新",
                 color = if (enabled) p.accent else p.panelMuted,

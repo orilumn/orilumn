@@ -183,6 +183,9 @@ fun ShelfScreen(
     // 目录页最左是视图切换，「添加书库」只在书库首页显示。
     var remoteView by remember { mutableStateOf(ShelfView.Grid) }
     var remoteAtFeed by remember { mutableStateOf(false) }
+    // 搜索：页面回传当前目录带不带搜索模板，底栏按钮据此显示；令牌触发页面的搜索弹窗。
+    var remoteSearchAvailable by remember { mutableStateOf(false) }
+    var remoteSearchToken by remember { mutableStateOf(0) }
     // 远程书库首页的选中态：与书架编辑态同一套交互（长按进选中、底栏全选/反选/删除、确认弹窗）。
     // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染金框与回传点按。
     var remoteSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
@@ -782,7 +785,8 @@ fun ShelfScreen(
                                     onClick = { remoteDeleteConfirm = true },
                                 )
                             } else {
-                                // 与书架同款排布：视图切换在最左（书库首页与目录共用同一视图）；「添加书库」只在书库首页。
+                                // 与书架同款排布：视图切换在最左（书库首页与目录共用同一视图）；
+                                // 「添加书库」只在书库首页，「搜索」在目录页居中（当前目录带搜索模板才显示）。
                                 BottomBarToolItem(
                                     icon = if (remoteView == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
                                     label = if (remoteView == ShelfView.Grid) "网格" else "列表",
@@ -791,7 +795,14 @@ fun ShelfScreen(
                                         remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
                                     },
                                 )
-                                if (!remoteAtFeed) {
+                                if (remoteAtFeed) {
+                                    if (remoteSearchAvailable) {
+                                        BottomBarToolItem(
+                                            icon = ShelfIcons.Search, label = "搜索", enabled = shelfInteractive,
+                                            onClick = { remoteSearchToken++ },
+                                        )
+                                    }
+                                } else {
                                     BottomBarToolItem(
                                         icon = ShelfIcons.Import, label = "添加书库", enabled = shelfInteractive,
                                         onClick = { remoteAddToken++ },
@@ -975,11 +986,13 @@ fun ShelfScreen(
                             host = host,
                             snackbarHostState = snackbarHostState,
                             addRequestToken = remoteAddToken,
+                            searchRequestToken = remoteSearchToken,
                             pageActive = !onShelfPage,
                             enabled = shelfInteractive && !onShelfPage,
                             coverWidth = coverWidth,
                             view = remoteView,
                             onFeedBrowsingChange = { remoteAtFeed = it },
+                            onSearchAvailableChange = { remoteSearchAvailable = it },
                             selectedSourceIds = remoteSelectedIds,
                             onSourceListChange = { remoteSources = it },
                             onToggleSourceSelect = { id ->

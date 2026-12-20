@@ -113,7 +113,7 @@ class NoteAnnotationOffsetDesktopTest {
 
             // 推表之后读回：装饰按这份展示坐标画，必须仍然圈住当初那两段原文。
             val after = host.annotationsForChapter(ch).associateBy { it.id }
-            val displayText = host.textOf(ch, 0, Int.MAX_VALUE).orEmpty()
+            val displayText = awaitChapterText(host, ch)
             fun framedText(id: Long): String {
                 val a = after.getValue(id)
                 return displayText.substring(a.charStart, a.charEnd)
@@ -219,7 +219,7 @@ class NoteAnnotationOffsetDesktopTest {
             val anchor = pos.slice.let { host.originalRangeOf(ch, it.charStart, it.charEnd)?.first ?: 0 }
             host.noteEmbedRelayout(ch, anchor)
 
-            val displayText = host.textOf(ch, 0, Int.MAX_VALUE).orEmpty()
+            val displayText = awaitChapterText(host, ch)
             assertTrue(
                 "批注文字应已进正文（否则这条测试测不到偏移）",
                 displayText.length > text.length,

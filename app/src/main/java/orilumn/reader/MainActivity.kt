@@ -143,6 +143,7 @@ class MainActivity : ComponentActivity() {
         val initialShelfCoverSize = settingsStore.load().shelfCoverSize
         val initialRemoteCoverSize = settingsStore.load().remoteCoverSize
         val initialExportRevisedEpub = settingsStore.load().exportRevisedEpub
+        val initialExportNotes = settingsStore.load().exportNotes
 
         setContent {
             var colorTheme by remember { mutableStateOf(ColorThemeMode.fromName(settingsStore.load().colorTheme)) }
@@ -181,6 +182,10 @@ class MainActivity : ComponentActivity() {
                     exportRevisedEpub = initialExportRevisedEpub,
                     onExportRevisedEpubChange = { enabled ->
                         settingsStore.save(settingsStore.load().copy(exportRevisedEpub = enabled))
+                    },
+                    exportNotes = initialExportNotes,
+                    onExportNotesChange = { enabled ->
+                        settingsStore.save(settingsStore.load().copy(exportNotes = enabled))
                     },
                     fileManagerHost = fileManagerHost,
                     networkServiceHost = networkService,

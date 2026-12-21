@@ -402,6 +402,56 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `折行惩罚：多折一行等价多隔一行，折进行为在勾股之前`() {
+        // 2026-12-22 用户定口（所有框都罚）：纵向 = 隔行数 + (折行数 − 1) × NOTE_WRAP_LINE_PENALTY，k=1。
+        // 候选默认 expanded=false（单区框）——惩罚不分单区 / 扩展框。
+        fun d(horizontalEm: Int, lineDistance: Int, lines: Int) = noteRankDistance(
+            NoteSlotCandidate(
+                annotationId = 1L,
+                regionId = 0,
+                rect = Rect.Zero,
+                side = NoteSide.LEFT,
+                slotClass = NoteSlotClass.SIDE,
+                horizontalEm = horizontalEm,
+                lineDistance = lineDistance,
+                lines = lines,
+            )
+        )
+        assertEquals("单行框惩罚为 0", 1, d(1, 1, 1))
+        assertEquals("折 2 行：纵向 1+1=2，√(0.25+4) ≈ 2.06 → 2", 2, d(1, 1, 2))
+        assertEquals("折 4 行：纵向 1+3=4，√(0.25+16) ≈ 4.03 → 4", 4, d(1, 1, 4))
+        assertEquals("折 3 行 + 隔 2 行：纵向 2+2=4，仍 4", 4, d(0, 2, 3))
+        assertEquals("折行与隔行同档：隔 2 行（纵向2）= 折 2 行隔 1 行（纵向2）", d(0, 2, 1), d(0, 1, 2))
+    }
+
+    @Test
+    fun `真机 ch=373「就像」：折行框抬到与单区平档后让位`() {
+        // 2026-12-22 用户定口的动机例：折 4 行的框（横向 1em、隔 1 行）基准 d=1 曾压过
+        // 一行放得下的单区（d=4）；折行惩罚后两候选同为 d=4，由既有决胜键「单区先于扩展框」让位。
+        fun candidate(expanded: Boolean, horizontalEm: Int, lineDistance: Int, lines: Int) = NoteSlotCandidate(
+            annotationId = 4L,
+            regionId = 7,
+            regionKind = NoteRegionKind.LINE_SIDE,
+            rect = Rect(0f, 0f, 90f, 40f * lines),
+            side = NoteSide.LEFT,
+            slotClass = NoteSlotClass.SIDE,
+            sidePrefRank = 1,
+            horizontalEm = horizontalEm,
+            lineDistance = lineDistance,
+            lines = lines,
+            expanded = expanded,
+        )
+        val wrapped = candidate(expanded = true, horizontalEm = 1, lineDistance = 1, lines = 4)
+        val single = candidate(expanded = false, horizontalEm = 0, lineDistance = 4, lines = 1)
+        assertEquals("折行惩罚把折行框从 d=1 抬到 d=4", 4, noteRankDistance(wrapped))
+        assertEquals("单区基准 d=4", 4, noteRankDistance(single))
+        assertTrue(
+            "同 d 时单区先于扩展框（折行框不再凭距离压过单区）",
+            noteSlotOrder().compare(single, wrapped) < 0,
+        )
+    }
+
+    @Test
     fun `同名次时整段空白优先于行侧，同区类型内单区先于扩展框`() {
         fun candidate(kind: NoteRegionKind, expanded: Boolean, id: Int) = NoteSlotCandidate(
             annotationId = 1L,

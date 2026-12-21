@@ -1935,6 +1935,8 @@ class NoteBubblesTest {
     fun `all notes fit in a shared blank and keep source order`() {
         // 新口径（§4.1）：同一块空白先尝试把候选都放下；都放得下就按原文位置关系分配，
         // 不再让最长那条先抢最近的一格把其余挤走。
+        // 折行惩罚（2026-12-22 用户定口「所有框都罚」）追加：长批注折行多时会被抬档、
+        // 让位给行数少的紧凑位置（即使横向更远）——原文顺序只对不折行的短批注严格成立。
         val above = rect(0f, 110f, 600f, 150f)
         val row = rect(0f, 170f, 600f, 210f)
         fun ink(id: Long, left: Float, right: Float, text: String) =
@@ -1958,9 +1960,11 @@ class NoteBubblesTest {
             bubbles.all { it.topPx >= row.bottom - 0.5f },
         )
         val byId = bubbles.sortedBy { it.annotationId }
+        // note 4（最长）本会折 6 行压在自身墨迹下方；折行惩罚把它抬到左侧宽框折 2 行——
+        // 它不再守原文横向顺序（被挪去行数少的紧凑位），故顺序只对前三条短批注断言。
         assertTrue(
-            "原文从左到右的顺序与框的横向顺序一致：${byId.map { "${it.annotationId}@${it.leftPx}" }}",
-            byId.zipWithNext().all { (a, b) -> a.leftPx <= b.leftPx + 0.5f },
+            "不折行的三条按原文从左到右排：${byId.take(3).map { "${it.annotationId}@${it.leftPx}" }}",
+            byId.take(3).zipWithNext().all { (a, b) -> a.leftPx <= b.leftPx + 0.5f },
         )
         for (i in bubbles.indices) {
             for (j in i + 1 until bubbles.size) {

@@ -89,7 +89,6 @@ import orilumn.reader.data.opds.availableFormats
 import orilumn.reader.data.opds.buildSearchUrl
 import orilumn.reader.data.opds.coverHref
 import orilumn.reader.data.opds.epubAcquisition
-import orilumn.reader.data.opds.formatLabel
 import orilumn.reader.data.opds.nextHref
 import orilumn.reader.data.opds.searchHref
 import orilumn.reader.data.opds.navigationHref
@@ -510,9 +509,9 @@ internal fun RemoteLibraryPage(
     }
 
     /**
-     * 下载一本远程书进本地书架：点下载芯片启动，下载中再点即取消。
+     * 下载一本远程书进本地书架：详情弹窗的格式按钮（EPUB 金色）点按启动，下载中再点即取消。
      * 只有带条目 id 且有 EPUB 下载链接的条目可下（首期只收 EPUB）；进度写
-     * [downloads]（芯片显百分比），结果经 snackbar 反馈；临时文件由编排器负责清理。
+     * [downloads]（弹窗格式按钮显百分比），结果经 snackbar 反馈；临时文件由编排器负责清理。
      */
     fun startDownload(source: BookSource, entry: OpdsEntry) {
         val remoteId = entry.id ?: return
@@ -640,12 +639,9 @@ internal fun RemoteLibraryPage(
                 enabled = enabled,
                 view = view,
                 coverWidth = coverWidth,
-                localRemoteIds = localRemoteIds,
-                downloads = downloads,
                 onRefresh = { reloadToken++ },
                 // 书籍条目（无导航链接）点按开详情弹窗，目录条目照旧进目录。
                 onOpenEntry = { openEntryOrDetail(it) },
-                onDownloadClick = { entry -> startDownload(source, entry) },
                 p = p,
             )
         }
@@ -996,11 +992,8 @@ private fun FeedBrowser(
     enabled: Boolean,
     view: ShelfView,
     coverWidth: Dp,
-    localRemoteIds: Set<String>,
-    downloads: Map<String, RemoteDownloadProgress>,
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
-    onDownloadClick: (OpdsEntry) -> Unit,
     p: AppPalette,
 ) {
     val scope = rememberCoroutineScope()
@@ -1127,9 +1120,7 @@ private fun FeedBrowser(
                                     enabled = enabled,
                                     tileWidth = coverWidth,
                                     cover = coverHref?.let { coverCache.peek(it) },
-                                    downloadState = entry.downloadState(source.id, localRemoteIds, downloads),
                                     onClick = { onOpenEntry(entry) },
-                                    onDownloadClick = { onDownloadClick(entry) },
                                     p = p,
                                 )
                             }
@@ -1150,9 +1141,7 @@ private fun FeedBrowser(
                                     entry = entry,
                                     enabled = enabled,
                                     cover = coverHref?.let { coverCache.peek(it) },
-                                    downloadState = entry.downloadState(source.id, localRemoteIds, downloads),
                                     onClick = { onOpenEntry(entry) },
-                                    onDownloadClick = { onDownloadClick(entry) },
                                     p = p,
                                 )
                             }
@@ -1169,13 +1158,11 @@ private fun OpdsEntryRow(
     entry: OpdsEntry,
     enabled: Boolean,
     cover: ImageBitmap?,
-    downloadState: EntryDownloadState,
     onClick: () -> Unit,
-    onDownloadClick: () -> Unit,
     p: AppPalette,
 ) {
     val hasNavigation = entry.navigationHref != null
-    val format = entry.formatLabel
+    val formats = entry.availableFormats
     // 整行可点：目录条目进目录、书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
     val canClick = enabled
     Column(
@@ -1227,19 +1214,16 @@ private fun OpdsEntryRow(
                     )
                 }
             }
-            if (format != null) {
+            // 格式文字列全所有可用格式（不带方框、不只第一个）；下载入口收在详情弹窗的格式按钮里。
+            if (formats.isNotEmpty()) {
                 Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .border(1.dp, p.panelBorder, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(format, color = p.panelMuted, fontSize = 11.sp)
-                }
-            }
-            if (downloadState !is EntryDownloadState.NotDownloadable) {
-                Spacer(Modifier.width(8.dp))
-                DownloadChip(downloadState, enabled, onDownloadClick, p)
+                Text(
+                    text = formats.joinToString(" · "),
+                    color = p.panelMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (hasNavigation) {
                 Spacer(Modifier.width(4.dp))
@@ -1278,7 +1262,7 @@ private fun OpdsEntryRow(
 /**
  * 网格条目：2:3 封面瓦片 + 下方书名，与书架网格条目同款结构。
  * 封面来自条目 image 链接（懒抓 + 磁盘缓存，见 [orilumn.reader.data.opds.OpdsCoverStore]），
- * 缺失时回退书名首字占位；没有目录入口的条目不可点，与列表行同一口径。
+ * 缺失时回退书名首字占位；整格可点（书籍条目开详情弹窗，见宿主 openEntryOrDetail）。
  */
 @Composable
 private fun OpdsEntryGridItem(
@@ -1286,12 +1270,10 @@ private fun OpdsEntryGridItem(
     enabled: Boolean,
     tileWidth: Dp,
     cover: ImageBitmap?,
-    downloadState: EntryDownloadState,
     onClick: () -> Unit,
-    onDownloadClick: () -> Unit,
     p: AppPalette,
 ) {
-    // 整格可点：书籍条目开详情弹窗（见宿主 openEntryOrDetail）；下载芯片是独立点击点。
+    // 整格可点：书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
     val canClick = enabled
     val monogram = entry.title.firstOrNull { !it.isWhitespace() }?.toString().orEmpty()
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
@@ -1325,16 +1307,6 @@ private fun OpdsEntryGridItem(
                         fontSize = (tileWidth.value * 0.22f).coerceIn(20f, 44f).sp,
                         maxLines = 1,
                     )
-                }
-                // 下载按钮在瓦片右下角：与书库卡片的编辑按钮同位置、同款小方块。
-                if (downloadState !is EntryDownloadState.NotDownloadable) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(4.dp),
-                    ) {
-                        DownloadChip(downloadState, enabled, onDownloadClick, p)
-                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -1545,58 +1517,6 @@ private fun OpdsEntry.downloadState(
     if (epubAcquisition == null) return EntryDownloadState.NotDownloadable
     downloads[downloadKey(sourceId, id)]?.let { return EntryDownloadState.Downloading(it) }
     return if (id in localIds) EntryDownloadState.Local else EntryDownloadState.Idle
-}
-
-/**
- * 下载按钮芯片：与书库卡片编辑按钮同款小圆角方块。未下载显下载图标（点按下载）；
- * 下载中显百分比（服务器没给总量则显转圈）且点按取消；已在本地显勾、不可点。
- */
-@Composable
-private fun DownloadChip(
-    state: EntryDownloadState,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    p: AppPalette,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(p.barBg)
-            .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled && state !is EntryDownloadState.Local, onClick = onClick)
-            .padding(4.dp),
-    ) {
-        when (state) {
-            is EntryDownloadState.Downloading -> {
-                val total = state.progress.total
-                if (total != null && total > 0) {
-                    Text(
-                        text = "${(state.progress.written * 100) / total}%",
-                        color = p.barFg,
-                        fontSize = 10.sp,
-                    )
-                } else {
-                    CircularProgressIndicator(
-                        color = p.accent,
-                        modifier = Modifier.size(12.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
-            }
-            EntryDownloadState.Local -> Icon(
-                AppIcons.Check,
-                contentDescription = "已在本地",
-                tint = p.accent,
-                modifier = Modifier.size(14.dp),
-            )
-            else -> Icon(
-                AppIcons.Download,
-                contentDescription = "下载",
-                tint = p.barFg,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-    }
 }
 
 @Composable

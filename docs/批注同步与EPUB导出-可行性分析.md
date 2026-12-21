@@ -386,7 +386,7 @@ Calibre 的失位根因是锚点只有结构坐标（CFI：DOM 第几个节点 +
    - 是否同步书签/阅读进度 → **已定（P5 落地时）**：书签/阅读位置不同步（沿用 P4「只做 highlight」先例）；阅读进度同步推迟后续迭代（语义不同、需登录，非批注互通核心）。
 9. **落地验证记录（2026-12-21，`feat/epub-annotations` 分支，P1～P5 全部完成、未推送）**：
    - 已验证：common + shared-ui + 桌面全量测试 2909 项全绿；common / shared-ui / engine-skia（JVM）、桌面、安卓 debug 五处编译通过；engine-skia 导出器测试在本分支早前全量跑绿（P5-3 未动引擎代码，其后只重跑了编译）。
-   - 验证缺口（如实记录；2026-12-21 Calibre 升级 9.21 后更新）：① 离线集合**已本机端到端验证**——本机 `calibredb annotations`（9.21）五子命令齐备，用真代码产出集合 + 同一本书入临时库：`annotations import` 收下半落对（CFI/摘录/notes/style/时间戳/uuid 原样保留、`book_id` 改写为目标书号），重复导入幂等（0 新增、2 不变），真机导出 JSON 喂回我们解析器逐字段读对（含 `user`/`user_type` 多余键、notes 缺失、自定义装饰无装饰色）；已固化回归测试 `realCalibreExportIsReadBack`。原「9.13 无此命令、只能按 v9.21.0 源码核对」的缺口已闭合；② P5 服务器拉/推仍只按合同用假 HTTP 应答验证，**未对真实内容服务器端到端跑通**；③ 第 2 条查看器渲染已做代码路径取证（自定义色/划线在正文渲染，见第 2 条），真机可视化截图与第 6 条（<9.12 写权限提示，属设置页工作）仍未做。
+   - 验证缺口（如实记录；2026-12-21 Calibre 升级 9.21 后更新）：① 离线集合**已本机端到端验证**——本机 `calibredb annotations`（9.21）五子命令齐备，用真代码产出集合 + 同一本书入临时库：`annotations import` 收下半落对（CFI/摘录/notes/style/时间戳/uuid 原样保留、`book_id` 改写为目标书号），重复导入幂等（0 新增、2 不变），真机导出 JSON 喂回我们解析器逐字段读对（含 `user`/`user_type` 多余键、notes 缺失、自定义装饰无装饰色）；已固化回归测试 `realCalibreExportIsReadBack`。原「9.13 无此命令、只能按 v9.21.0 源码核对」的缺口已闭合；② P5 服务器已对真 calibre-server 9.21 做服务端验证——拉取端点 `/book-get-annotations/{library_id}/{book_id}-{fmt}` 应答形状与客户端契约逐字吻合（`{book_id:fmt → last_read_positions + annotations_map}`，URL 构造与响应解析口径获真机印证），写权限强制生效（匿名 POST `/book-update-annotations` 被 403「Anonymous users are not allowed to make changes」拒，印证 ≥9.12 写校验）；**完整鉴权 push→pull 回环未做**——需先给服务端配登录用户（交互式建用户、非交互搭设别扭）；匿名拉取 `annotations_map` 为空属预期（calibredb 导入落 `local:viewer` 桶、匿名/网页用户读另一桶，§3.7）；③ 第 2 条查看器渲染已做代码路径取证（自定义色/划线在正文渲染，见第 2 条），真机可视化截图与第 6 条（<9.12 写权限提示，属设置页工作）仍未做。
 
 ---
 

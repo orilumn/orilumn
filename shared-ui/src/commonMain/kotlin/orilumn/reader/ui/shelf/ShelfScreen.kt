@@ -923,6 +923,26 @@ fun ShelfScreen(
                                         }
                                     },
                                 )
+                                // 导出批注：把选中书的全部笔记写成 Calibre 离线集合文件（每书一份 JSON，
+                                // 供 `calibredb annotations import` 手工导入）；与「导出」（书副本）同一套
+                                // 目录选择/覆盖确认，产物换成 JSON。
+                                BottomBarToolItem(
+                                    icon = ShelfIcons.Edit, label = "批注",
+                                    enabled = shelfInteractive && selected.isNotEmpty(),
+                                    onClick = {
+                                        val ids = selected.map { it.toString() }
+                                        if (ids.isNotEmpty()) {
+                                            openFileManager(
+                                                FileManagerRequest(
+                                                    FileManagerMode.Export,
+                                                    FileManagerKind.Book,
+                                                    ids,
+                                                    calibreCollection = true,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                )
                             }
                         } else {
                             BottomBarToolItem(

@@ -259,6 +259,10 @@ class FileManagerLogicTest {
         assertEquals("书名.EPUB", sanitizeExportFileName("书名.EPUB", FileManagerKind.Book))
         assertEquals("书名.epub", sanitizeExportFileName("书名", FileManagerKind.Book))
         assertEquals("font.ttf", sanitizeExportFileName("font", FileManagerKind.Font))
+        // 批注集合：清洗书名 + 固定后缀，与书副本的 .epub 区分。
+        assertEquals("book-annotations.json", collectionExportFileName("book"))
+        assertEquals("a_b-annotations.json", collectionExportFileName("a/b"))
+        assertEquals("book-annotations.json", collectionExportFileName("  "))
     }
 
     @Test
@@ -280,6 +284,14 @@ class FileManagerLogicTest {
         assertEquals("导入", actionLabel(import))
         val export = FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, listOf("1", "2"))
         assertEquals("导出", actionLabel(export))
+        // 批注集合变体：按钮与顶栏都说「导出批注」，不与书副本导出混淆。
+        val collection = FileManagerRequest(
+            FileManagerMode.Export, FileManagerKind.Book, listOf("1"), calibreCollection = true,
+        )
+        assertEquals("导出批注", actionLabel(collection))
+        assertEquals("导出批注", collection.title)
+        assertEquals("导入书籍", import.title)
+        assertEquals("导出书籍", export.title)
     }
 
     @Test
@@ -356,6 +368,9 @@ class FileManagerLogicTest {
         )
         assertEquals("将导出 3 本书", FileManagerCopy.exportingSources(3))
         assertEquals("将导出 3 个字体文件", FileManagerCopy.exportingSources(3, FileManagerKind.Font))
+        // 批注集合变体：量词换「份」。
+        assertEquals("将导出 3 份批注", FileManagerCopy.exportingSources(3, collection = true))
+        assertEquals("3 份批注导出成功", exportSummary(FileExportOutcome(written = 3), collection = true))
     }
 
     @Test

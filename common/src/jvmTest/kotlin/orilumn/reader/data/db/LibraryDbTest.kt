@@ -7,6 +7,8 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.annotation.AnnotationLineStyle
+import orilumn.reader.data.annotation.AnnotationMergePlan
+import orilumn.reader.data.annotation.ImportedDelete
 import orilumn.reader.data.annotation.deriveAnnotationUuid
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.revision.TextRevision
@@ -49,6 +51,14 @@ class LibraryDbTest {
         if (annotationsTablePresent) {
             driver.execute(null, "ALTER TABLE annotations DROP COLUMN uuid;", 0)
         }
+    }
+
+    /**
+     * 23.sqm（v24）建 imported_annotations 表：伪装旧库退回版本时它必须一并退掉，
+     * 否则一路迁到最新会撞 "table ... already exists"。
+     */
+    private fun dropV24Objects(driver: JdbcSqliteDriver) {
+        driver.execute(null, "DROP TABLE IF EXISTS imported_annotations;", 0)
     }
 
     @Test
@@ -575,6 +585,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver, annotationsTablePresent = false)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 6;", 0)
 
         dropBookTagTables(driver)
@@ -615,6 +626,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 7;", 0)
 
         dropBookTagTables(driver)
@@ -665,6 +677,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 8;", 0)
 
         dropBookTagTables(driver)
@@ -934,6 +947,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 10;", 0)
 
         dropBookTagTables(driver)
@@ -997,6 +1011,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 12;", 0)
 
         dropBookTagTables(driver)
@@ -1211,6 +1226,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 14;", 0)
 
         dropBookTagTables(driver)
@@ -1236,6 +1252,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN weightClass;", 0)
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 15;", 0)
 
         dropBookTagTables(driver)
@@ -1253,6 +1270,7 @@ class LibraryDbTest {
         driver.execute(null, "DROP INDEX index_font_faces_familyName_subfamily_weightClass_widthClass_source;", 0)
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 17;", 0)
 
         dropBookTagTables(driver)
@@ -1281,6 +1299,7 @@ class LibraryDbTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 18;", 0)
 
         dropBookTagTables(driver)
@@ -1301,6 +1320,7 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE book_sources;", 0)
         driver.execute(null, "DROP TABLE book_source_links;", 0)
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 19;", 0)
 
         OrilumnDb.Schema.migrate(driver, 19, OrilumnDb.Schema.version)
@@ -1353,6 +1373,7 @@ class LibraryDbTest {
             0,
         )
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 20;", 0)
 
         OrilumnDb.Schema.migrate(driver, 20, OrilumnDb.Schema.version)
@@ -1407,6 +1428,7 @@ class LibraryDbTest {
             0,
         )
         dropV23Objects(driver)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 21;", 0)
 
         OrilumnDb.Schema.migrate(driver, 21, OrilumnDb.Schema.version)
@@ -1455,9 +1477,10 @@ class LibraryDbTest {
             ),
         )
 
-        // 回退到 v22 形态：去 uuid 列、去墓碑表、盖版本号（与字体列删除迁移测试同手法）。
+        // 回退到 v22 形态：去 uuid 列、去墓碑表、去附件读回标记表、盖版本号（与字体列删除迁移测试同手法）。
         driver.execute(null, "ALTER TABLE annotations DROP COLUMN uuid;", 0)
         driver.execute(null, "DROP TABLE deleted_annotations;", 0)
+        dropV24Objects(driver)
         driver.execute(null, "PRAGMA user_version = 22;", 0)
         OrilumnDb.Schema.migrate(driver, 22, OrilumnDb.Schema.version)
 
@@ -1474,5 +1497,109 @@ class LibraryDbTest {
         // 幂等：再跑一遍回填不改值。
         migrated.backfillMissingAnnotationUuids()
         assertEquals(uuids, migrated.annotationsForChapter(book, 1).map { it.uuid })
+    }
+
+    // ---- 书内附件读回（P2；schema v24） ----
+
+    @Test
+    fun applyAnnotationImportAppliesPlanAndRecordsFingerprint() = runBlocking {
+        val db = freshDb()
+        val book = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val toUpdate = db.addAnnotation(
+            Annotation(bookId = book, chapter = 0, charStart = 0, charEnd = 3, kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u-update"),
+        )
+        val toDelete = db.addAnnotation(
+            Annotation(bookId = book, chapter = 0, charStart = 5, charEnd = 8, kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u-delete"),
+        )
+        val untouched = db.addAnnotation(
+            Annotation(bookId = book, chapter = 1, charStart = 0, charEnd = 2, kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u-mine"),
+        )
+        val plan = AnnotationMergePlan(
+            inserts = listOf(
+                Annotation(bookId = book, chapter = 0, charStart = 20, charEnd = 25, kind = AnnotationKind.Underline, color = 0x80FF0000.toInt(), lineStyle = AnnotationLineStyle.Wavy, note = "新批注", quote = "摘录", createdAt = 50L, updatedAt = 60L, uuid = "u-new"),
+                // 无 uuid 的插入：写库侧赋新 v4（与新建同规则）。
+                Annotation(bookId = book, chapter = 0, charStart = 30, charEnd = 35, kind = AnnotationKind.Highlight, createdAt = 50L, updatedAt = 60L, uuid = null),
+            ),
+            updates = listOf(
+                toUpdate.copy(chapter = 2, charStart = 1, charEnd = 4, kind = AnnotationKind.Underline, lineStyle = AnnotationLineStyle.Dashed, note = "整条替换", quote = "新摘录", createdAt = 55L, updatedAt = 70L),
+            ),
+            deletes = listOf(ImportedDelete(id = toDelete.id, uuid = "u-delete", deletedAt = 80L)),
+        )
+        db.applyAnnotationImport(book, plan, "fp-1")
+
+        val rows = db.annotationsForBook(book)
+        // 插入：附件 uuid 原样保留，全字段落库。
+        val inserted = rows.single { it.uuid == "u-new" }
+        assertEquals(AnnotationKind.Underline, inserted.kind)
+        assertEquals(AnnotationLineStyle.Wavy, inserted.lineStyle)
+        assertEquals("新批注", inserted.note)
+        assertEquals("摘录", inserted.quote)
+        assertEquals(50L, inserted.createdAt)
+        assertEquals(60L, inserted.updatedAt)
+        // 无 uuid 插入：赋新 v4（形状与新建一致）。
+        val noUuidInsert = rows.single { it.uuid != "u-update" && it.uuid != "u-delete" && it.uuid != "u-mine" && it.uuid != "u-new" }
+        assertTrue(
+            requireNotNull(noUuidInsert.uuid).matches(
+                Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+            ),
+        )
+        // 整条替换：章与创建时间也随附件走；id 不变。
+        val updated = rows.single { it.id == toUpdate.id }
+        assertEquals(2, updated.chapter)
+        assertEquals(1, updated.charStart)
+        assertEquals(4, updated.charEnd)
+        assertEquals("整条替换", updated.note)
+        assertEquals(55L, updated.createdAt)
+        assertEquals(70L, updated.updatedAt)
+        assertEquals("u-update", updated.uuid)
+        // 删除：行没了 + 墓碑（删除时间取附件带来的值，继续向外传播）。
+        assertTrue(rows.none { it.id == toDelete.id })
+        val tombstone = db.deletedAnnotationsForBook(book).single()
+        assertEquals("u-delete", tombstone.uuid)
+        assertEquals(80L, tombstone.deletedAt)
+        // 本地独有记录不动。
+        assertEquals(untouched.id, rows.single { it.uuid == "u-mine" }.id)
+        // 指纹已记。
+        assertEquals("fp-1", db.importedAnnotationFingerprint(book))
+    }
+
+    @Test
+    fun importedAnnotationFingerprintUpdatedOnReimport() = runBlocking {
+        val db = freshDb()
+        val book = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val empty = AnnotationMergePlan(emptyList(), emptyList(), emptyList())
+        db.applyAnnotationImport(book, empty, "fp-1")
+        assertEquals("fp-1", db.importedAnnotationFingerprint(book))
+        db.applyAnnotationImport(book, empty, "fp-2")
+        assertEquals("fp-2", db.importedAnnotationFingerprint(book))
+    }
+
+    @Test
+    fun importedAnnotationsClearedWithBook() = runBlocking {
+        val db = freshDb()
+        val book = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        db.applyAnnotationImport(book, AnnotationMergePlan(emptyList(), emptyList(), emptyList()), "fp-1")
+        assertEquals("fp-1", db.importedAnnotationFingerprint(book))
+        db.removeBookAndData(book)
+        assertEquals(null, db.importedAnnotationFingerprint(book))
+    }
+
+    @Test
+    fun migrate23AddsImportedAnnotationsTable() {
+        // 用最新 schema 建库后删掉读回标记表、版本退回 23，模拟真实的 23→24 升级。
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        dropV24Objects(driver)
+        driver.execute(null, "PRAGMA user_version = 23;", 0)
+        OrilumnDb.Schema.migrate(driver, 23, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        runBlocking {
+            val book = db.addBook("T", null, "/b.epub", addedAt = 1L)
+            // 迁移后表可用：读指纹（无记录），应用空计划并记下指纹。
+            assertEquals(null, db.importedAnnotationFingerprint(book))
+            db.applyAnnotationImport(book, AnnotationMergePlan(emptyList(), emptyList(), emptyList()), "fp-migrated")
+            assertEquals("fp-migrated", db.importedAnnotationFingerprint(book))
+        }
     }
 }

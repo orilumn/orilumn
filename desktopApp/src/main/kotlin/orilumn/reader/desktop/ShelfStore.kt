@@ -10,6 +10,7 @@ import orilumn.reader.data.book.BookTag
 import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
+import orilumn.reader.data.epub.EpubResourceReader
 import orilumn.reader.data.font.FontLibrary
 import orilumn.reader.db.OrilumnDb
 import orilumn.reader.io.Logger
@@ -438,6 +439,10 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
 
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         requireDb().deletedAnnotationsForBook(bookId)
+
+    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 false，不阻塞开书。 */
+    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): Boolean =
+        orilumn.reader.data.annotation.importAnnotationsFromAttachment(requireDb(), bookId, reader)
 
     // ---- 正文修订（与平板同一共享表；方案 §8.9 第 1 步） ----
 

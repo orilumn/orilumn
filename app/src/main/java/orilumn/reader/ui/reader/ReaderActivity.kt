@@ -373,7 +373,13 @@ class ReaderActivity : ComponentActivity() {
                 // P2-b: 书内字体回调：整形前把本章 @font-face 字节并入池（首绘即对）。
                 c.onBookFonts = { fonts -> syncBookFonts(fonts) }
                 // Q1 遗留接线补齐：宿主在此装配（此前从未构造，ReaderScreen 恒取空快照 → 白屏）。
-                tabletHost = TabletReaderHost(c, bookId, repository, initialReviewMode = reviewActive)
+                tabletHost = TabletReaderHost(
+                    c,
+                    bookId,
+                    repository,
+                    initialReviewMode = reviewActive,
+                    attachmentReader = reader,
+                )
                 c
             }.getOrNull()
         }

@@ -173,6 +173,8 @@ class DesktopReaderHost(
 
     override suspend fun open(): ReaderPos? = withContext(Dispatchers.Default) {
         if (!opened) {
+            // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
+            runCatching { store.importAnnotationsFromAttachment(bookId, reader) }
             val savedLoc = store.loadProgress(bookId)
             val saved = savedLoc?.let { loc ->
                 BookReadingState(

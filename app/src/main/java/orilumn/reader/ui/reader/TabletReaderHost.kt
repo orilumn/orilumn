@@ -56,6 +56,8 @@ class TabletReaderHost(
     private val repository: BookRepository,
     /** 开书即进审阅视图（底栏「审阅」与设置首页「审阅模式」同一状态，默认打开）。 */
     private val initialReviewMode: Boolean = false,
+    /** 书内附件读取器（P2 读回：开书对账笔记）；null = 不做读回（旧调用方语义不变）。 */
+    private val attachmentReader: orilumn.reader.data.epub.EpubResourceReader? = null,
 ) : ReaderHost {
 
     private val scopeJob = SupervisorJob()
@@ -143,6 +145,8 @@ class TabletReaderHost(
 
     override suspend fun open(): ReaderPos? = withContext(Dispatchers.IO) {
         if (!opened) {
+            // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
+            attachmentReader?.let { runCatching { repository.importAnnotationsFromAttachment(bookId, it) } }
             val state = repository.readingState(bookId)
             if (!controller.open(bookId, state, reviewMode = initialReviewMode)) return@withContext null
             // 注：open 后默认 prewarm 恒跳过落位章（open 同步塑形，一次为准），此处不再调用。

@@ -2,11 +2,13 @@ package orilumn.reader.data.book
 
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.DeletedAnnotation
+import orilumn.reader.data.annotation.importAnnotationsFromAttachment
 import orilumn.reader.data.book.BookTag
 import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
+import orilumn.reader.data.epub.EpubResourceReader
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.revision.TextRevisionStore
 import orilumn.reader.data.source.BookSource
@@ -121,6 +123,10 @@ class BookRepository(
 
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         db.deletedAnnotationsForBook(bookId)
+
+    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 false，不阻塞开书。 */
+    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): Boolean =
+        importAnnotationsFromAttachment(db, bookId, reader)
 
     // ---- 正文修订（schema v11；锚点为原书章内字符区间） ----
 

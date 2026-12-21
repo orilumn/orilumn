@@ -63,6 +63,13 @@ UPDATE annotations
 SET charStart = ?, charEnd = ?, kind = ?, color = ?, lineStyle = ?, note = ?, quote = ?, updatedAt = ?
 WHERE id = ?;
 
+-- 读回合并整条替换（v24）：章与创建时间也随附件走（时间新者整条胜出，可行性分析 §0.1 第 2 条）；
+-- 与 updateAnnotation 的区别就是连 chapter / createdAt / uuid 一起换。id 不变。
+applyImportedAnnotation:
+UPDATE annotations
+SET chapter = ?, charStart = ?, charEnd = ?, kind = ?, color = ?, lineStyle = ?, note = ?, quote = ?, createdAt = ?, updatedAt = ?, uuid = ?
+WHERE id = ?;
+
 deleteAnnotation:
 DELETE FROM annotations WHERE id = ?;
 

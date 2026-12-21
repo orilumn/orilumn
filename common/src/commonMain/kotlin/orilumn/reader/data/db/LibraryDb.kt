@@ -6,6 +6,7 @@ import app.cash.sqldelight.coroutines.mapToList
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.annotation.AnnotationLineStyle
+import orilumn.reader.data.annotation.AnnotationMergePlan
 import orilumn.reader.data.annotation.AnnotationStore
 import orilumn.reader.data.annotation.DeletedAnnotation
 import orilumn.reader.data.annotation.deriveAnnotationUuid
@@ -58,6 +59,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val bookSources = db.bookSourcesQueries
     private val sourceLinks = db.bookSourceLinksQueries
     private val deletedAnnotations = db.deletedAnnotationsQueries
+    private val importedAnnotations = db.importedAnnotationsQueries
 
     init {
         // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
@@ -139,6 +141,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             annotations.deleteAnnotationsForBook(id)
             // 删书不留墓碑（书本身不跨端流转），只清理残留，防表膨胀。
             deletedAnnotations.deleteDeletedAnnotationsForBook(id)
+            // 附件读回标记同理：书没了，对账记录无意义。
+            importedAnnotations.deleteImportedAnnotation(id)
             bookmarks.deleteBookmarksForBook(id)
             progress.clearReadingState(id)
             bookTags.deleteBookTagLinksForBook(id)
@@ -414,6 +418,72 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             deletedAnnotations.deletedAnnotationsForBook(bookId)
                 .executeAsList()
                 .map { DeletedAnnotation(uuid = it.uuid, bookId = it.bookId, deletedAt = it.deletedAt) }
+        }
+
+    // ---- 书内附件读回（P2；编排见 importAnnotationsFromAttachment） ----
+
+    /** 本书上次成功导入的附件指纹；null = 从未导入。 */
+    suspend fun importedAnnotationFingerprint(bookId: Long): String? =
+        withContext(Dispatchers.IO) {
+            importedAnnotations.importedAnnotationFingerprint(bookId)
+                .executeAsOneOrNull()
+        }
+
+    /**
+     * 应用读回合并计划（单事务，可行性分析 §3.4 读回）：
+     * - 插入：附件 uuid 原样保留，缺失赋新 v4（与 [addAnnotation] 同规则）；
+     * - 更新：整条替换（含章与创建时间，时间新者整条胜出）；
+     * - 删除：本地行删掉 + 留墓碑（删除时间取附件带来的值，删除继续向外传播）；
+     * - 记下附件指纹：同一附件下次开书不再对账。
+     */
+    suspend fun applyAnnotationImport(bookId: Long, plan: AnnotationMergePlan, attachmentFingerprint: String) =
+        withContext(Dispatchers.IO) {
+            db.transaction {
+                for (a in plan.inserts) {
+                    val uuid = a.uuid ?: newAnnotationUuid()
+                    annotations.insertAnnotation(
+                        bookId = bookId,
+                        chapter = a.chapter.toLong(),
+                        charStart = a.charStart.toLong(),
+                        charEnd = a.charEnd.toLong(),
+                        kind = a.kind.wire,
+                        color = a.color?.toLong(),
+                        lineStyle = a.lineStyle.wire,
+                        note = a.note,
+                        createdAt = a.createdAt,
+                        updatedAt = a.updatedAt,
+                        quote = a.quote,
+                        uuid = uuid,
+                    )
+                }
+                for (a in plan.updates) {
+                    annotations.applyImportedAnnotation(
+                        chapter = a.chapter.toLong(),
+                        charStart = a.charStart.toLong(),
+                        charEnd = a.charEnd.toLong(),
+                        kind = a.kind.wire,
+                        color = a.color?.toLong(),
+                        lineStyle = a.lineStyle.wire,
+                        note = a.note,
+                        quote = a.quote,
+                        createdAt = a.createdAt,
+                        updatedAt = a.updatedAt,
+                        uuid = a.uuid,
+                        id = a.id,
+                    )
+                }
+                for (d in plan.deletes) {
+                    annotations.deleteAnnotation(d.id)
+                    deletedAnnotations.insertDeletedAnnotation(d.uuid, bookId, d.deletedAt)
+                }
+                val now = platformNowMs()
+                if (importedAnnotations.importedAnnotationFingerprint(bookId).executeAsOneOrNull() == null) {
+                    importedAnnotations.insertImportedAnnotation(bookId, attachmentFingerprint, now)
+                } else {
+                    importedAnnotations.updateImportedAnnotation(attachmentFingerprint, now, bookId)
+                }
+            }
+            Unit
         }
 
     override suspend fun backfillAnnotationQuote(id: Long, quote: String) =

@@ -60,7 +60,7 @@ class OpdsParser {
             id = cleanText(entry.elementChildren("id").firstOrNull()?.textContent).ifEmpty { null },
             title = cleanText(entry.elementChildren("title").firstOrNull()?.textContent).ifEmpty { "未命名条目" },
             authors = authors,
-            summary = rawSummary?.let(::cleanText)?.ifEmpty { null },
+            summary = rawSummary?.let { cleanText(stripServerTagsLine(it)) }?.ifEmpty { null },
             categories = categories,
             links = entry.elementChildren("link").mapNotNull { parseLink(it, baseUrl) },
         )
@@ -94,6 +94,17 @@ private fun cleanText(raw: String?): String {
         .replace("&nbsp;", " ")
         .replace(Regex("\\s+"), " ")
         .trim()
+}
+
+/**
+ * 去掉简介里部分书库（如 Calibre-Web）附带的「TAGS: …」元数据行：它与条目的
+ * <category> 标签重复，且真正的简介紧跟在它后面，压成一行后会把简介埋住。
+ * 只删整行都是 TAGS: 前缀的行（允许行首空白）；正文中间出现的「TAGS:」不动。
+ * 转义 HTML 的正文里 <br/> 是字面文本，先换算行还原出行结构再删。
+ */
+private fun stripServerTagsLine(raw: String): String {
+    val withBreaks = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE).replace(raw, "\n")
+    return Regex("(?m)^[ \t]*TAGS[ \t]*:.*$").replace(withBreaks, "")
 }
 
 /**

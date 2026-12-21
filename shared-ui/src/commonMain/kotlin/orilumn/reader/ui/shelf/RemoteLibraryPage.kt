@@ -1243,11 +1243,6 @@ private fun OpdsEntryRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!hasNavigation && entry.acquisitionLinks.isNotEmpty()) {
-            // 已识别为可下载书目，但本版本远端页只负责浏览目录，不在列表里提供无效按钮。
-            Spacer(Modifier.height(4.dp))
-            Text("目录条目", color = p.panelMuted, fontSize = 11.sp)
-        }
     }
 }
 

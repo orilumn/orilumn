@@ -100,6 +100,59 @@ class OpdsParserTest {
     }
 
     @Test
+    fun summaryStripsServerPrependedTagsLine() {
+        // 真实形态（Calibre-Web）：RATING/TAGS/SERIES 元数据行塞在 xhtml 正文里、简介在 <p> 中；
+        // TAGS 行与 <category> 标签重复，解析时整行删掉，其余（含简介）保留。
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>库</title>
+              <entry>
+                <title>书</title>
+                <category scheme="http://www.bisg.org/standards/bisac_subject/index.html" term="科幻" label="科幻"/>
+                <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
+                  RATING: ★★★★<br/>
+                  TAGS: 科幻, 太空 opera<br/>
+                  SERIES: 星渊 [1.00]<br/>
+                  <p>这是简介正文。</p>
+                </div></content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val entry = OpdsParser().parse(xml, "http://x/opds/").entries.single()
+        assertEquals("RATING: ★★★★ SERIES: 星渊 [1.00] 这是简介正文。", entry.summary)
+        assertEquals(listOf("科幻"), entry.categories)
+    }
+
+    @Test
+    fun summaryStripsTagsLineAlsoWhenBreaksAreLiteralText() {
+        // 转义 HTML 的正文：<br/> 是字面文本、整段没有换行，也按行切出 TAGS 行删掉，简介保留；
+        // 只剩 TAGS 行（没有简介）时删空回 null。
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom"><title>t</title><entry><title>b</title>
+              <summary type="html">TAGS: a, b&lt;br/&gt;简介正文</summary>
+            </entry></feed>
+        """.trimIndent()
+        assertEquals("简介正文", OpdsParser().parse(xml, "http://x/opds/").entries.single().summary)
+        val onlyTags = """
+            <feed xmlns="http://www.w3.org/2005/Atom"><title>t</title><entry><title>b</title>
+              <summary>TAGS: a, b</summary>
+            </entry></feed>
+        """.trimIndent()
+        assertNull(OpdsParser().parse(onlyTags, "http://x/opds/").entries.single().summary)
+    }
+
+    @Test
+    fun summaryKeepsTagsMentionedMidLine() {
+        // 正文中间出现的「TAGS:」不是元数据行，不误删。
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom"><title>t</title><entry><title>b</title>
+              <summary>这本书的 TAGS: 见末页</summary>
+            </entry></feed>
+        """.trimIndent()
+        assertEquals("这本书的 TAGS: 见末页", OpdsParser().parse(xml, "http://x/opds/").entries.single().summary)
+    }
+
+    @Test
     fun coverHrefPrefersThumbnailThenImage() {
         val image = OpdsLink(rel = "http://opds-spec.org/image", href = "http://x/cover/1", type = "image/jpeg")
         val thumb = OpdsLink(rel = "http://opds-spec.org/image/thumbnail", href = "http://x/thumb/1", type = "image/jpeg")

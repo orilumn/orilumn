@@ -2,6 +2,7 @@
 
 > 定位：规划「连接外部书库服务器（OPDS / Calibre 内容服务器）」在书架与设置里的落脚点，以及它和批注同步（见 `docs/批注同步与EPUB导出-可行性分析.md`）怎样共用一套服务器配置与书目绑定。只定承接方式与边界，不写实现。
 > 日期：2026-12-20。仓库事实基于当次读码（`ShelfScreen.kt`、`ShelfSettingsPanel.kt`、`ShelfImporter.kt`、`NetworkService.kt`、`Books.sq` 等）。
+> 2026-12-21 更新：书库源模型与 OPDS 浏览/下载已实现并入 main（§7 的 P0/P1 完成）；迁移号与 HTTP 传输骨架按现状更新（§4.1、§4.2）。批注同步的分期以批注文档重排后的五期为准（其 §0.1、§5）——本方案的 P2/P3 对应彼处 P4/P5。
 
 ## 0. 总评
 
@@ -94,7 +95,7 @@
 
 ### 4.1 新增表（纯数据层）
 
-下一个 SQLDelight 迁移仍从现有 v19 往后排（批注 uuid 也会占一个迁移号，两者谁先做谁先用 `19.sqm`）。
+迁移号已按实现占用：书库源 `19.sqm`（v19→20）、绑定表 `20.sqm`（v20→21）、最后使用目录 `21.sqm`（v21→22）；批注 uuid 与删除记录取 `22.sqm`（v22→23，见批注文档 §3.1）。
 
 ```
 book_sources(
@@ -130,7 +131,7 @@ book_source_links(
 | `BookSource`、`BookSourceLink` 模型 | 数据层 | `common/.../data/source/` |
 | OPDS（Atom）解析为统一目录/条目模型 | 数据层 | `common/.../data/opds/`，纯解析可 JVM 单测 |
 | 书库源/绑定表与 SQL | 数据层 | `common/.../sqldelight/...` + `LibraryDb` |
-| HTTP 请求与下载落盘 | 平台适配 | common 定义 `BookSourceClient` / 下载回调接口，Android/桌面各自实现；仓库 common 目前没有 HTTP 客户端，需引入或封装 |
+| HTTP 请求与下载落盘 | 平台适配 | 已按此行落地：common `OpdsHttp` 契约 + `OpdsHttp.jvm.kt`（jvmLikeMain）带重定向/认证的传输骨架，下载落盘 `OpdsDownloadStore` |
 | 书库源管理页、远端目录页、顶栏切换器 | 用户层 | `shared-ui/.../ui/source/`，书架只加切换入口 |
 | 批注同步（批注文档 §3.7） | 数据层 + 平台适配 | 复用 `BookSource` 与 `book_source_links`，不另建服务器配置 |
 
@@ -161,6 +162,8 @@ book_source_links(
 - 大目录：分页拉取，不一次性把整个书库下到内存；远端页只缓存当前路径层级与当前页。
 
 ## 7. 分期建议
+
+> 2026-12-21 状态：P0/P1 已实现并入 main（含详情弹窗、下载导入、绑定记录、封面/logo）；P2 对应批注文档重排后的 P4（Calibre 互通）与 P5（内容服务器批注同步），从彼处排期；P3 扩展不变。
 
 1. **P0｜书库源模型与设置页**：建表、增删改、测试连接、凭据存储；为批注同步提供配置入口（即使第一版先不浏览目录）。
 2. **P1｜OPDS 1 浏览与下载**：顶栏书源切换、独立远端目录页、分页与下载导入、绑定记录与「已在本地」标记。

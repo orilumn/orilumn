@@ -1,11 +1,19 @@
 package orilumn.reader.data.book
 
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.CalibreChapterSource
+import orilumn.reader.data.annotation.DeletedAnnotation
+import orilumn.reader.data.annotation.importAnnotationsFromAttachment
+import orilumn.reader.data.annotation.importCalibreAnnotations
+import orilumn.reader.data.annotation.verifyChapterAnnotationPositions
 import orilumn.reader.data.book.BookTag
 import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
+import orilumn.reader.data.epub.EpubResourceReader
+import orilumn.reader.data.epub.ParsedAnnotationAttachment
+import orilumn.reader.data.epub.ParsedAnnotationEntry
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.revision.TextRevisionStore
 import orilumn.reader.data.source.BookSource
@@ -89,12 +97,18 @@ class BookRepository(
     suspend fun updateSourceLastFeed(sourceId: Long, url: String) =
         db.updateSourceLastFeed(sourceId, url)
 
-    // ---- 远程书绑定（schema v21） ----
+    // ---- 远程书绑定（schema v21；库号/书号列见 25.sqm） ----
 
     fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = db.observeSourceRemoteIds(sourceId)
 
-    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) =
-        db.recordSourceLink(bookId, sourceId, remoteId, format)
+    suspend fun recordSourceLink(
+        bookId: Long,
+        sourceId: Long,
+        remoteId: String,
+        format: String?,
+        libraryId: String? = null,
+        remoteBookId: String? = null,
+    ) = db.recordSourceLink(bookId, sourceId, remoteId, format, libraryId, remoteBookId)
 
     // ---- Reading progress (SQLDelight；S34a) ----
 
@@ -115,6 +129,42 @@ class BookRepository(
     suspend fun updateAnnotation(annotation: Annotation) = db.updateAnnotation(annotation)
 
     suspend fun deleteAnnotation(id: Long) = db.deleteAnnotation(id)
+
+    suspend fun backfillAnnotationQuote(id: Long, quote: String) = db.backfillAnnotationQuote(id, quote)
+
+    suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
+        db.deletedAnnotationsForBook(bookId)
+
+    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
+    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): ParsedAnnotationAttachment? =
+        importAnnotationsFromAttachment(db, bookId, reader)
+
+    /** Calibre 批注导入（P4-4）：只读互通、绝不回写；source 供引擎侧定位（原书空间）。回落库条数，失败/无附件回 0。 */
+    suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
+        importCalibreAnnotations(db, bookId, reader, source)
+
+    /** 批注同步目标（P5-3）：身份齐备的绑定 + 书库源配置；null = 同步入口不可用。 */
+    suspend fun annotationSyncTarget(bookId: Long): orilumn.reader.data.db.AnnotationSyncTarget? =
+        db.annotationSyncTarget(bookId)
+
+    /**
+     * 批注同步（P5-3）：先拉后推的双向编排。章定位与记录生成由调用方（宿主 + 引擎侧
+     * 导出器）提供；结果文案直接给 UI。
+     */
+    suspend fun syncCalibreAnnotations(
+        bookId: Long,
+        chapterSource: CalibreChapterSource,
+        buildRecords: suspend (sourcePath: String, annotations: List<Annotation>) -> List<orilumn.reader.data.epub.CalibreCollectionRecord>?,
+    ): orilumn.reader.data.annotation.CalibreSyncOutcome =
+        orilumn.reader.data.annotation.syncCalibreAnnotations(db, bookId, chapterSource, buildRecords)
+
+    /** 进章核对（P2，可行性分析 §3.2.1）：导入笔记区间与本章文本对不上时重定位写回；回 true = 区间有动。 */
+    suspend fun verifyChapterAnnotationPositions(
+        bookId: Long,
+        chapter: Int,
+        chapterText: String,
+        entries: List<ParsedAnnotationEntry>,
+    ): Boolean = verifyChapterAnnotationPositions(db, bookId, chapter, chapterText, entries)
 
     // ---- 正文修订（schema v11；锚点为原书章内字符区间） ----
 

@@ -234,14 +234,22 @@ fun isUnderAnyRoot(path: String, roots: List<FsEntry>): Boolean = roots.any { ro
     path == root.path || path.startsWith("$base/") || path.startsWith("$base\\")
 }
 
-/** 导出文件名清洗：去掉路径分隔符与 Windows 非法字符，保留原扩展名。 */
-fun sanitizeExportFileName(raw: String, kind: FileManagerKind): String {
-    val cleaned = raw.map { ch ->
+/** 文件名清洗：去掉路径分隔符与 Windows 非法字符（导出/集合共用）。 */
+private fun cleanFileNamePart(raw: String): String =
+    raw.map { ch ->
         if (ch in "\\/:*?\"<>|" || ch.code < 0x20) '_' else ch
-    }.joinToString("").trim().trimEnd('.').ifBlank { kind.label }
+    }.joinToString("").trim().trimEnd('.')
+
+/** 导出文件名清洗：保留原扩展名（不在该类型允许集内就补默认扩展）。 */
+fun sanitizeExportFileName(raw: String, kind: FileManagerKind): String {
+    val cleaned = cleanFileNamePart(raw).ifBlank { kind.label }
     val ext = cleaned.substringAfterLast('.', "").lowercase()
     return if (ext in kind.extensions) cleaned else "$cleaned.${kind.extensions.first()}"
 }
+
+/** Calibre 集合导出文件名：清洗书名 + 固定 `-annotations.json` 后缀（与书副本的 `.epub` 区分，每书一份）。 */
+fun collectionExportFileName(raw: String): String =
+    "${cleanFileNamePart(raw).ifBlank { "book" }}-annotations.json"
 
 /**
  * 同一批导出里重复的目标文件名（统一小写返回，便于不区分大小写判重）。
@@ -261,12 +269,12 @@ fun importSummary(outcome: FileImportOutcome, kind: FileManagerKind = FileManage
 }
 
 /** 导出结果一句话（Snackbar 用）。 */
-fun exportSummary(outcome: FileExportOutcome, kind: FileManagerKind = FileManagerKind.Book): String {
+fun exportSummary(outcome: FileExportOutcome, kind: FileManagerKind = FileManagerKind.Book, collection: Boolean = false): String {
     val parts = mutableListOf<String>()
     if (outcome.written + outcome.overwritten > 0) {
-        parts += FileManagerCopy.exported(outcome.written + outcome.overwritten, kind)
+        parts += FileManagerCopy.exported(outcome.written + outcome.overwritten, kind, collection)
     }
-    if (outcome.failed > 0) parts += FileManagerCopy.exportFailed(outcome.failed, kind)
+    if (outcome.failed > 0) parts += FileManagerCopy.exportFailed(outcome.failed, kind, collection)
     val base = parts.joinToString("，").ifEmpty { FileManagerCopy.NOTHING_EXPORTED }
     return outcome.note?.takeIf { it.isNotBlank() }?.let { "$base（$it）" } ?: base
 }
@@ -274,7 +282,8 @@ fun exportSummary(outcome: FileExportOutcome, kind: FileManagerKind = FileManage
 /** 界面里给动作按钮的文案。 */
 fun actionLabel(request: FileManagerRequest): String = when (request.mode) {
     FileManagerMode.Import -> FileManagerCopy.IMPORT
-    FileManagerMode.Export -> FileManagerCopy.EXPORT
+    FileManagerMode.Export ->
+        if (request.calibreCollection) FileManagerCopy.EXPORT_ANNOTATIONS else FileManagerCopy.EXPORT
 }
 
 /**

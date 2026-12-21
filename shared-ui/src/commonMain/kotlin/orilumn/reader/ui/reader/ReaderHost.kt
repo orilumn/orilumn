@@ -6,6 +6,7 @@ import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.TocItem
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.LinkTarget
+import orilumn.reader.engine.NotePopup
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -279,6 +280,18 @@ interface ReaderHost {
     suspend fun annotationsForChapter(chapter: Int): List<Annotation> = emptyList()
 
     /**
+     * 读回核对（可行性分析 §3.2.1）：进章时核对导入笔记的区间与本章文本是否还对得上；
+     * 章内容指纹不符时按组合锚点（摘录 + 前后文）重定位并写回库（只动区间、不刷修改时间）。
+     *
+     * 返回 true = 库里区间有变动，调用方须作废缓存快照并重读；返回 false = 没动，
+     * 或本章不核对（无附件条目 / 章文本未就绪 / 审阅视图 / 嵌入批注 / 本地修订——
+     * 投影空间被污染时偏移会算在别人的尺上，一律不碰）。
+     *
+     * 默认 false = 宿主尚未支持（导入偏移照用，旧行为）。
+     */
+    suspend fun verifyChapterAnnotationPositions(chapter: Int): Boolean = false
+
+    /**
      * 展示偏移落在哪条**嵌入批注的文字**里（返回批注 id）；没嵌 / 不是批注字回 null。
      *
      * 批注字排在原标注区间之后，点按开卡不能只按 `annotationAt` 的区间命中。
@@ -299,6 +312,13 @@ interface ReaderHost {
 
     /** 更新标注类型/颜色/批注文本（锚点不变）；失败返回 false。 */
     suspend fun updateAnnotation(annotation: Annotation): Boolean = false
+
+    /**
+     * 只回填原文摘录（`Annotation.quote`）：**不碰 updatedAt**——摘录回填不是用户编辑，
+     * 走 [updateAnnotation] 会把修改时间刷成「开书那一刻」，对跨端合并仲裁是假信号
+     * （可行性分析 §1.1 缺口）。返回 false = 未实现或失败，调用方跳过（清单显示「（无摘录）」）。
+     */
+    suspend fun backfillAnnotationQuote(id: Long, quote: String): Boolean = false
 
     /** 按 id 删除标注；失败返回 false。 */
     suspend fun deleteAnnotation(id: Long): Boolean = false
@@ -399,6 +419,12 @@ interface ReaderHost {
      * 阅读面点按退回三区行为）。
      */
     fun linkTargetAt(chapter: Int, charOffset: Int): LinkTarget? = null
+
+    /**
+     * P3-3u: 点按自家弹注标记（noteref）→ 弹窗内容（摘录 + 批注文字）；不是自家标记回 null
+     * （走普通链接流）。默认 null = 宿主未实现，阅读面点按退回普通链接行为。
+     */
+    fun notePopupAt(chapter: Int, charOffset: Int): NotePopup? = null
 
     /**
      * P4-c2u: 跟随链接目标（页内锚重锚 / 跨章跳转；失败回 null）。默认 null。

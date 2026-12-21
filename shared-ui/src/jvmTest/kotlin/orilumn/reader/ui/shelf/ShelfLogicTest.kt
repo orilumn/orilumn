@@ -194,6 +194,33 @@ class ShelfLogicTest {
     }
 
     @Test
+    fun remoteDownload_identityFlowsIntoLink() = runBlocking {
+        // 下载链接解出的库号/书号随绑定落库（批注同步的入口条件）。
+        val repo = FakeRepo(emptyList())
+        val host = FakeHost(
+            scanMap = mapOf("book.epub" to ScannedShelfBook("书一", "作者")),
+            importOk = setOf("book.epub"),
+            onImported = { repo.bookList += ShelfBook(42, "书一", "作者", "/lib/book.epub") },
+        )
+        val outcome = RemoteBookDownloader(
+            repository = repo,
+            host = host,
+            fetchToTemp = { TempFileDownload("/tmp/book.epub") },
+            discardTemp = {},
+        ).run(
+            sourceId = 7,
+            remoteId = "urn:uuid:1",
+            bookIdentity = orilumn.reader.data.annotation.CalibreBookIdentity(42L, "lib-1"),
+        )
+
+        assertEquals(RemoteDownloadOutcome.Imported, outcome)
+        assertEquals(
+            listOf(SourceLinkRecord(42, 7, "urn:uuid:1", "epub", "lib-1", "42")),
+            repo.linkRecords,
+        )
+    }
+
+    @Test
     fun remoteDownload_duplicateOverwriteImportsWithFlag() = runBlocking {
         val repo = FakeRepo(listOf(ShelfBook(1, "已有书", "作者A", "/x.epub")))
         val host = FakeHost(
@@ -299,7 +326,14 @@ class ShelfLogicTest {
 // ---- 测试替身 ----
 
 /** FakeRepo 记下的 recordSourceLink 调用（供断言）。 */
-private data class SourceLinkRecord(val bookId: Long, val sourceId: Long, val remoteId: String, val format: String?)
+private data class SourceLinkRecord(
+    val bookId: Long,
+    val sourceId: Long,
+    val remoteId: String,
+    val format: String?,
+    val libraryId: String? = null,
+    val remoteBookId: String? = null,
+)
 
 private class FakeRepo(existing: List<ShelfBook>) : ShelfRepository {
     /** 可变书目：下载编排测试的 onImported 钩子往里加书，模拟宿主落库。 */
@@ -392,8 +426,15 @@ private class FakeRepo(existing: List<ShelfBook>) : ShelfRepository {
 
     override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = flowOf(emptySet())
 
-    override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {
-        linkRecords += SourceLinkRecord(bookId, sourceId, remoteId, format)
+    override suspend fun recordSourceLink(
+        bookId: Long,
+        sourceId: Long,
+        remoteId: String,
+        format: String?,
+        libraryId: String?,
+        remoteBookId: String?,
+    ) {
+        linkRecords += SourceLinkRecord(bookId, sourceId, remoteId, format, libraryId, remoteBookId)
     }
 }
 

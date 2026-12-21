@@ -91,10 +91,12 @@ fun ShelfSettingsPanel(
     colorTheme: ColorThemeMode,
     coverSize: Int,
     exportRevisedEpub: Boolean,
+    exportNotes: Boolean,
     onPickTheme: (ColorThemeMode) -> Unit,
     onCoverSizePreview: (Int) -> Unit,
     onCoverSizeCommit: (Int) -> Unit,
     onExportRevisedEpubChange: (Boolean) -> Unit,
+    onExportNotesChange: (Boolean) -> Unit,
     /** 常驻网络服务宿主；不支持的平台传 null，不显示该入口。 */
     networkServiceHost: NetworkServiceHost? = null,
     onDismiss: () -> Unit,
@@ -162,6 +164,7 @@ fun ShelfSettingsPanel(
     }
     fun pick(index: Int) = onPickTheme(themeOptions[index.coerceIn(themeOptions.indices)].first)
     fun toggleExport() = onExportRevisedEpubChange(!exportRevisedEpub)
+    fun toggleNotes() = onExportNotesChange(!exportNotes)
     fun toggleRunning() = networkServiceHost?.setRunning(!(networkState?.running ?: false))
     fun toggleAutoStart() = networkServiceHost?.setAutoStart(!(networkState?.autoStart ?: false))
     fun onEnter() {
@@ -170,7 +173,8 @@ fun ShelfSettingsPanel(
             SettingsPage.Main -> when (idx) {
                 0 -> page = SettingsPage.Theme
                 2 -> toggleExport()
-                3 -> if (networkServiceHost != null) page = SettingsPage.Network
+                3 -> toggleNotes()
+                4 -> if (networkServiceHost != null) page = SettingsPage.Network
             }
             SettingsPage.Theme -> pick(idx)
             SettingsPage.Network -> when (idx) {
@@ -224,14 +228,22 @@ fun ShelfSettingsPanel(
                 onEscape = ::onEscape,
                 onLeft = {
                     when (page) {
-                        SettingsPage.Main -> if (nav.activeIdx == 2) toggleExport() else stepCover(-1)
+                        SettingsPage.Main -> when (nav.activeIdx) {
+                            2 -> toggleExport()
+                            3 -> toggleNotes()
+                            else -> stepCover(-1)
+                        }
                         SettingsPage.Theme -> stepTheme(-1)
                         SettingsPage.Network -> stepToggle(-1)
                     }
                 },
                 onRight = {
                     when (page) {
-                        SettingsPage.Main -> if (nav.activeIdx == 2) toggleExport() else stepCover(1)
+                        SettingsPage.Main -> when (nav.activeIdx) {
+                            2 -> toggleExport()
+                            3 -> toggleNotes()
+                            else -> stepCover(1)
+                        }
                         SettingsPage.Theme -> stepTheme(1)
                         SettingsPage.Network -> stepToggle(1)
                     }
@@ -294,6 +306,16 @@ fun ShelfSettingsPanel(
                             index = 2,
                         )
                     }
+                    item {
+                        SetSwitch(
+                            label = "导出笔记",
+                            checked = exportNotes,
+                            onChange = onExportNotesChange,
+                            p = p,
+                            nav = nav,
+                            index = 3,
+                        )
+                    }
                     if (networkServiceHost != null) {
                         item {
                             SetRow(
@@ -306,7 +328,7 @@ fun ShelfSettingsPanel(
                                 onTap = { page = SettingsPage.Network },
                                 p = p,
                                 nav = nav,
-                                index = 3,
+                                index = 4,
                             )
                         }
                     }

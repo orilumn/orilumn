@@ -68,6 +68,17 @@ interface ShelfRepository {
     /** 该远程书库下已导入本地的书的条目 remoteId 集合（随库变化推送；目录条目「已在本地」标记用）。 */
     fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>>
 
-    /** 远程书下载导入成功后记绑定（remoteId ↔ 本地书 id）；删源或删书时连带清理。 */
-    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?)
+    /**
+     * 远程书下载导入成功后记绑定（remoteId ↔ 本地书 id）；删源或删书时连带清理。
+     * `libraryId`/`remoteBookId` 是 Calibre 批注同步要用的库号与书号（从下载链接解出，
+     * 解不出为 null——同步入口对该书不可用）。
+     */
+    suspend fun recordSourceLink(
+        bookId: Long,
+        sourceId: Long,
+        remoteId: String,
+        format: String?,
+        libraryId: String? = null,
+        remoteBookId: String? = null,
+    )
 }

@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.CalibreChapterSource
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.bookmark.Bookmark
@@ -56,6 +57,8 @@ class TabletReaderHost(
     private val repository: BookRepository,
     /** 开书即进审阅视图（底栏「审阅」与设置首页「审阅模式」同一状态，默认打开）。 */
     private val initialReviewMode: Boolean = false,
+    /** 书内附件读取器（P2 读回：开书对账笔记）；null = 不做读回（旧调用方语义不变）。 */
+    private val attachmentReader: orilumn.reader.data.epub.EpubResourceReader? = null,
 ) : ReaderHost {
 
     private val scopeJob = SupervisorJob()
@@ -66,6 +69,26 @@ class TabletReaderHost(
     private var opened = false
     private var openedAtCover = true
 
+    /** P4-4：Calibre 导入的引擎侧定位（原书空间、无批注标记口径）；只读互通，绝不回写。 */
+    private val calibreSource = object : CalibreChapterSource {
+        override suspend fun resolveHighlight(chapter: Int, startCfi: String?, endCfi: String?, text: String?): IntRange? =
+            controller.resolveCalibreHighlight(chapter, startCfi, endCfi, text)
+
+        override suspend fun projectionText(chapter: Int): String? = controller.calibreChapterProjection(chapter)
+    }
+
+    /** 批注同步入口开关（P5-3）：这本书有身份齐备的绑定（库号 + 书号）才显示。 */
+    suspend fun annotationSyncAvailable(): Boolean = repository.annotationSyncTarget(bookId) != null
+
+    /**
+     * 批注同步（P5-3）：先拉后推的双向编排。定位与开书导入同一章源（书已开、controller 就绪）；
+     * 记录生成与离线集合导出同一把尺（引擎侧导出器）。结果文案直接给 UI。
+     */
+    suspend fun syncCalibreAnnotations(): orilumn.reader.data.annotation.CalibreSyncOutcome =
+        repository.syncCalibreAnnotations(bookId, calibreSource) { sourcePath, annotations ->
+            orilumn.reader.engine.epub.CalibreCollectionExporter.exportRecords(sourcePath, annotations)
+        }
+
     /**
      * 清单快照（修订 / 笔记）：面板**第一帧**就要有数据。
      *
@@ -75,6 +98,14 @@ class TabletReaderHost(
      */
     private var revisionsSnapshot: List<TextRevision>? = null
     private var annotationsSnapshot: List<Annotation>? = null
+
+    /**
+     * P2 读回：开书时缓存的附件条目（内存）。
+     *
+     * 进章时阅读面逐章核对导入笔记的区间（可行性分析 §3.2.1）：章内容指纹不符时重定位。
+     * 无附件的书恒为空——进章核对零开销。
+     */
+    private var attachmentEntries: List<orilumn.reader.data.epub.ParsedAnnotationEntry> = emptyList()
 
     /** 修订清单的同步快照（null = 还没预读到，面板退回异步加载）。 */
     fun cachedTextRevisions(): List<TextRevision>? = revisionsSnapshot
@@ -143,8 +174,17 @@ class TabletReaderHost(
 
     override suspend fun open(): ReaderPos? = withContext(Dispatchers.IO) {
         if (!opened) {
+            // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
+            // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
+            val reader = attachmentReader
+            reader?.let {
+                runCatching { repository.importAnnotationsFromAttachment(bookId, it) }
+                    .getOrNull()?.let { attachmentEntries = it.entries }
+            }
             val state = repository.readingState(bookId)
             if (!controller.open(bookId, state, reviewMode = initialReviewMode)) return@withContext null
+            // P4-4 Calibre 互通：书内 Calibre 批注落入本地库（只读、绝不回写）；失败不阻塞开书。
+            reader?.let { runCatching { repository.importCalibreAnnotations(bookId, it, calibreSource) } }
             // 注：open 后默认 prewarm 恒跳过落位章（open 同步塑形，一次为准），此处不再调用。
             // R7: open-book B2 dispatch (epoch-deduped; defer-gated inside) — far chapters get laid
             // without waiting for a settings change. Host-owned orchestration; prewarm stays single-chapter.
@@ -441,6 +481,10 @@ class TabletReaderHost(
     override fun linkTargetAt(chapter: Int, charOffset: Int): orilumn.reader.engine.LinkTarget? =
         controller.linkTargetAt(chapter, charOffset)
 
+    /** P3-3u: 点自家弹注标记 → 弹窗内容；不是自家标记回 null（走普通链接）。 */
+    override fun notePopupAt(chapter: Int, charOffset: Int): orilumn.reader.engine.NotePopup? =
+        controller.notePopupAt(chapter, charOffset)
+
     /** P4-c2u: 跟随链接（离开当前章先 finalizeOnLeave，与目录跳转同口径）。 */
     override suspend fun openLink(target: orilumn.reader.engine.LinkTarget): ReaderPos? = withContext(Dispatchers.IO) {
         val from = controller.locateStart()?.first ?: target.chapterIndex
@@ -554,6 +598,23 @@ class TabletReaderHost(
     }
 
     /**
+     * 读回核对（可行性分析 §3.2.1）：进章时核对导入笔记的区间；见 [ReaderHost.verifyChapterAnnotationPositions]。
+     *
+     * 投影空间被污染时一律不碰（偏移会算在别人的尺上）：审阅视图的痕迹字符、嵌入批注的
+     * 批注字、本地修订下的渲染空间。章文本未就绪也不碰——本次不核对，下次进章再来。
+     */
+    override suspend fun verifyChapterAnnotationPositions(chapter: Int): Boolean {
+        if (attachmentEntries.isEmpty()) return false
+        // 只核对有跨端身份的条目（无 uuid 的不核对，见编排侧）。
+        if (attachmentEntries.none { it.chapter == chapter && it.uuid != null }) return false
+        if (controller.reviewMode) return false
+        if (controller.noteEmbedOffsets(chapter).isNotEmpty()) return false
+        if (repository.textRevisionsForChapter(bookId, chapter).isNotEmpty()) return false
+        val text = controller.chapterText(chapter) ?: return false
+        return repository.verifyChapterAnnotationPositions(bookId, chapter, text, attachmentEntries)
+    }
+
+    /**
      * 阅读面判「这段字改过没有」用：本章修订换成**当前文字空间**的坐标（与选区同尺）。
      *
      * 正常视图 = 渲染空间（替换后的区间）；审阅视图 = 原区间 + 紧随其后的新文字
@@ -630,6 +691,17 @@ class TabletReaderHost(
 
     override suspend fun deleteAnnotation(id: Long): Boolean = try {
         repository.deleteAnnotation(id)
+        annotationsSnapshot = null
+        true
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        false
+    }
+
+    override suspend fun backfillAnnotationQuote(id: Long, quote: String): Boolean = try {
+        // 只回填摘录、不碰 updatedAt：刷修改时间会是跨端合并的假信号（可行性分析 §1.1）。
+        repository.backfillAnnotationQuote(id, quote)
         annotationsSnapshot = null
         true
     } catch (c: CancellationException) {

@@ -3,12 +3,17 @@ package orilumn.reader.desktop
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.CalibreChapterSource
+import orilumn.reader.data.annotation.DeletedAnnotation
 import orilumn.reader.data.book.Book
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.book.BookTag
 import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
+import orilumn.reader.data.epub.EpubResourceReader
+import orilumn.reader.data.epub.ParsedAnnotationAttachment
+import orilumn.reader.data.epub.ParsedAnnotationEntry
 import orilumn.reader.data.font.FontLibrary
 import orilumn.reader.db.OrilumnDb
 import orilumn.reader.io.Logger
@@ -73,6 +78,15 @@ private val AddedColumns = listOf(
     ),
     AddedColumn("annotations", "lineStyle", "ALTER TABLE annotations ADD COLUMN lineStyle TEXT;"),
     AddedColumn("annotations", "quote", "ALTER TABLE annotations ADD COLUMN quote TEXT;"),
+    AddedColumn("annotations", "uuid", "ALTER TABLE annotations ADD COLUMN uuid TEXT;"),
+    AddedColumn(
+        "annotations",
+        "positionUnverified",
+        "ALTER TABLE annotations ADD COLUMN positionUnverified INTEGER NOT NULL DEFAULT 0;",
+    ),
+    // v26 的绑定补齐列（批注同步用）：漏登记时旧库盖章过头会撞「no column named libraryId」。
+    AddedColumn("book_source_links", "libraryId", "ALTER TABLE book_source_links ADD COLUMN libraryId TEXT;"),
+    AddedColumn("book_source_links", "remoteBookId", "ALTER TABLE book_source_links ADD COLUMN remoteBookId TEXT;"),
     // v17 / v18 的字体宽度与字重列：历史上漏登记，旧库盖章过头时会撞「no column named weightClass」。
     AddedColumn(
         "font_faces",
@@ -110,8 +124,13 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     fun fontLibrary(): FontLibrary = checkNotNull(fontLibrary) { "DesktopShelfStore.load() 尚未调用" }
 
     suspend fun load() {
+        var openedNow = false
         val library = mutex.withLock {
-            db ?: openDb().also { db = it }
+            db ?: openDb().also { db = it; openedNow = true }
+        }
+        if (openedNow) {
+            // 迁移 22→v23 配套动作：存量批注回填 uuid（幂等；新库无缺行即返）。
+            library.backfillMissingAnnotationUuids()
         }
         if (fontLibrary == null) {
             fontLibrary = FontLibrary(
@@ -345,8 +364,14 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
         requireDb().observeSourceRemoteIds(sourceId)
 
-    override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) =
-        requireDb().recordSourceLink(bookId, sourceId, remoteId, format)
+    override suspend fun recordSourceLink(
+        bookId: Long,
+        sourceId: Long,
+        remoteId: String,
+        format: String?,
+        libraryId: String?,
+        remoteBookId: String?,
+    ) = requireDb().recordSourceLink(bookId, sourceId, remoteId, format, libraryId, remoteBookId)
 
     override suspend fun allBooks(): List<ShelfBook> = requireDb().allBooks().map { it.toShelf() }
 
@@ -426,6 +451,44 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     suspend fun updateAnnotation(annotation: Annotation) = requireDb().updateAnnotation(annotation)
 
     suspend fun deleteAnnotation(id: Long) = requireDb().deleteAnnotation(id)
+
+    suspend fun backfillAnnotationQuote(id: Long, quote: String) = requireDb().backfillAnnotationQuote(id, quote)
+
+    suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
+        requireDb().deletedAnnotationsForBook(bookId)
+
+    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
+    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): ParsedAnnotationAttachment? =
+        orilumn.reader.data.annotation.importAnnotationsFromAttachment(requireDb(), bookId, reader)
+
+    /** Calibre 批注导入（P4-4）：只读互通、绝不回写；source 供引擎侧定位（原书空间）。回落库条数，失败/无附件回 0。 */
+    suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
+        orilumn.reader.data.annotation.importCalibreAnnotations(requireDb(), bookId, reader, source)
+
+    /** 批注同步目标（P5-3）：身份齐备的绑定 + 书库源配置；null = 同步入口不可用。 */
+    suspend fun annotationSyncTarget(bookId: Long): orilumn.reader.data.db.AnnotationSyncTarget? =
+        requireDb().annotationSyncTarget(bookId)
+
+    /**
+     * 批注同步（P5-3）：先拉后推的双向编排。章定位与记录生成由调用方（宿主 + 引擎侧
+     * 导出器）提供；结果文案直接给 UI。
+     */
+    suspend fun syncCalibreAnnotations(
+        bookId: Long,
+        chapterSource: CalibreChapterSource,
+        buildRecords: suspend (sourcePath: String, annotations: List<Annotation>) -> List<orilumn.reader.data.epub.CalibreCollectionRecord>?,
+    ): orilumn.reader.data.annotation.CalibreSyncOutcome =
+        orilumn.reader.data.annotation.syncCalibreAnnotations(requireDb(), bookId, chapterSource, buildRecords)
+
+    /** 进章核对（P2，可行性分析 §3.2.1）：导入笔记区间与本章文本对不上时重定位写回；回 true = 区间有动。 */
+    suspend fun verifyChapterAnnotationPositions(
+        bookId: Long,
+        chapter: Int,
+        chapterText: String,
+        entries: List<ParsedAnnotationEntry>,
+    ): Boolean = orilumn.reader.data.annotation.verifyChapterAnnotationPositions(
+        requireDb(), bookId, chapter, chapterText, entries,
+    )
 
     // ---- 正文修订（与平板同一共享表；方案 §8.9 第 1 步） ----
 

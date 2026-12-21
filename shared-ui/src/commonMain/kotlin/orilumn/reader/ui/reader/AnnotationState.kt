@@ -100,6 +100,18 @@ class AnnotationState(private val host: ReaderHost) {
         // 刚离开的那一章顺手留在预读表里：回翻时同样不必再读库（内存里这份就是它的全部内容）。
         val previous = this.chapter
         if (previous >= 0 && loaded) prefetched = putPrefetched(prefetched, previous, annotations)
+        // 读回核对（可行性分析 §3.2.1）：导入笔记的区间可能与本章文本对不上（产物被外部改过 /
+        // 不同版本），进章时核对、必要时重定位写回。区间动了 ⇒ 本章的预读快照按旧坐标算的，
+        // 作废（与 dropPrefetched 同理由：在途那轮也按代作废），重读库；核对失败按「没动」
+        // 处理，不阻塞进章。
+        val relocated = try {
+            host.verifyChapterAnnotationPositions(chapter)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            false
+        }
+        if (relocated) dropPrefetched(chapter)
         this.chapter = chapter
         val warm = prefetched[chapter]
         if (warm != null) {
@@ -329,9 +341,10 @@ class AnnotationState(private val host: ReaderHost) {
             val quote = host.textOf(chapter, 0, Int.MAX_VALUE)
                 ?.let { host.plainTextOf(chapter).slice(it, old.charStart, old.charEnd).take(200) }
             if (quote.isNullOrBlank()) continue
-            val filled = old.copy(quote = quote)
+            // 只回填摘录、不碰 updatedAt：回填不是用户编辑，刷修改时间会是跨端合并的假信号
+            // （可行性分析 §1.1 缺口）。
             val ok = try {
-                host.updateAnnotation(filled)
+                host.backfillAnnotationQuote(old.id, quote)
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (_: Throwable) {
@@ -340,7 +353,7 @@ class AnnotationState(private val host: ReaderHost) {
             if (!ok) continue
             // 回填期间可能已经换章：只改仍在当前章内存里的那条。
             if (this.chapter != chapter) return
-            annotations = sort(annotations.map { if (it.id == filled.id) filled else it })
+            annotations = sort(annotations.map { if (it.id == old.id) it.copy(quote = quote) else it })
             revision++
         }
     }

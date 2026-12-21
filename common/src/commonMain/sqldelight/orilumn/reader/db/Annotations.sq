@@ -19,6 +19,8 @@ CREATE TABLE annotations(
   createdAt INTEGER NOT NULL,
   updatedAt INTEGER NOT NULL,
   quote TEXT,                      -- 创建当时的原文摘录（清单显示；老数据可空）
+  uuid TEXT,                       -- 跨端身份（v23；新建=随机 v4，存量=确定性派生回填，见 22.sqm）
+  positionUnverified INTEGER NOT NULL DEFAULT 0,  -- 位置待确认（v25；读回核对定不住的区间，见 24.sqm）
   CHECK (charStart >= 0),
   CHECK (charEnd > charStart)
 );
@@ -26,8 +28,8 @@ CREATE TABLE annotations(
 CREATE INDEX annotations_by_book_chapter ON annotations(bookId, chapter);
 
 insertAnnotation:
-INSERT INTO annotations(bookId, chapter, charStart, charEnd, kind, color, lineStyle, note, createdAt, updatedAt, quote)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO annotations(bookId, chapter, charStart, charEnd, kind, color, lineStyle, note, createdAt, updatedAt, quote, uuid)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- 新增行的 id：与 books.lastInsertId 同因（Jdbc 驱动按语句取连接，last_insert_rowid 不可靠）。
 lastInsertAnnotationId:
@@ -62,8 +64,38 @@ UPDATE annotations
 SET charStart = ?, charEnd = ?, kind = ?, color = ?, lineStyle = ?, note = ?, quote = ?, updatedAt = ?
 WHERE id = ?;
 
+-- 读回合并整条替换（v24）：章与创建时间也随附件走（时间新者整条胜出，可行性分析 §0.1 第 2 条）；
+-- 与 updateAnnotation 的区别就是连 chapter / createdAt / uuid 一起换。id 不变。
+-- 待确认标记随整条替换清零：新区间来自附件，位置由进章核对重新判定。
+applyImportedAnnotation:
+UPDATE annotations
+SET chapter = ?, charStart = ?, charEnd = ?, kind = ?, color = ?, lineStyle = ?, note = ?, quote = ?, createdAt = ?, updatedAt = ?, uuid = ?, positionUnverified = 0
+WHERE id = ?;
+
 deleteAnnotation:
 DELETE FROM annotations WHERE id = ?;
 
 deleteAnnotationsForBook:
 DELETE FROM annotations WHERE bookId = ?;
+
+-- uuid 回填（迁移 22→v23 的配套动作）：缺 uuid 的行；空 = 无需回填。
+annotationsMissingUuid:
+SELECT * FROM annotations WHERE uuid IS NULL;
+
+updateAnnotationUuid:
+UPDATE annotations SET uuid = ? WHERE id = ?;
+
+-- 摘录回填只碰 quote、不碰 updatedAt：回填不是用户编辑，刷修改时间会是跨端合并的假信号
+-- （可行性分析 §1.1 缺口；见 AnnotationStore.backfillAnnotationQuote）。
+backfillAnnotationQuote:
+UPDATE annotations SET quote = ? WHERE id = ?;
+
+-- 重定位（读回核对，v24）：只动区间、不碰其余字段、不刷 updatedAt——
+-- 重定位不是用户编辑（与 backfillAnnotationQuote 同口径，可行性分析 §3.2.1）。
+relocateAnnotationRange:
+UPDATE annotations SET charStart = ?, charEnd = ? WHERE id = ?;
+
+-- 位置待确认标记（读回核对，v25；可行性分析 §3.2.1）：核对定不住区间时标上、清单提示；
+-- 核对通过或用户拖过区间（手动指定）即清。只碰这一列、不刷 updatedAt。
+setPositionUnverified:
+UPDATE annotations SET positionUnverified = ? WHERE id = ?;

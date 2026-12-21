@@ -439,13 +439,16 @@ private class HeadlessNetworkService(
         stopServerOnly()
         status = status.copy(running = false, starting = true, port = port, error = null)
         store.savePref(PREF_PORT, port.toString())
-        val applyRevisions = runCatching {
-            ReaderSettingsStore(DesktopPaths.settingsDir.absolutePath).load().exportRevisedEpub
-        }.getOrDefault(true)
+        val settings = runCatching {
+            ReaderSettingsStore(DesktopPaths.settingsDir.absolutePath).load()
+        }.getOrNull()
+        val applyRevisions = settings?.exportRevisedEpub ?: true
+        val includeNotes = settings?.exportNotes ?: true
         val host = DesktopFileManagerHost(store, shelfHost)
         val srv = host.createTransferServer(
             kinds = listOf(FileManagerKind.Book, FileManagerKind.Font),
             applyTextRevisions = applyRevisions,
+            includeNotes = includeNotes,
         )
         return when (val result = srv.startOn(port)) {
             is FileTransferServer.StartResult.Ok -> {

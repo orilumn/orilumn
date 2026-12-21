@@ -303,7 +303,11 @@ class BoxChapterLayouter(
         // pagination — small-chapter foreground and large-chapter background canonical. The display gate
         // is shared with the light path so both produce identical leaf sets / globalCharStarts.
         val classify = NormalFlowLayout.heavyClassify(styleMap, engine.hasDisplayDeclaration())
-        val hidden = orilumn.reader.engine.laying.HiddenCheck { styleMap[it]?.displayNone == true }
+        // P3-3：自家弹注注释容器（aside.orilumn-note）一并判隐藏——与轻路径 hiddenCheckFor 同一
+        // 产品规则（书自带脚注无自家类名，不受影响）；枚举门经 layoutBoxes 的 hidden 参数传入。
+        val hidden = orilumn.reader.engine.laying.HiddenCheck {
+            styleMap[it]?.displayNone == true || orilumn.reader.engine.epub.NoteMarkup.isOwnNoteAside(it)
+        }
         // P3-c: 生成内容 phase-1（ gating 命中才整树求值；伪样式按需缓存，重轻同输入同输出）。
         // 已绑定字符串直接复用（P3），否则现算。
         val baseGen = genStrings
@@ -319,7 +323,7 @@ class BoxChapterLayouter(
         }
         // `::first-letter`：章节无该伪规则即 null（塑形与断行侧零开销）；命中则按叶根懒解＋缓存。
         val firstLetterOf = firstLetterOfFor(engine) { styleMap[it] }
-        val structure = boxLayouter.layoutBoxes(markup, contentW, styleMap, classify, imageLoader, href, genOf = genOf, firstLetterOf = firstLetterOf, contentH = contentH)
+        val structure = boxLayouter.layoutBoxes(markup, contentW, styleMap, classify, imageLoader, href, genOf = genOf, firstLetterOf = firstLetterOf, contentH = contentH, hidden = hidden)
         val leaves = collectLeaves(structure.boxes)
         return buildPrepareResult(markup, styleMap, structure, leaves, classify, hidden, genOf, firstLetterOf, letterSpacingEm, chapterHref = href)
     }
@@ -609,10 +613,17 @@ class BoxChapterLayouter(
         return h
     }
 
-    /** Lazily-built `display:none` check bound to [engine], matching the heavy path's hidden-ness. */
+    /** Lazily-built `display:none` check bound to [engine], matching the heavy path's hidden-ness.
+     *
+     *  P3-3：自家弹注注释容器（[NoteMarkup.isOwnNoteAside]）一并判隐藏——不进正文流
+     *  （叶表 / 投影 / 分页 / 命中全排除），弹窗内容另从章树抽取。这是产品规则不是 CSS：
+     *  书自带脚注没有自家类名，隐藏判定不受影响；生成的书内样式也不写 display:none
+     *  （Calibre 会被书内隐藏连弹窗一起藏掉，§3.5）。 */
     private fun hiddenCheckFor(engine: StyleComputer): orilumn.reader.engine.laying.HiddenCheck {
         val cache = identityMap<MarkupElement, Boolean>()
-        return orilumn.reader.engine.laying.HiddenCheck { el -> engine.resolveHidden(el, cache) }
+        return orilumn.reader.engine.laying.HiddenCheck { el ->
+            engine.resolveHidden(el, cache) || orilumn.reader.engine.epub.NoteMarkup.isOwnNoteAside(el)
+        }
     }
 
     /** Runs the expensive per-element display cascade + leaf enumeration + char-start accumulation,

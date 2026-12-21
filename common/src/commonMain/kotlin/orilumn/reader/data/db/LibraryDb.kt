@@ -6,7 +6,11 @@ import app.cash.sqldelight.coroutines.mapToList
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.annotation.AnnotationLineStyle
+import orilumn.reader.data.annotation.AnnotationMergePlan
 import orilumn.reader.data.annotation.AnnotationStore
+import orilumn.reader.data.annotation.DeletedAnnotation
+import orilumn.reader.data.annotation.deriveAnnotationUuid
+import orilumn.reader.data.annotation.newAnnotationUuid
 import orilumn.reader.data.book.Book
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.book.BookTag
@@ -35,6 +39,33 @@ import kotlinx.coroutines.withContext
 enum class BookSort { Added, Read, Name }
 
 /**
+ * 一条远程书绑定（`book_source_links` 行）：本地书 ↔ 远端条目的对应关系。
+ * `libraryId`/`remoteBookId` 是 Calibre 批注同步要用的库号与书号（迁移 25.sqm 起才有）；
+ * 老绑定或下载时解析不出为 null——书还在、标记还在，只是同步入口对它不可用。
+ */
+data class RemoteBookLink(
+    val bookId: Long,
+    val sourceId: Long,
+    val remoteId: String,
+    val format: String?,
+    val linkedAt: Long,
+    val libraryId: String?,
+    val remoteBookId: String?,
+)
+
+/**
+ * 批注同步目标（[LibraryDb.annotationSyncTarget] 的产物）：服务器身份（库号 + 数字书号）
+ * 加该书所属书库源的地址与认证。UI 入口以它是否存在为开关；编排拿它构造拉/推请求。
+ */
+data class AnnotationSyncTarget(
+    val libraryId: String,
+    val remoteBookId: Long,
+    val feedUrl: String,
+    val username: String?,
+    val password: String?,
+)
+
+/**
  * S33 跨平台数据层门面：`OrilumnDb`（SQLDelight 生成）的类型安全封装。
  * S34a 接管阅读进度，S34b 接管字体池；Room 已整体移除。
  *
@@ -54,6 +85,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val bookTags = db.bookTagsQueries
     private val bookSources = db.bookSourcesQueries
     private val sourceLinks = db.bookSourceLinksQueries
+    private val deletedAnnotations = db.deletedAnnotationsQueries
+    private val importedAnnotations = db.importedAnnotationsQueries
 
     init {
         // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
@@ -133,6 +166,10 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         db.transaction {
             revisions.deleteTextRevisionsForBook(id)
             annotations.deleteAnnotationsForBook(id)
+            // 删书不留墓碑（书本身不跨端流转），只清理残留，防表膨胀。
+            deletedAnnotations.deleteDeletedAnnotationsForBook(id)
+            // 附件读回标记同理：书没了，对账记录无意义。
+            importedAnnotations.deleteImportedAnnotation(id)
             bookmarks.deleteBookmarksForBook(id)
             progress.clearReadingState(id)
             bookTags.deleteBookTagLinksForBook(id)
@@ -283,17 +320,59 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         }
     }
 
-    // ---- 远程书绑定（schema v21；迁移见 20.sqm；「已在本地」标记与删源/删书清理） ----
+    // ---- 远程书绑定（schema v21；迁移见 20.sqm；库号/书号列见 25.sqm；「已在本地」标记与删源/删书清理） ----
 
     /** 该源下已导入本地的书的 remoteId 集合（随库变化推送）。 */
     fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
         sourceLinks.observeRemoteIdsForSource(sourceId).asFlow().mapToList(Dispatchers.IO).map { it.toSet() }
 
     /** 远程书下载导入成功后记绑定；同一本书重复导入会替换旧绑定（主键 book+source）。 */
-    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {
+    suspend fun recordSourceLink(
+        bookId: Long,
+        sourceId: Long,
+        remoteId: String,
+        format: String?,
+        libraryId: String? = null,
+        remoteBookId: String? = null,
+    ) {
         withContext(Dispatchers.IO) {
-            sourceLinks.insertSourceLink(bookId, sourceId, remoteId, format, platformNowMs())
+            sourceLinks.insertSourceLink(bookId, sourceId, remoteId, format, platformNowMs(), libraryId, remoteBookId)
         }
+    }
+
+    /** 单条绑定（批注同步要用 libraryId/remoteBookId）；无绑定回 null。 */
+    suspend fun sourceLink(bookId: Long, sourceId: Long): RemoteBookLink? = withContext(Dispatchers.IO) {
+        sourceLinks.selectSourceLink(bookId, sourceId).executeAsOneOrNull()?.let { row ->
+            RemoteBookLink(
+                bookId = row.bookId,
+                sourceId = row.sourceId,
+                remoteId = row.remoteId,
+                format = row.format,
+                linkedAt = row.linkedAt,
+                libraryId = row.libraryId,
+                remoteBookId = row.remoteBookId,
+            )
+        }
+    }
+
+    /**
+     * 批注同步目标（P5-3）：这本书与内容服务器对话所需的身份 + 书库源配置。
+     * 取**身份齐备**（库号非空、书号为正整数）的第一条绑定——多源绑定各记各的，
+     * 同步入口只认齐备的那条；一条都没有回 null（入口不显示，提示重新下载）。
+     * 书源被删而绑定残留时同样回 null（绑定随删源清理，正常不会发生）。
+     */
+    suspend fun annotationSyncTarget(bookId: Long): AnnotationSyncTarget? = withContext(Dispatchers.IO) {
+        val link = sourceLinks.selectSourceLinksForBook(bookId).executeAsList()
+            .firstOrNull { !it.libraryId.isNullOrBlank() && (it.remoteBookId?.toLongOrNull() ?: 0L) > 0 }
+            ?: return@withContext null
+        val source = bookSources.bookSourceById(link.sourceId).executeAsOneOrNull() ?: return@withContext null
+        AnnotationSyncTarget(
+            libraryId = requireNotNull(link.libraryId),
+            remoteBookId = requireNotNull(link.remoteBookId).toLong(),
+            feedUrl = source.baseUrl,
+            username = source.username,
+            password = source.password,
+        )
     }
 
     // ---- 阅读进度（S34a；schema v3） ----
@@ -341,6 +420,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         }
 
     override suspend fun addAnnotation(annotation: Annotation): Annotation = withContext(Dispatchers.IO) {
+        // 跨端身份：调用方没给就赋随机 v4（存量行的回填走 [backfillMissingAnnotationUuids]）。
+        val uuid = annotation.uuid ?: newAnnotationUuid()
         annotations.insertAnnotation(
             bookId = annotation.bookId,
             chapter = annotation.chapter.toLong(),
@@ -353,13 +434,15 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             createdAt = annotation.createdAt,
             updatedAt = annotation.updatedAt,
             quote = annotation.quote,
+            uuid = uuid,
         )
         val id = annotations.lastInsertAnnotationId().executeAsOneOrNull()?.max
             ?: error("insertAnnotation 未返回新行 id")
-        annotation.copy(id = id)
+        annotation.copy(id = id, uuid = uuid)
     }
 
     override suspend fun updateAnnotation(annotation: Annotation) = withContext(Dispatchers.IO) {
+        val old = annotations.annotationById(annotation.id).executeAsOneOrNull()
         annotations.updateAnnotation(
             charStart = annotation.charStart.toLong(),
             charEnd = annotation.charEnd.toLong(),
@@ -371,16 +454,175 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             updatedAt = annotation.updatedAt,
             id = annotation.id,
         )
+        // 区间被拖过 = 位置已手动确认：清「位置待确认」（可行性分析 §3.2.1 的出口——
+        // 用户手动指定位置正是这个标记的解决路径）。只改文字 / 颜色不算确认。
+        if (old != null && old.positionUnverified == 1L &&
+            (old.charStart != annotation.charStart.toLong() || old.charEnd != annotation.charEnd.toLong())
+        ) {
+            annotations.setPositionUnverified(0L, annotation.id)
+        }
         Unit
     }
 
     override suspend fun deleteAnnotation(id: Long) = withContext(Dispatchers.IO) {
-        annotations.deleteAnnotation(id)
+        db.transaction {
+            val row = annotations.annotationById(id).executeAsOneOrNull()
+            if (row != null) {
+                // 墓碑：uuid（缺失时按行派生——与回填同值）+ 删除时间（设备墙钟，与 createdAt/updatedAt 同口径）。
+                val uuid = row.uuid
+                    ?: deriveAnnotationUuid(
+                        row.id, row.bookId, row.chapter.toInt(),
+                        row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                    )
+                deletedAnnotations.insertDeletedAnnotation(uuid, row.bookId, platformNowMs())
+            }
+            annotations.deleteAnnotation(id)
+        }
         Unit
     }
 
     override suspend fun deleteAnnotationsForBook(bookId: Long) = withContext(Dispatchers.IO) {
-        annotations.deleteAnnotationsForBook(bookId)
+        db.transaction {
+            annotations.deleteAnnotationsForBook(bookId)
+            // 删书标注不留墓碑（书本身不跨端流转），只清理残留。
+            deletedAnnotations.deleteDeletedAnnotationsForBook(bookId)
+        }
+        Unit
+    }
+
+    override suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
+        withContext(Dispatchers.IO) {
+            deletedAnnotations.deletedAnnotationsForBook(bookId)
+                .executeAsList()
+                .map { DeletedAnnotation(uuid = it.uuid, bookId = it.bookId, deletedAt = it.deletedAt) }
+        }
+
+    // ---- 书内附件读回（P2；编排见 importAnnotationsFromAttachment） ----
+
+    /** 本书上次成功导入的附件指纹；null = 从未导入。 */
+    suspend fun importedAnnotationFingerprint(bookId: Long): String? =
+        withContext(Dispatchers.IO) {
+            importedAnnotations.importedAnnotationFingerprint(bookId)
+                .executeAsOneOrNull()
+        }
+
+    /**
+     * 应用读回合并计划（单事务，可行性分析 §3.4 读回）：
+     * - 插入：附件 uuid 原样保留，缺失赋新 v4（与 [addAnnotation] 同规则）；
+     * - 更新：整条替换（含章与创建时间，时间新者整条胜出）；
+     * - 删除：本地行删掉 + 留墓碑（删除时间取附件带来的值，删除继续向外传播）；
+     * - 记下附件指纹：同一附件下次开书不再对账。
+     *
+     * [attachmentFingerprint] 为 null = 不记指纹：导入方自带幂等（如 Calibre 导入按
+     * uuid+时间逐条对账），不占自有附件的指纹槽——两种附件并存的书里互相顶掉指纹，
+     * 会让两边每次开书都重新对账。
+     */
+    suspend fun applyAnnotationImport(
+        bookId: Long,
+        plan: AnnotationMergePlan,
+        attachmentFingerprint: String?,
+    ) =
+        withContext(Dispatchers.IO) {
+            db.transaction {
+                for (a in plan.inserts) {
+                    val uuid = a.uuid ?: newAnnotationUuid()
+                    annotations.insertAnnotation(
+                        bookId = bookId,
+                        chapter = a.chapter.toLong(),
+                        charStart = a.charStart.toLong(),
+                        charEnd = a.charEnd.toLong(),
+                        kind = a.kind.wire,
+                        color = a.color?.toLong(),
+                        lineStyle = a.lineStyle.wire,
+                        note = a.note,
+                        createdAt = a.createdAt,
+                        updatedAt = a.updatedAt,
+                        quote = a.quote,
+                        uuid = uuid,
+                    )
+                }
+                for (a in plan.updates) {
+                    annotations.applyImportedAnnotation(
+                        chapter = a.chapter.toLong(),
+                        charStart = a.charStart.toLong(),
+                        charEnd = a.charEnd.toLong(),
+                        kind = a.kind.wire,
+                        color = a.color?.toLong(),
+                        lineStyle = a.lineStyle.wire,
+                        note = a.note,
+                        quote = a.quote,
+                        createdAt = a.createdAt,
+                        updatedAt = a.updatedAt,
+                        uuid = a.uuid,
+                        id = a.id,
+                    )
+                }
+                for (d in plan.deletes) {
+                    annotations.deleteAnnotation(d.id)
+                    deletedAnnotations.insertDeletedAnnotation(d.uuid, bookId, d.deletedAt)
+                }
+                if (attachmentFingerprint != null) {
+                    val now = platformNowMs()
+                    if (importedAnnotations.importedAnnotationFingerprint(bookId).executeAsOneOrNull() == null) {
+                        importedAnnotations.insertImportedAnnotation(bookId, attachmentFingerprint, now)
+                    } else {
+                        importedAnnotations.updateImportedAnnotation(attachmentFingerprint, now, bookId)
+                    }
+                }
+            }
+            Unit
+        }
+
+    override suspend fun backfillAnnotationQuote(id: Long, quote: String) =
+        withContext(Dispatchers.IO) {
+            // 只碰 quote、不碰 updatedAt：回填不是用户编辑（可行性分析 §1.1 缺口）。
+            annotations.backfillAnnotationQuote(quote, id)
+            Unit
+        }
+
+    /**
+     * 重定位一条标注的区间（读回核对，可行性分析 §3.2.1）：只动区间、不碰其余字段、
+     * 不刷 updatedAt——重定位不是用户编辑（与 [backfillAnnotationQuote] 同口径）。
+     */
+    suspend fun relocateAnnotationRange(id: Long, charStart: Int, charEnd: Int) =
+        withContext(Dispatchers.IO) {
+            annotations.relocateAnnotationRange(charStart.toLong(), charEnd.toLong(), id)
+            Unit
+        }
+
+    /**
+     * 位置待确认标记（读回核对，可行性分析 §3.2.1）：核对定不住区间时标上（清单提示），
+     * 核对通过或用户拖过区间即清。只碰这一列、不刷 updatedAt。
+     */
+    suspend fun setPositionUnverified(id: Long, unverified: Boolean) =
+        withContext(Dispatchers.IO) {
+            annotations.setPositionUnverified(if (unverified) 1L else 0L, id)
+            Unit
+        }
+
+    /**
+     * 存量批注回填 uuid（迁移 22→v23 的配套动作）：逐行确定性派生（[deriveAnnotationUuid]），
+     * 幂等——无缺行即返。两壳开库路径各调一次（桌面 ShelfStore.load / Android 启动）。
+     *
+     * **尽力而为、绝不阻塞开库**：遗留无版本库（桌面 old==0 路径直接盖版本号、不跑迁移）
+     * 可能根本没有本表；失败时 uuid 留空，下次启动再试（事务原子，要么全成要么全不动）。
+     */
+    suspend fun backfillMissingAnnotationUuids() = withContext(Dispatchers.IO) {
+        runCatching {
+            val missing = annotations.annotationsMissingUuid().executeAsList()
+            if (missing.isEmpty()) return@runCatching
+            db.transaction {
+                for (row in missing) {
+                    annotations.updateAnnotationUuid(
+                        deriveAnnotationUuid(
+                            row.id, row.bookId, row.chapter.toInt(),
+                            row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                        ),
+                        row.id,
+                    )
+                }
+            }
+        }
         Unit
     }
 
@@ -728,6 +970,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         quote = quote,
         createdAt = createdAt,
         updatedAt = updatedAt,
+        uuid = uuid,
+        positionUnverified = positionUnverified != 0L,
     )
 
     private fun orilumn.reader.db.Text_revisions.toTextRevision(): TextRevision = TextRevision(

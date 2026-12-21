@@ -442,7 +442,15 @@ object LeafTextEditor {
 
     // ---- 内部模型 ----
 
-    internal sealed interface Owner {
+    /**
+     * 叶文本一个字符的原文归属（公开给导出侧锚点反查用，见
+     * `engine-skia/.../epub/ChapterAnchorMap.kt`：投影偏移 → 文本节点原文偏移）。
+     *
+     * [Text] 的 rawStart/rawEnd 是该字符在**原节点文本**里的区间（空白折叠时一个输出字符
+     * 可对应原文一段空白）；[Marker] = `<br>`/`<img>` 占位；[Generated] = 生成内容/引号
+     * （无原文字符，调用方对它宁可不定位）。
+     */
+    sealed interface Owner {
         val node: MarkupElement
 
         class Text(override val node: MarkupElement, val rawStart: Int, val rawEnd: Int) : Owner
@@ -595,7 +603,16 @@ object LeafTextEditor {
         }
     }
 
-    internal fun ownersOf(
+    /**
+     * 叶文本逐字符的原文归属（[Owner]）：与 [rebuild] 共用同一套 NodeInfo 反查
+     * （normalizeNodeWithMap + text-transform/small-caps 1:1 + 段起点 indexOf 定位），
+     * 导出侧锚点反查（`ChapterAnchorMap`）直接复用，不再另写一套遍历。
+     *
+     * [segments] / [wsOf] / [styleOf] 必须与该叶文本的构建同参（否则 NodeInfo 的
+     * indexOf 定位会漂）：元素叶用 [orilumn.reader.engine.laying.NormalFlowLayout.absorbStyled]
+     * 的同款闭包，表格行叶用 resolveStyle 级联（与重放路径 [LeafStyling] 同式）。
+     */
+    fun ownersOf(
         segments: StyledSegments,
         leaf: MarkupElement,
         wsOf: (MarkupElement) -> WhiteSpace,

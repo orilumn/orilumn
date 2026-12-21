@@ -1,0 +1,8 @@
+-- 书内附件读回标记（23→24）：笔记读回合并后记下附件字节指纹。
+-- 下次开书指纹一致即跳过对账（防重复导入）；文件被替换（附件变化）指纹不同，重新合并。
+-- 删书只清理不记录（书本身不跨端流转）。
+CREATE TABLE imported_annotations(
+  bookId INTEGER PRIMARY KEY,
+  attachmentFingerprint TEXT NOT NULL,
+  importedAt INTEGER NOT NULL
+);

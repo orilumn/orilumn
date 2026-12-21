@@ -21,11 +21,13 @@ import orilumn.reader.net.TransferTag
 fun FileManagerHost.createTransferServer(
     kind: FileManagerKind,
     applyTextRevisions: Boolean,
+    includeNotes: Boolean = false,
     onImported: (Int) -> Unit = {},
     onNote: (String) -> Unit = {},
 ): FileTransferServer = createTransferServer(
     kinds = listOf(kind),
     applyTextRevisions = applyTextRevisions,
+    includeNotes = includeNotes,
     onImported = { _, count -> onImported(count) },
     onNote = { _, note -> onNote(note) },
 )
@@ -37,6 +39,7 @@ fun FileManagerHost.createTransferServer(
 fun FileManagerHost.createTransferServer(
     kinds: List<FileManagerKind>,
     applyTextRevisions: Boolean,
+    includeNotes: Boolean = false,
     onImported: (FileManagerKind, Int) -> Unit = { _, _ -> },
     onNote: (FileManagerKind, String) -> Unit = { _, _ -> },
 ): FileTransferServer {
@@ -45,6 +48,7 @@ fun FileManagerHost.createTransferServer(
             FileManagerMode.Export,
             kind,
             applyTextRevisions = applyTextRevisions,
+            includeNotes = includeNotes,
         )
         TransferScope(
             kind = TransferKind(

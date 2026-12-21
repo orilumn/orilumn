@@ -625,6 +625,10 @@ private fun DesktopRoot(
                 onExportRevisedEpubChange = { enabled ->
                     persistSettings(settings.copy(exportRevisedEpub = enabled))
                 },
+                exportNotes = settings.exportNotes,
+                onExportNotesChange = { enabled ->
+                    persistSettings(settings.copy(exportNotes = enabled))
+                },
                 fileManagerHost = fileManagerHost,
                 networkServiceHost = networkServiceHost,
                 modifier = Modifier.fillMaxSize(),

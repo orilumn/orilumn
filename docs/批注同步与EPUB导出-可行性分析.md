@@ -2,6 +2,7 @@
 
 > 定位：研究两件事与现有批注体系、EPUB 导出的对接——① 批注随 EPUB 保存（书内附件）并导出成可弹注的 EPUB；② 对接 Calibre 内容服务器（含其书内批注格式与批注同步接口）。
 > 调查日期：2026-12-20。仓库内结论全部基于当次读码；Calibre 侧结论核对的是 `kovidgoyal/calibre` 的 `v9.21.0` 标签源码（2026-12-19 发布），引用的源码路径均在文档内标明。未改动任何代码。
+> 2026-12-21 更新：讨论后用户拍板一系列决定（见 §0.1 决定记录），分期据此重排（§5）；仓库事实按远程书库落地情况更新（§1.1 迁移号、§1.5 网络能力）。本次更新仍未改动代码。
 > 规划呼应：`README.md` 后续开发计划已列「支持弹窗式脚注显示」「增加 OPDS 书库支持」「笔记、书签、修订、设置、阅读进度等跨平台同步（需要服务器支持）」。
 
 ## 0. 总评
@@ -12,10 +13,23 @@
 | EPUB 被外部工具修改后的批注定位 | **中**（常见修改可保，任意改写无法绝对保证） | 中 | 组合锚点（摘录+上下文+指纹）与歧义/失败显式降级；投影文本与 DOM 映射（§3.2.1） |
 | EPUB 内附件保存批注（自有格式，与书原脚注区分） | **高** | 小～中 | 需要 uuid、组合锚点字段与 Zip 新增条目（§3.2.1、§3.4） |
 | 读写 Calibre 书内附件 `META-INF/calibre_bookmarks.txt` | **中** | 中 | CFI ↔ 章内字符偏移的互转（白空格归一、替换叶、表格行） |
-| Calibre 内容服务器批注同步 | **中** | 大 | 仓库无 HTTP 客户端；书身份映射；同 CFI 依赖；无删除接口只能发墓碑 |
+| Calibre 内容服务器批注同步 | **中** | 大 | 书身份映射；同 CFI 依赖；无删除接口只能发墓碑（HTTP 传输骨架远程书库落地后已有、可复用，见 §1.5） |
 | 阅读器自己显示 `epub:type="noteref"` 弹窗 | **中** | 中 | 现有内链只能跳转（`openLinkTarget`），无脚注弹窗；属 README 已列但未做项 |
 
-建议顺序：**先做「导出弹注 EPUB + 自有附件」**（不碰网络、不依赖 Calibre、用户直接可用）→ 再做「uuid + Calibre 书内附件互转」→ 最后做「内容服务器 OPDS / 批注同步」。
+> 2026-12-21：原建议顺序已被用户重排为五期（§5）——第一优先不再是「弹注导出」，而是「笔记导出（写附件）+ 读回」。
+
+### 0.1 2026-12-21 决定记录（已拍板，分期重排的依据）
+
+1. **术语与范围**：高亮、划线及其附属的批注文字统称**笔记**；所有笔记必须**原样导出**、能在其他 Orilumn 终端**原样读回**；暂不关心它们在 Calibre 等其他阅读器中的呈现。纯高亮的 span 标色因此这轮不做（信息全走附件通道，不丢）。
+2. **读回语义：合并**（不是覆盖）：按 uuid 对账，同一条笔记时间新者整条胜出，目标终端自己的笔记保留，删除靠墓碑传播；不覆盖本地更新的记录。代价明确接受：**存量老笔记没有跨端身份，同步后可能同文两条，手动清理**。
+3. **弹注放 P3**：弹注 = EPUB 脚注机制（`noteref` 引用标记 + `footnote` 容器），与 Orilumn 自家弹窗式脚注显示（原 P4）合并落地；P1 导出**不插弹注标记**、只写附件。标记文法与插入规则（§3.5）保留为 P3 设计。
+4. **不写 Calibre 兼容附件**：不主动适配 Calibre 格式（`META-INF/calibre_bookmarks.txt` 不写）；但 **Calibre 写过的批注必须能读**——解析成普通 Orilumn 笔记（可看/改/删，不回写），放 P4。
+5. **「导出笔记」开关**：导出设置加一行，**默认开**（与「导出修订后的 EPUB」开关默认相同，`ReaderSettings.kt:345` 核实），登记全局区；两开关互相独立。
+6. **修订偏移纪律不变（§3.3）**：开修订重放导出 → 批注坐标经 `ChapterRevisionMap.toRenderedRange` 确定性换算到重放后产物文本坐标，附件记产物坐标；整段被删且无替换文字的跳过并计数；不开重放 → 附件偏移 = 原书偏移。读回时对端的书就是产物本身，产物坐标即其「原书空间」，直接命中。
+7. **存量笔记 uuid 回填**：迁移时按**设备本地确定性派生**（`bookId/chapter/charStart/charEnd/createdAt/id` 拼哈希成 UUID 形状，`id` 参与派生保证库内唯一）——稳定、库内唯一、零用户动作；派生只用本地字段，**同一老笔记在两台终端派生出不同 uuid**，这是存量数据的天花板而非缺陷；功能上线后新建的笔记有真 uuid，跨端匹配是准的。
+8. **墓碑必做**（合并方案的配套）：现状删除是硬 DELETE、零痕迹（`Annotations.sq` 核实），需新增「已删笔记记录表」；导出时墓碑写进附件，读回时按时间戳删本地记录（做法照 Calibre 的 `removed:true`，§2.4）。
+9. **Calibre 书库管理器存活已实测**（2026-12-21，本机 `calibredb`，与书库管理器 GUI「添加书籍」同后端）：含 `META-INF/orilumn-annotations.json` 的最小 EPUB 加入全新临时库后，**库内文件与原件字节一致**（sha256 相同），含附件的全部条目原样在 → 「导入书库不被删」成立。注意：测的是 calibre 本体；内容服务器若为 calibre-web（另一项目），导入路径不同、需另验。
+10. **服务器用户库的批注**（内容服务器数据库里按 `user_type='web'` + 登录名分桶的批注，桌面查看器「与内容服务器用户同步」即走此通道；HTTP 拉/推接口见 §2.5）→ 归 **P5 内容服务器**阶段。
 
 ---
 
@@ -26,7 +40,8 @@
 - 模型：`common/.../data/annotation/Annotation.kt` 的 `Annotation`——`bookId` + `chapter` + 章内字符区间 `[charStart, charEnd)` + `kind`（只有 `Highlight` / `Underline`）+ `color`（ARGB）+ `lineStyle`（straight/wavy/dashed）+ `note: String?`（批注文字，不是独立类型）+ `quote`（创建时原文摘录快照）+ `createdAt` / `updatedAt`。
 - **没有 uuid 列**：主键是自增 `id`（`common/src/commonMain/sqldelight/orilumn/reader/db/Annotations.sq`）。跨端同步/Calibre 合并都按 uuid 对账，这是一个必须补的缺口。
 - 锚点口径：章内**原书**字符偏移，与 `PageSlice.charStart`、`ReadingLocator` 同源；不随字号/边距/主题/旋转漂移。宿主 `TabletReaderHost` 在读显时用 `renderedRange`/`originalRange` 在「原书偏移」与「展示偏移（嵌入批注会让展示文本整体后移）」之间换算——**落库的永远是原书偏移**。
-- 存储接口：`AnnotationStore`（`data/annotation/AnnotationStore.kt`），实现是 `LibraryDb`；SQLDelight schema 已到 v19（下一个迁移文件是 `19.sqm` → v20）。
+- 存储接口：`AnnotationStore`（`data/annotation/AnnotationStore.kt`），实现是 `LibraryDb`；SQLDelight schema 已到 v22（远程书库用掉 `19.sqm`～`21.sqm`），下一个迁移文件是 `22.sqm` → v23，预留给批注 uuid 与删除记录。
+- 时间戳现状（2026-12-21 核码）：创建时两端宿主都填 `createdAt`（调用方未给才用 now）与 `updatedAt`（`DesktopReaderHost.kt:620-628`、`TabletReaderHost.kt:601-609`），任何修改都刷 `updatedAt`（`DesktopReaderHost.kt:638-639`、`TabletReaderHost.kt:619-621`），时钟是设备墙钟（`System.currentTimeMillis()`）。两个缺口：**删除零痕迹**（`deleteAnnotation` 是硬 DELETE，库里不留记录——墓碑要新增删除记录表，见 §0.1 第 8 条）；**摘录回填会刷时间戳**（老记录缺摘录时开章经 `updateAnnotation` 回填 `quote`，`AnnotationState.kt:324-344`，`updatedAt` 被刷成「开书那一刻」）——对合并仲裁是假信号，P2 读回前必须修成回填不碰时间戳。
 - 绑定关系只有本地 `bookId INTEGER`；书表 `books(id,title,author,filePath,addedAt,coverPath,readTime)`，没有远端书号、没有内容哈希。
 
 ### 1.2 章内字符偏移是怎么算出来的（CFI 互转的关键约束）
@@ -52,9 +67,9 @@
 
 ### 1.5 网络能力
 
-- common 只有 Ktor **服务端**（`common/.../net/FileTransferServer.kt`、`FontUploadServer.kt`）与局域网地址工具；**全仓没有 HTTP 客户端**，没有 Ktor Client / OkHttp 依赖；唯一客户端调用是桌面壳用 `HttpURLConnection` 连本机回环。
+- common 只有 Ktor **服务端**（`common/.../net/FileTransferServer.kt`、`FontUploadServer.kt`）与局域网地址工具；没有 Ktor Client / OkHttp 依赖。
 - `shared-ui/.../ui/network/NetworkService.kt` 只是局域网文件传输服务的开关面板。
-- 全仓没有 OPDS、Calibre 相关内容服务器代码。
+- **2026-12-21 更新（远程书库已落地并入 main）**：OPDS 浏览与下载已实现——common 有 `OpdsHttp` 契约，`OpdsHttp.jvm.kt`（jvmLikeMain）提供带重定向/认证的 `HttpURLConnection` 传输骨架，`data/opds/` 有解析、封面/logo/下载落盘。P5 内容服务器的批注拉/推可直接复用该骨架；原「全仓没有 HTTP 客户端、没有 OPDS 代码」的结论作废。
 
 ---
 
@@ -142,10 +157,10 @@ Calibre 只存 CFI：DOM 子树步数 + 文本节点内偏移。EPUB 被任何�
 
 ### 3.1 数据模型改动
 
-1. **给 `annotations` 增 `uuid TEXT`**（`19.sqm` → v20）：新建时在 common 生成 UUID v4（`kotlin.random` 拼 v4 格式即可，无平台依赖）；老数据用确定性派生值回填（如 `bookId/chapter/charStart/charEnd/createdAt` 的哈希拼 UUID 形状），保证同一库重复迁移稳定。`AnnotationStore` 增加按 uuid 查询/合并的方法。
-   - 同期补组合锚点字段（§3.2.1）：`prefix`、`suffix`、`chapterHref`、章节指纹与建批注时的文件指纹；老数据可空，空时只能退回 `quote` 精确查找。
+1. **给 `annotations` 增 `uuid TEXT`**（`22.sqm` → v23）：新建时在 common 生成 UUID v4（`kotlin.random` 拼 v4 格式即可，无平台依赖）；存量行按**设备本地确定性派生**回填（`bookId/chapter/charStart/charEnd/createdAt/id` 拼哈希成 UUID 形状，`id` 参与派生保证库内唯一）——重复迁移稳定、零用户动作；派生只用本地字段，同一老笔记跨终端 uuid 不同（§0.1 第 7 条：存量跨端身份是天花板，接受）。`AnnotationStore` 增加按 uuid 查询/合并的方法。
+   - 组合锚点字段（§3.2.1）**暂不加库列**：附件在导出时自带 `quote`/`prefix`/`suffix`/`chapterHref`/指纹（从当时章文本算出），读回重定位靠附件数据即可；只有「重定位从没导出过的笔记」成为需求时再考虑加列。
 2. **远端书绑定表**（等做服务器同步时再加）：`remote_books(bookId, serverId, libraryId, remoteBookId, format, remoteTitle, remoteAuthors, linkedAt)`；本地 `bookId` 与 Calibre `book_id` 不是一回事，必须显式绑定。
-3. **同步元数据**：每条批注的 `updatedAt` 直接充当 Calibre `timestamp`（转 ISO-8601 UTC）；删除先写本地墓碑表或在同步状态表留 `removed` 标记，直到推送成功。
+3. **删除记录（墓碑，P1 就要做）**：现状删除是硬 DELETE、零痕迹；新增「已删笔记记录表」（uuid + 删除时间，可带内容快照），导出时墓碑写进附件（§3.4）、读回时按时间戳删本地记录（§0.1 第 2、8 条）。日后做服务器同步时每条笔记的 `updatedAt` 直接充当 Calibre `timestamp`（转 ISO-8601 UTC），同一张墓碑表兼作删除推送依据（§2.4）。
 4. 合并纯逻辑放 common 数据层（按 uuid/title + 时间戳最新胜出），Android/桌面共用并有 JVM 单测。
 
 ### 3.2 锚点：章内字符偏移 ↔ DOM 节点 / CFI
@@ -254,12 +269,15 @@ Calibre 的失位根因是锚点只有结构坐标（CFI：DOM 第几个节点 +
   }
   ```
 
-  - 不带 CFI：`charStart / charEnd` 是**导出产物自身文本坐标**（未重放修订 = 原书偏移；重放修订 = 经 §3.3 换算并计入弹注标记位移后的渲染空间偏移，见下）；`quote` + `prefix` / `suffix` + `chapterHref` + 指纹用于产物被改后的重定位（规则见 §3.2.1）；`book.uid` + `spineCount` 用于判同版本。
+  - 不带 CFI：`charStart / charEnd` 是**导出产物自身文本坐标**（未重放修订 = 原书偏移；重放修订 = 经 §3.3 换算后的渲染空间偏移；P3 插弹注标记后还需计入标记位移）；`quote` + `prefix` / `suffix` + `chapterHref` + 指纹用于产物被改后的重定位（规则见 §3.2.1）；`book.uid` + `spineCount` 用于判同版本。
   - 与书原本的脚注（`epub:type="footnote"`）物理分离、互不干扰。
-- **可选兼容附件 `META-INF/calibre_bookmarks.txt`**：按 §2.1 格式写出（`encoding=json+base64:\n` + base64 数组，80 列换行），记录字段按 §2.2，`style` 用 §3.5 的映射。**某个章的 CFI 映射失败就跳过该条的 Calibre 附件写入**（自有附件里仍然保留），并记日志。这样导出的 EPUB 同时能被 Calibre 查看器直接识别、也能被我们无损读回。
-- **读入**：开书时检查这两个附件。优先读自有附件（uuid/timestamp 合并，偏移直接命中产物文本；产物又被外部工具改过、指纹不符时才按 §3.2.1 的组合锚点重定位，低置信度标「位置待确认」；较新的本地记录不被旧附件覆盖）；没有自有附件再读 Calibre 附件（CFI 落原书章树转原书偏移 + quote 兜底，见 §3.3）。首次导入后可在书里记一笔，避免每次开书重复比对；只合并不删除本地更新过的记录。
+  - **另带墓碑**（§0.1 第 8 条）：已删除的笔记记成 `removed` 条目（uuid + 删除时间），读回合并时删除才能传播；合并规则照 §2.4（同 uuid 时间新者整条胜出）。
+- **Calibre 兼容附件不写**（2026-12-21 决定，§0.1 第 4 条）：不主动适配 Calibre 格式。读入 Calibre 写过的批注（解析 `META-INF/calibre_bookmarks.txt`、CFI → 偏移换算落成普通笔记，可看/改/删、不回写）归 P4，设计要素见 §2.1～§2.3 与 §3.2 读入侧。
+- **读回（P2，合并语义，§0.1 第 2 条）**：开书时检查自有附件——指纹一致直接按附件偏移命中；按 uuid 对账合并：同 uuid 时间新者整条胜出、目标端自己的笔记保留、墓碑按时间戳删本地记录、**不覆盖本地更新的记录**；首次导入后在书里记一笔，避免每次开书重复比对。产物又被外部工具改过、指纹不符时按 §3.2.1 组合锚点重定位（靠附件自带的 quote/上下文），低置信度标「位置待确认」、不自动改锚点。存量老笔记跨端无身份、同文两条可容忍（§0.1 第 7 条）。读 Calibre 附件归 P4。
 
 ### 3.5 导出为弹注 EPUB
+
+> 2026-12-21 决定（§0.1 第 3 条）：弹注标记**放 P3**，与 Orilumn 自家弹窗式脚注显示一并落地；P1 导出不插任何标记、只写附件。以下为 P3 保留的设计。
 
 **标记文法**（EPUB 3 规范 + 苹果 Books 资源指南的写法，也是各阅读器事实上的识别依据）：
 
@@ -287,17 +305,20 @@ Calibre 的失位根因是锚点只有结构坐标（CFI：DOM 第几个节点 +
 
 - `FileManagerRequest`（`shared-ui/.../filemanager/FileManagerModels.kt`）已有 `applyTextRevisions`；按同风格加 `embedAnnotations`（或 `annotationExport: Off / Sidecar / Popup`），书架「导出」设置与 `TransferServer` / 两个平台壳的 `sourcePath()` 透传。
 - 更自然的做法是把 `RevisedEpubExporter` 往上抽一个 `BookEpubExporter`：选项 =「重放修订」「写批注附件（自有 / Calibre）」「把批注写成弹注」，共用同一份章解析+`prepareLight` 循环，一次重打包写完，避免对同一章解析/排版两遍。
-- 批注面板（`ReaderAnnotationPanel`）可加「导出带批注的 EPUB」单书动作，复用同一导出器并走现有的临时文件/分享通路。
+- 批注面板（`ReaderAnnotationPanel`）可加「导出带批注的 EPUB」单书动作，复用同一导出器并走现有的临时文件/分享通路。（2026-12-21 未列入 P1：拍板的入口是导出设置里的「导出笔记」开关；单书动作以后再说。）
 
 ### 3.7 内容服务器对接（OPDS + 批注同步）
+
+> 分期（2026-12-21）：本节属 **P5 内容服务器**（原 P3 顺延）。OPDS 浏览与下载已提前落地（并入 main）；本节剩余部分（HTTP 批注拉/推、书目绑定、墓碑推送）都归 P5，**已于 2026-12-21 在 `feat/epub-annotations` 分支落地**。「服务器用户库的批注」释义见 §0.1 第 10 条。
 
 单独一条线，建议放到导出之后。服务器配置、OPDS 浏览与书目绑定的统一承接见 `docs/OPDS与媒体服务器-承接方案.md`：批注同步复用同一套「书库源」配置与本地书↔远端书绑定，不另建服务器配置。技术要点：
 
 1. **HTTP 客户端**：common 目前没有客户端；最小方案是给 common 引入 Ktor Client（CIO 引擎在 JVM/Android 通用）或定义 `HttpFetcher` 接口由平台壳用 `HttpURLConnection`/`URLSession` 实现。Basic 认证即可（`Authorization: Basic`）；只做局域网明文 HTTP 时设置页提示风险。
 2. **书来源**：OPDS 1（Atom）解析 `/opds` 与条目里的 acquisition link，下载 `/get/EPUB/{book_id}/{library_id}`；拿到的书走现有导入流程，同时在 `remote_books` 记下绑定（libraryId/bookId/format）。绑定校验：标题/作者 + `EpubBook.uid`（若都有）+ 章节数，版本不一致时拒绝同步并提示「需同一版本」。
-3. **批注同步**（手动触发或开书/关书触发，不做后台轮询）：
-   - 拉：`GET /book-get-annotations/{library_id}/{book_id}-EPUB` → `annotations_map`。逐条按 uuid 对到本地；对端时间更新则应用（图：highlight ↔ 本地批注/高亮；bookmark 可先忽略或以后接页书签；墓碑则删本地）；位置经 §3.2 的 CFI→偏移表换算，有修订的章再按 §3.3 换回原书空间入库，失败用 quote 兜底。
-   - 推：本地有变动的批注组装成 `{"highlight":[...]}`，POST `/book-update-annotations/{library_id}/{book_id}/EPUB`。只推有 uuid 的条目、时间戳用 `updatedAt` 转 ISO-8601 UTC；删除推墓碑。
+3. **批注同步**（**手动触发**，不做后台轮询；入口已定：阅读页批注面板「同步批注」，仅身份齐备的书显示——书架级同步需后台开书、成本高，未做）：
+   - 拉：`GET /book-get-annotations/{library_id}/{book_id}-EPUB` → `annotations_map`。逐条按 uuid 对到本地；对端时间更新则应用（图：highlight ↔ 本地批注/高亮；bookmark 不同步；墓碑则删本地）；位置经 §3.2 的 CFI→偏移表换算，有修订的章再按 §3.3 换回原书空间入库，失败用 quote 兜底。
+   - 推：本地全量记录（含墓碑）组装成数组，POST `/book-update-annotations/{library_id}/{book_id}/EPUB`（无增量游标；服务端按 uuid 时间合并、幂等自愈，全量推不重复不冲突）。只推有 uuid 的条目、时间戳用 `updatedAt` 转 ISO-8601 UTC；删除推墓碑。
+   - 触发形态：**先拉后推一把梭**——拉把服务器新变化并进本地库，推把本地现状（含刚并入的记录与本地墓碑）发回；拉失败即止不推（网络/认证问题大概率同样挡住推）。
    - 冲突：沿用 Calibre 规则（同 uuid 时间新者整条胜出）。注意设备时钟偏差会左右胜负，设置里可显示最近同步时间。
    - `user_type='web'` 与桌面查看器 `local` 是两套用户数据（用户帖与手册都强调要用查看器偏好里「Sync bookmarks/highlights with Content server user」才互通）；我们的同步目标固定是 `web` + 登录用户名（匿名则是 `*`）。
 4. **离线替代**：`calibredb annotations import/export` 的 JSON 集合可以不写网络代码先支持（导出文件 → 用户手工导入 Calibre）；与服务器收集合同构，实现成本低。
@@ -322,35 +343,97 @@ Calibre 的失位根因是锚点只有结构坐标（CFI：DOM 第几个节点 +
 
 ---
 
-## 5. 建议分期
+## 5. 建议分期（2026-12-21 重排：原 P1～P4 改为五期）
 
-1. **P1｜导出弹注 EPUB + 自有批注附件**
-   - `EpubZipWriter` 支持新增条目；`Annotation` 加 uuid（迁移 v20）；
-   - `ChapterAnchorMap`（先只做偏移→DOM/quote 定位，不碰 CFI）；
-   - 新 `BookEpubExporter`：修订重放 + 经 `ChapterRevisionMap` 换算批注坐标 + 弹注标记 + `META-INF/orilumn-annotations.json`（§3.3）；
-   - 书架上导出选项与批注面板单书导出；测试：带修订与弹注标记导出后附件偏移仍落在各自原文、区间被整段删除时跳过计数、修订前后阅读面高亮区间不变；改写/重排 EPUB 后指纹不符走组合锚点重定位，多处命中按上下文与距离选对、低置信度进入「位置待确认」且不改原锚点。
-2. **P2｜Calibre 互通（书内附件/集合文件）**
-   - CFI 解析与相对 CFI 生成（用 `ChapterAnchorMap`），读写 `META-INF/calibre_bookmarks.txt`；
-   - 读入 Calibre 附件导入本地批注（首次打开提示）；
-   - 导出 `calibre_annotation_collection` JSON（给 `calibredb annotations import` 用）。
-3. **P3｜内容服务器**
-   - HTTP 客户端 + 服务器配置页（地址/用户/密码/测试连接）；
-   - OPDS 书架/下载 + `remote_books` 绑定；
-   - 拉/推批注 + 墓碑 + 进度（顺带 `/book-set-last-read-position`）。
-4. **P4（独立于本线）**：阅读器支持 `epub:type="noteref"` 弹窗脚注（README 已规划），届时自己导出的弹注 EPUB 在本应用里也能弹。
+1. **P1｜笔记导出（写侧）**——不碰网络、不插弹注、**不需要 DOM 映射**（附件偏移就是投影坐标，quote/上下文直接从投影文本切片；DOM/CFI 映射只有 P3 插标记与 P4 生成 CFI 才用）：
+   - 导出设置加「导出笔记」开关（默认开，与「导出修订后的 EPUB」同全局区、同面板位置，两开关独立）；
+   - uuid 迁移 `22.sqm`→v23 + 存量回填（设备本地确定性派生，§0.1 第 7 条）；新增已删笔记记录表（§0.1 第 8 条）；
+   - `EpubZipWriter` 支持新增条目；
+   - `BookEpubExporter`：修订重放 + 批注坐标经 `ChapterRevisionMap` 换算（§3.3）+ 写自有附件（全量笔记原样、含墓碑；**不插弹注标记**）；
+   - 测试：导出后附件偏移仍落各自原文、整段被删跳过计数、修订前后阅读面高亮区间不变、摘录回填不刷时间戳。
+2. **P2｜笔记读回**：
+   - 开书查附件 → 指纹校验 → uuid+时间戳合并（新胜旧、墓碑删、不覆盖本地更新）→ 记已导入防重复比对；
+   - 前置修复：摘录回填不碰 `updatedAt`（§1.1 缺口）；
+   - 产物被外部工具改过时按 §3.2.1 组合锚点重定位，低置信度标「位置待确认」；
+   - 测试：合并矩阵（同 uuid 新旧、墓碑对本地、本地独有保留、指纹不符走重定位）。
+3. **P3｜弹注**（原 P4 并入）：
+   - `ChapterAnchorMap`（§3.2 导出侧：投影偏移 → DOM 文本节点反查表）——插标记要定位到节点；P4 生成 CFI 也复用这张表；
+   - 按 §3.5 文法插 `noteref`/`aside` 标记（插入位移产物坐标，附件偏移按插完标记后的文本算）；
+   - Orilumn 自家弹窗式脚注显示（README 已规划项）：点标记弹出批注、`aside` 不混进正文；
+   - 测试：同章两条批注 + 带修订导出后，弹注标记插入仍使附件偏移落各自原文。
+4. **P4｜Calibre 互通**（原 P2 顺延）：
+   - 读 `META-INF/calibre_bookmarks.txt`（CFI 解析 → 偏移换算，§3.2 读入侧，quote 兜底），Calibre 批注落成普通笔记（可看/改/删、不回写）；
+   - `calibredb annotations` 集合文件导入/导出（离线路径，§2.5）。
+5. **P5｜内容服务器**（原 P3 顺延）——**已落地（2026-12-21，`feat/epub-annotations` 分支）**：
+   - HTTP 批注拉/推（`/book-get-annotations`、`/book-update-annotations`，§2.5 接口、§3.7），复用远程书库的书库源与 `book_source_links` 绑定；绑定表补库号/书号两列（下载时从 acquisition 链接解析，老绑定同步入口不可用、提示重新下载）；
+   - 入口在阅读页批注面板（「同步批注」，仅身份齐备的书显示）：先拉后推一把梭，拉走与书内附件/离线集合同一条对账核心，推为全量记录+墓碑（服务端按 uuid 时间合并、幂等自愈）；
+   - 阅读进度同步（`/book-set-last-read-position`）**推迟后续迭代**：语义不同（进度是单点覆盖、不是按条合并）、需登录用户桶，非批注互通核心；书签/阅读位置不同步（沿用 P4 先例，只做 highlight）。
 
 ---
 
 ## 6. 风险与未决问题（动手前需要拍板或验证）
 
 1. **映射保真度**：`::before/::after` 生成内容、`display:none` 元素、脚注区的 `aside` 里文本、表格行/替换叶在投影里的占格——`ChapterAnchorMap` 必须与 `leafStreamText` 逐值对齐，否则偏移整体漂；需要一组真书样本做「任意偏移↔CFI 往返」测试。映射失败的批注宁可不写 Calibre 附件，也要写自有附件和弹注。重定位侧则相反：置信度不足宁可标「位置待确认」，不自动改锚点、不猜位置。
-2. **Calibre 自定义样式在查看器里的实际渲染**：我们从 Python 侧确认了 `style` 字典接受 `custom` + `text-decoration-*` / `background-color`，但查看器前端 JS 不在 calibre 主仓里，自定义实线/虚线下划线和任意 ARGB 色在查看器中的显示效果**未实测**，P2 需真机/真查看器验证；不稳定就退化为「内置最近色 + wavy/strikeout」。
+2. **Calibre 自定义样式在查看器里的实际渲染**：Python 侧确认 `style` 字典接受 `custom` + `text-decoration-*` / `background-color`；2026-12-21 进一步核对随 9.21 发行版附带的查看器前端 `/opt/calibre/resources/viewer.js`（此前以为不在主仓、实际随包发布）：书内高亮样式器 `highlight_style_as_css` 产出的 `styler(node)` 被调用于正文高亮包裹元素，对自定义色走 `bg || s["background-color"] || default_color`（宽松或——我们只写 `background-color`、不带 `light`/`dark` 也取得到）、对自定义划线走 `keys = s` 直读 `text-decoration-line/style/color`。**自定义任意色与实线/虚线/波浪下划线在查看器正文都会渲染**，不必退化到「内置最近色 + wavy/strikeout」。残留两点（均不阻断）：① 颜色选块 `make_swatch` 用严格 `=== null` 判回退，自定义色-only 的选块预览不显色——仅样式选择 UI 的色块、非正文高亮；② 真机可视化截图确认未做（代码路径已定，属锦上添花）。
 3. **Calibre 不隐藏书内 `aside`**：弹注里的注释在 Calibre 正文里会跟着显示（社区证实只能靠查看器自定义 CSS 隐藏）。这是行为差异，不是缺陷；是否额外提供「弹注版/纯附件版」两个导出选项可再定。
 4. **附件偏移的坐标系**：按 §3.3，附件永远记录**导出产物自身文本坐标**（未修订 = 原书偏移，修订版 = 经 `ChapterRevisionMap` 换算并计入弹注标记位移），这样产物自洽、读回自己不用猜；它不保证能反向对回书库原件（原件仍以 DB 里的原书偏移为准，导出不改 DB）。quote 仅作产物被外部工具改动后的兜底。若需要「把修订版 EPUB 的批注合回原件书库条目」，必须显式做一次坐标逆换算，不在本轮范围。
 5. **时间戳与时钟**：Calibre 用客户端时间比较整条记录的新旧；两端时钟偏差大会出现「旧覆盖新」。可接受（与 Calibre 自身行为一致），不额外做向量时钟。
 6. **权限**：Calibre `<9.12` 的 `/book-update-annotations` 无写权限检查；提示用户升级，且设置页限制只连可信网络。
 7. **同版本要求**：Calibre 明确要求「同一版本的书位置才对得上」；我们的 quote 兜底能容忍轻微差异，但改版 EPUB 的章节错位仍可能误配，绑定校验不通过时不要自动写远端。
-8. **需用户拍板**：
-   - 弹注导出是「覆盖所有批注（含无文字的纯高亮/划线用 span 标色）」还是「只导出带批注文字的」；
-   - 书内附件默认写不写 Calibre 兼容文件（写的话任何外部阅读器/工具都可能看到这个文件）；
-   - 是否要同步书签/阅读进度，还是本轮只做批注。
+8. **已拍板（2026-12-21，见 §0.1）**：
+   - 弹注导出范围 → 弹注放 P3；P1 导出只写附件（全量笔记原样、含纯高亮）；纯高亮 span 标色这轮不做；
+   - 书内是否默认写 Calibre 兼容文件 → 不写；读 Calibre 批注归 P4；
+   - 是否同步书签/阅读进度 → **已定（P5 落地时）**：书签/阅读位置不同步（沿用 P4「只做 highlight」先例）；阅读进度同步推迟后续迭代（语义不同、需登录，非批注互通核心）。
+9. **落地验证记录（2026-12-21，`feat/epub-annotations` 分支，P1～P5 全部完成、未推送）**：
+   - 已验证：common + shared-ui + 桌面全量测试 2909 项全绿；common / shared-ui / engine-skia（JVM）、桌面、安卓 debug 五处编译通过；engine-skia 导出器测试在本分支早前全量跑绿（P5-3 未动引擎代码，其后只重跑了编译）。
+   - 验证缺口（如实记录；2026-12-21 Calibre 升级 9.21 后更新）：① 离线集合**已本机端到端验证**——本机 `calibredb annotations`（9.21）五子命令齐备，用真代码产出集合 + 同一本书入临时库：`annotations import` 收下半落对（CFI/摘录/notes/style/时间戳/uuid 原样保留、`book_id` 改写为目标书号），重复导入幂等（0 新增、2 不变），真机导出 JSON 喂回我们解析器逐字段读对（含 `user`/`user_type` 多余键、notes 缺失、自定义装饰无装饰色）；已固化回归测试 `realCalibreExportIsReadBack`。原「9.13 无此命令、只能按 v9.21.0 源码核对」的缺口已闭合；② P5 服务器已对真 calibre-server 9.21 端到端验证——拉取端点 `/book-get-annotations/{library_id}/{book_id}-{fmt}` 应答形状与客户端契约逐字吻合（`{book_id:fmt → last_read_positions + annotations_map}`）；写权限强制生效（匿名 POST 被 403「Anonymous users are not allowed to make changes」拒，印证 ≥9.12 写校验）；**push→pull 回环已跑通**（经 `--enable-local-write` 本地免鉴权写：POST 200、GET 原样拉回，uuid/时间戳/CFI/摘录/notes/style 全保留）；合并语义实测合于 §2.4——同 uuid 新时间戳整条胜出（旧字段被替换）、旧时间戳不冲新、多记录共存、墓碑删除（极简墓碑整条替换只剩 type/uuid/timestamp）；固化回归测试 `realServerResponseIsParsed`（真服务器原样应答字节→真解析器逐字段还原，含中文 notes、极简与带余字段墓碑）。残余：经登录用户（非本地）的鉴权回环未做（需配用户库、交互式建用户别扭），但本地写与登录用户走同一服务端合并代码，覆盖等价；匿名拉取 `annotations_map` 为空属预期（calibredb 导入落 `local:viewer` 桶、匿名/网页用户读另一桶，§3.7）；③ 第 2 条查看器渲染已做代码路径取证（自定义色/划线在正文渲染，见第 2 条），真机可视化截图与第 6 条（<9.12 写权限提示，属设置页工作）仍未做。
+
+---
+
+## 7. 代码审查结论（2026-12-21，`feat/epub-annotations` 相对 `main`）
+
+> 审查范围：`main`（`dd19b808`）→ `HEAD`（`e9df700d`），29 个提交、111 个文件（+10474/-544）；只读审查，未修改业务代码。结论：未发现阻断主线的高严重度缺陷；确认 1 项中等问题、2 项低等问题，另有 3 项低风险观察。
+
+### 7.1 已确认问题
+
+1. **[中等] 修订重放后 `replaceBody` 失败时，附件仍按重放空间生成，产物章节却仍是原内容**
+   - 位置：`engine-skia/src/commonMain/kotlin/orilumn/reader/engine/epub/BookEpubExporter.kt:138-145, 149-179, 186-239, 258-268, 379-384`。
+   - 依据：`replayed != null` 时先计算 `replaceBody(xhtml, inner)`，但返回 `null` 只跳过写入 `replacements`，没有把 `replayed` 置回 `null`；后续 `revMap`、`productTree`/`productLight`/`productText`、笔记坐标与章指纹仍按重放空间计算，最终打包时该章没有 replacement，输出仍是原 XHTML。
+   - 触发条件：章节有本地正文修订且同时需要写笔记附件，而原始 XHTML 中找不到字面 `<body ...>` / `</body>`（片段式、自闭合 `<body/>` 或畸形章节——Ksoup 容错解析仍可产出 body 树并成功重放，但正则替换失败）。
+   - 影响：产物正文未变而附件偏移与章指纹按重放文本计算，读回时笔记错位或触发重定位；弹注标记路径同样依赖 `replaceBody`，失败时未在坐标层整体退回原书空间。
+   - 建议：`out == null` 时把 `replayed = null` 退回原书空间，或整章跳过定位并计数，确保“是否重放”与实际写入产物的字节一致。
+
+2. **[低] 导出后临时文件清理仍只匹配旧前缀 `revised-`，新前缀 `export-` / `annotations-` 清理失效**
+   - 位置：`app/src/main/java/orilumn/reader/host/AndroidFileManagerHost.kt:556-565`（创建与过期清理见 `:468-491`）、`desktopApp/src/main/kotlin/orilumn/reader/desktop/DesktopFileManagerHost.kt:550-559`（创建与过期清理见 `:462-485`）。
+   - 依据：复制完成后的清理块仍判断 `file.name.startsWith("revised-")`，而临时文件现用 `export-` 与 `annotations-` 前缀；且该块整体被 `if (request.applyTextRevisions)` 包住，仅开「导出笔记」或仅导出批注集合时不会进入。过期清理 `cleanExpiredTempArtifacts()` 已包含三种前缀，但只在下一次创建导出/集合临时文件时触发且超过 1 小时 TTL。
+   - 影响：本地导出后的临时副本与批注集合 JSON 在 `transferTempDir()` 残留至下一次导出且超过 1 小时；属于临时文件/隐私清理缺陷，不影响导出内容正确性。
+   - 建议：复制后按 `export-` / `annotations-` 前缀删除本次临时源，并移除外层 `applyTextRevisions` 门控（或按实际请求类型判断）。
+
+3. **[低] EPUB CFI 解析把谓词内冒号当偏移分隔符，且未校验谓词 `]` 闭合**
+   - 位置：`common/src/commonMain/kotlin/orilumn/reader/data/epub/EpubCfi.kt:48-63`。
+   - 依据：第 50 行先对完整 part 做 `indexOf(':')`，之后才寻找 `[` 跳过谓词；谓词中含冒号（如 `/2[epub:type=note]/4/2`）会被误当偏移分隔符而拒绝。第 59-60 行只截取 `[` 前数字，未校验后续存在闭合 `]`，`/2[foo` 这类畸形串会被接受。
+   - 影响：带冒号谓词的合法 CFI 被拒（当前多数调用方退摘要兜底）；未闭合谓词的畸形 CFI 未被拒绝，可能让结构定位走错路径，摘录校验通常能兜住。
+   - 建议：先定位谓词区间并验证闭合后再找冒号，补充含冒号谓词与未闭合 `[` 的测试。
+
+### 7.2 低风险观察（尚不构成已确认缺陷）
+
+1. **`NoteMarkup.withAsides` 未重链旧子节点的 `parent`**（`engine-skia/src/commonMain/kotlin/orilumn/reader/engine/epub/NoteMarkup.kt:83-88`）：`root.copyNode(children = root.children + asides)` 只给新增 `aside` 设置 `parent`，原 children 的 `parent` 仍指向旧 root。当前唯一调用点是导出序列化（`BookEpubExporter.kt:342`），不读取 `parent`；若后续把该树交给依赖 `parent` 链的排版/样式代码，可能出现祖先链断裂。
+2. **`EpubZipWriter` 仅对 additions 与原条目去重，不对 additions 内部归一化去重**（`common/src/commonMain/kotlin/orilumn/reader/data/epub/EpubZipWriter.kt:34-38, 56-66`）：当前唯一调用方只追加一个附件条目，现实不可达，属接口级潜在风险。
+3. **`importAnnotationsFromAttachment` 注释承诺失败返回 null，但函数内部无 try/catch**（`common/src/commonMain/kotlin/orilumn/reader/data/annotation/AnnotationReadback.kt:16-18, 29-49`）：异常依赖两端宿主 `runCatching` 包裹才满足“不阻塞开书”；当前调用链安全，新增调用方若按注释直接调用可能中断开书。
+
+### 7.3 已核对未发现问题的重点区域
+
+- 数据层合并/读回/重定位：`AnnotationMerge.kt`、`AnnotationReadback.kt`、`AnnotationRelocation.kt`、`LibraryDb` 的 uuid/墓碑/读回步骤、`CalibreImport.kt`、`CalibreServer.kt`、`CalibreSync.kt`；先拉后推、拉失败即止、墓碑推送、防复活与时间戳仲裁与文档口径一致。
+- 引擎导出与定位核心：`CalibreCollectionExporter.kt`、`CalibreCfiGenerator.kt`、`CalibrePositionResolver.kt`、`ChapterAnchorMap.kt`、`NoteMarkup.kt`、`TextNodeOrder.kt`；标记插入位移、aside 隐藏、章指纹与读回口径一致；`HtmlTreeConverter` CFI 分歧守卫与测试口径一致。
+- 迁移与持久化：`22.sqm`–`25.sqm`、`Annotations.sq`、`DeletedAnnotations.sq`、`ImportedAnnotations.sq`、`BookSourceLinks.sq`、`ShelfStore` 补列登记、`STRUCTURE_VERSION = 6` 与 aside 隐藏语义同步。
+- 设置与入口接线：`ReaderSettings.exportNotes` 默认 `true`、持久化、`SettingsScope` 全局登记、书架/文件管理器/网络服务透传、两端导出与同步入口接线，以及非版式字段归一化处理均一致。
+- 层级与样式规则：新逻辑以 `CalibreChapterSource` 接口隔离数据层与排版层，弹注 aside 隐藏规则通过 `HiddenCheck` 注入，未发现越层直接依赖或新的读者层 CSS 优先级冲突。
+- 文档与版本：两份设计文档、CHANGELOG 描述一致；本分支未做发版 bump，版本号/tag/README 下载链接规则未被破坏。
+
+### 7.4 实际运行验证结果
+
+- `./gradlew :common:jvmTest :shared-ui:jvmTest :desktopApp:test --rerun-tasks --console=plain`：BUILD SUCCESSFUL；common 1841 项、shared-ui 970 项、桌面 98 项，合计 **2909 项，0 失败**（7 项 skipped：shared-ui 3、桌面 4）。
+- `./gradlew :engine-skia:jvmTest --tests BookEpubExporterTest --tests NoteMarkupTest --tests ChapterAnchorMapTest`：BUILD SUCCESSFUL，33 项全通过（16 + 6 + 11）。
+- `./gradlew :app:compileDebugKotlin --console=plain`：BUILD SUCCESSFUL（任务 `UP-TO-DATE`，非从零重新编译）。
+
+未验证项：未重跑 `engine-skia` 全量测试，未在本轮复核既有 25 项字体环境性失败基线；未执行完整 `assembleDebug`/真机安装验证；未对真实 Calibre 内容服务器或 `calibredb annotations` 做端到端联调；上述缺陷未编写复现测试（只读审查，未改代码）。

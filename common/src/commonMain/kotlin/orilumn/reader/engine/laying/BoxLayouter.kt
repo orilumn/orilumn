@@ -63,10 +63,13 @@ class BoxLayouter(
         firstLetterOf: FirstLetterOf? = null,
         /** P3：一页内容高（px）；> 0 时施加替换叶高度预算（口径乙）。0 = 不约束（旧行为）。 */
         contentH: Int = 0,
+        /** 隐藏判定；默认 = styleMap 的 display:none 口径。上层（engine-skia 重路径）可组合
+         *  产品规则（P3-3：自家弹注注释容器判隐藏），机制留在本层、规则不进 laying。 */
+        hidden: HiddenCheck? = null,
     ): BoxLayoutResult =
         NormalFlowLayout.layout(
             root, styleMap, breaker, widthPx, classify,
-            HiddenCheck { styleMap[it]?.displayNone == true },
+            hidden ?: HiddenCheck { styleMap[it]?.displayNone == true },
             imageLoader, chapterHref, density, genOf, firstLetterOf, contentH,
         )
 }

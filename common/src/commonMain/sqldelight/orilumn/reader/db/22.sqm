@@ -1,0 +1,16 @@
+-- 批注 uuid 与删除记录（22→23）：笔记跨端流转第一期（docs/批注同步与EPUB导出-可行性分析.md §3.1）。
+-- uuid 是笔记的跨端身份：新建批注由 LibraryDb.addAnnotation 赋随机 UUID v4；
+-- 存量行迁移后由设备本地确定性派生回填（LibraryDb.backfillMissingAnnotationUuids）——
+-- 哈希派生纯 SQL 做不了，迁移只加列，回填在 Kotlin 侧做。
+ALTER TABLE annotations ADD COLUMN uuid TEXT;
+
+-- 已删笔记记录（墓碑）：删除原本是硬 DELETE 零痕迹，现在记下 uuid 与删除时间。
+-- 导出时墓碑写进书内附件，读回按时间戳合并删本地记录（读回是后续期）。
+-- 删书不留墓碑（书本身不跨端流转），只清理该书残留的墓碑。
+CREATE TABLE deleted_annotations(
+  uuid TEXT NOT NULL,
+  bookId INTEGER NOT NULL,
+  deletedAt INTEGER NOT NULL
+);
+
+CREATE INDEX deleted_annotations_by_book ON deleted_annotations(bookId);

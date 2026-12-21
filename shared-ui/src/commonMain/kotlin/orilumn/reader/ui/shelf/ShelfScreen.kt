@@ -167,6 +167,9 @@ fun ShelfScreen(
     /** 导出/下载书籍时是否写入读者修订（书架设置里的开关）。 */
     exportRevisedEpub: Boolean = true,
     onExportRevisedEpubChange: (Boolean) -> Unit = {},
+    /** 导出/下载书籍时是否把全部笔记写进书内附件（书架设置里的开关）。 */
+    exportNotes: Boolean = true,
+    onExportNotesChange: (Boolean) -> Unit = {},
     /** 应用内文件管理器宿主；为空时导入仍退回系统文件选择器。 */
     fileManagerHost: FileManagerHost? = null,
     /** 常驻网络服务宿主；不支持的平台传 null 时不显示设置入口。 */
@@ -221,6 +224,7 @@ fun ShelfScreen(
     var coverSize by remember(shelfCoverSize) { mutableStateOf(shelfCoverSize) }
     var remoteCover by remember(remoteCoverSize) { mutableStateOf(remoteCoverSize) }
     var exportRevised by remember(exportRevisedEpub) { mutableStateOf(exportRevisedEpub) }
+    var exportNotes by remember(exportNotes) { mutableStateOf(exportNotes) }
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
     val remoteCoverWidth = shelfCoverWidth(screenClass, remoteCover)
     // 离屏条目会被 Lazy 列表丢弃；位图留在书架层，滚回来不再先闪占位符。
@@ -913,6 +917,27 @@ fun ShelfScreen(
                                                     FileManagerKind.Book,
                                                     ids,
                                                     applyTextRevisions = exportRevised,
+                                                    includeNotes = exportNotes,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                )
+                                // 导出批注：把选中书的全部笔记写成 Calibre 离线集合文件（每书一份 JSON，
+                                // 供 `calibredb annotations import` 手工导入）；与「导出」（书副本）同一套
+                                // 目录选择/覆盖确认，产物换成 JSON。
+                                BottomBarToolItem(
+                                    icon = ShelfIcons.Edit, label = "批注",
+                                    enabled = shelfInteractive && selected.isNotEmpty(),
+                                    onClick = {
+                                        val ids = selected.map { it.toString() }
+                                        if (ids.isNotEmpty()) {
+                                            openFileManager(
+                                                FileManagerRequest(
+                                                    FileManagerMode.Export,
+                                                    FileManagerKind.Book,
+                                                    ids,
+                                                    calibreCollection = true,
                                                 ),
                                             )
                                         }
@@ -1417,10 +1442,12 @@ fun ShelfScreen(
                     // 开着时切不了页；值在重组时取，打开必然落在当前页的档位上。
                     coverSize = if (onShelfPage) coverSize else remoteCover,
                     exportRevisedEpub = exportRevised,
+                    exportNotes = exportNotes,
                     onPickTheme = { mode -> onColorThemeChange(mode) },
                     onCoverSizePreview = { if (onShelfPage) coverSize = it else remoteCover = it },
                     onCoverSizeCommit = { if (onShelfPage) onShelfCoverSizeChange(it) else onRemoteCoverSizeChange(it) },
                     onExportRevisedEpubChange = { exportRevised = it; onExportRevisedEpubChange(it) },
+                    onExportNotesChange = { exportNotes = it; onExportNotesChange(it) },
                     networkServiceHost = networkServiceHost,
                     onDismiss = { settingsOpen = false },
                 )

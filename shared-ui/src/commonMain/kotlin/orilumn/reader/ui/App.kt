@@ -48,6 +48,8 @@ fun App(
     onRemoteCoverSizeChange: (Int) -> Unit = {},
     exportRevisedEpub: Boolean = true,
     onExportRevisedEpubChange: (Boolean) -> Unit = {},
+    exportNotes: Boolean = true,
+    onExportNotesChange: (Boolean) -> Unit = {},
     fileManagerHost: FileManagerHost? = null,
     networkServiceHost: NetworkServiceHost? = null,
 ) {
@@ -76,6 +78,8 @@ fun App(
         onRemoteCoverSizeChange = onRemoteCoverSizeChange,
         exportRevisedEpub = exportRevisedEpub,
         onExportRevisedEpubChange = onExportRevisedEpubChange,
+        exportNotes = exportNotes,
+        onExportNotesChange = onExportNotesChange,
         fileManagerHost = fileManagerHost,
         networkServiceHost = networkServiceHost,
     )

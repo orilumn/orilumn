@@ -26,7 +26,8 @@ class AnnotationStateQuoteTest {
         state.load(3)
 
         assertEquals("234", state.annotations.single().quote)
-        assertEquals("234", host.lastUpdate?.quote)
+        // 回填走「只碰摘录」的通道：id + 摘录落库，不走 updateAnnotation（不刷修改时间）。
+        assertEquals(7L to "234", host.lastBackfilledQuote)
     }
 
     @Test
@@ -45,7 +46,7 @@ class AnnotationStateQuoteTest {
         state.load(3)
 
         assertNull(state.annotations.single().quote)
-        assertNull(host.lastUpdate)
+        assertNull(host.lastBackfilledQuote)
     }
 
     @Test
@@ -93,6 +94,7 @@ class AnnotationStateQuoteTest {
         private val seamSpaces: IntArray = IntArray(0),
     ) : ReaderHost {
         var lastUpdate: Annotation? = null
+        var lastBackfilledQuote: Pair<Long, String>? = null
 
         override fun title(): String = "T"
         override fun unitTitle(chapter: Int): String = ""
@@ -119,6 +121,11 @@ class AnnotationStateQuoteTest {
         override suspend fun annotationsForChapter(chapter: Int): List<Annotation> = chapterAnnotations
         override suspend fun updateAnnotation(annotation: Annotation): Boolean {
             lastUpdate = annotation
+            return true
+        }
+
+        override suspend fun backfillAnnotationQuote(id: Long, quote: String): Boolean {
+            lastBackfilledQuote = id to quote
             return true
         }
     }

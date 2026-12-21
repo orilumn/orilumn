@@ -1,0 +1,26 @@
+-- 已删笔记记录（墓碑，schema v23；迁移见 22.sqm）。
+-- 删除原本是硬 DELETE 零痕迹，跨端「删除传播」无所凭据；现在删除记 uuid 与删除时间，
+-- 导出时写进 EPUB 书内附件，读回按时间戳合并删本地记录（可行性分析 §0.1 第 2、8 条）。
+-- 删书不留墓碑：书本身不跨端流转，只清理该书残留的墓碑。
+
+CREATE TABLE deleted_annotations(
+  uuid TEXT NOT NULL,
+  bookId INTEGER NOT NULL,
+  deletedAt INTEGER NOT NULL
+);
+
+CREATE INDEX deleted_annotations_by_book ON deleted_annotations(bookId);
+
+insertDeletedAnnotation:
+INSERT INTO deleted_annotations(uuid, bookId, deletedAt)
+VALUES (?, ?, ?);
+
+-- 导出附件用：本书全部已删笔记（按删除时间序）。
+deletedAnnotationsForBook:
+SELECT uuid, bookId, deletedAt FROM deleted_annotations
+WHERE bookId = ?
+ORDER BY deletedAt ASC, uuid ASC;
+
+-- 删书时清理残留墓碑。
+deleteDeletedAnnotationsForBook:
+DELETE FROM deleted_annotations WHERE bookId = ?;

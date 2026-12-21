@@ -1,6 +1,7 @@
 package orilumn.reader.desktop
 
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.CalibreChapterSource
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.EpubResourceReader
@@ -19,6 +20,7 @@ import orilumn.reader.engine.revision.TextEditPlan
 import orilumn.reader.engine.BoxChapterLayouter
 import orilumn.reader.engine.ImageLoader
 import orilumn.reader.engine.LinkTarget
+import orilumn.reader.engine.NotePopup
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -120,6 +122,34 @@ class DesktopReaderHost(
     private var opened = false
     private var openedAtCover = true
 
+    /**
+     * P2 读回：开书时缓存的附件条目（内存）。
+     *
+     * 进章时阅读面逐章核对导入笔记的区间（可行性分析 §3.2.1）：章内容指纹不符时重定位。
+     * 无附件的书恒为空——进章核对零开销。
+     */
+    private var attachmentEntries: List<orilumn.reader.data.epub.ParsedAnnotationEntry> = emptyList()
+
+    /** P4-4：Calibre 导入的引擎侧定位（原书空间、无批注标记口径）；只读互通，绝不回写。 */
+    private val calibreSource = object : CalibreChapterSource {
+        override suspend fun resolveHighlight(chapter: Int, startCfi: String?, endCfi: String?, text: String?): IntRange? =
+            controller.resolveCalibreHighlight(chapter, startCfi, endCfi, text)
+
+        override suspend fun projectionText(chapter: Int): String? = controller.calibreChapterProjection(chapter)
+    }
+
+    /** 批注同步入口开关（P5-3）：这本书有身份齐备的绑定（库号 + 书号）才显示。 */
+    suspend fun annotationSyncAvailable(): Boolean = store.annotationSyncTarget(bookId) != null
+
+    /**
+     * 批注同步（P5-3）：先拉后推的双向编排。定位与开书导入同一章源（书已开、controller 就绪）；
+     * 记录生成与离线集合导出同一把尺（引擎侧导出器）。结果文案直接给 UI。
+     */
+    suspend fun syncCalibreAnnotations(): orilumn.reader.data.annotation.CalibreSyncOutcome =
+        store.syncCalibreAnnotations(bookId, calibreSource) { sourcePath, annotations ->
+            orilumn.reader.engine.epub.CalibreCollectionExporter.exportRecords(sourcePath, annotations)
+        }
+
     /** 开屏预装的书内字体全集（与用户面同池；`onBookFonts` 合并后比较，无变化即 false）。 */
     private var bookFontEntries: List<orilumn.reader.engine.skia.SkiaFontPool.EmbeddedFont> = emptyList()
 
@@ -173,6 +203,10 @@ class DesktopReaderHost(
 
     override suspend fun open(): ReaderPos? = withContext(Dispatchers.Default) {
         if (!opened) {
+            // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
+            // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
+            runCatching { store.importAnnotationsFromAttachment(bookId, reader) }
+                .getOrNull()?.let { attachmentEntries = it.entries }
             val savedLoc = store.loadProgress(bookId)
             val saved = savedLoc?.let { loc ->
                 BookReadingState(
@@ -186,6 +220,8 @@ class DesktopReaderHost(
                 )
             }
             if (!controller.open(bookId, saved, reviewMode = initialReviewMode)) return@withContext null
+            // P4-4 Calibre 互通：书内 Calibre 批注落入本地库（只读、绝不回写）；失败不阻塞开书。
+            runCatching { store.importCalibreAnnotations(bookId, reader, calibreSource) }
             // 后台 canonical/整书预排（与平板同一分发器划分；落位不等它）。
             // 书内字体不预装：整形前 `onBookFonts` 回调给字节（与平板同式，首绘即对）。
             // 注：open 后默认 prewarm 恒跳过落位章（open 同步塑形，一次为准），此处不再调用。
@@ -445,6 +481,10 @@ class DesktopReaderHost(
     override fun linkTargetAt(chapter: Int, charOffset: Int): LinkTarget? =
         controller.linkTargetAt(chapter, charOffset)
 
+    /** P3-3u: 点自家弹注标记 → 弹窗内容；不是自家标记回 null（走普通链接）。 */
+    override fun notePopupAt(chapter: Int, charOffset: Int): NotePopup? =
+        controller.notePopupAt(chapter, charOffset)
+
     /** P4-c2u: 跟随链接（离开当前章先 finalizeOnLeave，与目录跳转同口径）。 */
     override suspend fun openLink(target: LinkTarget): ReaderPos? = withContext(Dispatchers.Default) {
         val from = controller.locateStart()?.first ?: target.chapterIndex
@@ -564,6 +604,23 @@ class DesktopReaderHost(
         emptyList()
     }
 
+    /**
+     * 读回核对（可行性分析 §3.2.1）：进章时核对导入笔记的区间；见 [ReaderHost.verifyChapterAnnotationPositions]。
+     *
+     * 投影空间被污染时一律不碰（偏移会算在别人的尺上）：审阅视图的痕迹字符、嵌入批注的
+     * 批注字、本地修订下的渲染空间。章文本未就绪也不碰——本次不核对，下次进章再来。
+     */
+    override suspend fun verifyChapterAnnotationPositions(chapter: Int): Boolean {
+        if (attachmentEntries.isEmpty()) return false
+        // 只核对有跨端身份的条目（无 uuid 的不核对，见编排侧）。
+        if (attachmentEntries.none { it.chapter == chapter && it.uuid != null }) return false
+        if (controller.reviewMode) return false
+        if (controller.noteEmbedOffsets(chapter).isNotEmpty()) return false
+        if (store.textRevisionsForChapter(bookId, chapter).isNotEmpty()) return false
+        val text = controller.chapterText(chapter) ?: return false
+        return store.verifyChapterAnnotationPositions(bookId, chapter, text, attachmentEntries)
+    }
+
     /** 阅读面判「这段字改过没有」用：本章修订换成**当前文字空间**（与选区同尺）。 */
     override suspend fun textRevisionsForChapter(chapter: Int): List<TextRevision> = try {
         store.textRevisionsForChapter(bookId, chapter).map { r ->
@@ -652,6 +709,17 @@ class DesktopReaderHost(
         throw c
     } catch (t: Throwable) {
         Logger.w(TAG, "deleteAnnotation failed: ${t.message}")
+        false
+    }
+
+    override suspend fun backfillAnnotationQuote(id: Long, quote: String): Boolean = try {
+        // 只回填摘录、不碰 updatedAt：刷修改时间会是跨端合并的假信号（可行性分析 §1.1）。
+        store.backfillAnnotationQuote(id, quote)
+        true
+    } catch (c: CancellationException) {
+        throw c
+    } catch (t: Throwable) {
+        Logger.w(TAG, "backfillAnnotationQuote failed: ${t.message}")
         false
     }
 

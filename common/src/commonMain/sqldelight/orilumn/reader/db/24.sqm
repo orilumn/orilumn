@@ -1,0 +1,4 @@
+-- 位置待确认标记（24→25）：annotations 加列。
+-- 读回核对（可行性分析 §3.2.1）定不住导入笔记的区间（摘录找不到 / 多处命中置信不足）时标上，
+-- 清单显示「位置待确认」、保留旧锚点；核对通过或用户拖过区间（手动指定）即清。
+ALTER TABLE annotations ADD COLUMN positionUnverified INTEGER NOT NULL DEFAULT 0;

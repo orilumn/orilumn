@@ -17,6 +17,8 @@ import orilumn.reader.engine.css.StyleComputer
 import orilumn.reader.engine.css.StyleSheet
 import orilumn.reader.engine.css.themeSheetFromProfile
 import orilumn.reader.engine.css.uaSheetFromProfile
+import orilumn.reader.engine.epub.CalibrePositionResolver
+import orilumn.reader.engine.epub.NoteMarkup
 import orilumn.reader.engine.html.HEADING_TAGS
 import orilumn.reader.engine.html.HtmlTreeConverter
 import orilumn.reader.engine.html.MarkupElement
@@ -8671,6 +8673,42 @@ private fun finishCanonicalBackground(
      * via [LinkTargets] against the spine. Null also when the viewport isn't set yet.
      */
     fun linkTargetAt(chapter: Int, charOffset: Int): LinkTarget? {
+        val href = linkHrefAt(chapter, charOffset) ?: return null
+        val spineHref = book?.spine?.getOrNull(chapter)?.href ?: return null
+        val indexByHref = spineIndexByNormalizedHref() ?: return null
+        return LinkTargets.resolveLinkTarget(href, chapter, spineHref, indexByHref)
+    }
+
+    /**
+     * P3-3: 自家弹注标记（noteref）点按 → 弹窗内容；不是自家标记回 null（走普通链接流）。
+     *
+     * 识别口径：命中的 `<a href>` 是同章片段（`#orilumn-note-<uuid>`），且章树里确有这个
+     * id 的自家注释容器（[NoteMarkup.isOwnNoteAside]）。aside 被排版判隐藏、不进正文流，
+     * 内容直接从章树抽（[NoteMarkup.extractNoteContent]）；书自带脚注没有自家类名，
+     * 仍走 [linkTargetAt] 的跳转（跨章尾注弹窗是 TODO 独立条目）。
+     */
+    fun notePopupAt(chapter: Int, charOffset: Int): NotePopup? {
+        val href = linkHrefAt(chapter, charOffset) ?: return null
+        if (!href.startsWith("#")) return null
+        val id = href.substring(1)
+        if (id.isBlank()) return null
+        val markup = unitAt(chapter)?.markup ?: return null
+        val aside = findOwnNoteAside(markup, id) ?: return null
+        return NoteMarkup.extractNoteContent(aside)
+    }
+
+    /** 章树里按 id 找自家注释容器（aside 且 class 自家）；没有回 null。 */
+    private fun findOwnNoteAside(root: MarkupElement, id: String): MarkupElement? {
+        fun walk(n: MarkupElement): MarkupElement? {
+            if (n.attrs["id"] == id && NoteMarkup.isOwnNoteAside(n)) return n
+            for (c in n.children) walk(c)?.let { return it }
+            return null
+        }
+        return walk(root)
+    }
+
+    /** 章-wide [charOffset] 处的 `<a href>`（点按命中），无链接回 null。[linkTargetAt] 与 [notePopupAt] 共用。 */
+    private fun linkHrefAt(chapter: Int, charOffset: Int): String? {
         val unit = unitAt(chapter) ?: return null
         bindChapterFor(unit)
         val markup = unit.markup ?: return null
@@ -8691,7 +8729,7 @@ private fun finishCanonicalBackground(
         // 同一 prepare 的块表自查：blockIndexForChar 给出的 idx 必在 globalCharStarts 内；
         // 为 null 即内部表不一致，记 e（链接仍返回 null，不断整链）。
         val leafStart = prepare.globalCharStarts.getOrNull(idx)?.toInt() ?: run {
-            Logger.e(logTag, "linkTargetAt inconsistent tables ch=$chapter idx=$idx blocks=${prepare.totalBlocks}")
+            Logger.e(logTag, "linkHrefAt inconsistent tables ch=$chapter idx=$idx blocks=${prepare.totalBlocks}")
             return null
         }
         // Link ranges depend only on params (fresh cascade); the tap only selects the block.
@@ -8701,11 +8739,8 @@ private fun finishCanonicalBackground(
             unit.linkRangeCache.clear()
             unit.linkRangeKey = rangeKey
         }
-        val href = unit.linkRangeCache.getOrPut(idx) { prepare.linkRangesAt(idx) }
-            .firstOrNull { charOffset - leafStart in it.start until it.endExclusive }?.href ?: return null
-        val spineHref = book?.spine?.getOrNull(chapter)?.href ?: return null
-        val indexByHref = spineIndexByNormalizedHref() ?: return null
-        return LinkTargets.resolveLinkTarget(href, chapter, spineHref, indexByHref)
+        return unit.linkRangeCache.getOrPut(idx) { prepare.linkRangesAt(idx) }
+            .firstOrNull { charOffset - leafStart in it.start until it.endExclusive }?.href
     }
 
     /**
@@ -8817,6 +8852,52 @@ private fun finishCanonicalBackground(
      * 复制与摘录这类「带走文字」的路径按它摘掉。
      */
     fun chapterTextSeamSpaces(index: Int): IntArray = unitAt(index)?.chapterTextSeamSpaces() ?: IntArray(0)
+
+    // ---- P4-4 Calibre 批注导入（可行性分析 §5）：宿主逐条对账，这层只供定位 ----
+
+    /**
+     * 在提示章里解析一条 Calibre 高亮 → 章内**原书空间**区间；解析不出回 null（宿主退摘录兜底）。
+     *
+     * 基准是**无批注标记**的轻排版：不嵌本地批注标记 → 投影即书本原文（原书空间），
+     * 解析结果可直接落库（与本地标注同空间，见 [CalibrePositionResolver]）。
+     * 有文本修订的章一律不解析——修订空间与原书空间不同尺，Calibre 的 CFI / 摘录
+     * 都指着原书，宁可不定位也不错位（fail-closed，宿主弃掉那条）。
+     */
+    suspend fun resolveCalibreHighlight(chapter: Int, startCfi: String?, endCfi: String?, text: String?): IntRange? {
+        val prep = calibreImportPrep(chapter) ?: return null
+        return CalibrePositionResolver(prep).resolve(startCfi, endCfi, text)?.let { it.charStart until it.charEnd }
+    }
+
+    /** 提示章的整章文本投影（无批注标记口径，原书空间）；章不可用回 null。摘录兜底用（与摘录归一化同尺）。 */
+    suspend fun calibreChapterProjection(chapter: Int): String? = calibreImportPrep(chapter)?.chapterTextProjection()?.text
+
+    /** 导入定位的单条目缓存：有效性 = 章 + markup 引用 + 版式参数哈希，任一不符即重建（自校验，无需外部失效）。 */
+    private class CalibrePrepEntry(val chapter: Int, val markup: MarkupElement, val paramHash: Long, val prep: LightPrepare)
+
+    private var calibrePrepCache: CalibrePrepEntry? = null
+
+    private suspend fun calibreImportPrep(chapter: Int): LightPrepare? {
+        val unit = unitAt(chapter) ?: return null
+        // 修订章一律跳过：Calibre 的 CFI / 摘录指着原书，修订空间不同尺。
+        if (revisionMaps[chapter]?.isEmpty == false) return null
+        val markup = ensureMarkup(chapter) ?: return null
+        val bc = layouter as? BoxChapterLayouter ?: return null
+        val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
+        val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
+        val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
+        calibrePrepCache?.let { cached ->
+            if (cached.chapter == chapter && cached.markup === markup && cached.paramHash == paramHash) return cached.prep
+        }
+        val prep = runCatching {
+            bc.prepareLight(
+                markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+                onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                href = chapterHrefOf(unit),
+            )
+        }.getOrNull() ?: return null
+        calibrePrepCache = CalibrePrepEntry(chapter, markup, paramHash, prep)
+        return prep
+    }
 
     /** One page forward within a chapter. A line-anchored slice (not a canonical page) snaps to the
  *  canonical page after the one containing its char, avoiding content skips. */

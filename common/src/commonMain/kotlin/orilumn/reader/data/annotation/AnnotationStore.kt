@@ -22,7 +22,22 @@ interface AnnotationStore {
     /** 按 id 更新类型 / 颜色 / 批注文本；锚点（书/章/区间）不变。 */
     suspend fun updateAnnotation(annotation: Annotation)
 
+    /** 删除并留墓碑（[DeletedAnnotation]）：删除传播靠它（导出附件、读回合并）。 */
     suspend fun deleteAnnotation(id: Long)
 
+    /** 删全书标注；**不留墓碑**（书本身不跨端流转），并清理该书残留的墓碑。 */
     suspend fun deleteAnnotationsForBook(bookId: Long)
+
+    /**
+     * 本书全部已删笔记（墓碑，按删除时间序）：导出写 EPUB 书内附件用，
+     * 读回按时间戳合并删本地记录（可行性分析 §0.1 第 2、8 条）。
+     */
+    suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation>
+
+    /**
+     * 只回填原文摘录（[Annotation.quote]）：**不碰 updatedAt**。摘录回填不是用户编辑——
+     * 走 [updateAnnotation] 会把修改时间刷成「开书那一刻」，对读回合并仲裁是假信号
+     * （可行性分析 §1.1 缺口）。
+     */
+    suspend fun backfillAnnotationQuote(id: Long, quote: String)
 }

@@ -329,9 +329,10 @@ class AnnotationState(private val host: ReaderHost) {
             val quote = host.textOf(chapter, 0, Int.MAX_VALUE)
                 ?.let { host.plainTextOf(chapter).slice(it, old.charStart, old.charEnd).take(200) }
             if (quote.isNullOrBlank()) continue
-            val filled = old.copy(quote = quote)
+            // 只回填摘录、不碰 updatedAt：回填不是用户编辑，刷修改时间会是跨端合并的假信号
+            // （可行性分析 §1.1 缺口）。
             val ok = try {
-                host.updateAnnotation(filled)
+                host.backfillAnnotationQuote(old.id, quote)
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (_: Throwable) {
@@ -340,7 +341,7 @@ class AnnotationState(private val host: ReaderHost) {
             if (!ok) continue
             // 回填期间可能已经换章：只改仍在当前章内存里的那条。
             if (this.chapter != chapter) return
-            annotations = sort(annotations.map { if (it.id == filled.id) filled else it })
+            annotations = sort(annotations.map { if (it.id == old.id) it.copy(quote = quote) else it })
             revision++
         }
     }

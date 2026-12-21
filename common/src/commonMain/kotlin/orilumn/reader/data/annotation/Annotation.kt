@@ -70,6 +70,12 @@ data class Annotation(
     val quote: String? = null,
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    /**
+     * 跨端身份（schema v23）：新建批注赋随机 UUID v4；存量行迁移时按设备本地确定性派生
+     * 回填（同一条老笔记在不同终端派生值不同——存量数据的天花板，见可行性分析 §0.1 第 7 条）。
+     * 导出附件与跨端合并对账用它；可空仅为兼容未回填的老行，回填后恒非空。
+     */
+    val uuid: String? = null,
 ) {
     init {
         require(charStart >= 0) { "charStart 不能为负：$charStart" }

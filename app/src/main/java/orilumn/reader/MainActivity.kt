@@ -97,6 +97,8 @@ class MainActivity : ComponentActivity() {
             AndroidDb.importBooksFromRoomIfNeeded(this@MainActivity)
             AndroidDb.importProgressFromRoomIfNeeded(this@MainActivity)
             AndroidDb.importFontsFromRoomIfNeeded(this@MainActivity)
+            // 迁移 22→v23 配套：存量批注回填 uuid（幂等）。
+            AndroidDb.backfillAnnotationUuidsIfNeeded(this@MainActivity)
             // 孤儿字体文件自愈（有字节无记录）：书架字体管理页直接受益。
             runCatching {
                 FontRepository(this@MainActivity, AndroidDb.library(this@MainActivity)).reconcileOrphanFiles()

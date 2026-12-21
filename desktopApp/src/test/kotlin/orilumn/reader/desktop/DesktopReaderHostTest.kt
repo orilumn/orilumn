@@ -260,6 +260,8 @@ class DesktopReaderHostTest {
             "book_tag_links",
             "book_tags",
             "book_sources",
+            "book_source_links",
+            "deleted_annotations",
             "font_faces",
         ).forEach { table -> setup.execute(null, "DROP TABLE IF EXISTS $table;", 0) }
         setup.execute(

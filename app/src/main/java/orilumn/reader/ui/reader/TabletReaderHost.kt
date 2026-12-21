@@ -638,6 +638,17 @@ class TabletReaderHost(
         false
     }
 
+    override suspend fun backfillAnnotationQuote(id: Long, quote: String): Boolean = try {
+        // 只回填摘录、不碰 updatedAt：刷修改时间会是跨端合并的假信号（可行性分析 §1.1）。
+        repository.backfillAnnotationQuote(id, quote)
+        annotationsSnapshot = null
+        true
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Throwable) {
+        false
+    }
+
     // ---- 书签：与标注同一分层（锚点原书空间，换版面不漂） ----
 
     override suspend fun bookmarksForBook(): List<Bookmark>? = try {

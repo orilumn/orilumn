@@ -47,6 +47,11 @@ object AndroidDb {
         ).also { library = it }
     }
 
+    /** 迁移 22→v23 配套动作：存量批注回填 uuid（幂等：无缺行即返）；书架/阅读页启动各调一次。 */
+    suspend fun backfillAnnotationUuidsIfNeeded(context: Context) {
+        library(context).backfillMissingAnnotationUuids()
+    }
+
     fun repository(context: Context): BookRepository =
         BookRepository(library(context))
 

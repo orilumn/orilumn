@@ -7,6 +7,9 @@ import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.annotation.AnnotationLineStyle
 import orilumn.reader.data.annotation.AnnotationStore
+import orilumn.reader.data.annotation.DeletedAnnotation
+import orilumn.reader.data.annotation.deriveAnnotationUuid
+import orilumn.reader.data.annotation.newAnnotationUuid
 import orilumn.reader.data.book.Book
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.book.BookTag
@@ -54,6 +57,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val bookTags = db.bookTagsQueries
     private val bookSources = db.bookSourcesQueries
     private val sourceLinks = db.bookSourceLinksQueries
+    private val deletedAnnotations = db.deletedAnnotationsQueries
 
     init {
         // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
@@ -133,6 +137,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         db.transaction {
             revisions.deleteTextRevisionsForBook(id)
             annotations.deleteAnnotationsForBook(id)
+            // 删书不留墓碑（书本身不跨端流转），只清理残留，防表膨胀。
+            deletedAnnotations.deleteDeletedAnnotationsForBook(id)
             bookmarks.deleteBookmarksForBook(id)
             progress.clearReadingState(id)
             bookTags.deleteBookTagLinksForBook(id)
@@ -341,6 +347,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         }
 
     override suspend fun addAnnotation(annotation: Annotation): Annotation = withContext(Dispatchers.IO) {
+        // 跨端身份：调用方没给就赋随机 v4（存量行的回填走 [backfillMissingAnnotationUuids]）。
+        val uuid = annotation.uuid ?: newAnnotationUuid()
         annotations.insertAnnotation(
             bookId = annotation.bookId,
             chapter = annotation.chapter.toLong(),
@@ -353,10 +361,11 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             createdAt = annotation.createdAt,
             updatedAt = annotation.updatedAt,
             quote = annotation.quote,
+            uuid = uuid,
         )
         val id = annotations.lastInsertAnnotationId().executeAsOneOrNull()?.max
             ?: error("insertAnnotation 未返回新行 id")
-        annotation.copy(id = id)
+        annotation.copy(id = id, uuid = uuid)
     }
 
     override suspend fun updateAnnotation(annotation: Annotation) = withContext(Dispatchers.IO) {
@@ -375,12 +384,68 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     }
 
     override suspend fun deleteAnnotation(id: Long) = withContext(Dispatchers.IO) {
-        annotations.deleteAnnotation(id)
+        db.transaction {
+            val row = annotations.annotationById(id).executeAsOneOrNull()
+            if (row != null) {
+                // 墓碑：uuid（缺失时按行派生——与回填同值）+ 删除时间（设备墙钟，与 createdAt/updatedAt 同口径）。
+                val uuid = row.uuid
+                    ?: deriveAnnotationUuid(
+                        row.id, row.bookId, row.chapter.toInt(),
+                        row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                    )
+                deletedAnnotations.insertDeletedAnnotation(uuid, row.bookId, platformNowMs())
+            }
+            annotations.deleteAnnotation(id)
+        }
         Unit
     }
 
     override suspend fun deleteAnnotationsForBook(bookId: Long) = withContext(Dispatchers.IO) {
-        annotations.deleteAnnotationsForBook(bookId)
+        db.transaction {
+            annotations.deleteAnnotationsForBook(bookId)
+            // 删书标注不留墓碑（书本身不跨端流转），只清理残留。
+            deletedAnnotations.deleteDeletedAnnotationsForBook(bookId)
+        }
+        Unit
+    }
+
+    override suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
+        withContext(Dispatchers.IO) {
+            deletedAnnotations.deletedAnnotationsForBook(bookId)
+                .executeAsList()
+                .map { DeletedAnnotation(uuid = it.uuid, bookId = it.bookId, deletedAt = it.deletedAt) }
+        }
+
+    override suspend fun backfillAnnotationQuote(id: Long, quote: String) =
+        withContext(Dispatchers.IO) {
+            // 只碰 quote、不碰 updatedAt：回填不是用户编辑（可行性分析 §1.1 缺口）。
+            annotations.backfillAnnotationQuote(quote, id)
+            Unit
+        }
+
+    /**
+     * 存量批注回填 uuid（迁移 22→v23 的配套动作）：逐行确定性派生（[deriveAnnotationUuid]），
+     * 幂等——无缺行即返。两壳开库路径各调一次（桌面 ShelfStore.load / Android 启动）。
+     *
+     * **尽力而为、绝不阻塞开库**：遗留无版本库（桌面 old==0 路径直接盖版本号、不跑迁移）
+     * 可能根本没有本表；失败时 uuid 留空，下次启动再试（事务原子，要么全成要么全不动）。
+     */
+    suspend fun backfillMissingAnnotationUuids() = withContext(Dispatchers.IO) {
+        runCatching {
+            val missing = annotations.annotationsMissingUuid().executeAsList()
+            if (missing.isEmpty()) return@runCatching
+            db.transaction {
+                for (row in missing) {
+                    annotations.updateAnnotationUuid(
+                        deriveAnnotationUuid(
+                            row.id, row.bookId, row.chapter.toInt(),
+                            row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                        ),
+                        row.id,
+                    )
+                }
+            }
+        }
         Unit
     }
 
@@ -728,6 +793,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         quote = quote,
         createdAt = createdAt,
         updatedAt = updatedAt,
+        uuid = uuid,
     )
 
     private fun orilumn.reader.db.Text_revisions.toTextRevision(): TextRevision = TextRevision(

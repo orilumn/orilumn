@@ -116,6 +116,8 @@ class BookRepository(
 
     suspend fun deleteAnnotation(id: Long) = db.deleteAnnotation(id)
 
+    suspend fun backfillAnnotationQuote(id: Long, quote: String) = db.backfillAnnotationQuote(id, quote)
+
     // ---- 正文修订（schema v11；锚点为原书章内字符区间） ----
 
     override suspend fun textRevisionsForChapter(bookId: Long, chapter: Int): List<TextRevision> =

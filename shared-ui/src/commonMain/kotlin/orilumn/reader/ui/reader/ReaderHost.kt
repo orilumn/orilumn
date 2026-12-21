@@ -300,6 +300,13 @@ interface ReaderHost {
     /** 更新标注类型/颜色/批注文本（锚点不变）；失败返回 false。 */
     suspend fun updateAnnotation(annotation: Annotation): Boolean = false
 
+    /**
+     * 只回填原文摘录（`Annotation.quote`）：**不碰 updatedAt**——摘录回填不是用户编辑，
+     * 走 [updateAnnotation] 会把修改时间刷成「开书那一刻」，对跨端合并仲裁是假信号
+     * （可行性分析 §1.1 缺口）。返回 false = 未实现或失败，调用方跳过（清单显示「（无摘录）」）。
+     */
+    suspend fun backfillAnnotationQuote(id: Long, quote: String): Boolean = false
+
     /** 按 id 删除标注；失败返回 false。 */
     suspend fun deleteAnnotation(id: Long): Boolean = false
 

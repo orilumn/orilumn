@@ -73,6 +73,7 @@ private val AddedColumns = listOf(
     ),
     AddedColumn("annotations", "lineStyle", "ALTER TABLE annotations ADD COLUMN lineStyle TEXT;"),
     AddedColumn("annotations", "quote", "ALTER TABLE annotations ADD COLUMN quote TEXT;"),
+    AddedColumn("annotations", "uuid", "ALTER TABLE annotations ADD COLUMN uuid TEXT;"),
     // v17 / v18 的字体宽度与字重列：历史上漏登记，旧库盖章过头时会撞「no column named weightClass」。
     AddedColumn(
         "font_faces",
@@ -110,8 +111,13 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     fun fontLibrary(): FontLibrary = checkNotNull(fontLibrary) { "DesktopShelfStore.load() 尚未调用" }
 
     suspend fun load() {
+        var openedNow = false
         val library = mutex.withLock {
-            db ?: openDb().also { db = it }
+            db ?: openDb().also { db = it; openedNow = true }
+        }
+        if (openedNow) {
+            // 迁移 22→v23 配套动作：存量批注回填 uuid（幂等；新库无缺行即返）。
+            library.backfillMissingAnnotationUuids()
         }
         if (fontLibrary == null) {
             fontLibrary = FontLibrary(
@@ -426,6 +432,8 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     suspend fun updateAnnotation(annotation: Annotation) = requireDb().updateAnnotation(annotation)
 
     suspend fun deleteAnnotation(id: Long) = requireDb().deleteAnnotation(id)
+
+    suspend fun backfillAnnotationQuote(id: Long, quote: String) = requireDb().backfillAnnotationQuote(id, quote)
 
     // ---- 正文修订（与平板同一共享表；方案 §8.9 第 1 步） ----
 

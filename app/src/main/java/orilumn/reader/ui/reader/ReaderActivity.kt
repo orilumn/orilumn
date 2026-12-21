@@ -246,6 +246,8 @@ class ReaderActivity : ComponentActivity() {
             AndroidDb.importBooksFromRoomIfNeeded(this@ReaderActivity)
             AndroidDb.importProgressFromRoomIfNeeded(this@ReaderActivity)
             AndroidDb.importFontsFromRoomIfNeeded(this@ReaderActivity)
+            // 迁移 22→v23 配套：存量批注回填 uuid（幂等；直启阅读页同样需要）。
+            AndroidDb.backfillAnnotationUuidsIfNeeded(this@ReaderActivity)
         }
         settingsStore = ReaderSettingsStore(File(filesDir, "settings").absolutePath)
         bookSettingsStore = BookSettingsStore(File(filesDir, "settings").absolutePath)

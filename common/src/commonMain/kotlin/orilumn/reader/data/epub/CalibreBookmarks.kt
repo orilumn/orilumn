@@ -91,11 +91,7 @@ fun parseCalibreBookmarks(bytes: ByteArray): CalibreBookmarks? = runCatching<Cal
             val type = o.strOrNull("type")
             val timestampMs = parseIso8601ToEpochMs(o.strOrNull("timestamp")) ?: 0L
             when {
-                removed -> {
-                    // 墓碑只对笔记有意义（书签墓碑用 title 不用 uuid，跳过）。
-                    val uuid = o.strOrNull("uuid") ?: return@runCatching
-                    if (type == null || type == "highlight") tombstones += CalibreTombstone(uuid, timestampMs)
-                }
+                removed -> parseTombstoneRecord(o, timestampMs)?.let { tombstones += it }
                 type == "highlight" -> parseHighlight(o, timestampMs)?.let { entries += it }
                 // bookmark / last-read：不是笔记，跳过。
                 else -> {}
@@ -105,8 +101,16 @@ fun parseCalibreBookmarks(bytes: ByteArray): CalibreBookmarks? = runCatching<Cal
     CalibreBookmarks(entries, tombstones)
 }.getOrNull()
 
+/** 一条删除墓碑记录（`removed:true`）；缺 uuid 或不是笔记墓碑（书签墓碑用 title）回 null。 */
+internal fun parseTombstoneRecord(o: JsonObject, timestampMs: Long): CalibreTombstone? {
+    val uuid = o.strOrNull("uuid") ?: return null
+    val type = o.strOrNull("type")
+    if (type != null && type != "highlight") return null
+    return CalibreTombstone(uuid, timestampMs)
+}
+
 /** 一条高亮记录；缺关键字段（spine_index）回 null，只丢自己。 */
-private fun parseHighlight(o: JsonObject, timestampMs: Long): CalibreHighlight? {
+internal fun parseHighlight(o: JsonObject, timestampMs: Long): CalibreHighlight? {
     val spineIndex = o.intOrNull("spine_index") ?: return null
     val style = o["style"] as? JsonObject
     val (kind, color, lineStyle) = mapStyle(style)
@@ -176,16 +180,16 @@ private fun mapStyle(style: JsonObject?): Triple<AnnotationKind, Int?, Annotatio
 }
 
 /** 取字符串字段：缺失、为 null 或不是字符串原语都回 null（第三方文件什么都可能有）。 */
-private fun JsonObject.strOrNull(key: String): String? {
+internal fun JsonObject.strOrNull(key: String): String? {
     val el = this[key] as? JsonPrimitive ?: return null
     return if (el.isString) el.content else null
 }
 
 /** 取布尔字段：缺失、为 null 或不是布尔都回 null。 */
-private fun JsonObject.boolOrNull(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
+internal fun JsonObject.boolOrNull(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 
 /** 取整数字段：缺失、为 null 或不是整数都回 null。 */
-private fun JsonObject.intOrNull(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+internal fun JsonObject.intOrNull(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 
 /** `#rrggbb` / `#aarrggbb` → ARGB Int；形状不对回 null（当无颜色处理）。 */
 private fun parseRgbHex(text: String?): Int? {

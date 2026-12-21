@@ -315,6 +315,74 @@ class CalibreImportTest {
         assertEquals("u-ok", r.uuid)
     }
 
+    // ---- P4-5：离线集合文件入口（与书内附件同一套对账核心） ----
+
+    /** 集合文件字节：裸 JSON（无 base64 容器）。 */
+    private fun collectionBytes(vararg records: String): ByteArray =
+        """{"version":1,"type":"calibre_annotation_collection","annotations":[${records.joinToString(",")}]}"""
+            .encodeToByteArray()
+
+    /** 集合里的一条高亮（带 book_id/format，照 Calibre 导出形状）。 */
+    private fun collectionRecord(
+        uuid: String = "u-cal",
+        spine: Int = 0,
+        text: String = "world",
+        notes: String? = null,
+        bookId: Int? = 7,
+        format: String? = "EPUB",
+        ts: String = "2026-02-01T00:00:00Z",
+    ): String {
+        val base = highlightJson(uuid = uuid, spine = spine, text = text, notes = notes, ts = ts)
+        val inner = base.removeSurrounding("{", "}")
+        val extra = ArrayList<String>()
+        if (bookId != null) extra += """"book_id":$bookId"""
+        if (format != null) extra += """"format":"$format""""
+        return "{" + (if (extra.isEmpty()) inner else inner + "," + extra.joinToString(",")) + "}"
+    }
+
+    @Test
+    fun collectionImportSameSemantics() = runBlocking {
+        // 集合入口与书内附件同一套语义：身份沿用、批注/摘录/时间照收。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val bytes = collectionBytes(collectionRecord(notes = "看一下"))
+        val source = StubSource(ranges = mapOf(0 to (6 until 11)))
+        assertEquals(1, importCalibreCollection(db, id, bytes, source))
+        val r = db.annotationsForBook(id).single()
+        assertEquals("u-cal", r.uuid)
+        assertEquals(6, r.charStart)
+        assertEquals(11, r.charEnd)
+        assertEquals("看一下", r.note)
+        assertEquals("world", r.quote)
+        assertEquals(TS_FEB, r.updatedAt)
+    }
+
+    @Test
+    fun collectionMultiBookRejected() = runBlocking {
+        // 照 Calibre 规则：两本书的集合整份拒绝（不动库）。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val bytes = collectionBytes(collectionRecord(bookId = 7), collectionRecord(uuid = "u2", bookId = 8))
+        val source = StubSource(ranges = mapOf(0 to (6 until 11)))
+        assertEquals(0, importCalibreCollection(db, id, bytes, source))
+        assertTrue(db.annotationsForBook(id).isEmpty())
+    }
+
+    @Test
+    fun collectionForeignFormatSkipped() = runBlocking {
+        // 非 EPUB 格式的记录跳过（定位指着别的文件）；EPUB 与无格式的照进。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val bytes = collectionBytes(
+            collectionRecord(uuid = "u-mobi", format = "MOBI"),
+            collectionRecord(uuid = "u-epub"),
+            collectionRecord(uuid = "u-nofmt", format = null),
+        )
+        val source = StubSource(ranges = mapOf(0 to (6 until 11)))
+        assertEquals("只有 EPUB 与无格式的记录落账", 2, importCalibreCollection(db, id, bytes, source))
+        assertEquals(listOf("u-epub", "u-nofmt"), db.annotationsForBook(id).mapNotNull { it.uuid }.sorted())
+    }
+
     private companion object {
         const val MAGIC = "encoding=json+base64:\n"
 

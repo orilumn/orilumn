@@ -2,20 +2,27 @@ package orilumn.reader.data.annotation
 
 import orilumn.reader.data.db.LibraryDb
 import orilumn.reader.data.epub.CALIBRE_BOOKMARKS_ENTRY
+import orilumn.reader.data.epub.CalibreBookmarks
 import orilumn.reader.data.epub.CalibreHighlight
 import orilumn.reader.data.epub.EpubResourceReader
 import orilumn.reader.data.epub.ParsedAnnotationAttachment
 import orilumn.reader.data.epub.ParsedAnnotationEntry
 import orilumn.reader.data.epub.ParsedAnnotationTombstone
 import orilumn.reader.data.epub.parseCalibreBookmarks
+import orilumn.reader.data.epub.parseCalibreCollection
 import orilumn.reader.engine.css.WhiteSpace
 import orilumn.reader.engine.css.WhiteSpaceNormalize
+import orilumn.reader.io.Logger
+
+private const val LOG_TAG = "Orilumn.Calibre"
 
 /**
- * Calibre 批注导入编排（可行性分析 §5 P4-4）：开书时读书内
- * `META-INF/calibre_bookmarks.txt` → 逐条定位 → 与自有附件同一套合并规则对账本地笔记
- * → 写库。**只读互通**：绝不回写 Calibre 文件；导入的笔记就是普通本地笔记
- * （可看、可改、可删），删除留墓碑、随自有附件继续向外传播。
+ * Calibre 批注导入编排（可行性分析 §5 P4-4 / P4-5）：两条入口——开书读书内
+ * `META-INF/calibre_bookmarks.txt`（[importCalibreAnnotations]），或用户选一个
+ * 离线集合文件（[importCalibreCollection]，§2.5）——都汇到同一条对账核心：
+ * 逐条定位 → 与自有附件同一套合并规则对账本地笔记 → 写库。**只读互通**：
+ * 绝不回写 Calibre 文件；导入的笔记就是普通本地笔记（可看、可改、可删），
+ * 删除留墓碑、随自有附件继续向外传播。
  *
  * 定位委托 [CalibreChapterSource]（宿主/引擎侧提供）：CFI 换算是排版层的事
  * （双基准走树 + 摘录校验，见引擎的解析器），本层只做摘录兜底——摘录按投影同一把
@@ -57,6 +64,37 @@ suspend fun importCalibreAnnotations(
 ): Int {
     val bytes = reader.readBytes(CALIBRE_BOOKMARKS_ENTRY) ?: return 0
     val bookmarks = parseCalibreBookmarks(bytes) ?: return 0
+    return importCalibreBookmarks(db, bookId, bookmarks, source)
+}
+
+/**
+ * 导入 Calibre 离线集合文件（可行性分析 §2.5、§5 P4-5）到本地库。返回落库条数；
+ * 0 = 解析失败（不是本格式 / 多本书）或无事务可做。与书内附件同一套合并规则；
+ * 集合里的 `book_id`/`format` 只用于读入侧校验（单本书、格式过滤），与本地库无关。
+ */
+suspend fun importCalibreCollection(
+    db: LibraryDb,
+    bookId: Long,
+    bytes: ByteArray,
+    source: CalibreChapterSource,
+): Int {
+    val parsed = parseCalibreCollection(bytes) ?: return 0
+    if (parsed.skippedForeignFormat > 0) {
+        Logger.w(LOG_TAG, "collection: skipped ${parsed.skippedForeignFormat} record(s) of other formats")
+    }
+    return importCalibreBookmarks(db, bookId, parsed.bookmarks, source)
+}
+
+/**
+ * 对账核心：已解析的 Calibre 笔记 → 逐条定位 → 与自有附件同一套合并规则 → 写库。
+ * 书内附件与集合文件两条入口共用；幂等与失败策略见文件头。
+ */
+private suspend fun importCalibreBookmarks(
+    db: LibraryDb,
+    bookId: Long,
+    bookmarks: CalibreBookmarks,
+    source: CalibreChapterSource,
+): Int {
     if (bookmarks.entries.isEmpty() && bookmarks.tombstones.isEmpty()) return 0
 
     val local = db.annotationsForBook(bookId)

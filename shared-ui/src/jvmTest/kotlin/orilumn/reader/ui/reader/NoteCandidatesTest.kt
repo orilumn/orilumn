@@ -176,14 +176,15 @@ class NoteCandidatesTest {
         assertEquals(0, list[0].sidePrefRank)
         assertEquals(0, list[0].charDistance)
         assertEquals(NoteSide.RIGHT, list[1].side)
-        assertEquals(1, list[1].sidePrefRank)
+        assertEquals("右侧偏离 29 字，不获优先档", 6, list[1].sidePrefRank)
         assertEquals(29, list[1].charDistance)
     }
 
     @Test
     fun `原文贴行末时右侧优先`() {
-        // 2026-12-19 用户定口：只有原文贴行末时右侧优先；
-        // 哪怕左侧字数距离更近（3 < 8），右侧仍排先。
+        // 2026-12-19 用户定口：只有原文贴行末时右侧获硬优先；
+        // 哪怕左侧字数距离更近（3 < 8），右侧仍排先——软优先档（2026-12-22）下
+        // 左侧偏离 3 字只是软优先档 3，硬优先不论距离压过软优先。
         val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
         val note = ink(rect(300f, 0f, 400f, 40f), charStart = 3, charEnd = 31)
         val list = candidates(
@@ -199,14 +200,15 @@ class NoteCandidatesTest {
         assertEquals(0, list[0].sidePrefRank)
         assertEquals(0, list[0].charDistance)
         assertEquals(NoteSide.LEFT, list[1].side)
-        assertEquals(1, list[1].sidePrefRank)
+        assertEquals("左侧偏离 3 字，软优先档 3", 3, list[1].sidePrefRank)
         assertEquals(3, list[1].charDistance)
     }
 
     @Test
-    fun `右侧只差一点到行末也不优先，按距离比`() {
-        // 2026-12-19 用户定口：取消旧「末字偏离行末小于 10 字」门槛，
-        // 未贴行末就不优先；两侧都不优先，左侧更近（3 < 8 字）排先。
+    fun `右侧不贴行末不获优先，左侧软优先档排先`() {
+        // 2026-12-19 用户定口：取消旧「末字偏离行末小于 10 字」门槛，未贴行末就不获硬优先；
+        // 2026-12-22 软优先档：左侧偏离 3 字 → 软优先档 3（仍压过相邻 / 隔行），
+        // 右侧偏离 8 字（≥6）→ 不获优先档，左侧按档排先（距离同向佐证：3 字 < 8 字）。
         val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
         val note = ink(rect(300f, 0f, 400f, 40f), charStart = 3, charEnd = 23)
         val list = candidates(
@@ -220,10 +222,60 @@ class NoteCandidatesTest {
         assertEquals(2, list.size)
         assertEquals(NoteSide.LEFT, list[0].side)
         assertEquals(3, list[0].charDistance)
-        assertEquals(1, list[0].sidePrefRank)
+        assertEquals("左侧偏离 3 字，软优先档", 3, list[0].sidePrefRank)
         assertEquals(NoteSide.RIGHT, list[1].side)
         assertEquals(8, list[1].charDistance)
-        assertEquals(1, list[1].sidePrefRank)
+        assertEquals("右侧偏离 8 字，不获优先档", 6, list[1].sidePrefRank)
+    }
+
+    @Test
+    fun `软优先档每偏离一字降一档，偏离 6 字起不获优先`() {
+        // 2026-12-22 用户定口：档值 = min(偏离字数, 6)。右侧偏离 = 行末字符 − charEnd + 1。
+        val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
+        fun rightRank(charEnd: Int): Int {
+            val note = ink(rect(300f, 0f, 400f, 40f), charStart = 3, charEnd = charEnd)
+            val list = candidates(
+                note,
+                lines,
+                listOf(region(0, NoteRegionKind.LINE_SIDE, rect(400f, 0f, 600f, 40f), lineIndex = 0)),
+            )
+            return list.first { it.side == NoteSide.RIGHT }.sidePrefRank
+        }
+        assertEquals("偏离 1 字 → 软优先档 1", 1, rightRank(30))
+        assertEquals("偏离 3 字 → 软优先档 3", 3, rightRank(28))
+        assertEquals("偏离 5 字 → 软优先档 5", 5, rightRank(26))
+        assertEquals("偏离 6 字 → 不获优先档", 6, rightRank(25))
+        assertEquals("偏离 10 字 → 不获优先档", 6, rightRank(21))
+    }
+
+    @Test
+    fun `软优先档压过隔行正下，不论距离`() {
+        // 2026-12-22 用户定口的后果（明示）：软优先档（偏离 1～5）不论距离压过相邻 /
+        // 隔行；偏离 ≥6 不获优先才与隔行同场比远近（见「不获优先的侧位离得远，让位给隔行正下」）。
+        // 本例右侧偏离 3 字（软优先档 3、横向整 em = 3 → d=2），下方隔一行 d=1——
+        // 旧规则隔行先，新规则侧位按档先。
+        val lines = listOf(
+            line(0f, 40f, blockId = 0, charFirst = 0, charLast = 30),
+            line(80f, 120f, blockId = 1, index = 1, charFirst = 0, charLast = 30),
+            line(160f, 200f, blockId = 2, index = 2, charFirst = 0, charLast = 30),
+        )
+        val note = ink(rect(20f, 0f, 60f, 40f), charStart = 3, charEnd = 28)
+        val list = candidates(
+            note,
+            lines,
+            listOf(
+                region(0, NoteRegionKind.LINE_SIDE, rect(60f, 0f, 600f, 40f), lineIndex = 0),
+                region(1, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 120f, 600f, 160f), lineIndex = 1),
+            ),
+        )
+        assertEquals(2, list.size)
+        assertEquals("软优先档侧位不论距离压过隔行正下", NoteSlotClass.SIDE, list[0].slotClass)
+        assertEquals(NoteSide.RIGHT, list[0].side)
+        assertEquals("右侧偏离 3 字，软优先档", 3, list[0].sidePrefRank)
+        assertEquals("横向整 em = 偏离字数", 3, list[0].horizontalEm)
+        assertEquals(NoteSlotClass.SKIP_LINE, list[1].slotClass)
+        assertEquals(NoteSide.BELOW, list[1].side)
+        assertEquals(1, list[1].lineDistance)
     }
 
     @Test
@@ -253,7 +305,7 @@ class NoteCandidatesTest {
         assertEquals(NoteSide.RIGHT, list[1].side)
         assertTrue("右侧只能靠扩展框落位", list[1].expanded)
         assertEquals(0, list[1].charDistance)
-        assertEquals("降档后右侧按不优先参与排序", 1, list[1].sidePrefRank)
+        assertEquals("降档后右侧按不获优先档参与排序", 6, list[1].sidePrefRank)
     }
 
     @Test
@@ -312,9 +364,9 @@ class NoteCandidatesTest {
 
     @Test
     fun `不获优先的侧位离得远，让位给隔行正下`() {
-        // 2026-12-19 用户定口：侧位优先档只保「获优先」的一侧；不获优先的侧位与隔行
-        // 同场按勾股距离比远近。末字距行末 11 字（≥10，右侧不获优先），横向整 em = 11
-        // → d = round(11/2) = 6；段间距区隔一行（d = 1）排先。旧规则侧位压过一切，这里翻盘。
+        // 2026-12-19 用户定口：不获优先的侧位与隔行同场按勾股距离比远近。末字距行末
+        // 11 字（≥6，右侧不获优先），横向整 em = 11 → d = round(11/2) = 6；段间距区隔一行
+        // （d = 1）排先。旧规则侧位压过一切，这里翻盘。
         val lines = listOf(
             line(0f, 40f, blockId = 0),
             line(80f, 120f, blockId = 1, index = 1),
@@ -337,7 +389,7 @@ class NoteCandidatesTest {
         assertEquals(NoteSlotClass.SIDE, list[1].slotClass)
         assertEquals(NoteSide.RIGHT, list[1].side)
         assertEquals("侧位距离 = 横向整 em", 11, list[1].horizontalEm)
-        assertEquals("右侧未获优先", 1, list[1].sidePrefRank)
+        assertEquals("右侧偏离 11 字，不获优先档", 6, list[1].sidePrefRank)
     }
 
     @Test

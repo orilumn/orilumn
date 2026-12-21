@@ -1,0 +1,26 @@
+-- 远程书绑定（schema v21；迁移见 20.sqm）：OPDS 条目 <id> 与本地 books.id 的对应关系。
+-- 只存绑定，不动 books 表；删源时绑定连带清掉（书保留），删书时绑定连带清掉。
+
+CREATE TABLE book_source_links(
+  bookId INTEGER NOT NULL,
+  sourceId INTEGER NOT NULL,
+  remoteId TEXT NOT NULL,
+  format TEXT,
+  linkedAt INTEGER NOT NULL,
+  PRIMARY KEY(bookId, sourceId)
+);
+
+CREATE INDEX book_source_links_by_source_remote ON book_source_links(sourceId, remoteId);
+
+observeRemoteIdsForSource:
+SELECT remoteId FROM book_source_links WHERE sourceId = ?;
+
+insertSourceLink:
+INSERT OR REPLACE INTO book_source_links(bookId, sourceId, remoteId, format, linkedAt)
+VALUES (?, ?, ?, ?, ?);
+
+deleteSourceLinksForSource:
+DELETE FROM book_source_links WHERE sourceId = ?;
+
+deleteSourceLinksForBook:
+DELETE FROM book_source_links WHERE bookId = ?;

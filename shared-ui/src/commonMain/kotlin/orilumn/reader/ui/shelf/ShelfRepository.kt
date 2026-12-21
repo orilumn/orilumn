@@ -1,6 +1,7 @@
 package orilumn.reader.ui.shelf
 
 import kotlinx.coroutines.flow.Flow
+import orilumn.reader.data.source.BookSource
 
 /**
  * 书架数据源抽象：shared-ui 不依赖宿主数据库实现（Android/桌面均由 SQLDelight 的 LibraryDb 按此契约提供）。
@@ -35,4 +36,38 @@ interface ShelfRepository {
 
     /** 记录一次「打开阅读」时间戳（刷新「阅读优先」排序）。 */
     suspend fun touchRead(id: Long)
+
+    // ---- 远程书库（书库源链接；共享数据层 BookSource） ----
+
+    /** 已配置的远程书库链接流（按名称忽略大小写排序）。 */
+    fun bookSources(): Flow<List<BookSource>>
+
+    /** 新建书库链接；名称空或地址不合法抛 IllegalArgumentException。 */
+    suspend fun createBookSource(
+        name: String,
+        url: String,
+        username: String? = null,
+        password: String? = null,
+    ): BookSource
+
+    /** 编辑书库链接（id 不存在抛 IllegalArgumentException）。 */
+    suspend fun updateBookSource(
+        id: Long,
+        name: String,
+        url: String,
+        username: String? = null,
+        password: String? = null,
+    )
+
+    /** 删除书库链接：只删配置，本地书与阅读记录不受影响。 */
+    suspend fun deleteBookSource(id: Long)
+
+    /** 记录该源最后使用的目录；再次进入该源时直接到那里。 */
+    suspend fun updateSourceLastFeed(sourceId: Long, url: String)
+
+    /** 该远程书库下已导入本地的书的条目 remoteId 集合（随库变化推送；目录条目「已在本地」标记用）。 */
+    fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>>
+
+    /** 远程书下载导入成功后记绑定（remoteId ↔ 本地书 id）；删源或删书时连带清理。 */
+    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?)
 }

@@ -222,8 +222,7 @@ class TableEditDesktopTest {
         }
     }
 
-    private fun body(host: DesktopReaderHost, chapter: Int): String =
-        host.textOf(chapter, 0, Int.MAX_VALUE) ?: ""
+    private fun body(host: DesktopReaderHost, chapter: Int): String = awaitChapterText(host, chapter)
 
     private fun lines(card: String): List<String> = card.split('\n')
 

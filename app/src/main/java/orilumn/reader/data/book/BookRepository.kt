@@ -8,6 +8,7 @@ import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.revision.TextRevisionStore
+import orilumn.reader.data.source.BookSource
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -72,6 +73,28 @@ class BookRepository(
     suspend fun deleteBookTag(id: Long) = db.deleteBookTag(id)
 
     suspend fun replaceBookTags(bookId: Long, tagIds: Collection<Long>) = db.replaceBookTags(bookId, tagIds)
+
+    // ---- 书库源（远程 OPDS 链接；schema v20） ----
+
+    fun bookSources(): Flow<List<BookSource>> = db.observeBookSources()
+
+    suspend fun createBookSource(name: String, url: String, username: String? = null, password: String? = null): BookSource =
+        db.createBookSource(name, url, username, password)
+
+    suspend fun updateBookSource(id: Long, name: String, url: String, username: String? = null, password: String? = null) =
+        db.updateBookSource(id, name, url, username, password)
+
+    suspend fun deleteBookSource(id: Long) = db.deleteBookSource(id)
+
+    suspend fun updateSourceLastFeed(sourceId: Long, url: String) =
+        db.updateSourceLastFeed(sourceId, url)
+
+    // ---- 远程书绑定（schema v21） ----
+
+    fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = db.observeSourceRemoteIds(sourceId)
+
+    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) =
+        db.recordSourceLink(bookId, sourceId, remoteId, format)
 
     // ---- Reading progress (SQLDelight；S34a) ----
 

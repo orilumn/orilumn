@@ -39,8 +39,9 @@ class SettingsLayoutScopeTest {
         // 底栏按钮显隐：只改工具栏画什么，不进版式。
         "showToolbarBookmark", "showToolbarNote", "showToolbarRevision",
         "showToolbarReview", "showToolbarNight",
-        // 书架封面档位：只改书架网格，不进阅读排版。
+        // 书架/远程书库封面档位：只改网格呈现，不进阅读排版。
         "shelfCoverSize",
+        "remoteCoverSize",
         // 导出时是否写入修订：只影响导出产物，不进阅读排版。
         "exportRevisedEpub",
         // 标注色槽只改像素，不影响分页。
@@ -122,6 +123,7 @@ class SettingsLayoutScopeTest {
         "noteBackground" -> s.copy(noteBackground = !s.noteBackground)
         "noteTextSameColor" -> s.copy(noteTextSameColor = !s.noteTextSameColor)
         "shelfCoverSize" -> s.copy(shelfCoverSize = if (s.shelfCoverSize == 50) 80 else 50)
+        "remoteCoverSize" -> s.copy(remoteCoverSize = if (s.remoteCoverSize == 0) 80 else 0)
         "exportRevisedEpub" -> s.copy(exportRevisedEpub = !s.exportRevisedEpub)
         "probeIndent" -> s.copy(probeIndent = if (s.probeIndent == null) 2.0 else null)
         "probeLineSpacing" -> s.copy(probeLineSpacing = if (s.probeLineSpacing == null) 1.7 else null)

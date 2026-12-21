@@ -81,14 +81,15 @@ private enum class SettingsPage { Main, Theme, Network }
  * 遮罩才会盖住顶栏和底栏，同时不压住系统状态栏。
  *
  * 这里只承载全局界面偏好：外观模式切换后面板立即跟着变；封面尺寸存 0..100 的相对档位，
- * 实际宽度由书架按宿主给出的稳定设备类别换算，不读窗口当前宽度。
+ * 实际宽度由书架按宿主给出的稳定设备类别换算，不读窗口当前宽度。书架与远程书库各有一份
+ * 档位，调用方按当前显示的页递对应那份（面板开着时切不了页，一根滑块只改一个值）。
  * 阅读页正文背景不归这里管。
  */
 @Composable
 fun ShelfSettingsPanel(
     visible: Boolean,
     colorTheme: ColorThemeMode,
-    shelfCoverSize: Int,
+    coverSize: Int,
     exportRevisedEpub: Boolean,
     onPickTheme: (ColorThemeMode) -> Unit,
     onCoverSizePreview: (Int) -> Unit,
@@ -192,7 +193,7 @@ fun ShelfSettingsPanel(
     }
     fun stepCover(dir: Int) {
         if (page != SettingsPage.Main || nav.activeIdx != 1) return
-        val next = shelfCoverSize + dir
+        val next = coverSize + dir
         if (next !in 0..100) return
         onCoverSizePreview(next)
         onCoverSizeCommit(next)
@@ -273,7 +274,7 @@ fun ShelfSettingsPanel(
                             min = 0.0,
                             max = 100.0,
                             step = 1.0,
-                            value = shelfCoverSize.toDouble(),
+                            value = coverSize.toDouble(),
                             // 档位本身就是 0..100：直接显示档位，不再换算成带单位的绝对尺寸。
                             fmt = { it.toInt().toString() },
                             onPreview = { onCoverSizePreview(it.toInt()) },

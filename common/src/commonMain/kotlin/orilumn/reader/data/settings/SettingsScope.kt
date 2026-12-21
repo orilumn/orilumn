@@ -30,6 +30,8 @@ object SettingsScope {
         "colorTheme",
         // 书架网格封面尺寸（读者相对档位，实际宽度按设备类别换算）。
         "shelfCoverSize",
+        // 远程书库封面尺寸（独立档位，与书架互不影响）。
+        "remoteCoverSize",
         // 导出/下载书籍时是否写入读者修订（只影响产物，不碰书库原件）。
         "exportRevisedEpub",
         // 阅读主题：白天/夜间，背景与墨色覆盖；「原书」开关（底色听书 / 用读者色兜底）。
@@ -186,6 +188,7 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     noteBackground = next.noteBackground,
     noteTextSameColor = next.noteTextSameColor,
     shelfCoverSize = next.shelfCoverSize,
+    remoteCoverSize = next.remoteCoverSize,
     exportRevisedEpub = next.exportRevisedEpub,
     schemaVersion = next.schemaVersion,
 )

@@ -101,8 +101,7 @@ class OwnTagDesktopTest {
         )
     }
 
-    private fun body(host: DesktopReaderHost, chapter: Int): String =
-        host.textOf(chapter, 0, Int.MAX_VALUE) ?: ""
+    private fun body(host: DesktopReaderHost, chapter: Int): String = awaitChapterText(host, chapter)
 
     /**
      * 与 `ReaderScreen.openTextEditAt` 同一条换算：选区上的行内结构 + 「这一行本身就是那个元素」

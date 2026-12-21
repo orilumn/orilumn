@@ -1,0 +1,10 @@
+-- 远程书绑定（20→21）：OPDS 条目 <id> 与本地 books.id 的对应关系；「已在本地」标记与删源/删书清理用。
+CREATE TABLE book_source_links(
+  bookId INTEGER NOT NULL,
+  sourceId INTEGER NOT NULL,
+  remoteId TEXT NOT NULL,
+  format TEXT,
+  linkedAt INTEGER NOT NULL,
+  PRIMARY KEY(bookId, sourceId)
+);
+CREATE INDEX book_source_links_by_source_remote ON book_source_links(sourceId, remoteId);

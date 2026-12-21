@@ -21,8 +21,11 @@ import orilumn.reader.data.font.SystemFontFace
 import orilumn.reader.data.revision.RevisionStyles
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.revision.TextRevisionStore
+import orilumn.reader.data.source.BookSource
+import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.db.OrilumnDb
 import orilumn.reader.io.Logger
+import orilumn.reader.time.platformNowMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -49,6 +52,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val bookmarks = db.bookmarksQueries
     private val corrections = db.correctionDictionaryQueries
     private val bookTags = db.bookTagsQueries
+    private val bookSources = db.bookSourcesQueries
+    private val sourceLinks = db.bookSourceLinksQueries
 
     init {
         // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
@@ -121,7 +126,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     }
 
     /**
-     * 删书并在**同一事务**里清掉阅读进度、标注、正文修订、书签与分组关联（没有外键级联，必须一起删）。
+     * 删书并在**同一事务**里清掉阅读进度、标注、正文修订、书签、分组关联与远程书绑定（没有外键级联，必须一起删）。
      * 两个平台都走这一条，避免「删了书、留了孤儿」。
      */
     suspend fun removeBookAndData(id: Long) = withContext(Dispatchers.IO) {
@@ -131,6 +136,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             bookmarks.deleteBookmarksForBook(id)
             progress.clearReadingState(id)
             bookTags.deleteBookTagLinksForBook(id)
+            sourceLinks.deleteSourceLinksForBook(id)
             books.deleteBook(id)
         }
     }
@@ -187,6 +193,107 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
 
     private suspend fun bookTagByName(name: String): BookTag? = withContext(Dispatchers.IO) {
         bookTags.bookTagByName(name).executeAsOneOrNull()?.let { BookTag(id = it.id, name = it.name) }
+    }
+
+    // ---- 书库源（schema v20，v22 追加最后使用目录；远程 OPDS 链接，只存配置） ----
+
+    fun observeBookSources(): Flow<List<BookSource>> =
+        bookSources.observeBookSources().asFlow().mapToList(Dispatchers.IO).map { list ->
+            list.map { row ->
+                BookSource(
+                    id = row.id,
+                    name = row.name,
+                    baseUrl = row.baseUrl,
+                    username = row.username,
+                    password = row.password,
+                    createdAt = row.createdAt,
+                    lastFeedUrl = row.lastFeedUrl,
+                )
+            }
+        }
+
+    suspend fun allBookSources(): List<BookSource> = withContext(Dispatchers.IO) {
+        bookSources.allBookSources().executeAsList().map { row ->
+            BookSource(
+                id = row.id,
+                name = row.name,
+                baseUrl = row.baseUrl,
+                username = row.username,
+                password = row.password,
+                createdAt = row.createdAt,
+                lastFeedUrl = row.lastFeedUrl,
+            )
+        }
+    }
+
+    /** 新建书库源：名称为空、地址不合法一律拒绝；地址缺协议头时补 http://。 */
+    suspend fun createBookSource(
+        rawName: String,
+        rawUrl: String,
+        username: String? = null,
+        password: String? = null,
+    ): BookSource = withContext(Dispatchers.IO) {
+        val name = rawName.trim()
+        require(name.isNotEmpty()) { "书库名称不能为空" }
+        val url = normalizeBookSourceUrl(rawUrl)
+        val user = username?.trim()?.ifEmpty { null }
+        val pass = password?.takeIf { it.isNotEmpty() }
+        val createdAt = platformNowMs()
+        bookSources.insertBookSource(name, url, user, pass, createdAt)
+        val id = bookSources.lastInsertBookSourceId().executeAsOneOrNull()?.max
+            ?: error("insertBookSource 未返回新行 id")
+        BookSource(id = id, name = name, baseUrl = url, username = user, password = pass, createdAt = createdAt)
+    }
+
+    suspend fun updateBookSource(
+        id: Long,
+        rawName: String,
+        rawUrl: String,
+        username: String? = null,
+        password: String? = null,
+    ) {
+        withContext(Dispatchers.IO) {
+            val name = rawName.trim()
+            require(name.isNotEmpty()) { "书库名称不能为空" }
+            val url = normalizeBookSourceUrl(rawUrl)
+            require(bookSources.bookSourceById(id).executeAsOneOrNull() != null) { "书库不存在" }
+            bookSources.updateBookSource(
+                name = name,
+                baseUrl = url,
+                username = username?.trim()?.ifEmpty { null },
+                password = password?.takeIf { it.isNotEmpty() },
+                id = id,
+            )
+        }
+    }
+
+    suspend fun deleteBookSource(id: Long) {
+        withContext(Dispatchers.IO) {
+            // 删源连带清掉它的书绑定（书本身保留，方案 §66）。
+            sourceLinks.deleteSourceLinksForSource(id)
+            bookSources.deleteBookSource(id)
+        }
+    }
+
+    /** 记录该源最后使用的目录；再次进入该源时直接到那里。 */
+    suspend fun updateSourceLastFeed(sourceId: Long, url: String) {
+        withContext(Dispatchers.IO) {
+            // lastFeedTitle 列留在 schema 里（不动迁移）；分类下拉退役后不再写它，恒为 null。
+            bookSources.updateSourceLastFeed(url, null, sourceId)
+        }
+    }
+
+    // ---- 远程书绑定（schema v21；迁移见 20.sqm；「已在本地」标记与删源/删书清理） ----
+
+    /** 该源下已导入本地的书的 remoteId 集合（随库变化推送）。 */
+    fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
+        sourceLinks.observeRemoteIdsForSource(sourceId).asFlow().mapToList(Dispatchers.IO).map { it.toSet() }
+
+    /** 远程书下载导入成功后记绑定；同一本书重复导入会替换旧绑定（主键 book+source）。 */
+    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {
+        withContext(Dispatchers.IO) {
+            sourceLinks.insertSourceLink(bookId, sourceId, remoteId, format, platformNowMs())
+        }
     }
 
     // ---- 阅读进度（S34a；schema v3） ----

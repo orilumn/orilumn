@@ -318,6 +318,36 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     override suspend fun replaceBookTags(bookId: Long, tagIds: Set<Long>) =
         requireDb().replaceBookTags(bookId, tagIds)
 
+    override fun bookSources(): Flow<List<orilumn.reader.data.source.BookSource>> =
+        requireDb().observeBookSources()
+
+    override suspend fun createBookSource(
+        name: String,
+        url: String,
+        username: String?,
+        password: String?,
+    ): orilumn.reader.data.source.BookSource =
+        requireDb().createBookSource(name, url, username, password)
+
+    override suspend fun updateBookSource(
+        id: Long,
+        name: String,
+        url: String,
+        username: String?,
+        password: String?,
+    ) = requireDb().updateBookSource(id, name, url, username, password)
+
+    override suspend fun deleteBookSource(id: Long) = requireDb().deleteBookSource(id)
+
+    override suspend fun updateSourceLastFeed(sourceId: Long, url: String) =
+        requireDb().updateSourceLastFeed(sourceId, url)
+
+    override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
+        requireDb().observeSourceRemoteIds(sourceId)
+
+    override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) =
+        requireDb().recordSourceLink(bookId, sourceId, remoteId, format)
+
     override suspend fun allBooks(): List<ShelfBook> = requireDb().allBooks().map { it.toShelf() }
 
     suspend fun getEntry(id: Long): Book? = requireDb().getBook(id)

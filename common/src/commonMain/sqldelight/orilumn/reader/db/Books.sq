@@ -18,6 +18,7 @@
 --   v17 字体表加 usWidthClass（宽度档，同名同字重不同宽度的面要共存）
 --   v18 字体表加 widthClass 去重键上的宽度维度
 --   v19 书架分组标签化：book_tags + book_tag_links（书与标签多对多）
+--   v20 书库源：book_sources（远程 OPDS 链接配置）
 --
 -- 本文件恒为最新终态；老库经 .sqm 逐级迁移，新库由 Schema.create() 一次建全。
 

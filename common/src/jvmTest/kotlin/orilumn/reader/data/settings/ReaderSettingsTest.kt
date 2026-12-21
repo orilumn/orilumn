@@ -310,6 +310,22 @@ class ReaderSettingsTest {
     }
 
     @Test
+    fun `远程书库封面档位独立落盘、缺键即默认且越界夹紧`() {
+        assertEquals(0, ReaderSettings.DEFAULT.remoteCoverSize)
+        assertEquals(0, ReaderSettings.fromJson("{}").remoteCoverSize)
+        assertEquals(80, ReaderSettings.fromJson("""{"remoteCoverSize":80}""").remoteCoverSize)
+        assertEquals(0, ReaderSettings.fromJson("""{"remoteCoverSize":-7}""").remoteCoverSize)
+        assertEquals(100, ReaderSettings.fromJson("""{"remoteCoverSize":180}""").remoteCoverSize)
+        // 两个档位互不牵连：改一个不动另一个。
+        val s = ReaderSettings.fromJson("""{"shelfCoverSize":80}""")
+        assertEquals(80, s.shelfCoverSize)
+        assertEquals(0, s.remoteCoverSize)
+        val roundTrip = ReaderSettings.fromJson(s.fullJson())
+        assertEquals(80, roundTrip.shelfCoverSize)
+        assertEquals(0, roundTrip.remoteCoverSize)
+    }
+
+    @Test
     fun `json output contains all keys`() {
         val obj = ReaderSettings.DEFAULT.toJsonObject()
         listOf(
@@ -318,7 +334,7 @@ class ReaderSettingsTest {
             "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans",
             "fontWeightAnchors", "fontWeightAnchorsBySlot",
             "useUserScripts", "pageAnimationMode", "autoContinue", "pageNum", "coverStretch",
-            "fontScale", "colorTheme", "shelfCoverSize", "scheme", "bgOverride", "fgOverride",
+            "fontScale", "colorTheme", "shelfCoverSize", "remoteCoverSize", "scheme", "bgOverride", "fgOverride",
             "readingThemeOriginal", "layoutTheme",
             "highlightColorSlots", "underlineColorSlots",
             "highlightDefaultSlot", "underlineDefaultSlot",

@@ -20,6 +20,20 @@ internal object ShelfIcons {
     /** 列表视图：`list`。 */
     val ListView = pathIcon("M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z")
 
+    /** 搜索：Material Symbols `search`（Outlined、填充 0、字重 400、等级 0、光学尺寸 24）；960 视口 ÷40、y 轴 +24 换算到 24 网格。 */
+    val Search = pathIcon(
+        "M19.6 21 13.3 14.7q-0.75 0.6-1.725 0.95t-2.075 0.35q-2.725 0-4.6125-1.8875T3 9.5" +
+            "q0-2.725 1.8875-4.6125T9.5 3q2.725 0 4.6125 1.8875T16 9.5q0 1.1-0.35 2.075t-0.95 1.725" +
+            "l6.3 6.3-1.4 1.4ZM9.5 14q1.875 0 3.1875-1.3125T14 9.5q0-1.875-1.3125-3.1875T9.5 5" +
+            "q-1.875 0-3.1875 1.3125T5 9.5q0 1.875 1.3125 3.1875T9.5 14Z",
+    )
+
+    /** 上一页（目录内后退）：Material Symbols `arrow_back_ios`（Outlined、填充 0、字重 400、等级 0、光学尺寸 24）；960 视口 ÷40、y 轴 +24 换算到 24 网格。 */
+    val ArrowBackIos = pathIcon("M10 22 0 12l10-10 1.4 1.425-8.575 8.575 8.575 8.575-1.4 1.425Z")
+
+    /** 下一页（目录翻页）：Material Symbols `arrow_forward_ios`（与上同口径换算）。 */
+    val ArrowForwardIos = pathIcon("m7.6 21.95-1.4-1.425 8.575-8.575-8.575-8.575 1.4-1.425 10 10L7.6 21.95Z")
+
     /** 导入：`add`（与字体面板的「本地导入」共用同一份路径）。 */
     val Import = AppIcons.Add
 

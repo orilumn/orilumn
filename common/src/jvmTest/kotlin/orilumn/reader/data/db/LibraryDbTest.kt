@@ -30,10 +30,12 @@ class LibraryDbTest {
         return LibraryDb(OrilumnDb(driver))
     }
 
-    /** 伪装旧库时必须连新表一起退回，否则 v19 迁移会撞 "table book_tags already exists"。 */
+    /** 伪装旧库时必须把比退回版本新的表一起退掉，否则一路迁到最新会撞 "table ... already exists"。 */
     private fun dropBookTagTables(driver: JdbcSqliteDriver) {
         driver.execute(null, "DROP TABLE IF EXISTS book_tag_links;", 0)
         driver.execute(null, "DROP TABLE IF EXISTS book_tags;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS book_sources;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS book_source_links;", 0)
     }
 
     @Test
@@ -1158,10 +1160,9 @@ class LibraryDbTest {
     fun migrate18to19AddsBookTags() = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
-        driver.execute(null, "DROP TABLE book_tag_links;", 0)
-        driver.execute(null, "DROP TABLE book_tags;", 0)
         driver.execute(null, "PRAGMA user_version = 18;", 0)
 
+        dropBookTagTables(driver)
         OrilumnDb.Schema.migrate(driver, 18, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
@@ -1170,5 +1171,144 @@ class LibraryDbTest {
         db.replaceBookTags(book, setOf(tag.id))
         assertEquals(tag.id, db.observeBookTagLinks().first().single().tagId)
         assertEquals("书", db.getBook(book)?.title)
+    }
+
+    @Test
+    fun migrate19to20AddsBookSources() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        driver.execute(null, "DROP TABLE book_sources;", 0)
+        driver.execute(null, "DROP TABLE book_source_links;", 0)
+        driver.execute(null, "PRAGMA user_version = 19;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 19, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        val source = db.createBookSource("我的书库", "192.168.1.8:8080/opds", "user", "secret")
+        assertEquals("我的书库", source.name)
+        assertEquals("http://192.168.1.8:8080/opds", source.baseUrl)
+        assertEquals(listOf(source), db.allBookSources())
+    }
+
+    @Test
+    fun bookSourcesCrudAndValidation() = runBlocking {
+        val db = freshDb()
+        val a = db.createBookSource(" 书房 ", "http://example.com/opds/")
+        val b = db.createBookSource("Calibre", "https://example.org/opds", "alice", "pw")
+        assertEquals(listOf("Calibre", "书房"), db.observeBookSources().first().map { it.name })
+        assertEquals("alice", b.username)
+
+        db.updateBookSource(a.id, "我的书房", "example.com:8080/opds", "  ", "")
+        val updated = db.allBookSources().first { it.id == a.id }
+        assertEquals("我的书房", updated.name)
+        assertEquals("http://example.com:8080/opds", updated.baseUrl)
+        assertNull(updated.username)
+        assertNull(updated.password)
+        assertEquals("pw", db.allBookSources().first { it.id == b.id }.password)
+
+        db.deleteBookSource(b.id)
+        assertEquals(listOf(a.id), db.allBookSources().map { it.id })
+
+        val nameError = runCatching { db.createBookSource("  ", "http://x/") }.exceptionOrNull()
+        assertTrue(nameError is IllegalArgumentException)
+        val urlError = runCatching { db.createBookSource("x", "ftp://example.com/") }.exceptionOrNull()
+        assertTrue(urlError is IllegalArgumentException)
+        val missingError = runCatching { db.updateBookSource(9999, "x", "http://x/") }.exceptionOrNull()
+        assertTrue(missingError is IllegalArgumentException)
+    }
+
+    @Test
+    fun migrate20to21AddsBookSourceLinks() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        // 伪装 v20：绑定表退掉，book_sources 退回无「最后使用目录」两列的形状（否则 21.sqm 撞重复列）。
+        driver.execute(null, "DROP TABLE book_source_links;", 0)
+        driver.execute(null, "DROP TABLE book_sources;", 0)
+        driver.execute(
+            null,
+            "CREATE TABLE book_sources(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL," +
+                " baseUrl TEXT NOT NULL, username TEXT, password TEXT, createdAt INTEGER NOT NULL);",
+            0,
+        )
+        driver.execute(null, "PRAGMA user_version = 20;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 20, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        val source = db.createBookSource("我的书库", "http://x/opds")
+        val bookId = db.addBook("书", null, "/tmp/x.epub", addedAt = 1L)
+        db.recordSourceLink(bookId, source.id, "urn:uuid:1", "epub")
+        assertEquals(setOf("urn:uuid:1"), db.observeSourceRemoteIds(source.id).first())
+    }
+
+    @Test
+    fun bookSourceLinksRecordObserveAndCleanup() = runBlocking {
+        val db = freshDb()
+        val source = db.createBookSource("书库", "http://x/opds")
+        val bookId = db.addBook("书一", "作者", "/tmp/1.epub", addedAt = 1L)
+
+        db.recordSourceLink(bookId, source.id, "urn:uuid:a", "epub")
+        assertEquals(setOf("urn:uuid:a"), db.observeSourceRemoteIds(source.id).first())
+        // 同一本书重复导入替换旧绑定（主键 book+source），不留双份。
+        db.recordSourceLink(bookId, source.id, "urn:uuid:b", "epub")
+        assertEquals(setOf("urn:uuid:b"), db.observeSourceRemoteIds(source.id).first())
+        // 同源两本书各记各的。
+        val bookId2 = db.addBook("书二", null, "/tmp/2.epub", addedAt = 2L)
+        db.recordSourceLink(bookId2, source.id, "urn:uuid:c", "epub")
+        assertEquals(setOf("urn:uuid:b", "urn:uuid:c"), db.observeSourceRemoteIds(source.id).first())
+        // 删源连带清绑定，书保留。
+        db.deleteBookSource(source.id)
+        assertEquals(emptySet<String>(), db.observeSourceRemoteIds(source.id).first())
+        assertEquals(2, db.allBooks().size)
+
+        // 删书连带清那本的绑定，别本不受影响。
+        val s2 = db.createBookSource("书库二", "http://y/opds")
+        val b1 = db.addBook("书三", null, "/tmp/3.epub", addedAt = 3L)
+        val b2 = db.addBook("书四", null, "/tmp/4.epub", addedAt = 4L)
+        db.recordSourceLink(b1, s2.id, "urn:uuid:e", "epub")
+        db.recordSourceLink(b2, s2.id, "urn:uuid:f", "epub")
+        db.removeBookAndData(b1)
+        assertEquals(setOf("urn:uuid:f"), db.observeSourceRemoteIds(s2.id).first())
+    }
+
+    @Test
+    fun migrate21to22AddsSourceLastFeed() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        // 把 book_sources 退回 v21 形状（没有最后使用目录两列），再迁到最新。
+        driver.execute(null, "DROP TABLE book_sources;", 0)
+        driver.execute(
+            null,
+            "CREATE TABLE book_sources(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL," +
+                " baseUrl TEXT NOT NULL, username TEXT, password TEXT, createdAt INTEGER NOT NULL);",
+            0,
+        )
+        driver.execute(null, "PRAGMA user_version = 21;", 0)
+
+        OrilumnDb.Schema.migrate(driver, 21, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        val source = db.createBookSource("我的书库", "http://x/opds")
+        assertNull(source.lastFeedUrl)
+        db.updateSourceLastFeed(source.id, "http://x/opds/new")
+        val updated = db.allBookSources().first { it.id == source.id }
+        assertEquals("http://x/opds/new", updated.lastFeedUrl)
+    }
+
+    @Test
+    fun sourceLastFeedRecordAndObserve() = runBlocking {
+        val db = freshDb()
+        val source = db.createBookSource("书库", "http://x/opds")
+        assertNull(source.lastFeedUrl)
+
+        // 观察流与全量查询同一份数据。
+        db.updateSourceLastFeed(source.id, "http://x/opds/books")
+        val observed = db.observeBookSources().first().single()
+        assertEquals("http://x/opds/books", observed.lastFeedUrl)
+
+        // 后一次覆盖前一次（只留最后使用的目录）。
+        db.updateSourceLastFeed(source.id, "http://x/opds/author")
+        val latest = db.allBookSources().single()
+        assertEquals("http://x/opds/author", latest.lastFeedUrl)
     }
 }

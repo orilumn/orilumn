@@ -494,6 +494,16 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         }
 
     /**
+     * 重定位一条标注的区间（读回核对，可行性分析 §3.2.1）：只动区间、不碰其余字段、
+     * 不刷 updatedAt——重定位不是用户编辑（与 [backfillAnnotationQuote] 同口径）。
+     */
+    suspend fun relocateAnnotationRange(id: Long, charStart: Int, charEnd: Int) =
+        withContext(Dispatchers.IO) {
+            annotations.relocateAnnotationRange(charStart.toLong(), charEnd.toLong(), id)
+            Unit
+        }
+
+    /**
      * 存量批注回填 uuid（迁移 22→v23 的配套动作）：逐行确定性派生（[deriveAnnotationUuid]），
      * 幂等——无缺行即返。两壳开库路径各调一次（桌面 ShelfStore.load / Android 启动）。
      *

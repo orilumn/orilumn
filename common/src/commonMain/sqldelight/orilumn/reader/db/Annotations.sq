@@ -87,3 +87,8 @@ UPDATE annotations SET uuid = ? WHERE id = ?;
 -- （可行性分析 §1.1 缺口；见 AnnotationStore.backfillAnnotationQuote）。
 backfillAnnotationQuote:
 UPDATE annotations SET quote = ? WHERE id = ?;
+
+-- 重定位（读回核对，v24）：只动区间、不碰其余字段、不刷 updatedAt——
+-- 重定位不是用户编辑（与 backfillAnnotationQuote 同口径，可行性分析 §3.2.1）。
+relocateAnnotationRange:
+UPDATE annotations SET charStart = ?, charEnd = ? WHERE id = ?;

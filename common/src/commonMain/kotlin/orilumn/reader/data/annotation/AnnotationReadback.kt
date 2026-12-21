@@ -3,20 +3,26 @@ package orilumn.reader.data.annotation
 import orilumn.reader.data.db.LibraryDb
 import orilumn.reader.data.epub.ANNOTATION_ATTACHMENT_ENTRY
 import orilumn.reader.data.epub.EpubResourceReader
+import orilumn.reader.data.epub.ParsedAnnotationAttachment
+import orilumn.reader.data.epub.ParsedAnnotationEntry
 import orilumn.reader.data.epub.attachmentIdentity
+import orilumn.reader.data.epub.contentFingerprint
 import orilumn.reader.data.epub.parseAnnotationAttachment
 
 /**
  * 笔记读回编排（可行性分析 §5 P2）：开书时查书内附件 → 指纹校验（没变就跳过）→
  * 解析 → 与本地笔记合并对账 → 写库 → 记「已导入」。
  *
- * 失败策略——绝不阻塞开书：没有附件、解析拒读、写库失败都只放弃本次对账（回 false），
+ * 失败策略——绝不阻塞开书：没有附件、解析拒读、写库失败都只放弃本次对账（回 null），
  * 书照常打开。「已导入」指纹只在写库成功后才记：失败的对账下次开书重试
  * （解析是确定性的，失败 = 内容坏，重试成本只是读一个小条目）。
  *
  * 坐标口径：附件坐标是导出产物自身文本坐标；读回时对端的书就是产物本身，
  * 产物坐标即其原书空间（§0.1 第 6 条），直接落库，不做换算。
- * 产物被外部工具改过时的重定位（§3.2.1 组合锚点）是后续步，本函数只走直接命中路径。
+ * 产物被外部工具改过时的重定位（§3.2.1 组合锚点）见 [verifyChapterAnnotationPositions]。
+ *
+ * 返回解析出的附件（宿主缓存其条目，进章时逐章核对）；null = 没有附件或解析拒读。
+ * 指纹一致时跳过合并，但仍返回附件——书文本可能被外部改过，核对仍要用条目。
  *
  * 属于数据层：只碰库与字节，不碰排版、不碰 UI。
  */
@@ -24,13 +30,57 @@ suspend fun importAnnotationsFromAttachment(
     db: LibraryDb,
     bookId: Long,
     reader: EpubResourceReader,
-): Boolean {
-    val bytes = reader.readBytes(ANNOTATION_ATTACHMENT_ENTRY) ?: return false
+): ParsedAnnotationAttachment? {
+    val bytes = reader.readBytes(ANNOTATION_ATTACHMENT_ENTRY) ?: return null
+    val attachment = parseAnnotationAttachment(bytes) ?: return null
     val identity = attachmentIdentity(bytes)
     // 同一份附件不重复比对（§3.4：首次导入后在书里记一笔）。
-    if (db.importedAnnotationFingerprint(bookId) == identity) return false
-    val attachment = parseAnnotationAttachment(bytes) ?: return false
-    val plan = mergeAnnotationAttachment(db.annotationsForBook(bookId), attachment, bookId)
-    db.applyAnnotationImport(bookId, plan, identity)
-    return true
+    if (db.importedAnnotationFingerprint(bookId) != identity) {
+        val plan = mergeAnnotationAttachment(db.annotationsForBook(bookId), attachment, bookId)
+        db.applyAnnotationImport(bookId, plan, identity)
+    }
+    return attachment
+}
+
+/**
+ * 进章核对（可行性分析 §3.2.1）：核对导入笔记的区间与本章文本是否还对得上。
+ *
+ * 判据是条目记的章内容指纹（产物空间投影）与当前章投影指纹：
+ * - 一致 → 偏移直接命中（读回端的书就是产物本身），不动；
+ * - 不符 → 在 [chapterText] 上按组合锚点重定位（[relocateAnnotation]：摘录精确查找 +
+ *   前后文消歧）；定位成功且与库里不同 → 只动区间写回（不刷 updatedAt，重定位不是用户编辑）；
+ *   置信不足（位置待确认）→ 保留旧锚点，不擅自移动、不删除。
+ *
+ * 只核对附件里有跨端身份（uuid）的条目：库里按 uuid 找行，本地已删的不复活；
+ * 无 uuid 的条目不核对（本端导出必带 uuid，缺身份是外造附件的罕见情形）。
+ * 章节归属（chapterHref + 内容相似度配对）按规格后补：[chapter] 只当提示，
+ * 调用方负责把对应章的投影文本传进来。
+ *
+ * 返回 true = 库里有区间被移动（调用方须作废缓存快照、重读）；false = 没动或本章不核对。
+ *
+ * 属于数据层：只碰库与字符串，不碰排版、不碰 UI。
+ */
+suspend fun verifyChapterAnnotationPositions(
+    db: LibraryDb,
+    bookId: Long,
+    chapter: Int,
+    chapterText: String,
+    entries: List<ParsedAnnotationEntry>,
+): Boolean {
+    val fingerprint = contentFingerprint(chapterText)
+    var changed = false
+    var rows: List<Annotation>? = null
+    for (e in entries) {
+        if (e.chapter != chapter) continue
+        val uuid = e.uuid ?: continue
+        if (e.chapterFingerprint == fingerprint) continue
+        if (rows == null) rows = db.annotationsForChapter(bookId, chapter)
+        val row = rows.firstOrNull { it.uuid == uuid } ?: continue
+        val located = relocateAnnotation(chapterText, e.quote, e.prefix, e.suffix, e.charStart, e.charEnd)
+        val position = located as? AnnotationRelocation.Located ?: continue
+        if (row.charStart == position.charStart && row.charEnd == position.charEnd) continue
+        db.relocateAnnotationRange(row.id, position.charStart, position.charEnd)
+        changed = true
+    }
+    return changed
 }

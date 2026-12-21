@@ -7,6 +7,7 @@ import orilumn.reader.data.epub.ANNOTATION_ATTACHMENT_ENTRY
 import orilumn.reader.data.epub.AttachmentAnnotation
 import orilumn.reader.data.epub.AttachmentBookInfo
 import orilumn.reader.data.epub.AttachmentTombstone
+import orilumn.reader.data.epub.ParsedAnnotationEntry
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.data.epub.buildAnnotationAttachment
 import orilumn.reader.data.epub.contentFingerprint
@@ -104,7 +105,7 @@ class AnnotationReadbackTest {
         )
         val file = writeBook("merge", attachment)
         ZipEpubResourceReader(file.absolutePath).use { reader ->
-            assertTrue(importAnnotationsFromAttachment(db, id, reader))
+            assertNotNull(importAnnotationsFromAttachment(db, id, reader))
         }
         val rows = db.annotationsForBook(id)
         // 附件独有的进来、同 uuid 的新者整条胜出、本地独有的不动、墓碑删本地。
@@ -127,17 +128,17 @@ class AnnotationReadbackTest {
         )
         val file = writeBook("skip", attachment)
         ZipEpubResourceReader(file.absolutePath).use {
-            assertTrue(importAnnotationsFromAttachment(db, id, it))
+            assertNotNull(importAnnotationsFromAttachment(db, id, it))
         }
-        // 再开同一份附件：指纹一致，跳过对账。
+        // 再开同一份附件：指纹一致，跳过合并（附件仍返回：进章核对要用条目）。
         ZipEpubResourceReader(file.absolutePath).use {
-            assertFalse(importAnnotationsFromAttachment(db, id, it))
+            assertNotNull(importAnnotationsFromAttachment(db, id, it))
         }
         // 用户本地删掉一条：再开书也不复活（跳过对账，本地决定优先）。
         val row = db.annotationsForBook(id).single { it.uuid == "u-theirs" }
         db.deleteAnnotation(row.id)
         ZipEpubResourceReader(file.absolutePath).use {
-            assertFalse(importAnnotationsFromAttachment(db, id, it))
+            assertNotNull(importAnnotationsFromAttachment(db, id, it))
         }
         assertTrue(db.annotationsForBook(id).none { it.uuid == "u-theirs" })
     }
@@ -151,7 +152,7 @@ class AnnotationReadbackTest {
         )
         val file = writeBook("reimport", first)
         ZipEpubResourceReader(file.absolutePath).use {
-            assertTrue(importAnnotationsFromAttachment(db, id, it))
+            assertNotNull(importAnnotationsFromAttachment(db, id, it))
         }
         // 文件被替换（重新导出）：附件变了 → 指纹不同 → 重新对账。
         val second = buildAnnotationAttachment(
@@ -164,7 +165,7 @@ class AnnotationReadbackTest {
         )
         writeZipTo(file, second) // 同路径覆盖：书文件被换掉。
         ZipEpubResourceReader(file.absolutePath).use {
-            assertTrue(importAnnotationsFromAttachment(db, id, it))
+            assertNotNull(importAnnotationsFromAttachment(db, id, it))
         }
         val rows = db.annotationsForBook(id)
         assertEquals("第二版", rows.single { it.uuid == "u-a" }.note)
@@ -178,7 +179,7 @@ class AnnotationReadbackTest {
         val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
         val file = writeBook("noatt", null)
         ZipEpubResourceReader(file.absolutePath).use {
-            assertFalse(importAnnotationsFromAttachment(db, id, it))
+            assertNull(importAnnotationsFromAttachment(db, id, it))
         }
         assertNull(db.importedAnnotationFingerprint(id))
     }
@@ -197,9 +198,133 @@ class AnnotationReadbackTest {
         // 版本不符：拒读，库不动，指纹不记（下次开书重试）。
         val file = writeBook("bad", """{"version":999,"annotations":[],"removed":[]}""".encodeToByteArray())
         ZipEpubResourceReader(file.absolutePath).use {
-            assertFalse(importAnnotationsFromAttachment(db, id, it))
+            assertNull(importAnnotationsFromAttachment(db, id, it))
         }
         assertNull(db.importedAnnotationFingerprint(id))
         assertEquals(1, db.annotationsForBook(id).size)
+    }
+
+    // ---- 进章核对（可行性分析 §3.2.1）----
+
+    private fun parsedEntry(
+        uuid: String?,
+        chapter: Int = 0,
+        start: Int,
+        end: Int,
+        fingerprint: String,
+        quote: String? = null,
+    ) = ParsedAnnotationEntry(
+        uuid = uuid, chapter = chapter, chapterHref = "OEBPS/ch1.xhtml",
+        charStart = start, charEnd = end,
+        chapterFingerprint = fingerprint, fileFingerprint = "ffp",
+        kind = AnnotationKind.Highlight, color = null, lineStyle = AnnotationLineStyle.Straight,
+        quote = quote, prefix = null, suffix = null, note = "n",
+        createdAt = 50L, updatedAt = 100L,
+    )
+
+    @Test
+    fun verifyFingerprintMatchLeavesRowAlone() = runBlocking {
+        // 指纹一致：偏移直接命中——哪怕条目区间与库里不同（用户本地改过区间），也不拿条目覆盖。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        db.addAnnotation(
+            Annotation(
+                bookId = id, chapter = 0, charStart = 0, charEnd = 3,
+                kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u1",
+            ),
+        )
+        val text = "abcdef"
+        val changed = verifyChapterAnnotationPositions(
+            db, id, 0, text,
+            listOf(parsedEntry("u1", start = 4, end = 7, fingerprint = contentFingerprint(text), quote = "def")),
+        )
+        assertFalse(changed)
+        val after = db.annotationsForChapter(id, 0).single()
+        assertEquals(0, after.charStart)
+        assertEquals(3, after.charEnd)
+    }
+
+    @Test
+    fun verifyMismatchRelocatesUniqueHit() = runBlocking {
+        // 指纹不符：摘录精确查找、唯一命中 → 区间移动；不刷 updatedAt（重定位不是用户编辑），其余字段不碰。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        db.addAnnotation(
+            Annotation(
+                bookId = id, chapter = 0, charStart = 0, charEnd = 3,
+                kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L,
+                note = "keep", quote = "target", uuid = "u1",
+            ),
+        )
+        val text = "xx target yy" // "target" 在 3..9，唯一命中
+        val changed = verifyChapterAnnotationPositions(
+            db, id, 0, text,
+            listOf(parsedEntry("u1", start = 0, end = 3, fingerprint = "stale", quote = "target")),
+        )
+        assertTrue(changed)
+        val after = db.annotationsForChapter(id, 0).single()
+        assertEquals(3, after.charStart)
+        assertEquals(9, after.charEnd)
+        assertEquals(10L, after.updatedAt)
+        assertEquals("keep", after.note)
+        assertEquals("target", after.quote)
+    }
+
+    @Test
+    fun verifyMismatchWithoutHitKeepsOldAnchor() = runBlocking {
+        // 无命中（位置待确认）：保留旧锚点，不擅自移动、不删除。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        db.addAnnotation(
+            Annotation(
+                bookId = id, chapter = 0, charStart = 2, charEnd = 5,
+                kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u1",
+            ),
+        )
+        val changed = verifyChapterAnnotationPositions(
+            db, id, 0, "完全不相干的文本",
+            listOf(parsedEntry("u1", start = 2, end = 5, fingerprint = "stale", quote = "target")),
+        )
+        assertFalse(changed)
+        val after = db.annotationsForChapter(id, 0).single()
+        assertEquals(2, after.charStart)
+        assertEquals(5, after.charEnd)
+    }
+
+    @Test
+    fun verifyMissingOrNullUuidRowsAreLeftAlone() = runBlocking {
+        // uuid 不在库里（本地已删）：不复活；无 uuid 的条目：不核对（本端导出必带 uuid）。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val text = "xx target yy"
+        val changed = verifyChapterAnnotationPositions(
+            db, id, 0, text,
+            listOf(
+                parsedEntry("u-gone", start = 0, end = 3, fingerprint = "stale", quote = "target"),
+                parsedEntry(null, start = 0, end = 3, fingerprint = "stale", quote = "target"),
+            ),
+        )
+        assertFalse(changed)
+        assertTrue(db.annotationsForChapter(id, 0).isEmpty())
+    }
+
+    @Test
+    fun verifyOtherChapterEntriesIgnored() = runBlocking {
+        // 章序号只当提示：别章的条目不在本章核对（章节归属按规格后补）。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        db.addAnnotation(
+            Annotation(
+                bookId = id, chapter = 1, charStart = 0, charEnd = 3,
+                kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u1",
+            ),
+        )
+        val text = "xx target yy"
+        val changed = verifyChapterAnnotationPositions(
+            db, id, 0, text,
+            listOf(parsedEntry("u1", chapter = 1, start = 0, end = 3, fingerprint = "stale", quote = "target")),
+        )
+        assertFalse(changed)
+        assertEquals(0, db.annotationsForChapter(id, 1).single().charStart)
     }
 }

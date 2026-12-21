@@ -100,6 +100,18 @@ class AnnotationState(private val host: ReaderHost) {
         // 刚离开的那一章顺手留在预读表里：回翻时同样不必再读库（内存里这份就是它的全部内容）。
         val previous = this.chapter
         if (previous >= 0 && loaded) prefetched = putPrefetched(prefetched, previous, annotations)
+        // 读回核对（可行性分析 §3.2.1）：导入笔记的区间可能与本章文本对不上（产物被外部改过 /
+        // 不同版本），进章时核对、必要时重定位写回。区间动了 ⇒ 本章的预读快照按旧坐标算的，
+        // 作废（与 dropPrefetched 同理由：在途那轮也按代作废），重读库；核对失败按「没动」
+        // 处理，不阻塞进章。
+        val relocated = try {
+            host.verifyChapterAnnotationPositions(chapter)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            false
+        }
+        if (relocated) dropPrefetched(chapter)
         this.chapter = chapter
         val warm = prefetched[chapter]
         if (warm != null) {

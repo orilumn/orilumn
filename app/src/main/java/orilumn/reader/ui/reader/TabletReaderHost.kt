@@ -78,6 +78,14 @@ class TabletReaderHost(
     private var revisionsSnapshot: List<TextRevision>? = null
     private var annotationsSnapshot: List<Annotation>? = null
 
+    /**
+     * P2 读回：开书时缓存的附件条目（内存）。
+     *
+     * 进章时阅读面逐章核对导入笔记的区间（可行性分析 §3.2.1）：章内容指纹不符时重定位。
+     * 无附件的书恒为空——进章核对零开销。
+     */
+    private var attachmentEntries: List<orilumn.reader.data.epub.ParsedAnnotationEntry> = emptyList()
+
     /** 修订清单的同步快照（null = 还没预读到，面板退回异步加载）。 */
     fun cachedTextRevisions(): List<TextRevision>? = revisionsSnapshot
 
@@ -146,7 +154,11 @@ class TabletReaderHost(
     override suspend fun open(): ReaderPos? = withContext(Dispatchers.IO) {
         if (!opened) {
             // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
-            attachmentReader?.let { runCatching { repository.importAnnotationsFromAttachment(bookId, it) } }
+            // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
+            attachmentReader?.let { reader ->
+                runCatching { repository.importAnnotationsFromAttachment(bookId, reader) }
+                    .getOrNull()?.let { attachmentEntries = it.entries }
+            }
             val state = repository.readingState(bookId)
             if (!controller.open(bookId, state, reviewMode = initialReviewMode)) return@withContext null
             // 注：open 后默认 prewarm 恒跳过落位章（open 同步塑形，一次为准），此处不再调用。
@@ -555,6 +567,23 @@ class TabletReaderHost(
         throw c
     } catch (_: Throwable) {
         emptyList()
+    }
+
+    /**
+     * 读回核对（可行性分析 §3.2.1）：进章时核对导入笔记的区间；见 [ReaderHost.verifyChapterAnnotationPositions]。
+     *
+     * 投影空间被污染时一律不碰（偏移会算在别人的尺上）：审阅视图的痕迹字符、嵌入批注的
+     * 批注字、本地修订下的渲染空间。章文本未就绪也不碰——本次不核对，下次进章再来。
+     */
+    override suspend fun verifyChapterAnnotationPositions(chapter: Int): Boolean {
+        if (attachmentEntries.isEmpty()) return false
+        // 只核对有跨端身份的条目（无 uuid 的不核对，见编排侧）。
+        if (attachmentEntries.none { it.chapter == chapter && it.uuid != null }) return false
+        if (controller.reviewMode) return false
+        if (controller.noteEmbedOffsets(chapter).isNotEmpty()) return false
+        if (repository.textRevisionsForChapter(bookId, chapter).isNotEmpty()) return false
+        val text = controller.chapterText(chapter) ?: return false
+        return repository.verifyChapterAnnotationPositions(bookId, chapter, text, attachmentEntries)
     }
 
     /**

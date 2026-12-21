@@ -279,6 +279,18 @@ interface ReaderHost {
     suspend fun annotationsForChapter(chapter: Int): List<Annotation> = emptyList()
 
     /**
+     * 读回核对（可行性分析 §3.2.1）：进章时核对导入笔记的区间与本章文本是否还对得上；
+     * 章内容指纹不符时按组合锚点（摘录 + 前后文）重定位并写回库（只动区间、不刷修改时间）。
+     *
+     * 返回 true = 库里区间有变动，调用方须作废缓存快照并重读；返回 false = 没动，
+     * 或本章不核对（无附件条目 / 章文本未就绪 / 审阅视图 / 嵌入批注 / 本地修订——
+     * 投影空间被污染时偏移会算在别人的尺上，一律不碰）。
+     *
+     * 默认 false = 宿主尚未支持（导入偏移照用，旧行为）。
+     */
+    suspend fun verifyChapterAnnotationPositions(chapter: Int): Boolean = false
+
+    /**
      * 展示偏移落在哪条**嵌入批注的文字**里（返回批注 id）；没嵌 / 不是批注字回 null。
      *
      * 批注字排在原标注区间之后，点按开卡不能只按 `annotationAt` 的区间命中。

@@ -120,6 +120,14 @@ class DesktopReaderHost(
     private var opened = false
     private var openedAtCover = true
 
+    /**
+     * P2 读回：开书时缓存的附件条目（内存）。
+     *
+     * 进章时阅读面逐章核对导入笔记的区间（可行性分析 §3.2.1）：章内容指纹不符时重定位。
+     * 无附件的书恒为空——进章核对零开销。
+     */
+    private var attachmentEntries: List<orilumn.reader.data.epub.ParsedAnnotationEntry> = emptyList()
+
     /** 开屏预装的书内字体全集（与用户面同池；`onBookFonts` 合并后比较，无变化即 false）。 */
     private var bookFontEntries: List<orilumn.reader.engine.skia.SkiaFontPool.EmbeddedFont> = emptyList()
 
@@ -174,7 +182,9 @@ class DesktopReaderHost(
     override suspend fun open(): ReaderPos? = withContext(Dispatchers.Default) {
         if (!opened) {
             // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
+            // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
             runCatching { store.importAnnotationsFromAttachment(bookId, reader) }
+                .getOrNull()?.let { attachmentEntries = it.entries }
             val savedLoc = store.loadProgress(bookId)
             val saved = savedLoc?.let { loc ->
                 BookReadingState(
@@ -564,6 +574,23 @@ class DesktopReaderHost(
         throw c
     } catch (_: Throwable) {
         emptyList()
+    }
+
+    /**
+     * 读回核对（可行性分析 §3.2.1）：进章时核对导入笔记的区间；见 [ReaderHost.verifyChapterAnnotationPositions]。
+     *
+     * 投影空间被污染时一律不碰（偏移会算在别人的尺上）：审阅视图的痕迹字符、嵌入批注的
+     * 批注字、本地修订下的渲染空间。章文本未就绪也不碰——本次不核对，下次进章再来。
+     */
+    override suspend fun verifyChapterAnnotationPositions(chapter: Int): Boolean {
+        if (attachmentEntries.isEmpty()) return false
+        // 只核对有跨端身份的条目（无 uuid 的不核对，见编排侧）。
+        if (attachmentEntries.none { it.chapter == chapter && it.uuid != null }) return false
+        if (controller.reviewMode) return false
+        if (controller.noteEmbedOffsets(chapter).isNotEmpty()) return false
+        if (store.textRevisionsForChapter(bookId, chapter).isNotEmpty()) return false
+        val text = controller.chapterText(chapter) ?: return false
+        return store.verifyChapterAnnotationPositions(bookId, chapter, text, attachmentEntries)
     }
 
     /** 阅读面判「这段字改过没有」用：本章修订换成**当前文字空间**（与选区同尺）。 */

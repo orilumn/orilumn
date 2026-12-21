@@ -11,6 +11,8 @@ import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
 import orilumn.reader.data.epub.EpubResourceReader
+import orilumn.reader.data.epub.ParsedAnnotationAttachment
+import orilumn.reader.data.epub.ParsedAnnotationEntry
 import orilumn.reader.data.font.FontLibrary
 import orilumn.reader.db.OrilumnDb
 import orilumn.reader.io.Logger
@@ -440,9 +442,19 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         requireDb().deletedAnnotationsForBook(bookId)
 
-    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 false，不阻塞开书。 */
-    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): Boolean =
+    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
+    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): ParsedAnnotationAttachment? =
         orilumn.reader.data.annotation.importAnnotationsFromAttachment(requireDb(), bookId, reader)
+
+    /** 进章核对（P2，可行性分析 §3.2.1）：导入笔记区间与本章文本对不上时重定位写回；回 true = 区间有动。 */
+    suspend fun verifyChapterAnnotationPositions(
+        bookId: Long,
+        chapter: Int,
+        chapterText: String,
+        entries: List<ParsedAnnotationEntry>,
+    ): Boolean = orilumn.reader.data.annotation.verifyChapterAnnotationPositions(
+        requireDb(), bookId, chapter, chapterText, entries,
+    )
 
     // ---- 正文修订（与平板同一共享表；方案 §8.9 第 1 步） ----
 

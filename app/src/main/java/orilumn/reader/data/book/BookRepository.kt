@@ -3,12 +3,15 @@ package orilumn.reader.data.book
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.DeletedAnnotation
 import orilumn.reader.data.annotation.importAnnotationsFromAttachment
+import orilumn.reader.data.annotation.verifyChapterAnnotationPositions
 import orilumn.reader.data.book.BookTag
 import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.db.BookSort
 import orilumn.reader.data.db.LibraryDb
 import orilumn.reader.data.epub.EpubResourceReader
+import orilumn.reader.data.epub.ParsedAnnotationAttachment
+import orilumn.reader.data.epub.ParsedAnnotationEntry
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.revision.TextRevisionStore
 import orilumn.reader.data.source.BookSource
@@ -124,9 +127,17 @@ class BookRepository(
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         db.deletedAnnotationsForBook(bookId)
 
-    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 false，不阻塞开书。 */
-    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): Boolean =
+    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
+    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): ParsedAnnotationAttachment? =
         importAnnotationsFromAttachment(db, bookId, reader)
+
+    /** 进章核对（P2，可行性分析 §3.2.1）：导入笔记区间与本章文本对不上时重定位写回；回 true = 区间有动。 */
+    suspend fun verifyChapterAnnotationPositions(
+        bookId: Long,
+        chapter: Int,
+        chapterText: String,
+        entries: List<ParsedAnnotationEntry>,
+    ): Boolean = verifyChapterAnnotationPositions(db, bookId, chapter, chapterText, entries)
 
     // ---- 正文修订（schema v11；锚点为原书章内字符区间） ----
 

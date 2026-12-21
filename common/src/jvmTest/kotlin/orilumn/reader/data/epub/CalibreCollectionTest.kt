@@ -243,6 +243,80 @@ class CalibreCollectionTest {
         assertEquals("#ff0000", withColor["text-decoration-color"])
     }
 
+    /**
+     * 真机契约回归（2026-12-21，Calibre 9.21 实测 `calibredb annotations export` 原样导出）：
+     * 导出带我们从不写的 `user`/`user_type` 键、字段按字母序、`notes` 可缺失、自定义装饰可不带
+     * `text-decoration-color`。解析器须照收且逐字段还原——这是「合同照源码核对」之外的真机防线。
+     */
+    @Test
+    fun realCalibreExportIsReadBack() {
+        val realExport = """
+            {
+              "annotations": [
+                {
+                  "book_id": 1,
+                  "end_cfi": "/2/4/2/1:7",
+                  "format": "EPUB",
+                  "highlighted_text": "Chapter",
+                  "spine_index": 1,
+                  "start_cfi": "/2/4/2/1:0",
+                  "style": {
+                    "kind": "decoration",
+                    "text-decoration-line": "underline",
+                    "text-decoration-style": "wavy",
+                    "type": "custom"
+                  },
+                  "timestamp": "2026-02-02T00:00:00.000Z",
+                  "type": "highlight",
+                  "user": "viewer",
+                  "user_type": "local",
+                  "uuid": "u2"
+                },
+                {
+                  "book_id": 1,
+                  "end_cfi": "/2/4/2/1:11",
+                  "format": "EPUB",
+                  "highlighted_text": "world",
+                  "notes": "看一下",
+                  "spine_index": 0,
+                  "start_cfi": "/2/4/2/1:6",
+                  "style": {
+                    "kind": "color",
+                    "type": "builtin",
+                    "which": "yellow"
+                  },
+                  "timestamp": "2026-02-01T00:00:00.000Z",
+                  "type": "highlight",
+                  "user": "viewer",
+                  "user_type": "local",
+                  "uuid": "u1"
+                }
+              ],
+              "type": "calibre_annotation_collection",
+              "version": 1
+            }
+        """.trimIndent().encodeToByteArray()
+        val parsed = requireNotNull(parseCalibreCollection(realExport))
+        assertEquals(0, parsed.skippedForeignFormat)
+        val entries = parsed.bookmarks.entries
+        assertEquals(2, entries.size)
+        val u1 = entries.single { it.uuid == "u1" }
+        assertEquals("world", u1.text)
+        assertEquals("看一下", u1.note)
+        assertEquals(AnnotationKind.Highlight, u1.kind)
+        assertEquals(0xFFFFEB6B.toInt(), u1.color)
+        assertEquals(0, u1.spineIndex)
+        assertEquals("/2/4/2/1:6", u1.startCfi)
+        assertEquals(TS_FEB, u1.timestampMs)
+        val u2 = entries.single { it.uuid == "u2" }
+        assertEquals("Chapter", u2.text)
+        assertNull("无 notes 键 → null", u2.note)
+        assertEquals(AnnotationKind.Underline, u2.kind)
+        assertNull("自定义装饰无 text-decoration-color → 无色", u2.color)
+        assertEquals(AnnotationLineStyle.Wavy, u2.lineStyle)
+        assertEquals(1, u2.spineIndex)
+    }
+
     private companion object {
         /** 2026-02-01T00:00:00Z（python 算出）。 */
         const val TS_FEB = 1769904000000L

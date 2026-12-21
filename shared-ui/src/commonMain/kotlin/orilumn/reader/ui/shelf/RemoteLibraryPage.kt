@@ -1352,11 +1352,14 @@ private fun OpdsEntryGridItem(
 /** 详情弹窗封面显示宽（2:3，解码目标宽同值）。 */
 private val DetailCoverWidth = 180.dp
 
+/** 金色填充格式按钮上的文字/勾色：金色与明暗主题无关（定值），深色字两主题都成立。 */
+private val GoldChipFg = Color(0xFF232323)
+
 /**
  * 书籍条目详情弹窗（用户层）：列表/网格点书籍条目（无导航链接）打开；目录条目保持点按进目录。
- * 显示标题、大封面、作者、标签、完整简介（不限行数）与全部可用格式；下载按钮沿用既有
- * EPUB 下载流程（下载中点按即取消、已在本地置灰），非 EPUB 格式暂只展示——将来接入
- * 多格式下载后在这里逐个出按钮。
+ * 显示标题、大封面、作者、标签与完整简介（不限行数）；弹窗下方的格式标签兼作下载按钮：
+ * 目前只有 EPUB 金色填充可点（点按下载、下载中点按取消、已在本地置灰显勾），其余格式
+ * 虚显不可点——将来接入多格式下载后各格式在这里逐个出点击动作。
  * 封面按弹窗尺寸单独解码：内存缓存里是按网格档位采的小图、放大发糊；字节与网格共用
  * 同一份磁盘缓存（[OpdsCoverStore]），有盘直读、没盘走网络并落盘。
  */
@@ -1432,33 +1435,60 @@ private fun OpdsEntryDetailDialog(
                     Text(text = summary, color = p.panelMuted, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
                 }
-                if (entry.availableFormats.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        entry.availableFormats.forEach { format ->
-                            Box(
-                                modifier = Modifier
-                                    .border(1.dp, p.panelBorder, RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text(format, color = p.panelMuted, fontSize = 11.sp)
-                            }
+            }
+        },
+        // 格式标签兼作下载按钮，放在 dismissButton 槽（AlertDialog 源码先调 dismiss、后调
+        // confirm，行尾对齐）：标签在左、「关闭」在右。confirmButton 必传，这里留空。
+        // 只有 EPUB 金色填充可点（点按下载、下载中点按取消、已在本地置灰显勾）；其余格式虚显不可点。
+        confirmButton = {},
+        dismissButton = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                entry.availableFormats.forEach { format ->
+                    val gold = format == "EPUB"
+                    val local = downloadState is EntryDownloadState.Local
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (gold) SelectionGold else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (gold) SelectionGold else p.panelBorder,
+                                RoundedCornerShape(6.dp),
+                            )
+                            .then(
+                                if (gold && !local) Modifier.clickable(onClick = onDownloadClick) else Modifier
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        if (gold && local) {
+                            Icon(
+                                AppIcons.Check,
+                                contentDescription = "已在本地",
+                                tint = GoldChipFg,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        } else {
+                            val progress = (downloadState as? EntryDownloadState.Downloading)?.progress
+                            val total = progress?.total
+                            Text(
+                                text = if (gold && progress != null && total != null && total > 0) {
+                                    "$format ${(progress.written * 100) / total}%"
+                                } else {
+                                    format
+                                },
+                                color = if (gold) GoldChipFg else p.placeholderFg,
+                                fontSize = 12.sp,
+                                fontWeight = if (gold) FontWeight.Medium else FontWeight.Normal,
+                            )
                         }
                     }
                 }
+                TextButton(onClick = onDismiss) { Text("关闭") }
             }
         },
-        confirmButton = {
-            when (downloadState) {
-                EntryDownloadState.NotDownloadable -> Unit
-                EntryDownloadState.Local ->
-                    TextButton(onClick = onDismiss, enabled = false) { Text("已在本地") }
-                is EntryDownloadState.Downloading ->
-                    TextButton(onClick = onDownloadClick) { Text("取消下载") }
-                EntryDownloadState.Idle ->
-                    TextButton(onClick = onDownloadClick) { Text("下载") }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }
 

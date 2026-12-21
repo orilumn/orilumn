@@ -285,4 +285,32 @@ class CalibreServerTest {
         assertEquals(0xFFC0ED72.toInt(), e2.color)
         assertEquals(listOf(CalibreTombstone("u-del", ts + 5000)), p.tombstones)
     }
+
+    @Test
+    fun realServerResponseIsParsed() {
+        // 真机契约回归（2026-12-21，Calibre 9.21 内容服务器 --enable-local-write 实测拉取原样应答）：
+        // 键 `1:EPUB`、活跃高亮带中文 notes、极简墓碑（removed 整条替换后只剩 type/uuid/timestamp）、
+        // 带余字段墓碑（removed 但残留旧字段）三种一并照收——解析器逐字段还原、墓碑只取 uuid+时间。
+        val realResponse = """{"1:EPUB": {"last_read_positions": [], "annotations_map": {"highlight": [{"type": "highlight", "uuid": "fx-live", "timestamp": "2026-02-05T00:00:00.000Z", "spine_index": 1, "start_cfi": "/2/4/2/1:6", "end_cfi": "/2/4/2/1:11", "highlighted_text": "Chapter", "notes": "批注文字", "style": {"type": "builtin", "kind": "color", "which": "yellow"}}, {"type": "highlight", "uuid": "srv-new", "timestamp": "2026-02-04T00:00:00.000Z", "removed": true}, {"type": "highlight", "uuid": "srv-test-1", "timestamp": "2026-02-03T00:00:00.000Z", "spine_index": 0, "start_cfi": "/2/4/2/1:6", "end_cfi": "/2/4/2/1:11", "highlighted_text": "WORLD-NEW", "style": {"type": "builtin", "kind": "color", "which": "yellow"}, "notes": "更新", "removed": true}]}}}"""
+            .encodeToByteArray()
+        val parsed = parseCalibreServerAnnotations(realResponse, 1L)
+        assertTrue(parsed != null)
+        val p = parsed!!
+        // 活跃高亮逐字段还原（中文 notes、内置黄色、spine_index 1）。
+        assertEquals(1, p.entries.size)
+        val e = p.entries.single()
+        assertEquals("fx-live", e.uuid)
+        assertEquals(1, e.spineIndex)
+        assertEquals("/2/4/2/1:6", e.startCfi)
+        assertEquals("/2/4/2/1:11", e.endCfi)
+        assertEquals("Chapter", e.text)
+        assertEquals("批注文字", e.note)
+        assertEquals(AnnotationKind.Highlight, e.kind)
+        assertEquals(0xFFFFEB6B.toInt(), e.color)
+        assertEquals(1770249600000L, e.timestampMs)
+        // 两条墓碑：极简（srv-new）与带余字段（srv-test-1）都只取 uuid+时间，余字段忽略。
+        assertEquals(2, p.tombstones.size)
+        assertEquals(1770163200000L, p.tombstones.first { it.uuid == "srv-new" }.deletedAtMs)
+        assertEquals(1770076800000L, p.tombstones.first { it.uuid == "srv-test-1" }.deletedAtMs)
+    }
 }

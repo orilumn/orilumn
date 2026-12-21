@@ -127,6 +127,35 @@ internal class ChapterAnchorMap(private val prep: LightPrepare) {
         is LeafTextEditor.Owner.Generated -> null
     }
 
+    /** 树位置：文本节点 + 节点内原文偏移（CFI 生成的落点）。 */
+    internal class TextPos(val node: MarkupElement, val offset: Int)
+
+    /**
+     * 投影字符 [charIdx] 的树位置（P4-5 生成 CFI 用，与 [insertionAt] 同一份归属）：
+     * atEnd=false → 该字符原文区间的**起点**；atEnd=true → **末尾**（字符刚结束处）。
+     * 叶定位与 [pointOfChar] 同规矩（零长叶向后落、漂移守卫）；合成 run / 生成内容 /
+     * 占位（`<img>` 等无原文字符可挂）一律 null（fail-closed，调用方弃那条）。
+     */
+    internal fun textPositionAt(charIdx: Int, atEnd: Boolean): TextPos? {
+        val total = prep.totalChars
+        if (total == 0 || charIdx < 0 || charIdx >= total) return null
+        var j = leafIndexOf(charIdx)
+        // 零长叶（隐藏块等）：起点与后一叶相同，字符属于后面的非空叶。
+        while (j < prep.totalBlocks - 1 && leafLength(j) == 0) j++
+        if (leafLength(j) == 0) return null
+        val owners = ownersOfLeaf(j) ?: return null
+        if (owners.size != leafLength(j)) {
+            Logger.w(LOG_TAG, "anchor drift leaf=$j owners=${owners.size} len=${leafLength(j)}")
+            return null
+        }
+        val local = (charIdx - prep.globalCharStarts[j]).toInt()
+        if (local < 0 || local >= owners.size) return null
+        return when (val o = owners[local]) {
+            is LeafTextEditor.Owner.Text -> TextPos(o.node, if (atEnd) o.rawEnd else o.rawStart)
+            else -> null
+        }
+    }
+
     /**
      * 叶 [i] 的逐字符归属；与投影同一份叶文本（对不上即漂移，null + 告警）。
      * 合成匿名 run 叶没有原树节点引用，恒 null（fail-closed）。

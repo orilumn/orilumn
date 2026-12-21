@@ -40,24 +40,8 @@ internal class CalibrePositionResolver(private val prep: LightPrepare) {
     private val anchor = ChapterAnchorMap(prep)
     private val root = prep.markup
 
-    /** 文档序文本节点表（摘录校验用）；每章建一次。 */
-    private val textNodesInOrder: List<MarkupElement> by lazy {
-        val out = ArrayList<MarkupElement>()
-        fun collect(n: MarkupElement) {
-            for (c in n.children) {
-                if (c.isText) out.add(c) else collect(c)
-            }
-        }
-        collect(root)
-        out
-    }
-
-    /** 文本节点 → 文档序下标。[MarkupElement] 不覆写 equals，HashMap 即引用语义。 */
-    private val textNodeIndex: HashMap<MarkupElement, Int> by lazy {
-        val m = HashMap<MarkupElement, Int>(textNodesInOrder.size)
-        for ((i, n) in textNodesInOrder.withIndex()) m[n] = i
-        m
-    }
+    /** 文档序文本节点表与摘录重建：与 P4-5 生成器共用同一把尺（见 [TextNodeOrder]）。 */
+    private val order = TextNodeOrder(root)
 
     /** 叶元素 → 叶序号；合成文本叶（无原树节点）不进表，其下文本 fail-closed。 */
     private val leafByElement: HashMap<MarkupElement, Int> by lazy {
@@ -84,7 +68,7 @@ internal class CalibrePositionResolver(private val prep: LightPrepare) {
             val s = walkToText(start, documentBasis) ?: continue
             val e = walkToText(end, documentBasis) ?: continue
             if (highlightedText != null) {
-                val raw = rawTextBetween(s, e) ?: continue
+                val raw = order.rawTextBetween(s.node, s.offset, e.node, e.offset) ?: continue
                 if (raw != highlightedText) continue
             }
             val from = projectionOffsetOf(s.node, s.offset, atEnd = false) ?: continue
@@ -120,25 +104,6 @@ internal class CalibrePositionResolver(private val prep: LightPrepare) {
         if (!node.isText) return null
         if (cfi.offset < 0 || cfi.offset > node.text.length) return null
         return TextPos(node, cfi.offset)
-    }
-
-    /**
-     * 从起点到终点按文档序重建原文（与 `highlighted_text` 同空间）。同节点 → 直接子串；
-     * 跨节点 → 中间文本节点全部拼接；终点在文档序里早于起点 → null。
-     */
-    private fun rawTextBetween(s: TextPos, e: TextPos): String? {
-        if (s.node === e.node) {
-            if (s.offset > e.offset) return null
-            return s.node.text.substring(s.offset, e.offset)
-        }
-        val si = textNodeIndex[s.node] ?: return null
-        val ei = textNodeIndex[e.node] ?: return null
-        if (ei < si) return null
-        val sb = StringBuilder()
-        sb.append(s.node.text.substring(s.offset))
-        for (k in si + 1 until ei) sb.append(textNodesInOrder[k].text)
-        sb.append(e.node.text.substring(0, e.offset))
-        return sb.toString()
     }
 
     /**

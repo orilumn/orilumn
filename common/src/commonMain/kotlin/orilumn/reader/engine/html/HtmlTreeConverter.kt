@@ -34,15 +34,34 @@ class HtmlTreeConverter(
     /**
      * Parses XHTML with Ksoup, returning the body tree and CSS sources.
      */
-    private fun parse(xhtml: String): Pair<MarkupElement?, Pair<List<String>, List<String>>> {
+    private fun parse(xhtml: String): ParsedResult {
         val cleaned = xhtml.trimStart('\uFEFF', ' ', '\t', '\n', '\r')
         val doc = Ksoup.parse(cleaned)
-        val tree = bodyTree(doc)
+        val report = CfiReport()
+        val tree = bodyTree(doc, report)
         // The lazy-cascade path (`StyleComputer.resolve`) walks MarkupElement.parent for inheritance and
         // container-width propagation, so the parent chain MUST be populated here for every node.
         tree?.let { fillParents(it, null) }
         val css = collectCssSources(doc)
-        return tree to css
+        return ParsedResult(tree, css, report)
+    }
+
+    /** 一次解析的产物：树 + CSS 来源 + CFI 生成守卫记录（见 [CfiReport]）。 */
+    private class ParsedResult(
+        val tree: MarkupElement?,
+        val css: Pair<List<String>, List<String>>,
+        val report: CfiReport,
+    )
+
+    /**
+     * 解析期记录的 CFI 生成守卫（可行性分析 §5 P4-5）：CFI 按 DOM 子节点计数走，
+     * 我们的树与 DOM 有两类分歧（见 [ParsedChapter.cfiDivergence]）；导出侧生成 CFI
+     * 前必须确认无分歧、且 body 在标准步位（[ParsedChapter.bodyStep]）。只在 parse 内
+     * 单次使用、随解析创建，不在实例上留状态（转换器实例可被多处复用）。
+     */
+    private class CfiReport {
+        var divergence: Boolean = false
+        var bodyStep: Int = 0
     }
 
     /** Fills [MarkupElement.parent] for the whole subtree (roots have null). Single DFS after build, so
@@ -59,10 +78,7 @@ class HtmlTreeConverter(
      * `<head>`/`<style>`/`<script>` content is intentionally dropped here, just like before; callers
      * that need the chapter's author stylesheets should use [convertWithStyles] instead.
      */
-    fun convert(xhtml: String): MarkupElement? {
-        val (tree, _) = parse(xhtml)
-        return tree
-    }
+    fun convert(xhtml: String): MarkupElement? = parse(xhtml).tree
 
     /**
      * Parses a chapter and returns both the body [MarkupElement] tree and the chapter's CSS sources
@@ -73,18 +89,32 @@ class HtmlTreeConverter(
      * malformed XHTML — callers never see a flat text blob.
      */
     fun convertWithStyles(xhtml: String): ParsedChapter? {
-        val (tree, css) = parse(xhtml)
-        val (styles, linkHrefs) = css
-        return tree?.let { ParsedChapter(tree = it, styles = styles, linkHrefs = linkHrefs) }
+        val r = parse(xhtml)
+        val (styles, linkHrefs) = r.css
+        return r.tree?.let {
+            ParsedChapter(
+                tree = it,
+                styles = styles,
+                linkHrefs = linkHrefs,
+                cfiDivergence = r.report.divergence,
+                bodyStep = r.report.bodyStep,
+            )
+        }
     }
 
     // ------------------------------------------------------------------
     // Ksoup helpers
     // ------------------------------------------------------------------
 
-    private fun bodyTree(doc: com.fleeksoft.ksoup.nodes.Document): MarkupElement? {
+    private fun bodyTree(doc: com.fleeksoft.ksoup.nodes.Document, report: CfiReport): MarkupElement? {
         val body = doc.body()
         val html = doc.children().firstOrNull { it.tagName().equals("html", ignoreCase = true) }
+        // bodyStep：body 在 html 元素子节点里的 CFI 偶数步（2*(i+1)）。解析器归一化为
+        // head+body → 典型 4；畸形结构（body 不在 html 直属子节点）找不到 → 0，CFI 生成侧 fail-closed。
+        if (html != null) {
+            val idx = html.children().indexOf(body)
+            if (idx >= 0) report.bodyStep = 2 * (idx + 1)
+        }
         return MarkupElement(
             "body",
             // 根 body 的 class/id 保留进级联（`body.xxx …` 选择器与 body id 锚点，浏览器标准行为；
@@ -95,7 +125,7 @@ class HtmlTreeConverter(
             // 直接挂在 body 下的文字（`<body>零散文字<p>…</p></body>`）也要进来：只取 `children()`
             // 等于把这几截文字整段丢掉——书里看得见的位置突然什么都不剩，更谈不上选中、修改。
             // `childNodesInOrder` 与块级分支同一口径（文本按文档序、`<style>` 之类照旧跳过）。
-            children = childNodesInOrder(body),
+            children = childNodesInOrder(body, report),
             sourceTag = sourceTagOf("body"),
             sourceAttrs = rawAttrs(body),
             // `<html>` 不进盒树（会多一层盒、改变全书版面）；只把它的属性记在根上，
@@ -122,7 +152,7 @@ class HtmlTreeConverter(
         return styles to linkHrefs
     }
 
-    private fun toMarkup(el: Element): MarkupElement? {
+    private fun toMarkup(el: Element, report: CfiReport): MarkupElement? {
         val tag = el.tagName().lowercase()
         val raw = rawAttrs(el)
         return when (tag) {
@@ -131,7 +161,7 @@ class HtmlTreeConverter(
                 // P3-b: body 的表示型背景属性保留（bgcolor/background 下沉进级联）；
                 // 内联 `style` 同样保留（整页背景常写在这里，丢体级内联样式等于丢整页背景）。
                 attribs(el, "bgcolor", "background", "style"),
-                children = el.children().mapNotNull { toMarkup(it) },
+                children = el.children().mapNotNull { toMarkup(it, report) },
                 sourceTag = sourceTagOf("body"),
                 sourceAttrs = raw,
             )
@@ -140,24 +170,24 @@ class HtmlTreeConverter(
             // generic block branch because `reversed` is a boolean attribute whose raw value is ""
             // and would otherwise be dropped by attribs().
             "ol" -> MarkupElement(
-                tag, olAttrs(el), childNodesInOrder(el),
+                tag, olAttrs(el), childNodesInOrder(el, report),
                 sourceTag = sourceTagOf(tag), sourceAttrs = raw,
             )
             in BLOCK_TAGS -> MarkupElement(
                 tag,
                 attribs(el, "style", "align", "class", "id", "bgcolor", "background", "cite", "value", "summary"),
-                childNodesInOrder(el),
+                childNodesInOrder(el, report),
                 sourceTag = sourceTagOf(tag),
                 sourceAttrs = raw,
             )
             // `a` additionally keeps its `href` (link target) and `name` (anchor target) so the render
             // layer can build link/anchor navigation.
             "a" -> MarkupElement(
-                tag, attribs(el, "style", "title", "class", "id", "href", "name"), childNodesInOrder(el),
+                tag, attribs(el, "style", "title", "class", "id", "href", "name"), childNodesInOrder(el, report),
                 sourceTag = sourceTagOf(tag), sourceAttrs = raw,
             )
             in INLINE_TAGS -> MarkupElement(
-                tag, attribs(el, "style", "title", "class", "id", "cite", "datetime"), childNodesInOrder(el),
+                tag, attribs(el, "style", "title", "class", "id", "cite", "datetime"), childNodesInOrder(el, report),
                 sourceTag = sourceTagOf(tag), sourceAttrs = raw,
             )
             // `br` keeps `clear`（HTML4 表示型布尔/关键字属性）so `br clear="all"` can later drive
@@ -171,12 +201,12 @@ class HtmlTreeConverter(
             // 位图子项转成块级容器里的 `img`（见下一条），无位图子项的内联矢量 svg 仍按未知标签脱壳。
             "svg" -> if (containsSvgImage(el)) {
                 MarkupElement(
-                    "div", attribs(el, "class", "id", "style"), children = childNodesInOrder(el),
+                    "div", attribs(el, "class", "id", "style"), children = childNodesInOrder(el, report),
                     sourceTag = sourceTagOf(tag), sourceAttrs = raw,
                 )
             } else {
                 MarkupElement(
-                    tag = STRIP_TAG, children = childNodesInOrder(el),
+                    tag = STRIP_TAG, children = childNodesInOrder(el, report),
                     sourceTag = sourceTagOf(tag), sourceAttrs = raw,
                 )
             }
@@ -185,7 +215,7 @@ class HtmlTreeConverter(
             "image" -> {
                 val href = el.attr("xlink:href").ifEmpty { el.attr("href") }.trim()
                 if (href.isEmpty()) {
-                    MarkupElement(tag = STRIP_TAG, children = childNodesInOrder(el), sourceTag = sourceTagOf(tag), sourceAttrs = raw)
+                    MarkupElement(tag = STRIP_TAG, children = childNodesInOrder(el, report), sourceTag = sourceTagOf(tag), sourceAttrs = raw)
                 } else {
                     MarkupElement(
                         "img",
@@ -202,23 +232,23 @@ class HtmlTreeConverter(
                 MarkupElement(
                     tag,
                     attribs(el, "style", "align", "class", "id", "border", "bgcolor", "background", "summary", "cellpadding", "cellspacing", "valign"),
-                    childNodesInOrder(el),
+                    childNodesInOrder(el, report),
                     sourceTag = sourceTagOf(tag),
                     sourceAttrs = raw,
                 )
             "colgroup", "col" ->
                 MarkupElement(
-                    tag, attribs(el, "style", "align", "class", "id", "span", "width"), childNodesInOrder(el),
+                    tag, attribs(el, "style", "align", "class", "id", "span", "width"), childNodesInOrder(el, report),
                     sourceTag = sourceTagOf(tag), sourceAttrs = raw,
                 )
             "td", "th", "caption" ->
                 MarkupElement(
-                    tag, cellAttrs(el), childNodesInOrder(el),
+                    tag, cellAttrs(el), childNodesInOrder(el, report),
                     sourceTag = sourceTagOf(tag), sourceAttrs = raw,
                 )
             else -> MarkupElement(
                 tag = STRIP_TAG,
-                children = childNodesInOrder(el),
+                children = childNodesInOrder(el, report),
                 sourceTag = sourceTagOf(el.tagName()),
                 sourceAttrs = raw,
             )
@@ -229,18 +259,30 @@ class HtmlTreeConverter(
      * Collects child DOM nodes in document order, interleaving element children with text runs.
      * Uses [TextNode.getWholeText] (not `.text()`) so raw whitespace inside `<pre>` and code blocks
      * is preserved — Ksoup's `.text()` would fold it.
+     *
+     * 跳过节点（注释/CDATA/PI）与剥丢元素（`<style>`/`<script>` 等）都会让树与 DOM 的子节点
+     * 计数分叉（见 [ParsedChapter.cfiDivergence]）：文本跨跳过节点合并、元素被剥丢时记上守卫。
+     * 守卫只读不改树——树形语义不变，不需动 TREE_VERSION。
      */
-    private fun childNodesInOrder(el: Element): List<MarkupElement> {
+    private fun childNodesInOrder(el: Element, report: CfiReport): List<MarkupElement> {
         val out = ArrayList<MarkupElement>()
         val text = StringBuilder()
+        var skipped = false
         for (node in el.childNodes()) {
             when (node) {
                 is Element -> {
                     if (text.isNotEmpty()) { out.add(MarkupElement("#text", text = text.toString())); text.setLength(0) }
-                    toMarkup(node)?.let { out.add(it) }
+                    val child = toMarkup(node, report)
+                    // 剥丢的元素（body 内的 style/script 等）：DOM 仍计为元素子节点，树里没了 → 元素序分叉。
+                    if (child == null) report.divergence = true
+                    child?.let { out.add(it) }
                 }
-                is TextNode -> text.append(node.getWholeText())
-                else -> Unit // comments, data nodes, etc. — skip
+                is TextNode -> {
+                    // 文本跨跳过节点合并：DOM 拆成两个文本节点、这里并成一个 → 文本子节点序分叉。
+                    if (skipped && text.isNotEmpty()) report.divergence = true
+                    text.append(node.getWholeText())
+                }
+                else -> skipped = true // comments, data nodes, etc. — skip
             }
         }
         if (text.isNotEmpty()) out.add(MarkupElement("#text", text = text.toString()))

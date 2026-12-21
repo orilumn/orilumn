@@ -1,5 +1,6 @@
 package orilumn.reader.engine.epub
 
+import orilumn.reader.engine.NotePopup
 import orilumn.reader.engine.html.MarkupElement
 
 /**
@@ -84,5 +85,47 @@ internal object NoteMarkup {
         val copy = root.copyNode(children = root.children + asides)
         for (a in asides) a.parent = copy
         return copy
+    }
+
+    /**
+     * 是不是自家注释容器：`aside` 且 class 含 [NOTE_CLASS]。排版层的隐藏判定与弹窗识别
+     * 共用这一个口径（P3-3：自家 aside 不进正文流；书自带脚注没有这个类，不受影响）。
+     */
+    fun isOwnNoteAside(el: MarkupElement): Boolean =
+        el.tag == "aside" && el.attrs["class"]?.splitToSequence(' ')?.any { it == NOTE_CLASS } == true
+
+    /**
+     * 从注释容器抽弹窗内容：跳过回链 `<a>`，`<q>` 作摘录，其余文字拼成批注（去首尾空白）。
+     * 摘录与批注都空 → null（没有可弹的东西）。文法外结构按同一口径尽力抽，不猜。
+     */
+    fun extractNoteContent(aside: MarkupElement): NotePopup? {
+        var excerpt: String? = null
+        val note = StringBuilder()
+        fun textOf(n: MarkupElement) {
+            if (n.isText) note.append(n.text)
+            else for (c in n.children) textOf(c)
+        }
+        fun walk(n: MarkupElement) {
+            if (n.tag == "a") return // 回链不进弹窗
+            if (n.isText) {
+                note.append(n.text)
+                return
+            }
+            if (n.tag == "q") {
+                val q = StringBuilder()
+                fun qText(x: MarkupElement) {
+                    if (x.isText) q.append(x.text)
+                    else for (c in x.children) qText(c)
+                }
+                for (c in n.children) qText(c)
+                excerpt = q.toString().trim().ifEmpty { null }
+                return
+            }
+            for (c in n.children) walk(c)
+        }
+        walk(aside)
+        val trimmed = note.toString().trim()
+        if (trimmed.isEmpty() && excerpt == null) return null
+        return NotePopup(excerpt, trimmed)
     }
 }

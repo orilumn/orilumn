@@ -19,6 +19,7 @@ import orilumn.reader.engine.revision.TextEditPlan
 import orilumn.reader.engine.BoxChapterLayouter
 import orilumn.reader.engine.ImageLoader
 import orilumn.reader.engine.LinkTarget
+import orilumn.reader.engine.NotePopup
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -456,6 +457,10 @@ class DesktopReaderHost(
     /** P4-c2u: 点按命中的链接查表（控制器轻路径样式化区间，同步廉价）。 */
     override fun linkTargetAt(chapter: Int, charOffset: Int): LinkTarget? =
         controller.linkTargetAt(chapter, charOffset)
+
+    /** P3-3u: 点自家弹注标记 → 弹窗内容；不是自家标记回 null（走普通链接）。 */
+    override fun notePopupAt(chapter: Int, charOffset: Int): NotePopup? =
+        controller.notePopupAt(chapter, charOffset)
 
     /** P4-c2u: 跟随链接（离开当前章先 finalizeOnLeave，与目录跳转同口径）。 */
     override suspend fun openLink(target: LinkTarget): ReaderPos? = withContext(Dispatchers.Default) {

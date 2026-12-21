@@ -457,6 +457,10 @@ class TabletReaderHost(
     override fun linkTargetAt(chapter: Int, charOffset: Int): orilumn.reader.engine.LinkTarget? =
         controller.linkTargetAt(chapter, charOffset)
 
+    /** P3-3u: 点自家弹注标记 → 弹窗内容；不是自家标记回 null（走普通链接）。 */
+    override fun notePopupAt(chapter: Int, charOffset: Int): orilumn.reader.engine.NotePopup? =
+        controller.notePopupAt(chapter, charOffset)
+
     /** P4-c2u: 跟随链接（离开当前章先 finalizeOnLeave，与目录跳转同口径）。 */
     override suspend fun openLink(target: orilumn.reader.engine.LinkTarget): ReaderPos? = withContext(Dispatchers.IO) {
         val from = controller.locateStart()?.first ?: target.chapterIndex

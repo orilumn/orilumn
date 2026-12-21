@@ -6,6 +6,7 @@ import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.TocItem
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.LinkTarget
+import orilumn.reader.engine.NotePopup
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -418,6 +419,12 @@ interface ReaderHost {
      * 阅读面点按退回三区行为）。
      */
     fun linkTargetAt(chapter: Int, charOffset: Int): LinkTarget? = null
+
+    /**
+     * P3-3u: 点按自家弹注标记（noteref）→ 弹窗内容（摘录 + 批注文字）；不是自家标记回 null
+     * （走普通链接流）。默认 null = 宿主未实现，阅读面点按退回普通链接行为。
+     */
+    fun notePopupAt(chapter: Int, charOffset: Int): NotePopup? = null
 
     /**
      * P4-c2u: 跟随链接目标（页内锚重锚 / 跨章跳转；失败回 null）。默认 null。

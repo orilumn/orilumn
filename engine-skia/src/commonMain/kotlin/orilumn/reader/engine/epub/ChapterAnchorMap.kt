@@ -130,8 +130,9 @@ internal class ChapterAnchorMap(private val prep: LightPrepare) {
     /**
      * 叶 [i] 的逐字符归属；与投影同一份叶文本（对不上即漂移，null + 告警）。
      * 合成匿名 run 叶没有原树节点引用，恒 null（fail-closed）。
+     * internal：P4 的 [CalibrePositionResolver] 正查（原文偏移 → 投影偏移）复用同一份归属，不另写遍历。
      */
-    private fun ownersOfLeaf(i: Int): List<LeafTextEditor.Owner>? {
+    internal fun ownersOfLeaf(i: Int): List<LeafTextEditor.Owner>? {
         val el = prep.leafElement(i)
         if (el.isText) return null
         val classify = prep.lightClassify()

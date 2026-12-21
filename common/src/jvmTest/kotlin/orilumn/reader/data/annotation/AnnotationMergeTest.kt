@@ -142,6 +142,33 @@ class AnnotationMergeTest {
     }
 
     @Test
+    fun `local tombstone blocks re-insert of older entry`() {
+        // 本地已删过（墓碑表）：附件条目不比删除新 → 不复活（平手删胜）。
+        val plan = mergeAnnotationAttachment(
+            emptyList(),
+            attachment(listOf(entry("u1", updatedAt = 50))),
+            bookId = 7,
+            deleted = listOf(DeletedAnnotation(uuid = "u1", bookId = 7, deletedAt = 100)),
+        )
+        assertTrue(plan.inserts.isEmpty())
+        assertTrue(plan.updates.isEmpty())
+        assertTrue(plan.deletes.isEmpty())
+    }
+
+    @Test
+    fun `entry newer than local tombstone inserts`() {
+        // 条目比本地删除新 → 照插（新者胜）。
+        val plan = mergeAnnotationAttachment(
+            emptyList(),
+            attachment(listOf(entry("u1", updatedAt = 200))),
+            bookId = 7,
+            deleted = listOf(DeletedAnnotation(uuid = "u1", bookId = 7, deletedAt = 100)),
+        )
+        assertEquals(1, plan.inserts.size)
+        assertEquals("u1", plan.inserts[0].uuid)
+    }
+
+    @Test
     fun `uuidless entry inserts with null uuid`() {
         val plan = mergeAnnotationAttachment(
             emptyList(),

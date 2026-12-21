@@ -1,6 +1,7 @@
 package orilumn.reader.desktop
 
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.CalibreChapterSource
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.EpubResourceReader
@@ -129,6 +130,14 @@ class DesktopReaderHost(
      */
     private var attachmentEntries: List<orilumn.reader.data.epub.ParsedAnnotationEntry> = emptyList()
 
+    /** P4-4：Calibre 导入的引擎侧定位（原书空间、无批注标记口径）；只读互通，绝不回写。 */
+    private val calibreSource = object : CalibreChapterSource {
+        override suspend fun resolveHighlight(chapter: Int, startCfi: String?, endCfi: String?, text: String?): IntRange? =
+            controller.resolveCalibreHighlight(chapter, startCfi, endCfi, text)
+
+        override suspend fun projectionText(chapter: Int): String? = controller.calibreChapterProjection(chapter)
+    }
+
     /** 开屏预装的书内字体全集（与用户面同池；`onBookFonts` 合并后比较，无变化即 false）。 */
     private var bookFontEntries: List<orilumn.reader.engine.skia.SkiaFontPool.EmbeddedFont> = emptyList()
 
@@ -199,6 +208,8 @@ class DesktopReaderHost(
                 )
             }
             if (!controller.open(bookId, saved, reviewMode = initialReviewMode)) return@withContext null
+            // P4-4 Calibre 互通：书内 Calibre 批注落入本地库（只读、绝不回写）；失败不阻塞开书。
+            runCatching { store.importCalibreAnnotations(bookId, reader, calibreSource) }
             // 后台 canonical/整书预排（与平板同一分发器划分；落位不等它）。
             // 书内字体不预装：整形前 `onBookFonts` 回调给字节（与平板同式，首绘即对）。
             // 注：open 后默认 prewarm 恒跳过落位章（open 同步塑形，一次为准），此处不再调用。

@@ -12,11 +12,18 @@ import orilumn.reader.data.epub.ParsedAnnotationEntry
  * - 墓碑只要比本地新就删本地记录（删除传播）；
  * - 附件没有的本地笔记一律不动（目标端自己的笔记保留）；
  * - 本地没有的 uuid：附件条目插为新笔记；附件墓碑无事可做；
+ * - 本地没有、但本地墓碑表里有删除记录的 uuid：**防复活**——删除时间不早于条目时间
+ *   就不插（平手删胜）；条目更新才照插（新者胜）。没有这一条，用户删掉的笔记会被
+ *   下一次对账原样插回（Calibre 文件不会携带本端的删除，必踩）。附件自带的墓碑
+ *   不参与此判定（既定规则：本地没有的 uuid，条目照插、墓碑无事可做）；
  * - 无 uuid 的附件条目（存量老笔记导出、uuid 回填失败的残留）无法对账，照插不误——
  *   「所有笔记原样读回」优先，跨端身份缺失是存量数据的天花板（§0.1 第 7 条）。
  *
  * 坐标口径：附件坐标是导出产物自身文本坐标；读回时对端的书就是产物本身，产物坐标即其
  * 原书空间（§0.1 第 6 条），直接落库，不做换算。
+ *
+ * @param deleted 本地墓碑表（[LibraryDb.deletedAnnotationsForBook]）：只用于上面的防复活判定；
+ * 缺省空表 = 不防复活（旧行为）。
  */
 
 /** 合并计划：对本地库要执行的三类写动作。 */
@@ -43,6 +50,7 @@ fun mergeAnnotationAttachment(
     local: List<Annotation>,
     attachment: ParsedAnnotationAttachment,
     bookId: Long,
+    deleted: List<DeletedAnnotation> = emptyList(),
 ): AnnotationMergePlan {
     // 本地按 uuid 索引；库里 uuid 唯一（v4 / 派生都含 id），重复时保守取先见的一条。
     val localByUuid = HashMap<String, Annotation>(local.size)
@@ -75,9 +83,22 @@ fun mergeAnnotationAttachment(
     val updates = ArrayList<Annotation>()
     val deletes = ArrayList<ImportedDelete>()
 
+    // 本地墓碑按 uuid 取最新删除时间：防复活判定用（下面 loc == null 分支）。
+    val localDeletedAt = HashMap<String, Long>(deleted.size)
+    for (d in deleted) {
+        val cur = localDeletedAt[d.uuid]
+        if (cur == null || d.deletedAt > cur) localDeletedAt[d.uuid] = d.deletedAt
+    }
+
     for ((uuid, entry) in entriesByUuid) {
         val loc = localByUuid[uuid]
         if (loc == null) {
+            // 防复活：本地墓碑表里有这条 uuid 的删除记录、且删除时间不早于条目 → 不插
+            // （平手删胜，删除是更强信号）；条目更新才照插（新者胜）。附件自带的墓碑
+            // 不参与判定：自有附件的既定规则是「本地没有的 uuid：条目插为新笔记、
+            // 墓碑无事可做」（本端导出不会给同一 uuid 同时带条目与墓碑）。
+            val localDeleted = localDeletedAt[uuid]
+            if (localDeleted != null && localDeleted >= entry.updatedAt) continue
             inserts += entry.toAnnotation(bookId)
             continue
         }

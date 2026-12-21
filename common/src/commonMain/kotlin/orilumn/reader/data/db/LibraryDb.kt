@@ -443,8 +443,16 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
      * - 更新：整条替换（含章与创建时间，时间新者整条胜出）；
      * - 删除：本地行删掉 + 留墓碑（删除时间取附件带来的值，删除继续向外传播）；
      * - 记下附件指纹：同一附件下次开书不再对账。
+     *
+     * [attachmentFingerprint] 为 null = 不记指纹：导入方自带幂等（如 Calibre 导入按
+     * uuid+时间逐条对账），不占自有附件的指纹槽——两种附件并存的书里互相顶掉指纹，
+     * 会让两边每次开书都重新对账。
      */
-    suspend fun applyAnnotationImport(bookId: Long, plan: AnnotationMergePlan, attachmentFingerprint: String) =
+    suspend fun applyAnnotationImport(
+        bookId: Long,
+        plan: AnnotationMergePlan,
+        attachmentFingerprint: String?,
+    ) =
         withContext(Dispatchers.IO) {
             db.transaction {
                 for (a in plan.inserts) {
@@ -484,11 +492,13 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                     annotations.deleteAnnotation(d.id)
                     deletedAnnotations.insertDeletedAnnotation(d.uuid, bookId, d.deletedAt)
                 }
-                val now = platformNowMs()
-                if (importedAnnotations.importedAnnotationFingerprint(bookId).executeAsOneOrNull() == null) {
-                    importedAnnotations.insertImportedAnnotation(bookId, attachmentFingerprint, now)
-                } else {
-                    importedAnnotations.updateImportedAnnotation(attachmentFingerprint, now, bookId)
+                if (attachmentFingerprint != null) {
+                    val now = platformNowMs()
+                    if (importedAnnotations.importedAnnotationFingerprint(bookId).executeAsOneOrNull() == null) {
+                        importedAnnotations.insertImportedAnnotation(bookId, attachmentFingerprint, now)
+                    } else {
+                        importedAnnotations.updateImportedAnnotation(attachmentFingerprint, now, bookId)
+                    }
                 }
             }
             Unit

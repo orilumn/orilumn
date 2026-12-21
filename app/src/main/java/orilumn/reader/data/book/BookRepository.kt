@@ -1,8 +1,10 @@
 package orilumn.reader.data.book
 
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.CalibreChapterSource
 import orilumn.reader.data.annotation.DeletedAnnotation
 import orilumn.reader.data.annotation.importAnnotationsFromAttachment
+import orilumn.reader.data.annotation.importCalibreAnnotations
 import orilumn.reader.data.annotation.verifyChapterAnnotationPositions
 import orilumn.reader.data.book.BookTag
 import orilumn.reader.data.book.BookTagLink
@@ -130,6 +132,10 @@ class BookRepository(
     /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
     suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): ParsedAnnotationAttachment? =
         importAnnotationsFromAttachment(db, bookId, reader)
+
+    /** Calibre 批注导入（P4-4）：只读互通、绝不回写；source 供引擎侧定位（原书空间）。回落库条数，失败/无附件回 0。 */
+    suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
+        importCalibreAnnotations(db, bookId, reader, source)
 
     /** 进章核对（P2，可行性分析 §3.2.1）：导入笔记区间与本章文本对不上时重定位写回；回 true = 区间有动。 */
     suspend fun verifyChapterAnnotationPositions(

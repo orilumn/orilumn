@@ -36,7 +36,13 @@ suspend fun importAnnotationsFromAttachment(
     val identity = attachmentIdentity(bytes)
     // 同一份附件不重复比对（§3.4：首次导入后在书里记一笔）。
     if (db.importedAnnotationFingerprint(bookId) != identity) {
-        val plan = mergeAnnotationAttachment(db.annotationsForBook(bookId), attachment, bookId)
+        val plan = mergeAnnotationAttachment(
+            db.annotationsForBook(bookId),
+            attachment,
+            bookId,
+            // 本地墓碑防复活：附件条目更新才插回（用户删过的不被旧条目原样插回）。
+            db.deletedAnnotationsForBook(bookId),
+        )
         db.applyAnnotationImport(bookId, plan, identity)
     }
     return attachment

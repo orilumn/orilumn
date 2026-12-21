@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.CalibreChapterSource
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.bookmark.Bookmark
@@ -67,6 +68,14 @@ class TabletReaderHost(
 
     private var opened = false
     private var openedAtCover = true
+
+    /** P4-4：Calibre 导入的引擎侧定位（原书空间、无批注标记口径）；只读互通，绝不回写。 */
+    private val calibreSource = object : CalibreChapterSource {
+        override suspend fun resolveHighlight(chapter: Int, startCfi: String?, endCfi: String?, text: String?): IntRange? =
+            controller.resolveCalibreHighlight(chapter, startCfi, endCfi, text)
+
+        override suspend fun projectionText(chapter: Int): String? = controller.calibreChapterProjection(chapter)
+    }
 
     /**
      * 清单快照（修订 / 笔记）：面板**第一帧**就要有数据。
@@ -155,12 +164,15 @@ class TabletReaderHost(
         if (!opened) {
             // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
             // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
-            attachmentReader?.let { reader ->
-                runCatching { repository.importAnnotationsFromAttachment(bookId, reader) }
+            val reader = attachmentReader
+            reader?.let {
+                runCatching { repository.importAnnotationsFromAttachment(bookId, it) }
                     .getOrNull()?.let { attachmentEntries = it.entries }
             }
             val state = repository.readingState(bookId)
             if (!controller.open(bookId, state, reviewMode = initialReviewMode)) return@withContext null
+            // P4-4 Calibre 互通：书内 Calibre 批注落入本地库（只读、绝不回写）；失败不阻塞开书。
+            reader?.let { runCatching { repository.importCalibreAnnotations(bookId, it, calibreSource) } }
             // 注：open 后默认 prewarm 恒跳过落位章（open 同步塑形，一次为准），此处不再调用。
             // R7: open-book B2 dispatch (epoch-deduped; defer-gated inside) — far chapters get laid
             // without waiting for a settings change. Host-owned orchestration; prewarm stays single-chapter.

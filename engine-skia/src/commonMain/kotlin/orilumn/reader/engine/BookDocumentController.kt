@@ -17,6 +17,7 @@ import orilumn.reader.engine.css.StyleComputer
 import orilumn.reader.engine.css.StyleSheet
 import orilumn.reader.engine.css.themeSheetFromProfile
 import orilumn.reader.engine.css.uaSheetFromProfile
+import orilumn.reader.engine.epub.CalibrePositionResolver
 import orilumn.reader.engine.epub.NoteMarkup
 import orilumn.reader.engine.html.HEADING_TAGS
 import orilumn.reader.engine.html.HtmlTreeConverter
@@ -8851,6 +8852,52 @@ private fun finishCanonicalBackground(
      * 复制与摘录这类「带走文字」的路径按它摘掉。
      */
     fun chapterTextSeamSpaces(index: Int): IntArray = unitAt(index)?.chapterTextSeamSpaces() ?: IntArray(0)
+
+    // ---- P4-4 Calibre 批注导入（可行性分析 §5）：宿主逐条对账，这层只供定位 ----
+
+    /**
+     * 在提示章里解析一条 Calibre 高亮 → 章内**原书空间**区间；解析不出回 null（宿主退摘录兜底）。
+     *
+     * 基准是**无批注标记**的轻排版：不嵌本地批注标记 → 投影即书本原文（原书空间），
+     * 解析结果可直接落库（与本地标注同空间，见 [CalibrePositionResolver]）。
+     * 有文本修订的章一律不解析——修订空间与原书空间不同尺，Calibre 的 CFI / 摘录
+     * 都指着原书，宁可不定位也不错位（fail-closed，宿主弃掉那条）。
+     */
+    suspend fun resolveCalibreHighlight(chapter: Int, startCfi: String?, endCfi: String?, text: String?): IntRange? {
+        val prep = calibreImportPrep(chapter) ?: return null
+        return CalibrePositionResolver(prep).resolve(startCfi, endCfi, text)?.let { it.charStart until it.charEnd }
+    }
+
+    /** 提示章的整章文本投影（无批注标记口径，原书空间）；章不可用回 null。摘录兜底用（与摘录归一化同尺）。 */
+    suspend fun calibreChapterProjection(chapter: Int): String? = calibreImportPrep(chapter)?.chapterTextProjection()?.text
+
+    /** 导入定位的单条目缓存：有效性 = 章 + markup 引用 + 版式参数哈希，任一不符即重建（自校验，无需外部失效）。 */
+    private class CalibrePrepEntry(val chapter: Int, val markup: MarkupElement, val paramHash: Long, val prep: LightPrepare)
+
+    private var calibrePrepCache: CalibrePrepEntry? = null
+
+    private suspend fun calibreImportPrep(chapter: Int): LightPrepare? {
+        val unit = unitAt(chapter) ?: return null
+        // 修订章一律跳过：Calibre 的 CFI / 摘录指着原书，修订空间不同尺。
+        if (revisionMaps[chapter]?.isEmpty == false) return null
+        val markup = ensureMarkup(chapter) ?: return null
+        val bc = layouter as? BoxChapterLayouter ?: return null
+        val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
+        val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
+        val paramHash = LayoutParamKey.fromProfile(profile, contentWidth, contentHeight).hash()
+        calibrePrepCache?.let { cached ->
+            if (cached.chapter == chapter && cached.markup === markup && cached.paramHash == paramHash) return cached.prep
+        }
+        val prep = runCatching {
+            bc.prepareLight(
+                markup, unit.cssBundle, profile, contentWidth, unit.structureCache, contentHeight,
+                onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                href = chapterHrefOf(unit),
+            )
+        }.getOrNull() ?: return null
+        calibrePrepCache = CalibrePrepEntry(chapter, markup, paramHash, prep)
+        return prep
+    }
 
     /** One page forward within a chapter. A line-anchored slice (not a canonical page) snaps to the
  *  canonical page after the one containing its char, avoiding content skips. */

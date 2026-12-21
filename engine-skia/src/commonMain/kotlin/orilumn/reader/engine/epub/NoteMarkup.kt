@@ -82,7 +82,11 @@ internal object NoteMarkup {
      */
     fun withAsides(root: MarkupElement, asides: List<MarkupElement>): MarkupElement {
         if (asides.isEmpty()) return root
-        val copy = root.copyNode(children = root.children + asides)
+        val children = root.children
+        val copy = root.copyNode(children = children + asides)
+        // 全部孩子重链到新根（与 ChapterAnchorMap 复制惯例同规矩）：旧孩子的 parent
+        // 也指向新根，树交给依赖 parent 链的代码时祖先链不断（审查 §7.2-1）。
+        for (c in children) c.parent = copy
         for (a in asides) a.parent = copy
         return copy
     }

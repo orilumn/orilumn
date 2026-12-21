@@ -641,4 +641,47 @@ class BookEpubExporterTest {
             dir.deleteRecursively()
         }
     }
+
+    /**
+     * 审查 §7.1-1 回归：原 XHTML 找不到 body 边界（片段式章）时修订重放的替换写不进盘，
+     * 产物章节仍是原文——笔记必须整体退回原书空间（偏移恒等、指纹按原投影），
+     * 绝不能「产物是原文、坐标是重放空间」。
+     */
+    @Test
+    fun `bodyless chapter falls annotations back to original space when body replacement fails`() {
+        val xhtml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+              <head><title>第一章</title><style>p{color:#333}</style></head>
+              <section id="s1">
+                <p>Hello world</p>
+                <p>Second paragraph.</p>
+              </section>
+            </html>
+        """.trimIndent()
+        val dir = Files.createTempDirectory("notes-epub").toFile()
+        try {
+            val (html, attachment) = exportAndRead(
+                dir,
+                revisions = listOf(
+                    TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 5, text = "Hi", delta = 2 - 5),
+                ),
+                annotations = listOf(annotation(0, 5, quote = "Hello")),
+                chapterXhtml = xhtml,
+            )
+            // 章没被替换：产物仍是原文（body 边界找不到，替换写不进盘）。
+            assertTrue(html, html.contains("Hello world"))
+            assertTrue(html, !html.contains("Hi world"))
+            val entries = attachment["annotations"]!!.jsonArray
+            assertEquals("笔记不能因替换失败而丢失", 1, entries.size)
+            val entry = entries[0].jsonObject
+            // 退回原书空间：偏移恒等、指纹按原投影。
+            assertEquals(0, entry["charStart"]!!.jsonPrimitive.content.toInt())
+            assertEquals(5, entry["charEnd"]!!.jsonPrimitive.content.toInt())
+            assertEquals(contentFingerprint(projection), entry["chapterFingerprint"]!!.jsonPrimitive.content)
+            assertEquals("Hello", entry["quote"]!!.jsonPrimitive.content)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

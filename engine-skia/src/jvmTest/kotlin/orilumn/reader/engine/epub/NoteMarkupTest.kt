@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -55,6 +56,20 @@ class NoteMarkupTest {
         assertFalse("书自带脚注（普通 aside）不认", NoteMarkup.isOwnNoteAside(aside(null, "n1", "x")))
         assertFalse("别的类名不认", NoteMarkup.isOwnNoteAside(aside("note", "n2", "x")))
         assertFalse("非 aside 标签不认", NoteMarkup.isOwnNoteAside(MarkupElement("div", attrs = mapOf("class" to "orilumn-note"))))
+    }
+
+    // ---- 复制惯例（审查 §7.2-1） ----
+
+    /** withAsides 按复制惯例出新高根时，全部孩子（含旧的）重链到新根——祖先链不断。 */
+    @Test
+    fun withAsidesRelinksEveryChildToNewRoot() {
+        val oldChild = MarkupElement("p", children = listOf(MarkupElement("#text", text = "x")))
+        val root = MarkupElement("body", children = listOf(oldChild))
+        val note = aside("orilumn-note", "orilumn-note-u1", "批注")
+        val copy = NoteMarkup.withAsides(root, listOf(note))
+        assertSame(copy, note.parent)
+        assertSame("旧孩子的 parent 也指向新根", copy, oldChild.parent)
+        assertEquals(listOf(oldChild, note), copy.children)
     }
 
     // ---- 内容抽取 ----

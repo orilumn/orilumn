@@ -12,7 +12,7 @@ import org.junit.Test
  *  2. 步数规则：偶数步 = 元素子节点、奇数步 = 文本节点，原样保留步值；
  *  3. 谓词括号跳过（不影响计数）；
  *  4. 偏移只在末步；缺失/空按 0；
- *  5. 坏形状一律 null（范围形、无前导斜杠、非数字步、0/负步、中间偏移、负偏移、未闭合壳）。
+ *  5. 坏形状一律 null（范围形、无前导斜杠、非数字步、0/负步、中间偏移、负偏移、未闭合壳、未闭合谓词）。
  */
 class EpubCfiTest {
 
@@ -85,5 +85,25 @@ class EpubCfiTest {
         assertNull(parseEpubCfi("/2/4 /2/1:0")) // 步内空格（严格）
         assertNull(parseEpubCfi("epubcfi(/2/4")) // 壳未闭合
         assertNull(parseEpubCfi("epubcfi()")) // 空壳
+    }
+
+    /** 审查 §7.1-3 回归：谓词内的冒号不是偏移分隔符（旧实现把 [epub:type=note] 的冒号当分隔符整条拒收）。 */
+    @Test
+    fun predicateWithColonIsNotAnOffsetSeparator() {
+        val mid = requireNotNull(parseEpubCfi("/2[epub:type=note]/4/2"))
+        assertEquals(listOf(2, 4, 2), mid.steps)
+        assertEquals(0, mid.offset)
+        val last = requireNotNull(parseEpubCfi("/2[epub:type=note]/4/1:6"))
+        assertEquals(listOf(2, 4, 1), last.steps)
+        assertEquals(6, last.offset)
+    }
+
+    /** 审查 §7.1-3 回归：未闭合谓词与「步号带偏移又带谓词」的畸形串拒收。 */
+    @Test
+    fun brokenPredicateShapesReturnNull() {
+        assertNull(parseEpubCfi("/2[foo")) // 谓词未闭合
+        assertNull(parseEpubCfi("/2[foo/4")) // 中间步谓词未闭合
+        assertNull(parseEpubCfi("/2:5[foo]")) // 步号带偏移又带谓词（畸形）
+        assertNull(parseEpubCfi("/2[epub:type=note]:5/4")) // 偏移出现在中间步
     }
 }

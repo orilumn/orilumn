@@ -83,6 +83,34 @@ class EpubZipWriterTest {
     }
 
     @Test
+    fun duplicateAdditionsInternallyAreDeduplicated() {
+        val out = tmpOut("dup-internal")
+        val reader = FakeReader(
+            mapOf(
+                "mimetype" to "application/epub+zip".encodeToByteArray(),
+                "OEBPS/a.xhtml" to "<p>原文</p>".encodeToByteArray(),
+            ),
+        )
+        // 审查 §7.2-2：两个归一化后同名的新增条目（大小写差异）只写排序第一条，不落重复条目。
+        reader.use {
+            EpubZipWriter.write(
+                it,
+                out.absolutePath,
+                additions = mapOf(
+                    "META-INF/orilumn-annotations.json" to "第一".encodeToByteArray(),
+                    "meta-inf/orilumn-annotations.json" to "第二".encodeToByteArray(),
+                ),
+            )
+        }
+        ZipFile(out).use { zip ->
+            val names = zip.entries().toList().map { it.name }
+            assertEquals(3, names.size)
+            // 排序序 "META-INF/…" 在 "meta-inf/…" 前（'M' < 'm'），保留第一条。
+            assertArrayEquals("第一".encodeToByteArray(), zip.getInputStream(zip.getEntry("META-INF/orilumn-annotations.json")).readBytes())
+        }
+    }
+
+    @Test
     fun replacementChannelUnchanged() {
         val out = tmpOut("repl")
         val reader = FakeReader(

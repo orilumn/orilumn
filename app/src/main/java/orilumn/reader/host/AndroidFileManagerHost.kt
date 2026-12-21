@@ -553,15 +553,19 @@ class AndroidFileManagerHost(
                 if (!ok) failed++ else if (existed) overwritten++ else written++
             }
         }
-        if (request.applyTextRevisions) {
-            val tempDir = File(transferTempDir()).canonicalPath
-            sourcePaths.values.filterNotNull().forEach { path ->
-                val file = File(path)
-                if (file.name.startsWith("revised-") &&
-                    runCatching { file.canonicalPath.startsWith(tempDir) }.getOrDefault(false)
-                ) {
-                    runCatching { file.delete() }
-                }
+        // 清理本次导出的临时文件（审查 §7.1-2）：书副本（export-）、批注集合（annotations-）
+        // 与旧前缀（revised-）产物都是本次请求现造的临时文件，复制完即删——
+        // 不按 applyTextRevisions 门控（仅导笔记 / 仅导集合同样产生临时文件），
+        // 也不依赖过期清理（只在下一次创建时触发、还受 1 小时 TTL）。
+        // 前缀 + 临时目录双守卫：书库原件绝不在此列。
+        val tempDir = File(transferTempDir()).canonicalPath
+        sourcePaths.values.filterNotNull().forEach { path ->
+            val file = File(path)
+            if ((file.name.startsWith("export-") || file.name.startsWith("annotations-") ||
+                    file.name.startsWith("revised-")) &&
+                runCatching { file.canonicalPath.startsWith(tempDir) }.getOrDefault(false)
+            ) {
+                runCatching { file.delete() }
             }
         }
         FileExportOutcome(written = written, failed = failed, overwritten = overwritten)

@@ -141,6 +141,12 @@ object BookEpubExporter {
                             if (out != null) {
                                 replacements[reader.normalizePath(href)] =
                                     normalizeEncoding(out).encodeToByteArray()
+                            } else {
+                                // body 边界找不到（片段式 / 自闭合 / 畸形章）：重放写不进产物，
+                                // 本章整体退回原书空间（笔记偏移恒等、指纹按原投影）——
+                                // 绝不能「产物是原文、坐标是重放空间」（审查 §7.1-1）。
+                                Logger.w(LOG_TAG, "replay dropped ch=$chapter: body bounds not found in xhtml")
+                                replayed = null
                             }
                         }
                     }

@@ -30,12 +30,17 @@ object EpubZipWriter {
         val names = reader.entryNames().toList()
             .sortedBy { if (it.equals(MIMETYPE, ignoreCase = true)) 0 else 1 }
         require(names.size + additions.size <= 0xFFFF) { "EPUB 条目过多：${names.size + additions.size}" }
-        // 新增条目追加在原条目之后；同名（归一化比较）不添加。
+        // 新增条目追加在原条目之后；同名（归一化比较）不添加——含 additions 内部
+        // 互相同名（按排序保留第一条，审查 §7.2-2）。
         val originalNormalized = HashSet<String>(names.size)
         for (name in names) originalNormalized += reader.normalizePath(name)
-        val extraNames = additions.keys
-            .filter { reader.normalizePath(it) !in originalNormalized }
-            .sorted()
+        val extraNames = ArrayList<String>()
+        val seenExtra = HashSet<String>()
+        for (name in additions.keys.sorted()) {
+            val normalized = reader.normalizePath(name)
+            if (normalized in originalNormalized || !seenExtra.add(normalized)) continue
+            extraNames += name
+        }
         val central = ArrayList<CentralEntry>(names.size + extraNames.size)
         var offset = 0L
         fs.sink(out).buffer().use { sink ->

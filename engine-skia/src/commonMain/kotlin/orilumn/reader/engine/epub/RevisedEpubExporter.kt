@@ -82,7 +82,7 @@ object RevisedEpubExporter {
                     replacements[reader.normalizePath(href)] = normalizeEncoding(out).encodeToByteArray()
                 }
                 if (replacements.isEmpty()) return@use false
-                EpubZipWriter.write(reader, outputPath) { normalized, _ -> replacements[normalized] }
+                EpubZipWriter.write(reader, outputPath, replacement = { normalized, _ -> replacements[normalized] })
                 true
             }
         }.getOrElse {

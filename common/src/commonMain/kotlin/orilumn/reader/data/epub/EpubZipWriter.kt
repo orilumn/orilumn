@@ -7,6 +7,9 @@ import okio.buffer
 /**
  * 最小 EPUB（ZIP）重打包：逐条读取原包，命中 [replacement] 的条目换成新字节，其余原样写回。
  *
+ * [additions] 可追加全新条目（书内附件之类）：写在原条目之后、按名字序，`mimetype` 仍钉第一；
+ * 与原包同名的新增（归一化比较）不重复添加——同名替换是 [replacement] 的职责。
+ *
  * 为什么不用 JVM 的 `ZipOutputStream`：导出要在 common 共享层完成，Android 与桌面共用；
  * 这里按 ZIP 规范手写 STORE（不压缩）条目，避免引入平台差异代码。EPUB 的 `mimetype`
  * 必须是包内第一项且不压缩——排序时单独钉在首位。
@@ -19,14 +22,21 @@ object EpubZipWriter {
         reader: EpubResourceReader,
         outputPath: String,
         replacement: (normalizedName: String, realName: String) -> ByteArray? = { _, _ -> null },
+        additions: Map<String, ByteArray> = emptyMap(),
     ) {
         val fs = FileSystem.SYSTEM
         val out = outputPath.toPath()
         out.parent?.let { fs.createDirectories(it) }
         val names = reader.entryNames().toList()
             .sortedBy { if (it.equals(MIMETYPE, ignoreCase = true)) 0 else 1 }
-        require(names.size <= 0xFFFF) { "EPUB 条目过多：${names.size}" }
-        val central = ArrayList<CentralEntry>(names.size)
+        require(names.size + additions.size <= 0xFFFF) { "EPUB 条目过多：${names.size + additions.size}" }
+        // 新增条目追加在原条目之后；同名（归一化比较）不添加。
+        val originalNormalized = HashSet<String>(names.size)
+        for (name in names) originalNormalized += reader.normalizePath(name)
+        val extraNames = additions.keys
+            .filter { reader.normalizePath(it) !in originalNormalized }
+            .sorted()
+        val central = ArrayList<CentralEntry>(names.size + extraNames.size)
         var offset = 0L
         fs.sink(out).buffer().use { sink ->
             for (name in names) {
@@ -34,6 +44,17 @@ object EpubZipWriter {
                 val bytes = replacement(normalized, name)
                     ?: reader.readBytes(name)
                     ?: throw IllegalStateException("读取 EPUB 条目失败：$name")
+                require(bytes.size.toLong() <= 0xFFFFFFFFL) { "EPUB 条目过大：$name" }
+                val nameBytes = name.encodeToByteArray()
+                val crc = crc32(bytes)
+                val localHeader = 30 + nameBytes.size
+                writeLocalHeader(sink, nameBytes, crc, bytes.size)
+                sink.write(bytes)
+                offset += localHeader + bytes.size
+                central += CentralEntry(nameBytes, crc, bytes.size, offset - localHeader - bytes.size)
+            }
+            for (name in extraNames) {
+                val bytes = additions.getValue(name)
                 require(bytes.size.toLong() <= 0xFFFFFFFFL) { "EPUB 条目过大：$name" }
                 val nameBytes = name.encodeToByteArray()
                 val crc = crc32(bytes)

@@ -303,6 +303,12 @@ internal fun assignNoteSlots(
     val byId = notes.associateBy { it.annotationId }
     val cursor = HashMap<Long, Int>(notes.size)
     val placed = LinkedHashMap<Long, NoteSlotCandidate>(notes.size)
+    // 每条已落位批注在候选链里的下标。装箱让位时 [NoteSlotCandidate.at] 对新 rect 产生副本，
+    // 落位槽位不再是链里的那个对象，按身份（`===`）找回名次会失败——§4.4.3「名次更高的
+    // 扩展框仍要回头争取」与 §4.1 第 6 条「输的沿候选链找次优」都靠这个名次（真机 ch=373
+    // 「就像」：单区落位被推开后，链上名次更高的扩展框再也没被试）。落位时显式记下，
+    // 与 `placed` 同步增删。
+    val placedIdx = HashMap<Long, Int>(notes.size)
     val pending = notes.mapTo(LinkedHashSet(notes.size)) { it.annotationId }
     // 驱逐按静态属性的严格全序裁决（长 → 原文顺序 → id），不会往返；预算是防御性上限：
     // 全部批注的候选总数（每次驱逐至少消耗输家候选链的一步）。
@@ -345,6 +351,8 @@ internal fun assignNoteSlots(
                 val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
                 for (winner in winners) {
                     placed[winner.annotationId] = winner
+                    // 这条被认领时的名次就是它当前的 cursor（扩展框在建组时已跳过）。
+                    placedIdx[winner.annotationId] = cursor[winner.annotationId] ?: 0
                     pending.remove(winner.annotationId)
                 }
                 for (id in ids) {
@@ -370,7 +378,8 @@ internal fun assignNoteSlots(
             // 扩展框是候选链里名次更高的位置时（例如段间距区第一候选是扩展框、单区候选排在它后面），
             // 第一阶段先把这条批注放到了较差的单区候选；第二阶段仍要回头试它更好的扩展框，
             // 否则「扩展框」退成了「单区全失败才试」，名次更高的段间距会在第一阶段被跳过。
-            val currentIdx = if (current == null) list.size else list.indexOfFirst { it === current }
+            // 名次用记下的 [placedIdx]：单区落位被竞争推开时槽位是副本，按身份在链里找不到。
+            val currentIdx = placedIdx[id] ?: list.size
             for ((idx, candidate) in list.withIndex()) {
                 if (!candidate.expanded) continue
                 // 已放批注只试名次比当前落位更靠前的扩展框；同一条链后面的扩展框不改已落好的位置。
@@ -388,12 +397,18 @@ internal fun assignNoteSlots(
                     ) < 0
                 }
                 if (losers.size != clashes.size) continue
-                if (current != null) placed.remove(id)
+                if (current != null) {
+                    placed.remove(id)
+                    placedIdx.remove(id)
+                }
                 for (other in losers) {
                     val loserId = other.annotationId
+                    // 让出的位置的名次用记下的下标：让出的槽位可能已被竞争推开（副本），
+                    // 按身份在链里找不到时 cursor 也必须越过该名次（§4.1 第 6 条）。
+                    val loserIdx = placedIdx[loserId] ?: -1
                     placed.remove(loserId)
+                    placedIdx.remove(loserId)
                     // 输家回自己的候选链：从让出的位置往后起算（§4.1 第 6 条），回第一阶段重竞。
-                    val loserIdx = candidatesByNote[loserId].orEmpty().indexOfFirst { it === other }
                     if (loserIdx >= 0) cursor[loserId] = max(cursor[loserId] ?: 0, loserIdx + 1)
                     pending.add(loserId)
                     evictedThisPass += loserId
@@ -401,6 +416,7 @@ internal fun assignNoteSlots(
                     budget--
                 }
                 placed[id] = candidate
+                placedIdx[id] = idx
                 evicted = true
                 break
             }

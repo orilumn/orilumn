@@ -133,7 +133,14 @@ fun buildAnnotationAttachment(
  *
  * 读回侧的主判据：产物没被改过时章投影与指纹一致 → 直接按附件偏移命中（§3.2.1 第 1 步）。
  */
-fun contentFingerprint(text: String): String = fnv1a64Hex(text.encodeToByteArray())
+fun contentFingerprint(text: String): String = bytesFingerprint(text.encodeToByteArray())
+
+/** 任意字节的 FNV-1a 64 指纹（16 位小写十六进制）：附件身份等「内容变没变」判定用。 */
+fun bytesFingerprint(bytes: ByteArray): String {
+    var h = FNV_OFFSET
+    for (b in bytes) h = (h xor (b.toInt() and 0xFF).toLong()) * FNV_PRIME
+    return h.toULong().toString(16).padStart(16, '0')
+}
 
 /**
  * 源文件内容的指纹（流式读，整文件不驻留内存）：记录「这份笔记是从哪份文件导出的」。
@@ -152,12 +159,6 @@ fun fileFingerprint(path: String): String {
             }
         }
     }
-    return h.toULong().toString(16).padStart(16, '0')
-}
-
-private fun fnv1a64Hex(bytes: ByteArray): String {
-    var h = FNV_OFFSET
-    for (b in bytes) h = (h xor (b.toInt() and 0xFF).toLong()) * FNV_PRIME
     return h.toULong().toString(16).padStart(16, '0')
 }
 

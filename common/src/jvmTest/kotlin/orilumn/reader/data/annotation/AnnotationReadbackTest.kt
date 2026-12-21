@@ -24,7 +24,8 @@ import java.util.zip.ZipOutputStream
 
 /**
  * 读回编排单测（可行性分析 §5 P2）：真实 zip 书 + 真实库（内存 SQLite）跑完整链路——
- * 首次导入合并、同附件跳过、附件变化重新合并、无附件/坏附件不动库。
+ * 首次导入合并、同附件跳过、附件变化重新合并、无附件/坏附件不动库；
+ * 进章核对（指纹一致直接命中 / 不符重定位 / 位置待确认标记的设与清）。
  */
 class AnnotationReadbackTest {
 
@@ -224,15 +225,17 @@ class AnnotationReadbackTest {
 
     @Test
     fun verifyFingerprintMatchLeavesRowAlone() = runBlocking {
-        // 指纹一致：偏移直接命中——哪怕条目区间与库里不同（用户本地改过区间），也不拿条目覆盖。
+        // 指纹一致：偏移直接命中——哪怕条目区间与库里不同（用户本地改过区间），也不拿条目覆盖；
+        // 挂着旧「位置待确认」标记的清掉（位置已确认）。
         val db = freshDb()
         val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
-        db.addAnnotation(
+        val row = db.addAnnotation(
             Annotation(
                 bookId = id, chapter = 0, charStart = 0, charEnd = 3,
                 kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u1",
             ),
         )
+        db.setPositionUnverified(row.id, true)
         val text = "abcdef"
         val changed = verifyChapterAnnotationPositions(
             db, id, 0, text,
@@ -242,20 +245,23 @@ class AnnotationReadbackTest {
         val after = db.annotationsForChapter(id, 0).single()
         assertEquals(0, after.charStart)
         assertEquals(3, after.charEnd)
+        assertFalse(after.positionUnverified)
     }
 
     @Test
     fun verifyMismatchRelocatesUniqueHit() = runBlocking {
-        // 指纹不符：摘录精确查找、唯一命中 → 区间移动；不刷 updatedAt（重定位不是用户编辑），其余字段不碰。
+        // 指纹不符：摘录精确查找、唯一命中 → 区间移动；不刷 updatedAt（重定位不是用户编辑），
+        // 其余字段不碰；旧「位置待确认」标记清掉（位置已确认）。
         val db = freshDb()
         val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
-        db.addAnnotation(
+        val row = db.addAnnotation(
             Annotation(
                 bookId = id, chapter = 0, charStart = 0, charEnd = 3,
                 kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L,
                 note = "keep", quote = "target", uuid = "u1",
             ),
         )
+        db.setPositionUnverified(row.id, true)
         val text = "xx target yy" // "target" 在 3..9，唯一命中
         val changed = verifyChapterAnnotationPositions(
             db, id, 0, text,
@@ -268,11 +274,12 @@ class AnnotationReadbackTest {
         assertEquals(10L, after.updatedAt)
         assertEquals("keep", after.note)
         assertEquals("target", after.quote)
+        assertFalse(after.positionUnverified)
     }
 
     @Test
     fun verifyMismatchWithoutHitKeepsOldAnchor() = runBlocking {
-        // 无命中（位置待确认）：保留旧锚点，不擅自移动、不删除。
+        // 无命中（位置待确认）：保留旧锚点，不擅自移动、不删除；标上标记由清单提示。
         val db = freshDb()
         val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
         db.addAnnotation(
@@ -289,6 +296,7 @@ class AnnotationReadbackTest {
         val after = db.annotationsForChapter(id, 0).single()
         assertEquals(2, after.charStart)
         assertEquals(5, after.charEnd)
+        assertTrue(after.positionUnverified)
     }
 
     @Test
@@ -326,5 +334,52 @@ class AnnotationReadbackTest {
         )
         assertFalse(changed)
         assertEquals(0, db.annotationsForChapter(id, 1).single().charStart)
+    }
+
+    @Test
+    fun rangeEditClearsPositionMark() = runBlocking {
+        // 用户拖过区间 = 位置已手动确认（§3.2.1 的出口）：清标记；只改批注文字不算确认。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val row = db.addAnnotation(
+            Annotation(
+                bookId = id, chapter = 0, charStart = 0, charEnd = 3,
+                kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u1",
+            ),
+        )
+        db.setPositionUnverified(row.id, true)
+        // 只改批注文字：区间没动 → 标记留着。
+        db.updateAnnotation(row.copy(note = "改过了", updatedAt = 20L))
+        assertTrue(db.annotationsForChapter(id, 0).single().positionUnverified)
+        // 拖过区间：标记清掉。
+        db.updateAnnotation(row.copy(charStart = 1, charEnd = 4, updatedAt = 30L))
+        assertFalse(db.annotationsForChapter(id, 0).single().positionUnverified)
+    }
+
+    @Test
+    fun importReplacementClearsPositionMark() = runBlocking {
+        // 整条替换（时间新者胜出）：新区间来自附件，位置由进章核对重新判定 → 标记清零。
+        val db = freshDb()
+        val id = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val row = db.addAnnotation(
+            Annotation(
+                bookId = id, chapter = 0, charStart = 0, charEnd = 3,
+                kind = AnnotationKind.Highlight, createdAt = 10L, updatedAt = 10L, uuid = "u1",
+            ),
+        )
+        db.setPositionUnverified(row.id, true)
+        db.applyAnnotationImport(
+            id,
+            AnnotationMergePlan(
+                emptyList(),
+                listOf(row.copy(charStart = 5, charEnd = 8, updatedAt = 200L)),
+                emptyList(),
+            ),
+            "fp-1",
+        )
+        val after = db.annotationsForChapter(id, 0).single()
+        assertEquals(5, after.charStart)
+        assertEquals(8, after.charEnd)
+        assertFalse(after.positionUnverified)
     }
 }

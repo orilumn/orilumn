@@ -76,6 +76,12 @@ data class Annotation(
      * 导出附件与跨端合并对账用它；可空仅为兼容未回填的老行，回填后恒非空。
      */
     val uuid: String? = null,
+    /**
+     * 位置待确认（schema v25）：读回核对（可行性分析 §3.2.1）定不住这条笔记的区间
+     * （摘录找不到 / 多处命中置信不足）时标上；清单显示「位置待确认」，旧锚点保留。
+     * 核对通过、或用户拖过区间（手动指定）即清；整条替换（读回合并）时随附件清零。
+     */
+    val positionUnverified: Boolean = false,
 ) {
     init {
         require(charStart >= 0) { "charStart 不能为负：$charStart" }

@@ -46,17 +46,20 @@ suspend fun importAnnotationsFromAttachment(
  * 进章核对（可行性分析 §3.2.1）：核对导入笔记的区间与本章文本是否还对得上。
  *
  * 判据是条目记的章内容指纹（产物空间投影）与当前章投影指纹：
- * - 一致 → 偏移直接命中（读回端的书就是产物本身），不动；
+ * - 一致 → 偏移直接命中（读回端的书就是产物本身），不动；库里还挂着旧的
+ *   「位置待确认」标记就清掉（位置已确认）。
  * - 不符 → 在 [chapterText] 上按组合锚点重定位（[relocateAnnotation]：摘录精确查找 +
- *   前后文消歧）；定位成功且与库里不同 → 只动区间写回（不刷 updatedAt，重定位不是用户编辑）；
- *   置信不足（位置待确认）→ 保留旧锚点，不擅自移动、不删除。
+ *   前后文消歧）；定位成功且与库里不同 → 只动区间写回（不刷 updatedAt，重定位不是
+ *   用户编辑），标记清掉；置信不足（位置待确认）→ 保留旧锚点、标上标记（清单提示
+ *   用户手动指定），不擅自移动、不删除。
  *
  * 只核对附件里有跨端身份（uuid）的条目：库里按 uuid 找行，本地已删的不复活；
  * 无 uuid 的条目不核对（本端导出必带 uuid，缺身份是外造附件的罕见情形）。
  * 章节归属（chapterHref + 内容相似度配对）按规格后补：[chapter] 只当提示，
  * 调用方负责把对应章的投影文本传进来。
  *
- * 返回 true = 库里有区间被移动（调用方须作废缓存快照、重读）；false = 没动或本章不核对。
+ * 返回 true = 库里有**区间**被移动（调用方须作废缓存快照、重读）；只动标记不算
+ * （装饰与命中只认区间；清单每次打开都重读库，标记不会滞留）。没动或本章不核对回 false。
  *
  * 属于数据层：只碰库与字符串，不碰排版、不碰 UI。
  */
@@ -67,20 +70,30 @@ suspend fun verifyChapterAnnotationPositions(
     chapterText: String,
     entries: List<ParsedAnnotationEntry>,
 ): Boolean {
+    val relevant = entries.filter { it.chapter == chapter && it.uuid != null }
+    if (relevant.isEmpty()) return false
     val fingerprint = contentFingerprint(chapterText)
+    val rows = db.annotationsForChapter(bookId, chapter)
     var changed = false
-    var rows: List<Annotation>? = null
-    for (e in entries) {
-        if (e.chapter != chapter) continue
-        val uuid = e.uuid ?: continue
-        if (e.chapterFingerprint == fingerprint) continue
-        if (rows == null) rows = db.annotationsForChapter(bookId, chapter)
-        val row = rows.firstOrNull { it.uuid == uuid } ?: continue
+    for (e in relevant) {
+        val row = rows.firstOrNull { it.uuid == e.uuid } ?: continue
+        if (e.chapterFingerprint == fingerprint) {
+            // 指纹一致：库里偏移直接命中（本地改过的区间也不被条目覆盖）。
+            if (row.positionUnverified) db.setPositionUnverified(row.id, false)
+            continue
+        }
         val located = relocateAnnotation(chapterText, e.quote, e.prefix, e.suffix, e.charStart, e.charEnd)
-        val position = located as? AnnotationRelocation.Located ?: continue
-        if (row.charStart == position.charStart && row.charEnd == position.charEnd) continue
-        db.relocateAnnotationRange(row.id, position.charStart, position.charEnd)
-        changed = true
+        if (located is AnnotationRelocation.NeedsVerification) {
+            // 位置待确认：保留旧锚点与内容，标上标记由清单提示；不擅自移动、不删除。
+            if (!row.positionUnverified) db.setPositionUnverified(row.id, true)
+            continue
+        }
+        val position = located as AnnotationRelocation.Located
+        if (row.charStart != position.charStart || row.charEnd != position.charEnd) {
+            db.relocateAnnotationRange(row.id, position.charStart, position.charEnd)
+            changed = true
+        }
+        if (row.positionUnverified) db.setPositionUnverified(row.id, false)
     }
     return changed
 }

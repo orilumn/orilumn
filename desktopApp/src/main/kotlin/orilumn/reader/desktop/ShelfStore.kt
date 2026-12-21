@@ -78,6 +78,11 @@ private val AddedColumns = listOf(
     AddedColumn("annotations", "lineStyle", "ALTER TABLE annotations ADD COLUMN lineStyle TEXT;"),
     AddedColumn("annotations", "quote", "ALTER TABLE annotations ADD COLUMN quote TEXT;"),
     AddedColumn("annotations", "uuid", "ALTER TABLE annotations ADD COLUMN uuid TEXT;"),
+    AddedColumn(
+        "annotations",
+        "positionUnverified",
+        "ALTER TABLE annotations ADD COLUMN positionUnverified INTEGER NOT NULL DEFAULT 0;",
+    ),
     // v17 / v18 的字体宽度与字重列：历史上漏登记，旧库盖章过头时会撞「no column named weightClass」。
     AddedColumn(
         "font_faces",

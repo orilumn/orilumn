@@ -373,6 +373,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     }
 
     override suspend fun updateAnnotation(annotation: Annotation) = withContext(Dispatchers.IO) {
+        val old = annotations.annotationById(annotation.id).executeAsOneOrNull()
         annotations.updateAnnotation(
             charStart = annotation.charStart.toLong(),
             charEnd = annotation.charEnd.toLong(),
@@ -384,6 +385,13 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             updatedAt = annotation.updatedAt,
             id = annotation.id,
         )
+        // 区间被拖过 = 位置已手动确认：清「位置待确认」（可行性分析 §3.2.1 的出口——
+        // 用户手动指定位置正是这个标记的解决路径）。只改文字 / 颜色不算确认。
+        if (old != null && old.positionUnverified == 1L &&
+            (old.charStart != annotation.charStart.toLong() || old.charEnd != annotation.charEnd.toLong())
+        ) {
+            annotations.setPositionUnverified(0L, annotation.id)
+        }
         Unit
     }
 
@@ -500,6 +508,16 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     suspend fun relocateAnnotationRange(id: Long, charStart: Int, charEnd: Int) =
         withContext(Dispatchers.IO) {
             annotations.relocateAnnotationRange(charStart.toLong(), charEnd.toLong(), id)
+            Unit
+        }
+
+    /**
+     * 位置待确认标记（读回核对，可行性分析 §3.2.1）：核对定不住区间时标上（清单提示），
+     * 核对通过或用户拖过区间即清。只碰这一列、不刷 updatedAt。
+     */
+    suspend fun setPositionUnverified(id: Long, unverified: Boolean) =
+        withContext(Dispatchers.IO) {
+            annotations.setPositionUnverified(if (unverified) 1L else 0L, id)
             Unit
         }
 
@@ -874,6 +892,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         createdAt = createdAt,
         updatedAt = updatedAt,
         uuid = uuid,
+        positionUnverified = positionUnverified != 0L,
     )
 
     private fun orilumn.reader.db.Text_revisions.toTextRevision(): TextRevision = TextRevision(

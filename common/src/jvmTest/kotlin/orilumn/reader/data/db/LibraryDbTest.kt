@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,9 +57,23 @@ class LibraryDbTest {
     /**
      * 23.sqm（v24）建 imported_annotations 表：伪装旧库退回版本时它必须一并退掉，
      * 否则一路迁到最新会撞 "table ... already exists"。
+     * 24.sqm（v25）还给 annotations 加 positionUnverified 列：annotations 表还在时这一列
+     * 也必须一并退掉（否则 "duplicate column name"）；表本身已被退掉（模拟 v7 前）无需动作——
+     * 7.sqm 重建的是 v7 形态，24.sqm 会顺手把列补上。
      */
     private fun dropV24Objects(driver: JdbcSqliteDriver) {
         driver.execute(null, "DROP TABLE IF EXISTS imported_annotations;", 0)
+        val cols = driver.executeQuery(
+            null,
+            "PRAGMA table_info(annotations);",
+            { cursor ->
+                QueryResult.Value(buildList { while (cursor.next().value) add(cursor.getString(1) ?: "") })
+            },
+            0,
+        ) { }.value
+        if ("positionUnverified" in cols) {
+            driver.execute(null, "ALTER TABLE annotations DROP COLUMN positionUnverified;", 0)
+        }
     }
 
     @Test
@@ -1600,6 +1615,36 @@ class LibraryDbTest {
             assertEquals(null, db.importedAnnotationFingerprint(book))
             db.applyAnnotationImport(book, AnnotationMergePlan(emptyList(), emptyList(), emptyList()), "fp-migrated")
             assertEquals("fp-migrated", db.importedAnnotationFingerprint(book))
+        }
+    }
+
+    @Test
+    fun migrate24AddsPositionUnverifiedColumn() {
+        // 用最新 schema 建库后把新列退掉、塞一行老数据、版本退回 24，模拟真实的 24→25 升级。
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        driver.execute(null, "ALTER TABLE annotations DROP COLUMN positionUnverified;", 0)
+        driver.execute(
+            null,
+            "INSERT INTO annotations(bookId, chapter, charStart, charEnd, kind, createdAt, updatedAt) " +
+                "VALUES (1, 0, 0, 3, 'highlight', 1, 1);",
+            0,
+        )
+        driver.execute(null, "PRAGMA user_version = 24;", 0)
+        OrilumnDb.Schema.migrate(driver, 24, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        runBlocking {
+            // 老行补列默认「不待确认」，读得回来。
+            val old = db.annotationsForChapter(1L, 0).single()
+            assertFalse(old.positionUnverified)
+            assertEquals(0, old.charStart)
+            assertEquals(3, old.charEnd)
+            // 标记可设可清（清单提示的出口：核对通过 / 用户拖区间）。
+            db.setPositionUnverified(old.id, true)
+            assertTrue(db.annotationsForChapter(1L, 0).single().positionUnverified)
+            db.setPositionUnverified(old.id, false)
+            assertFalse(db.annotationsForChapter(1L, 0).single().positionUnverified)
         }
     }
 }

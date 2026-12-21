@@ -415,6 +415,17 @@ private fun AnnotationListRow(
                         modifier = Modifier.padding(top = 3.dp),
                     )
                 }
+                if (annotation.positionUnverified) {
+                    // 位置待确认（可行性分析 §3.2.1）：读回核对定不住这条笔记的区间
+                    // （产物被外部改过 / 不同版本），旧锚点保留。点行跳到对应章后，
+                    // 拖区间重新指定（手动确认）保存即清。
+                    Text(
+                        text = "位置待确认",
+                        color = palette.muted2,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
             }
         }
     }

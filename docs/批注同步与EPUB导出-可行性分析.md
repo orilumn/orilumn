@@ -309,15 +309,16 @@ Calibre 的失位根因是锚点只有结构坐标（CFI：DOM 第几个节点 +
 
 ### 3.7 内容服务器对接（OPDS + 批注同步）
 
-> 分期（2026-12-21）：本节属 **P5 内容服务器**（原 P3 顺延）。OPDS 浏览与下载已提前落地（并入 main）；本节剩余部分（HTTP 批注拉/推、书目绑定、墓碑推送）都归 P5。「服务器用户库的批注」释义见 §0.1 第 10 条。
+> 分期（2026-12-21）：本节属 **P5 内容服务器**（原 P3 顺延）。OPDS 浏览与下载已提前落地（并入 main）；本节剩余部分（HTTP 批注拉/推、书目绑定、墓碑推送）都归 P5，**已于 2026-12-21 在 `feat/epub-annotations` 分支落地**。「服务器用户库的批注」释义见 §0.1 第 10 条。
 
 单独一条线，建议放到导出之后。服务器配置、OPDS 浏览与书目绑定的统一承接见 `docs/OPDS与媒体服务器-承接方案.md`：批注同步复用同一套「书库源」配置与本地书↔远端书绑定，不另建服务器配置。技术要点：
 
 1. **HTTP 客户端**：common 目前没有客户端；最小方案是给 common 引入 Ktor Client（CIO 引擎在 JVM/Android 通用）或定义 `HttpFetcher` 接口由平台壳用 `HttpURLConnection`/`URLSession` 实现。Basic 认证即可（`Authorization: Basic`）；只做局域网明文 HTTP 时设置页提示风险。
 2. **书来源**：OPDS 1（Atom）解析 `/opds` 与条目里的 acquisition link，下载 `/get/EPUB/{book_id}/{library_id}`；拿到的书走现有导入流程，同时在 `remote_books` 记下绑定（libraryId/bookId/format）。绑定校验：标题/作者 + `EpubBook.uid`（若都有）+ 章节数，版本不一致时拒绝同步并提示「需同一版本」。
-3. **批注同步**（手动触发或开书/关书触发，不做后台轮询）：
-   - 拉：`GET /book-get-annotations/{library_id}/{book_id}-EPUB` → `annotations_map`。逐条按 uuid 对到本地；对端时间更新则应用（图：highlight ↔ 本地批注/高亮；bookmark 可先忽略或以后接页书签；墓碑则删本地）；位置经 §3.2 的 CFI→偏移表换算，有修订的章再按 §3.3 换回原书空间入库，失败用 quote 兜底。
-   - 推：本地有变动的批注组装成 `{"highlight":[...]}`，POST `/book-update-annotations/{library_id}/{book_id}/EPUB`。只推有 uuid 的条目、时间戳用 `updatedAt` 转 ISO-8601 UTC；删除推墓碑。
+3. **批注同步**（**手动触发**，不做后台轮询；入口已定：阅读页批注面板「同步批注」，仅身份齐备的书显示——书架级同步需后台开书、成本高，未做）：
+   - 拉：`GET /book-get-annotations/{library_id}/{book_id}-EPUB` → `annotations_map`。逐条按 uuid 对到本地；对端时间更新则应用（图：highlight ↔ 本地批注/高亮；bookmark 不同步；墓碑则删本地）；位置经 §3.2 的 CFI→偏移表换算，有修订的章再按 §3.3 换回原书空间入库，失败用 quote 兜底。
+   - 推：本地全量记录（含墓碑）组装成数组，POST `/book-update-annotations/{library_id}/{book_id}/EPUB`（无增量游标；服务端按 uuid 时间合并、幂等自愈，全量推不重复不冲突）。只推有 uuid 的条目、时间戳用 `updatedAt` 转 ISO-8601 UTC；删除推墓碑。
+   - 触发形态：**先拉后推一把梭**——拉把服务器新变化并进本地库，推把本地现状（含刚并入的记录与本地墓碑）发回；拉失败即止不推（网络/认证问题大概率同样挡住推）。
    - 冲突：沿用 Calibre 规则（同 uuid 时间新者整条胜出）。注意设备时钟偏差会左右胜负，设置里可显示最近同步时间。
    - `user_type='web'` 与桌面查看器 `local` 是两套用户数据（用户帖与手册都强调要用查看器偏好里「Sync bookmarks/highlights with Content server user」才互通）；我们的同步目标固定是 `web` + 登录用户名（匿名则是 `*`）。
 4. **离线替代**：`calibredb annotations import/export` 的 JSON 集合可以不写网络代码先支持（导出文件 → 用户手工导入 Calibre）；与服务器收集合同构，实现成本低。
@@ -363,9 +364,10 @@ Calibre 的失位根因是锚点只有结构坐标（CFI：DOM 第几个节点 +
 4. **P4｜Calibre 互通**（原 P2 顺延）：
    - 读 `META-INF/calibre_bookmarks.txt`（CFI 解析 → 偏移换算，§3.2 读入侧，quote 兜底），Calibre 批注落成普通笔记（可看/改/删、不回写）；
    - `calibredb annotations` 集合文件导入/导出（离线路径，§2.5）。
-5. **P5｜内容服务器**（原 P3 顺延）：
-   - HTTP 批注拉/推（`/book-get-annotations`、`/book-update-annotations`，§2.5 接口、§3.7），复用远程书库的书库源与 `book_source_links` 绑定；
-   - 阅读进度同步（`/book-set-last-read-position`）；书签/阅读进度要不要带届时再定（原 §6.8 第三问）。
+5. **P5｜内容服务器**（原 P3 顺延）——**已落地（2026-12-21，`feat/epub-annotations` 分支）**：
+   - HTTP 批注拉/推（`/book-get-annotations`、`/book-update-annotations`，§2.5 接口、§3.7），复用远程书库的书库源与 `book_source_links` 绑定；绑定表补库号/书号两列（下载时从 acquisition 链接解析，老绑定同步入口不可用、提示重新下载）；
+   - 入口在阅读页批注面板（「同步批注」，仅身份齐备的书显示）：先拉后推一把梭，拉走与书内附件/离线集合同一条对账核心，推为全量记录+墓碑（服务端按 uuid 时间合并、幂等自愈）；
+   - 阅读进度同步（`/book-set-last-read-position`）**推迟后续迭代**：语义不同（进度是单点覆盖、不是按条合并）、需登录用户桶，非批注互通核心；书签/阅读位置不同步（沿用 P4 先例，只做 highlight）。
 
 ---
 
@@ -381,4 +383,4 @@ Calibre 的失位根因是锚点只有结构坐标（CFI：DOM 第几个节点 +
 8. **已拍板（2026-12-21，见 §0.1）**：
    - 弹注导出范围 → 弹注放 P3；P1 导出只写附件（全量笔记原样、含纯高亮）；纯高亮 span 标色这轮不做；
    - 书内是否默认写 Calibre 兼容文件 → 不写；读 Calibre 批注归 P4；
-   - 是否同步书签/阅读进度 → 归 P5，届时再定。
+   - 是否同步书签/阅读进度 → **已定（P5 落地时）**：书签/阅读位置不同步（沿用 P4「只做 highlight」先例）；阅读进度同步推迟后续迭代（语义不同、需登录，非批注互通核心）。

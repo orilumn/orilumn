@@ -52,6 +52,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
+import orilumn.reader.data.annotation.CalibreSyncOutcome
 import orilumn.reader.data.epub.TocItem
 import orilumn.reader.engine.skia.ANNOTATION_DASH_OFF_RATIO
 import orilumn.reader.engine.skia.ANNOTATION_DASH_ON_RATIO
@@ -85,11 +86,20 @@ fun ReaderAnnotationPanel(
     onDismiss: () -> Unit,
     /** 宿主缓存的整本标注快照：给了就**首帧**直接排列表，抽屉不会先滑出半屏空白。 */
     initial: List<Annotation>? = null,
+    /**
+     * 内容服务器批注同步（可行性分析 §3.7、承接方案 §5 第 5 条）：非 null 时面板出现
+     * 「同步批注」入口（仅身份齐备的书由调用方给非 null）；回调做先拉后推，
+     * 结果经面板底部浮层反馈，成功后清单自动重读（拉进来的笔记立即可见）。
+     */
+    onSync: (suspend () -> CalibreSyncOutcome)? = null,
 ) {
     // scheme 保留在签名里兼容调用方；列表体配色只跟界面外壳主题。
     val p = readerPanelPalette(appPalette().dark)
     var loaded by remember { mutableStateOf(initial) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 同步（P5-3）：运行态 + 结果浮层文案（成功/失败共用底部浮层，失败优先显示 error）。
+    var syncRunning by remember { mutableStateOf(false) }
+    var syncStatus by remember { mutableStateOf<String?>(null) }
     // 类型筛选（v2）：null = 全部；批注一格包含「本身就是批注」和「高亮/划线附带了批注文字」两种。
     var filter by remember { mutableStateOf(AnnotationFilter.All) }
     // 左滑展开的行键：同时只展开一行（SwipeRevealRow 的手势物理与它共用一套口径）。
@@ -159,6 +169,7 @@ fun ReaderAnnotationPanel(
 
     fun delete(annotation: Annotation) {
         error = null
+        syncStatus = null
         scope.launch {
             val ok = try {
                 onDelete(annotation)
@@ -174,6 +185,42 @@ fun ReaderAnnotationPanel(
                 bodyFr.requestFocus()
             } else {
                 error = "删除失败"
+            }
+        }
+    }
+
+    /** 同步（P5-3）：先拉后推一把梭；成功后清单重读（拉进来的笔记立即可见），失败文案进浮层。 */
+    fun runSync() {
+        val sync = onSync ?: return
+        if (syncRunning) return
+        syncRunning = true
+        error = null
+        syncStatus = null
+        scope.launch {
+            val outcome = try {
+                sync()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                CalibreSyncOutcome.Failure("同步失败")
+            }
+            syncRunning = false
+            when (outcome) {
+                is CalibreSyncOutcome.Success -> {
+                    syncStatus = if (outcome.applied > 0) "已同步（${outcome.applied} 条）" else "已是最新"
+                    val fresh = try {
+                        load()
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        loaded
+                    }
+                    loaded = fresh
+                    clampActive()
+                    bodyFr.requestFocus()
+                }
+
+                is CalibreSyncOutcome.Failure -> error = outcome.message
             }
         }
     }
@@ -206,6 +253,26 @@ fun ReaderAnnotationPanel(
                     bodyFr.requestFocus()
                 },
             )
+            // 同步入口（P5-3）：仅身份齐备的书有（调用方给非 null onSync）；不进键盘焦点链
+            //（与筛选格同口径，点按专用）。运行中置灰防重入。
+            if (onSync != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 2.dp),
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = if (syncRunning) "同步中…" else "同步批注",
+                        color = if (syncRunning) p.muted2 else PanelGold,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .clickable(enabled = !syncRunning) { runSync() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -243,7 +310,9 @@ fun ReaderAnnotationPanel(
                     }
                 }
             }
-            error?.let {
+            // 底部浮层：同步结果（成功/最新）与操作失败共用一格，失败优先。
+            val overlayText = error ?: syncStatus
+            overlayText?.let {
                 Text(
                     text = it,
                     color = Color(0xFFFFFFFF),

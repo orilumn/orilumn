@@ -98,3 +98,41 @@ private fun requireSyncIdentity(libraryId: String?, remoteBookId: Long?): Pair<S
     if (libraryId.isNullOrBlank() || remoteBookId == null || remoteBookId <= 0) return null
     return libraryId to remoteBookId
 }
+
+/**
+ * 双向同步（P5-3 UI 的单一入口）：**先拉后推**——拉把服务器上的新变化并进本地库，
+ * 推把本地现状（含刚并进来的记录与本地墓碑）发回服务器。合并按 uuid 时间仲裁、幂等，
+ * 先拉后推不会冲掉任何一端的新变化（拉进来的记录时间就是服务器时间，推回去是无操作合并）。
+ *
+ * 身份从绑定表解析（[LibraryDb.annotationSyncTarget]）：不齐备直接拒绝、零请求。
+ * 书文件路径从库取（推的记录生成要读原书）；记录生成委托调用方（引擎侧导出器，
+ * 与离线集合导出同一把尺）——本层不碰排版。
+ *
+ * 失败即止：拉失败不推（网络/认证问题大概率同样挡住推）；返回的 Success 条数 =
+ * 拉落库 + 推发出（推是全量，条数是「发出」不是「有变」）。
+ */
+suspend fun syncCalibreAnnotations(
+    db: LibraryDb,
+    bookId: Long,
+    chapterSource: CalibreChapterSource,
+    buildRecords: suspend (sourcePath: String, annotations: List<Annotation>) -> List<CalibreCollectionRecord>?,
+    transport: OpdsHttpTransport = createOpdsHttpTransport(),
+): CalibreSyncOutcome {
+    val target = db.annotationSyncTarget(bookId) ?: return CalibreSyncOutcome.Failure(MISSING_IDENTITY)
+    val pulled = pullCalibreAnnotations(
+        db, bookId, target.libraryId, target.remoteBookId, target.feedUrl, target.username, target.password,
+        chapterSource, transport,
+    )
+    if (pulled is CalibreSyncOutcome.Failure) return pulled
+    val sourcePath = db.getBook(bookId)?.filePath ?: return CalibreSyncOutcome.Failure("读不到书文件，无法推送")
+    val records = buildRecords(sourcePath, db.annotationsForBook(bookId))
+        ?: return CalibreSyncOutcome.Failure("读不到书文件，无法推送")
+    val pushed = pushCalibreAnnotations(
+        db, bookId, target.libraryId, target.remoteBookId, target.feedUrl, target.username, target.password,
+        records, transport,
+    )
+    return when {
+        pushed is CalibreSyncOutcome.Failure -> pushed
+        else -> CalibreSyncOutcome.Success((pulled as CalibreSyncOutcome.Success).applied + (pushed as CalibreSyncOutcome.Success).applied)
+    }
+}

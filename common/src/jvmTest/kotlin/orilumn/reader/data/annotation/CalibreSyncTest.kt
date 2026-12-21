@@ -315,4 +315,94 @@ class CalibreSyncTest {
         assertEquals(CalibreSyncOutcome.Failure("认证失败（HTTP 403）"), outcome)
         assertEquals(1, transport.postCalls)
     }
+
+    // ---- 双向编排（UI 单一入口：先拉后推） ----
+
+    private fun record(uuid: String = "u-p") = CalibreCollectionRecord(
+        uuid = uuid, chapter = 0, startCfi = "/2/4/2/1:6", endCfi = "/2/4/2/1:11",
+        highlightedText = "world", note = null, kind = AnnotationKind.Highlight,
+        color = null, lineStyle = AnnotationLineStyle.Straight, updatedAt = 2000L,
+    )
+
+    @Test
+    fun syncPullsThenPushes() = runBlocking {
+        val db = freshDb()
+        val book = db.addBook("T", "作者", "/b.epub", addedAt = 1L)
+        val source = db.createBookSource("书库", "http://h:8080/opds", "alice", "pw")
+        db.recordSourceLink(book, source.id, "urn:uuid:1", "epub", libraryId = "lib", remoteBookId = "42")
+        val transport = FakeTransport(
+            getResult = okJson(serverResponse(highlightJson())),
+            postResult = okJson("", "http://h/api"),
+        )
+        var builtPath: String? = null
+        val outcome = syncCalibreAnnotations(
+            db, book,
+            StubSource(ranges = mapOf(0 to (0 until 5)), projection = "hello world"),
+            buildRecords = { path, _ -> builtPath = path; listOf(record()) },
+            transport = transport,
+        )
+
+        // 拉落库 1 条 + 推发出 1 条（全量）= 2；两程地址都从 feed 推导到服务器根。
+        assertEquals(CalibreSyncOutcome.Success(2), outcome)
+        assertEquals("http://h:8080/book-get-annotations/lib/42-EPUB", transport.getLastUrl)
+        assertEquals("http://h:8080/book-update-annotations/lib/42/EPUB", transport.postUrl)
+        assertEquals("alice", transport.lastUser)
+        // 记录生成的原书路径来自库里的书目记录。
+        assertEquals("/b.epub", builtPath)
+        assertEquals(1, db.annotationsForBook(book).size)
+    }
+
+    @Test
+    fun syncStopsWhenPullFails() = runBlocking {
+        val db = freshDb()
+        val book = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val source = db.createBookSource("书库", "http://h/opds")
+        db.recordSourceLink(book, source.id, "urn:uuid:1", "epub", libraryId = "lib", remoteBookId = "42")
+        val transport = FakeTransport(
+            getResult = OpdsHttpResult.Failure("认证失败（HTTP 401）"),
+            postResult = okJson(""),
+        )
+        val outcome = syncCalibreAnnotations(
+            db, book, StubSource(),
+            buildRecords = { _, _ -> listOf(record()) },
+            transport = transport,
+        )
+        // 拉失败即止：推不发起（网络/认证问题大概率同样挡住推）。
+        assertEquals(CalibreSyncOutcome.Failure("认证失败（HTTP 401）"), outcome)
+        assertEquals(0, transport.postCalls)
+    }
+
+    @Test
+    fun syncMissingTargetZeroRequests() = runBlocking {
+        val db = freshDb()
+        val book = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        // 老绑定（无身份）：入口拒绝、零请求。
+        val source = db.createBookSource("书库", "http://h/opds")
+        db.recordSourceLink(book, source.id, "urn:uuid:1", "epub")
+        val transport = FakeTransport()
+        val outcome = syncCalibreAnnotations(
+            db, book, StubSource(),
+            buildRecords = { _, _ -> listOf(record()) },
+            transport = transport,
+        )
+        assertTrue(outcome is CalibreSyncOutcome.Failure)
+        assertEquals(0, transport.getCalls)
+        assertEquals(0, transport.postCalls)
+    }
+
+    @Test
+    fun syncUnreadableBookFileStopsBeforePush() = runBlocking {
+        val db = freshDb()
+        val book = db.addBook("T", null, "/b.epub", addedAt = 1L)
+        val source = db.createBookSource("书库", "http://h/opds")
+        db.recordSourceLink(book, source.id, "urn:uuid:1", "epub", libraryId = "lib", remoteBookId = "42")
+        val transport = FakeTransport(getResult = okJson("""{"42:EPUB":{"annotations_map":{}}}"""))
+        val outcome = syncCalibreAnnotations(
+            db, book, StubSource(),
+            buildRecords = { _, _ -> null }, // 引擎侧读不出书文件
+            transport = transport,
+        )
+        assertEquals(CalibreSyncOutcome.Failure("读不到书文件，无法推送"), outcome)
+        assertEquals(0, transport.postCalls)
+    }
 }

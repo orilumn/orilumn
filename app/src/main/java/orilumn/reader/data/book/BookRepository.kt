@@ -143,6 +143,21 @@ class BookRepository(
     suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
         importCalibreAnnotations(db, bookId, reader, source)
 
+    /** 批注同步目标（P5-3）：身份齐备的绑定 + 书库源配置；null = 同步入口不可用。 */
+    suspend fun annotationSyncTarget(bookId: Long): orilumn.reader.data.db.AnnotationSyncTarget? =
+        db.annotationSyncTarget(bookId)
+
+    /**
+     * 批注同步（P5-3）：先拉后推的双向编排。章定位与记录生成由调用方（宿主 + 引擎侧
+     * 导出器）提供；结果文案直接给 UI。
+     */
+    suspend fun syncCalibreAnnotations(
+        bookId: Long,
+        chapterSource: CalibreChapterSource,
+        buildRecords: suspend (sourcePath: String, annotations: List<Annotation>) -> List<orilumn.reader.data.epub.CalibreCollectionRecord>?,
+    ): orilumn.reader.data.annotation.CalibreSyncOutcome =
+        orilumn.reader.data.annotation.syncCalibreAnnotations(db, bookId, chapterSource, buildRecords)
+
     /** 进章核对（P2，可行性分析 §3.2.1）：导入笔记区间与本章文本对不上时重定位写回；回 true = 区间有动。 */
     suspend fun verifyChapterAnnotationPositions(
         bookId: Long,

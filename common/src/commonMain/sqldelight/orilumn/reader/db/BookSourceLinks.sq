@@ -23,6 +23,11 @@ selectSourceLink:
 SELECT bookId, sourceId, remoteId, format, linkedAt, libraryId, remoteBookId
 FROM book_source_links WHERE bookId = ? AND sourceId = ?;
 
+-- 该书的全部绑定（多源各一条；批注同步入口取其中身份齐备的一条）。
+selectSourceLinksForBook:
+SELECT bookId, sourceId, remoteId, format, linkedAt, libraryId, remoteBookId
+FROM book_source_links WHERE bookId = ?;
+
 insertSourceLink:
 INSERT OR REPLACE INTO book_source_links(bookId, sourceId, remoteId, format, linkedAt, libraryId, remoteBookId)
 VALUES (?, ?, ?, ?, ?, ?, ?);

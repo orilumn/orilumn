@@ -54,6 +54,18 @@ data class RemoteBookLink(
 )
 
 /**
+ * 批注同步目标（[LibraryDb.annotationSyncTarget] 的产物）：服务器身份（库号 + 数字书号）
+ * 加该书所属书库源的地址与认证。UI 入口以它是否存在为开关；编排拿它构造拉/推请求。
+ */
+data class AnnotationSyncTarget(
+    val libraryId: String,
+    val remoteBookId: Long,
+    val feedUrl: String,
+    val username: String?,
+    val password: String?,
+)
+
+/**
  * S33 跨平台数据层门面：`OrilumnDb`（SQLDelight 生成）的类型安全封装。
  * S34a 接管阅读进度，S34b 接管字体池；Room 已整体移除。
  *
@@ -341,6 +353,26 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                 remoteBookId = row.remoteBookId,
             )
         }
+    }
+
+    /**
+     * 批注同步目标（P5-3）：这本书与内容服务器对话所需的身份 + 书库源配置。
+     * 取**身份齐备**（库号非空、书号为正整数）的第一条绑定——多源绑定各记各的，
+     * 同步入口只认齐备的那条；一条都没有回 null（入口不显示，提示重新下载）。
+     * 书源被删而绑定残留时同样回 null（绑定随删源清理，正常不会发生）。
+     */
+    suspend fun annotationSyncTarget(bookId: Long): AnnotationSyncTarget? = withContext(Dispatchers.IO) {
+        val link = sourceLinks.selectSourceLinksForBook(bookId).executeAsList()
+            .firstOrNull { !it.libraryId.isNullOrBlank() && (it.remoteBookId?.toLongOrNull() ?: 0L) > 0 }
+            ?: return@withContext null
+        val source = bookSources.bookSourceById(link.sourceId).executeAsOneOrNull() ?: return@withContext null
+        AnnotationSyncTarget(
+            libraryId = requireNotNull(link.libraryId),
+            remoteBookId = requireNotNull(link.remoteBookId).toLong(),
+            feedUrl = source.baseUrl,
+            username = source.username,
+            password = source.password,
+        )
     }
 
     // ---- 阅读进度（S34a；schema v3） ----

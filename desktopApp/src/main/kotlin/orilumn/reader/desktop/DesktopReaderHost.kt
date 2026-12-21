@@ -138,6 +138,18 @@ class DesktopReaderHost(
         override suspend fun projectionText(chapter: Int): String? = controller.calibreChapterProjection(chapter)
     }
 
+    /** 批注同步入口开关（P5-3）：这本书有身份齐备的绑定（库号 + 书号）才显示。 */
+    suspend fun annotationSyncAvailable(): Boolean = store.annotationSyncTarget(bookId) != null
+
+    /**
+     * 批注同步（P5-3）：先拉后推的双向编排。定位与开书导入同一章源（书已开、controller 就绪）；
+     * 记录生成与离线集合导出同一把尺（引擎侧导出器）。结果文案直接给 UI。
+     */
+    suspend fun syncCalibreAnnotations(): orilumn.reader.data.annotation.CalibreSyncOutcome =
+        store.syncCalibreAnnotations(bookId, calibreSource) { sourcePath, annotations ->
+            orilumn.reader.engine.epub.CalibreCollectionExporter.exportRecords(sourcePath, annotations)
+        }
+
     /** 开屏预装的书内字体全集（与用户面同池；`onBookFonts` 合并后比较，无变化即 false）。 */
     private var bookFontEntries: List<orilumn.reader.engine.skia.SkiaFontPool.EmbeddedFont> = emptyList()
 

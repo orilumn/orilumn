@@ -39,6 +39,7 @@ import androidx.lifecycle.lifecycleScope
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.CalibreSyncOutcome
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.host.AndroidDb
 import orilumn.reader.host.AndroidFileManagerHost
@@ -449,6 +450,11 @@ class ReaderActivity : ComponentActivity() {
                     SnapshotReaderHost(it, { pos -> currentPos = pos }, { relayoutAnchor.release() })
                 }
             }
+            // 批注同步入口开关（P5-3）：这本书有身份齐备的绑定（库号 + 书号）才显示；换书/重开随宿主重判。
+            var annotationSyncAvailable by remember(tabletHost) { mutableStateOf(false) }
+            LaunchedEffect(tabletHost) {
+                annotationSyncAvailable = tabletHost?.annotationSyncAvailable() == true
+            }
             // 首次开书不探测：新模型里「每本书先读原书」靠**没配就不发声明**让级联自己读，
             // 开书路径零额外工作（原书实测读数只在打开设置面板时量一次，见 openSettingsPanel）。
             if (snapshot != null) {
@@ -558,6 +564,17 @@ class ReaderActivity : ComponentActivity() {
                         chapterTitles = tocTitles,
                         currentChapter = currentPos?.chapter ?: 0,
                         onDismiss = { closePanel() },
+                        onSync = if (annotationSyncAvailable) {
+                            {
+                                val outcome = tabletHost?.syncCalibreAnnotations()
+                                    ?: CalibreSyncOutcome.Failure("阅读器未就绪")
+                                // 同步后新/变的标注要在阅读面上有装饰（epoch 重读，与删除同口径）。
+                                if (outcome is CalibreSyncOutcome.Success) annotationsEpoch++
+                                outcome
+                            }
+                        } else {
+                            null
+                        },
                     )
                 },
                 revisionsContent = {

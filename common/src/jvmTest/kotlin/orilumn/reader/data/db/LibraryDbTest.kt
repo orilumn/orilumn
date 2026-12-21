@@ -1674,6 +1674,51 @@ class LibraryDbTest {
     }
 
     @Test
+    fun annotationSyncTargetResolution() = runBlocking {
+        val db = freshDb()
+        val source = db.createBookSource("书库", "http://h:8080/opds", "alice", "pw")
+        val bookId = db.addBook("书", null, "/tmp/x.epub", addedAt = 1L)
+
+        // 无绑定：无目标（同步入口不显示）。
+        assertNull(db.annotationSyncTarget(bookId))
+        // 老绑定（无身份两列）：仍无目标（提示重新下载）。
+        db.recordSourceLink(bookId, source.id, "urn:uuid:a", "epub")
+        assertNull(db.annotationSyncTarget(bookId))
+        // 书号非正整数：当缺身份。
+        db.recordSourceLink(bookId, source.id, "urn:uuid:a", "epub", libraryId = "lib-1", remoteBookId = "0")
+        assertNull(db.annotationSyncTarget(bookId))
+        // 库号空白：当缺身份。
+        db.recordSourceLink(bookId, source.id, "urn:uuid:a", "epub", libraryId = "  ", remoteBookId = "42")
+        assertNull(db.annotationSyncTarget(bookId))
+        // 身份齐备：身份 + 书库源配置（地址与认证）。
+        db.recordSourceLink(bookId, source.id, "urn:uuid:a", "epub", libraryId = "lib-1", remoteBookId = "42")
+        val target = requireNotNull(db.annotationSyncTarget(bookId))
+        assertEquals("lib-1", target.libraryId)
+        assertEquals(42L, target.remoteBookId)
+        assertEquals("http://h:8080/opds", target.feedUrl)
+        assertEquals("alice", target.username)
+        assertEquals("pw", target.password)
+    }
+
+    @Test
+    fun annotationSyncTargetPicksIdentityCompleteLinkAcrossSources() = runBlocking {
+        // 多源绑定各记各的：无身份的那条不挡路，取身份齐备的那条（含其源配置）。
+        val db = freshDb()
+        val plain = db.createBookSource("旧源", "http://old/opds")
+        val calibre = db.createBookSource("Calibre", "http://new/opds", "bob", "secret")
+        val bookId = db.addBook("书", null, "/tmp/x.epub", addedAt = 1L)
+        db.recordSourceLink(bookId, plain.id, "urn:uuid:a", "epub")
+        db.recordSourceLink(bookId, calibre.id, "urn:uuid:b", "epub", libraryId = "lib-9", remoteBookId = "7")
+
+        val target = requireNotNull(db.annotationSyncTarget(bookId))
+        assertEquals("lib-9", target.libraryId)
+        assertEquals(7L, target.remoteBookId)
+        assertEquals("http://new/opds", target.feedUrl)
+        assertEquals("bob", target.username)
+        assertEquals("secret", target.password)
+    }
+
+    @Test
     fun migrate25AddsLinkIdentityColumns() {
         // 用最新 schema 建库后把身份两列退掉、塞一条老绑定、版本退回 25，模拟真实的 25→26 升级。
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)

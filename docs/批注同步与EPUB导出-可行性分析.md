@@ -387,3 +387,53 @@ Calibre 的失位根因是锚点只有结构坐标（CFI：DOM 第几个节点 +
 9. **落地验证记录（2026-12-21，`feat/epub-annotations` 分支，P1～P5 全部完成、未推送）**：
    - 已验证：common + shared-ui + 桌面全量测试 2909 项全绿；common / shared-ui / engine-skia（JVM）、桌面、安卓 debug 五处编译通过；engine-skia 导出器测试在本分支早前全量跑绿（P5-3 未动引擎代码，其后只重跑了编译）。
    - 验证缺口（如实记录）：① 本机 Calibre 9.13 **无 `calibredb annotations` 命令**（9.21+ 才有），离线集合导出/导入（P4 的集合路径）**无法本机端到端验证**，合同以 `v9.21.0` 源码核对为准（§2.5），库导入不删附件已实测（§0 第 9 条）；② P5 服务器拉/推按合同用假 HTTP 应答验证，**未对真实内容服务器端到端跑通**；③ 第 2 条（查看器渲染自定义样式）与第 6 条（<9.12 写权限提示，属设置页工作）仍未决/未做。
+
+---
+
+## 7. 代码审查结论（2026-12-21，`feat/epub-annotations` 相对 `main`）
+
+> 审查范围：`main`（`dd19b808`）→ `HEAD`（`e9df700d`），29 个提交、111 个文件（+10474/-544）；只读审查，未修改业务代码。结论：未发现阻断主线的高严重度缺陷；确认 1 项中等问题、2 项低等问题，另有 3 项低风险观察。
+
+### 7.1 已确认问题
+
+1. **[中等] 修订重放后 `replaceBody` 失败时，附件仍按重放空间生成，产物章节却仍是原内容**
+   - 位置：`engine-skia/src/commonMain/kotlin/orilumn/reader/engine/epub/BookEpubExporter.kt:138-145, 149-179, 186-239, 258-268, 379-384`。
+   - 依据：`replayed != null` 时先计算 `replaceBody(xhtml, inner)`，但返回 `null` 只跳过写入 `replacements`，没有把 `replayed` 置回 `null`；后续 `revMap`、`productTree`/`productLight`/`productText`、笔记坐标与章指纹仍按重放空间计算，最终打包时该章没有 replacement，输出仍是原 XHTML。
+   - 触发条件：章节有本地正文修订且同时需要写笔记附件，而原始 XHTML 中找不到字面 `<body ...>` / `</body>`（片段式、自闭合 `<body/>` 或畸形章节——Ksoup 容错解析仍可产出 body 树并成功重放，但正则替换失败）。
+   - 影响：产物正文未变而附件偏移与章指纹按重放文本计算，读回时笔记错位或触发重定位；弹注标记路径同样依赖 `replaceBody`，失败时未在坐标层整体退回原书空间。
+   - 建议：`out == null` 时把 `replayed = null` 退回原书空间，或整章跳过定位并计数，确保“是否重放”与实际写入产物的字节一致。
+
+2. **[低] 导出后临时文件清理仍只匹配旧前缀 `revised-`，新前缀 `export-` / `annotations-` 清理失效**
+   - 位置：`app/src/main/java/orilumn/reader/host/AndroidFileManagerHost.kt:556-565`（创建与过期清理见 `:468-491`）、`desktopApp/src/main/kotlin/orilumn/reader/desktop/DesktopFileManagerHost.kt:550-559`（创建与过期清理见 `:462-485`）。
+   - 依据：复制完成后的清理块仍判断 `file.name.startsWith("revised-")`，而临时文件现用 `export-` 与 `annotations-` 前缀；且该块整体被 `if (request.applyTextRevisions)` 包住，仅开「导出笔记」或仅导出批注集合时不会进入。过期清理 `cleanExpiredTempArtifacts()` 已包含三种前缀，但只在下一次创建导出/集合临时文件时触发且超过 1 小时 TTL。
+   - 影响：本地导出后的临时副本与批注集合 JSON 在 `transferTempDir()` 残留至下一次导出且超过 1 小时；属于临时文件/隐私清理缺陷，不影响导出内容正确性。
+   - 建议：复制后按 `export-` / `annotations-` 前缀删除本次临时源，并移除外层 `applyTextRevisions` 门控（或按实际请求类型判断）。
+
+3. **[低] EPUB CFI 解析把谓词内冒号当偏移分隔符，且未校验谓词 `]` 闭合**
+   - 位置：`common/src/commonMain/kotlin/orilumn/reader/data/epub/EpubCfi.kt:48-63`。
+   - 依据：第 50 行先对完整 part 做 `indexOf(':')`，之后才寻找 `[` 跳过谓词；谓词中含冒号（如 `/2[epub:type=note]/4/2`）会被误当偏移分隔符而拒绝。第 59-60 行只截取 `[` 前数字，未校验后续存在闭合 `]`，`/2[foo` 这类畸形串会被接受。
+   - 影响：带冒号谓词的合法 CFI 被拒（当前多数调用方退摘要兜底）；未闭合谓词的畸形 CFI 未被拒绝，可能让结构定位走错路径，摘录校验通常能兜住。
+   - 建议：先定位谓词区间并验证闭合后再找冒号，补充含冒号谓词与未闭合 `[` 的测试。
+
+### 7.2 低风险观察（尚不构成已确认缺陷）
+
+1. **`NoteMarkup.withAsides` 未重链旧子节点的 `parent`**（`engine-skia/src/commonMain/kotlin/orilumn/reader/engine/epub/NoteMarkup.kt:83-88`）：`root.copyNode(children = root.children + asides)` 只给新增 `aside` 设置 `parent`，原 children 的 `parent` 仍指向旧 root。当前唯一调用点是导出序列化（`BookEpubExporter.kt:342`），不读取 `parent`；若后续把该树交给依赖 `parent` 链的排版/样式代码，可能出现祖先链断裂。
+2. **`EpubZipWriter` 仅对 additions 与原条目去重，不对 additions 内部归一化去重**（`common/src/commonMain/kotlin/orilumn/reader/data/epub/EpubZipWriter.kt:34-38, 56-66`）：当前唯一调用方只追加一个附件条目，现实不可达，属接口级潜在风险。
+3. **`importAnnotationsFromAttachment` 注释承诺失败返回 null，但函数内部无 try/catch**（`common/src/commonMain/kotlin/orilumn/reader/data/annotation/AnnotationReadback.kt:16-18, 29-49`）：异常依赖两端宿主 `runCatching` 包裹才满足“不阻塞开书”；当前调用链安全，新增调用方若按注释直接调用可能中断开书。
+
+### 7.3 已核对未发现问题的重点区域
+
+- 数据层合并/读回/重定位：`AnnotationMerge.kt`、`AnnotationReadback.kt`、`AnnotationRelocation.kt`、`LibraryDb` 的 uuid/墓碑/读回步骤、`CalibreImport.kt`、`CalibreServer.kt`、`CalibreSync.kt`；先拉后推、拉失败即止、墓碑推送、防复活与时间戳仲裁与文档口径一致。
+- 引擎导出与定位核心：`CalibreCollectionExporter.kt`、`CalibreCfiGenerator.kt`、`CalibrePositionResolver.kt`、`ChapterAnchorMap.kt`、`NoteMarkup.kt`、`TextNodeOrder.kt`；标记插入位移、aside 隐藏、章指纹与读回口径一致；`HtmlTreeConverter` CFI 分歧守卫与测试口径一致。
+- 迁移与持久化：`22.sqm`–`25.sqm`、`Annotations.sq`、`DeletedAnnotations.sq`、`ImportedAnnotations.sq`、`BookSourceLinks.sq`、`ShelfStore` 补列登记、`STRUCTURE_VERSION = 6` 与 aside 隐藏语义同步。
+- 设置与入口接线：`ReaderSettings.exportNotes` 默认 `true`、持久化、`SettingsScope` 全局登记、书架/文件管理器/网络服务透传、两端导出与同步入口接线，以及非版式字段归一化处理均一致。
+- 层级与样式规则：新逻辑以 `CalibreChapterSource` 接口隔离数据层与排版层，弹注 aside 隐藏规则通过 `HiddenCheck` 注入，未发现越层直接依赖或新的读者层 CSS 优先级冲突。
+- 文档与版本：两份设计文档、CHANGELOG 描述一致；本分支未做发版 bump，版本号/tag/README 下载链接规则未被破坏。
+
+### 7.4 实际运行验证结果
+
+- `./gradlew :common:jvmTest :shared-ui:jvmTest :desktopApp:test --rerun-tasks --console=plain`：BUILD SUCCESSFUL；common 1841 项、shared-ui 970 项、桌面 98 项，合计 **2909 项，0 失败**（7 项 skipped：shared-ui 3、桌面 4）。
+- `./gradlew :engine-skia:jvmTest --tests BookEpubExporterTest --tests NoteMarkupTest --tests ChapterAnchorMapTest`：BUILD SUCCESSFUL，33 项全通过（16 + 6 + 11）。
+- `./gradlew :app:compileDebugKotlin --console=plain`：BUILD SUCCESSFUL（任务 `UP-TO-DATE`，非从零重新编译）。
+
+未验证项：未重跑 `engine-skia` 全量测试，未在本轮复核既有 25 项字体环境性失败基线；未执行完整 `assembleDebug`/真机安装验证；未对真实 Calibre 内容服务器或 `calibredb annotations` 做端到端联调；上述缺陷未编写复现测试（只读审查，未改代码）。

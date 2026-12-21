@@ -76,13 +76,36 @@ fun parseCalibreGetHref(href: String): CalibreBookIdentity? = runCatching {
     CalibreBookIdentity(bookId, libraryId)
 }.getOrNull()
 
-/** 拉取 URL：`{base}/book-get-annotations/{libraryId}/{bookId}-{fmt}`。 */
-fun calibreAnnotationsGetUrl(baseUrl: String, libraryId: String, bookId: Long, format: String = "EPUB"): String =
-    "${baseUrl.trimEnd('/')}/book-get-annotations/$libraryId/$bookId-$format"
+/** 拉取 URL：`{root}/book-get-annotations/{libraryId}/{bookId}-{fmt}`。 */
+fun calibreAnnotationsGetUrl(root: String, libraryId: String, bookId: Long, format: String = "EPUB"): String =
+    "${root.trimEnd('/')}/book-get-annotations/$libraryId/$bookId-$format"
 
-/** 推送 URL：`{base}/book-update-annotations/{libraryId}/{bookId}/{fmt}`。 */
-fun calibreAnnotationsUpdateUrl(baseUrl: String, libraryId: String, bookId: Long, format: String = "EPUB"): String =
-    "${baseUrl.trimEnd('/')}/book-update-annotations/$libraryId/$bookId/$format"
+/** 推送 URL：`{root}/book-update-annotations/{libraryId}/{bookId}/{fmt}`。 */
+fun calibreAnnotationsUpdateUrl(root: String, libraryId: String, bookId: Long, format: String = "EPUB"): String =
+    "${root.trimEnd('/')}/book-update-annotations/$libraryId/$bookId/$format"
+
+/**
+ * 从书库源地址（OPDS feed URL）推导服务器根地址：批注接口注册在服务器根
+ * （照 Calibre master 的 srv 路由核对），而书库源存的是 feed 地址——取 feed 路径的
+ * 挂载前缀（去掉最后一段）拼到 origin 上：
+ * - `http://h/opds`、`http://h/`、`http://h` → `http://h`（直连，接口在根）；
+ * - `http://h/calibre/opds` → `http://h/calibre`（保留前缀的代理：代理需把前缀
+ *   转给 Calibre，接口随前缀走）。
+ * 查询与锚点丢弃（接口不需要）。无 scheme 的原样去尾斜杠返回（防御；库源建时已归一化）。
+ */
+fun calibreServerRoot(feedUrl: String): String {
+    val noQuery = feedUrl.trim().substringBefore('?').substringBefore('#')
+    val schemeEnd = noQuery.indexOf("://")
+    if (schemeEnd < 0) return noQuery.trimEnd('/')
+    val origin = noQuery.substring(0, schemeEnd + 3)
+    val rest = noQuery.substring(schemeEnd + 3)
+    val slash = rest.indexOf('/')
+    if (slash < 0) return noQuery
+    val host = rest.substring(0, slash)
+    val path = rest.substring(slash).trimEnd('/')
+    if (path.isEmpty()) return origin + host
+    return origin + host + path.substring(0, path.lastIndexOf('/'))
+}
 
 /**
  * 解析拉取响应为笔记 + 墓碑（书内附件同一套记录文法）。整份坏（不是对象、键对不上、

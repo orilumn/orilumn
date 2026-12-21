@@ -17,9 +17,10 @@ import orilumn.reader.io.Logger
 private const val LOG_TAG = "Orilumn.Calibre"
 
 /**
- * Calibre 批注导入编排（可行性分析 §5 P4-4 / P4-5）：两条入口——开书读书内
+ * Calibre 批注导入编排（可行性分析 §5 P4-4 / P4-5）：两条文件入口——开书读书内
  * `META-INF/calibre_bookmarks.txt`（[importCalibreAnnotations]），或用户选一个
- * 离线集合文件（[importCalibreCollection]，§2.5）——都汇到同一条对账核心：
+ * 离线集合文件（[importCalibreCollection]，§2.5）——外加内容服务器拉取
+ * （[CalibreSync] 的 pull，§2.5 接口），都汇到同一条对账核心：
  * 逐条定位 → 与自有附件同一套合并规则对账本地笔记 → 写库。**只读互通**：
  * 绝不回写 Calibre 文件；导入的笔记就是普通本地笔记（可看、可改、可删），
  * 删除留墓碑、随自有附件继续向外传播。
@@ -87,9 +88,9 @@ suspend fun importCalibreCollection(
 
 /**
  * 对账核心：已解析的 Calibre 笔记 → 逐条定位 → 与自有附件同一套合并规则 → 写库。
- * 书内附件与集合文件两条入口共用；幂等与失败策略见文件头。
+ * 书内附件、集合文件与内容服务器（[CalibreSync] 的拉取）几条入口共用；幂等与失败策略见文件头。
  */
-private suspend fun importCalibreBookmarks(
+internal suspend fun importCalibreBookmarks(
     db: LibraryDb,
     bookId: Long,
     bookmarks: CalibreBookmarks,

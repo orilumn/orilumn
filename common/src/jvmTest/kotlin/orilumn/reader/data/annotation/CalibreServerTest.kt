@@ -86,6 +86,19 @@ class CalibreServerTest {
         )
     }
 
+    @Test
+    fun serverRootFromFeedUrl() {
+        // 直连：feed 在 /opds、根、或裸主机——接口都在服务器根。
+        assertEquals("http://h:8080", calibreServerRoot("http://h:8080/opds"))
+        assertEquals("http://h:8080", calibreServerRoot("http://h:8080/opds/"))
+        assertEquals("http://h:8080", calibreServerRoot("http://h:8080/"))
+        assertEquals("http://h:8080", calibreServerRoot("http://h:8080"))
+        // 保留前缀的代理：挂载前缀保留，接口随前缀走。
+        assertEquals("http://h/calibre", calibreServerRoot("http://h/calibre/opds"))
+        // 查询与锚点丢弃。
+        assertEquals("http://h:8080", calibreServerRoot("http://h:8080/opds?with_books=0#x"))
+    }
+
     // ---- parseCalibreServerAnnotations ----
 
     private fun response(vararg records: String): ByteArray =

@@ -3,6 +3,7 @@ package orilumn.reader.engine.epub
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.epub.CalibreCollectionRecord
 import orilumn.reader.data.epub.EpubParser
+import orilumn.reader.data.epub.EpubResourceReader
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.data.epub.buildCalibreCollection
 import orilumn.reader.engine.BoxChapterLayouter
@@ -31,7 +32,8 @@ import orilumn.reader.io.Logger
  * 章级放弃（整章笔记丢弃 + 日志）：章不在目录里 / 章读不出 / 解析失败。
  * 守卫不过（`cfiDivergence` / `bodyStep != 4`）只是**章级不生成 CFI**，笔记退摘录照写。
  *
- * 墓碑不写（Calibre 导入见 `removed:true` 整份拒绝；删除传播走自有附件与 P5 服务器）。
+ * 墓碑不写（Calibre 导入见 `removed:true` 整份拒绝；删除传播走自有附件与 P5 服务器
+ * ——[exportRecords] 供服务器推送共用本章循环，墓碑由同步编排侧另配）。
  * 笔记为空返回 null（调用方提示「没有可导出的笔记」）。
  *
  * 属于排版层（上）+ 数据层的衔接处：章解析、轻排版与 CFI 生成走排版层，
@@ -54,92 +56,121 @@ object CalibreCollectionExporter {
         return runCatching {
             ZipEpubResourceReader(sourcePath).use { reader ->
                 val book = EpubParser().parse(reader)
-                val byChapter = annotations.groupBy { it.chapter }
-                val converter = HtmlTreeConverter(preserveSource = true)
-                val records = ArrayList<CalibreCollectionRecord>()
-                var skipped = 0
-                for (chapter in byChapter.keys.sorted()) {
-                    val chapterAnnos = byChapter[chapter].orEmpty()
-                    val href = book.spine.getOrNull(chapter)?.href
-                    if (href == null) {
-                        skipped += dropChapter(LOG_CHAPTER_MISSING, chapter, chapterAnnos.size)
-                        continue
-                    }
-                    val xhtml = reader.readText(href)
-                    if (xhtml == null) {
-                        skipped += dropChapter(LOG_CHAPTER_UNREADABLE, chapter, chapterAnnos.size)
-                        continue
-                    }
-                    val parsed = converter.convertWithStyles(xhtml)
-                    if (parsed == null) {
-                        skipped += dropChapter(LOG_CHAPTER_UNREADABLE, chapter, chapterAnnos.size)
-                        continue
-                    }
-                    val bundle = ImportStructures.collectChapterCssTexts(
-                        reader,
-                        href,
-                        parsed,
-                        ImportStructures.IMPORT_VIEWPORT,
-                    )
-                    val light = BoxChapterLayouter().prepareLight(
-                        parsed.tree,
-                        bundle,
-                        ImportStructures.IMPORT_PROFILE,
-                        CONTENT_W,
-                        ChapterStructureCache(),
-                        CONTENT_H,
-                    )
-                    val projection = light.chapterTextProjection().text
-                    // 守卫两关都过才生成 CFI；不过只是本章退摘录（笔记照写、无位置）。
-                    val canCfi = !parsed.cfiDivergence && parsed.bodyStep == 4
-                    if (!canCfi) {
-                        Logger.w(
-                            LOG_TAG,
-                            "cfi guard off ch=$chapter (divergence=${parsed.cfiDivergence} bodyStep=${parsed.bodyStep}): " +
-                                "records without position",
-                        )
-                    }
-                    val gen = if (canCfi) CalibreCfiGenerator(light) else null
-                    for (a in chapterAnnos.sortedWith(compareBy({ it.charStart }, { it.charEnd }, { it.uuid.orEmpty() }))) {
-                        val uuid = a.uuid
-                        if (uuid == null) {
-                            // 防御：uuid 回填后恒非空；真没有身份就没法对账，弃那条。
-                            skipped++
-                            Logger.w(LOG_TAG, "record skipped (no uuid) ch=$chapter [$a.charStart,${a.charEnd})")
-                            continue
-                        }
-                        val g = gen?.generate(a.charStart, a.charEnd)
-                        val text = g?.highlightedText
-                            ?: projection.sliceClamped(a.charStart, a.charEnd)
-                        if (g == null && text.isBlank()) {
-                            // 没有位置也没有内容证据：宁可不写也不错写。
-                            skipped++
-                            Logger.w(LOG_TAG, "record skipped (no cfi, blank excerpt) uuid=$uuid ch=$chapter")
-                            continue
-                        }
-                        records += CalibreCollectionRecord(
-                            uuid = uuid,
-                            chapter = chapter,
-                            startCfi = g?.startCfi,
-                            endCfi = g?.endCfi,
-                            highlightedText = text,
-                            note = a.note,
-                            kind = a.kind,
-                            color = a.color,
-                            lineStyle = a.lineStyle,
-                            updatedAt = a.updatedAt,
-                        )
-                    }
-                }
-                if (skipped > 0) {
-                    Logger.w(LOG_TAG, "collection records skipped: $skipped")
-                }
+                val records = buildRecords(reader, book, annotations)
                 buildCalibreCollection(records, bookId)
             }
         }.getOrElse {
             Logger.w(LOG_TAG, "collection export failed book=$bookId ${it::class.simpleName}: ${it.message}")
             null
         }
+    }
+
+    /**
+     * 服务器推送用（可行性分析 §5 P5-2）：与集合导出**同一把尺**的全量记录列表
+     * （章循环、守卫、CFI 生成、摘录兜底、跳过规则全同），墓碑与请求体由同步编排侧
+     * （[orilumn.reader.data.annotation.pushCalibreAnnotations]）组装。
+     * 笔记为空回空列表（调用方据墓碑有无决定推不推）；包读不出回 null。
+     */
+    fun exportRecords(
+        sourcePath: String,
+        annotations: List<Annotation>,
+    ): List<CalibreCollectionRecord>? = runCatching {
+        ZipEpubResourceReader(sourcePath).use { reader ->
+            val book = EpubParser().parse(reader)
+            buildRecords(reader, book, annotations)
+        }
+    }.getOrElse {
+        Logger.w(LOG_TAG, "record export failed ${it::class.simpleName}: ${it.message}")
+        null
+    }
+
+    /** 章循环（两条出口共用）：按章分组 → 解析/轻排版 → 守卫 → 逐条 CFI/摘录 → 记录列表。 */
+    private fun buildRecords(
+        reader: EpubResourceReader,
+        book: orilumn.reader.data.epub.EpubBook,
+        annotations: List<Annotation>,
+    ): List<CalibreCollectionRecord> {
+        val byChapter = annotations.groupBy { it.chapter }
+        val converter = HtmlTreeConverter(preserveSource = true)
+        val records = ArrayList<CalibreCollectionRecord>()
+        var skipped = 0
+        for (chapter in byChapter.keys.sorted()) {
+            val chapterAnnos = byChapter[chapter].orEmpty()
+            val href = book.spine.getOrNull(chapter)?.href
+            if (href == null) {
+                skipped += dropChapter(LOG_CHAPTER_MISSING, chapter, chapterAnnos.size)
+                continue
+            }
+            val xhtml = reader.readText(href)
+            if (xhtml == null) {
+                skipped += dropChapter(LOG_CHAPTER_UNREADABLE, chapter, chapterAnnos.size)
+                continue
+            }
+            val parsed = converter.convertWithStyles(xhtml)
+            if (parsed == null) {
+                skipped += dropChapter(LOG_CHAPTER_UNREADABLE, chapter, chapterAnnos.size)
+                continue
+            }
+            val bundle = ImportStructures.collectChapterCssTexts(
+                reader,
+                href,
+                parsed,
+                ImportStructures.IMPORT_VIEWPORT,
+            )
+            val light = BoxChapterLayouter().prepareLight(
+                parsed.tree,
+                bundle,
+                ImportStructures.IMPORT_PROFILE,
+                CONTENT_W,
+                ChapterStructureCache(),
+                CONTENT_H,
+            )
+            val projection = light.chapterTextProjection().text
+            // 守卫两关都过才生成 CFI；不过只是本章退摘录（笔记照写、无位置）。
+            val canCfi = !parsed.cfiDivergence && parsed.bodyStep == 4
+            if (!canCfi) {
+                Logger.w(
+                    LOG_TAG,
+                    "cfi guard off ch=$chapter (divergence=${parsed.cfiDivergence} bodyStep=${parsed.bodyStep}): " +
+                        "records without position",
+                )
+            }
+            val gen = if (canCfi) CalibreCfiGenerator(light) else null
+            for (a in chapterAnnos.sortedWith(compareBy({ it.charStart }, { it.charEnd }, { it.uuid.orEmpty() }))) {
+                val uuid = a.uuid
+                if (uuid == null) {
+                    // 防御：uuid 回填后恒非空；真没有身份就没法对账，弃那条。
+                    skipped++
+                    Logger.w(LOG_TAG, "record skipped (no uuid) ch=$chapter [$a.charStart,${a.charEnd})")
+                    continue
+                }
+                val g = gen?.generate(a.charStart, a.charEnd)
+                val text = g?.highlightedText
+                    ?: projection.sliceClamped(a.charStart, a.charEnd)
+                if (g == null && text.isBlank()) {
+                    // 没有位置也没有内容证据：宁可不写也不错写。
+                    skipped++
+                    Logger.w(LOG_TAG, "record skipped (no cfi, blank excerpt) uuid=$uuid ch=$chapter")
+                    continue
+                }
+                records += CalibreCollectionRecord(
+                    uuid = uuid,
+                    chapter = chapter,
+                    startCfi = g?.startCfi,
+                    endCfi = g?.endCfi,
+                    highlightedText = text,
+                    note = a.note,
+                    kind = a.kind,
+                    color = a.color,
+                    lineStyle = a.lineStyle,
+                    updatedAt = a.updatedAt,
+                )
+            }
+        }
+        if (skipped > 0) {
+            Logger.w(LOG_TAG, "collection records skipped: $skipped")
+        }
+        return records
     }
 
     private const val CONTENT_W = 1600

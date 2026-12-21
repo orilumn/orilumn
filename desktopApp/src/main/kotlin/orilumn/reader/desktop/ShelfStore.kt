@@ -84,6 +84,9 @@ private val AddedColumns = listOf(
         "positionUnverified",
         "ALTER TABLE annotations ADD COLUMN positionUnverified INTEGER NOT NULL DEFAULT 0;",
     ),
+    // v26 的绑定补齐列（批注同步用）：漏登记时旧库盖章过头会撞「no column named libraryId」。
+    AddedColumn("book_source_links", "libraryId", "ALTER TABLE book_source_links ADD COLUMN libraryId TEXT;"),
+    AddedColumn("book_source_links", "remoteBookId", "ALTER TABLE book_source_links ADD COLUMN remoteBookId TEXT;"),
     // v17 / v18 的字体宽度与字重列：历史上漏登记，旧库盖章过头时会撞「no column named weightClass」。
     AddedColumn(
         "font_faces",
@@ -361,8 +364,14 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     override fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
         requireDb().observeSourceRemoteIds(sourceId)
 
-    override suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) =
-        requireDb().recordSourceLink(bookId, sourceId, remoteId, format)
+    override suspend fun recordSourceLink(
+        bookId: Long,
+        sourceId: Long,
+        remoteId: String,
+        format: String?,
+        libraryId: String?,
+        remoteBookId: String?,
+    ) = requireDb().recordSourceLink(bookId, sourceId, remoteId, format, libraryId, remoteBookId)
 
     override suspend fun allBooks(): List<ShelfBook> = requireDb().allBooks().map { it.toShelf() }
 

@@ -76,6 +76,27 @@ class LibraryDbTest {
         }
     }
 
+    /**
+     * 25.sqm（v26）给 book_source_links 加 libraryId/remoteBookId 列：伪装旧库退回版本时
+     * 这两列必须一并退掉（否则一路迁到最新会撞 "duplicate column name"）；表本身已被退掉
+     * （dropBookTagTables 一类）时无动作——20.sqm 重建的是旧形态，25.sqm 会顺手把列补上。
+     */
+    private fun dropV26IdentityColumns(driver: JdbcSqliteDriver) {
+        val cols = driver.executeQuery(
+            null,
+            "PRAGMA table_info(book_source_links);",
+            { cursor ->
+                QueryResult.Value(buildList { while (cursor.next().value) add(cursor.getString(1) ?: "") })
+            },
+            0,
+        ) { }.value
+        for (col in listOf("libraryId", "remoteBookId")) {
+            if (col in cols) {
+                driver.execute(null, "ALTER TABLE book_source_links DROP COLUMN $col;", 0)
+            }
+        }
+    }
+
     @Test
     fun crudRoundTrip() = runBlocking {
         val db = freshDb()
@@ -1444,6 +1465,7 @@ class LibraryDbTest {
         )
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV26IdentityColumns(driver)
         driver.execute(null, "PRAGMA user_version = 21;", 0)
 
         OrilumnDb.Schema.migrate(driver, 21, OrilumnDb.Schema.version)
@@ -1496,6 +1518,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE annotations DROP COLUMN uuid;", 0)
         driver.execute(null, "DROP TABLE deleted_annotations;", 0)
         dropV24Objects(driver)
+        dropV26IdentityColumns(driver)
         driver.execute(null, "PRAGMA user_version = 22;", 0)
         OrilumnDb.Schema.migrate(driver, 22, OrilumnDb.Schema.version)
 
@@ -1605,6 +1628,7 @@ class LibraryDbTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
         dropV24Objects(driver)
+        dropV26IdentityColumns(driver)
         driver.execute(null, "PRAGMA user_version = 23;", 0)
         OrilumnDb.Schema.migrate(driver, 23, OrilumnDb.Schema.version)
 
@@ -1630,6 +1654,7 @@ class LibraryDbTest {
                 "VALUES (1, 0, 0, 3, 'highlight', 1, 1);",
             0,
         )
+        dropV26IdentityColumns(driver)
         driver.execute(null, "PRAGMA user_version = 24;", 0)
         OrilumnDb.Schema.migrate(driver, 24, OrilumnDb.Schema.version)
 
@@ -1645,6 +1670,37 @@ class LibraryDbTest {
             assertTrue(db.annotationsForChapter(1L, 0).single().positionUnverified)
             db.setPositionUnverified(old.id, false)
             assertFalse(db.annotationsForChapter(1L, 0).single().positionUnverified)
+        }
+    }
+
+    @Test
+    fun migrate25AddsLinkIdentityColumns() {
+        // 用最新 schema 建库后把身份两列退掉、塞一条老绑定、版本退回 25，模拟真实的 25→26 升级。
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OrilumnDb.Schema.create(driver)
+        dropV26IdentityColumns(driver)
+        driver.execute(
+            null,
+            "INSERT INTO book_source_links(bookId, sourceId, remoteId, format, linkedAt) " +
+                "VALUES (1, 1, 'urn:uuid:old', 'epub', 1);",
+            0,
+        )
+        driver.execute(null, "PRAGMA user_version = 25;", 0)
+        OrilumnDb.Schema.migrate(driver, 25, OrilumnDb.Schema.version)
+
+        val db = LibraryDb(OrilumnDb(driver))
+        runBlocking {
+            // 老绑定还在，身份列为 null——同步入口对它不可用（提示重新下载）。
+            val link = requireNotNull(db.sourceLink(1L, 1L))
+            assertEquals("urn:uuid:old", link.remoteId)
+            assertNull(link.libraryId)
+            assertNull(link.remoteBookId)
+            // 新写入带身份可往返（批注同步的入口条件）。
+            db.recordSourceLink(1L, 1L, "urn:uuid:new", "epub", libraryId = "lib-1", remoteBookId = "42")
+            val updated = requireNotNull(db.sourceLink(1L, 1L))
+            assertEquals("urn:uuid:new", updated.remoteId)
+            assertEquals("lib-1", updated.libraryId)
+            assertEquals("42", updated.remoteBookId)
         }
     }
 }

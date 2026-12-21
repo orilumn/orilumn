@@ -97,12 +97,18 @@ class BookRepository(
     suspend fun updateSourceLastFeed(sourceId: Long, url: String) =
         db.updateSourceLastFeed(sourceId, url)
 
-    // ---- 远程书绑定（schema v21） ----
+    // ---- 远程书绑定（schema v21；库号/书号列见 25.sqm） ----
 
     fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> = db.observeSourceRemoteIds(sourceId)
 
-    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) =
-        db.recordSourceLink(bookId, sourceId, remoteId, format)
+    suspend fun recordSourceLink(
+        bookId: Long,
+        sourceId: Long,
+        remoteId: String,
+        format: String?,
+        libraryId: String? = null,
+        remoteBookId: String? = null,
+    ) = db.recordSourceLink(bookId, sourceId, remoteId, format, libraryId, remoteBookId)
 
     // ---- Reading progress (SQLDelight；S34a) ----
 

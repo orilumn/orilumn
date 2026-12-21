@@ -14,6 +14,7 @@ actual fun createOpdsHttpTransport(): OpdsHttpTransport = JvmOpdsHttpTransport()
 private const val TEXT_ACCEPT =
     "application/atom+xml, application/opds+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
 private const val BINARY_ACCEPT = "image/*,*/*;q=0.8"
+private const val JSON_ACCEPT = "application/json, */*;q=0.8"
 
 /** 下载循环的内部产出（字节数、最终地址），由外层 fold 成 [OpdsDownloadResult]。 */
 private data class DownloadOutcome(val bytes: Long, val url: String)
@@ -34,6 +35,37 @@ private class JvmOpdsHttpTransport : OpdsHttpTransport {
                         status = connection.responseCode,
                         body = body,
                         contentType = contentType,
+                        finalUrl = current,
+                    )
+                }
+            }.fold(
+                onSuccess = { OpdsHttpResult.Success(it) },
+                onFailure = { OpdsHttpResult.Failure(it.message ?: "请求失败") },
+            )
+        }
+
+    override suspend fun post(
+        url: String,
+        username: String?,
+        password: String?,
+        body: String,
+        contentType: String,
+    ): OpdsHttpResult =
+        withContext(Dispatchers.IO) {
+            val payload = body.encodeToByteArray()
+            runCatching {
+                execute(url, username, password, JSON_ACCEPT, method = "POST", body = payload, contentType = contentType) {
+                    connection, current ->
+                    val responseContentType = connection.contentType
+                    val text = runCatching {
+                        connection.inputStream.use { stream ->
+                            String(stream.readBytes(), charset(contentTypeName(responseContentType)))
+                        }
+                    }.getOrDefault("")
+                    OpdsHttpResponse(
+                        status = connection.responseCode,
+                        body = text,
+                        contentType = responseContentType,
                         finalUrl = current,
                     )
                 }
@@ -92,12 +124,16 @@ private class JvmOpdsHttpTransport : OpdsHttpTransport {
             )
         }
 
-    /** 重定向/超时/认证共用循环：只有最终 2xx 才回调 [handle]（拿到连接与最终地址）；失败抛 [TransportFailure]。 */
+    /** 重定向/超时/认证共用循环：只有最终 2xx 才回调 [handle]（拿到连接与最终地址）；失败抛 [TransportFailure]。
+     * POST 时带请求体（重定向后按同方法同体重发）。 */
     private suspend fun <T> execute(
         initialUrl: String,
         username: String?,
         password: String?,
         accept: String,
+        method: String = "GET",
+        body: ByteArray? = null,
+        contentType: String? = null,
         handle: suspend (connection: HttpURLConnection, finalUrl: String) -> T,
     ): T {
         var current = initialUrl
@@ -105,7 +141,7 @@ private class JvmOpdsHttpTransport : OpdsHttpTransport {
         try {
             while (true) {
                 val connection = (URL(current).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
+                    requestMethod = method
                     instanceFollowRedirects = false
                     connectTimeout = 10_000
                     readTimeout = 20_000
@@ -116,8 +152,14 @@ private class JvmOpdsHttpTransport : OpdsHttpTransport {
                         val token = "${username.orEmpty()}:${password.orEmpty()}".encodeUtf8().base64()
                         setRequestProperty("Authorization", "Basic $token")
                     }
+                    if (body != null) {
+                        doOutput = true
+                        if (contentType != null) setRequestProperty("Content-Type", contentType)
+                        setRequestProperty("Content-Length", body.size.toString())
+                    }
                 }
                 try {
+                    if (body != null) connection.outputStream.use { it.write(body) }
                     val code = connection.responseCode
                     if (code in 300..399) {
                         val location = connection.getHeaderField("Location")

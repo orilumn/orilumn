@@ -75,6 +75,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import orilumn.reader.data.annotation.parseCalibreGetHref
 import orilumn.reader.data.opds.OpdsClient
 import orilumn.reader.data.opds.OpdsCoverStore
 import orilumn.reader.data.opds.OpdsDownloadResult
@@ -516,6 +517,8 @@ internal fun RemoteLibraryPage(
     fun startDownload(source: BookSource, entry: OpdsEntry) {
         val remoteId = entry.id ?: return
         val epub = entry.epubAcquisition ?: return
+        // 下载链接里能解出远端书身份（Calibre 库号/书号）就随绑定记下来，批注同步靠它找书。
+        val identity = parseCalibreGetHref(epub.href)
         val key = downloadKey(source.id, remoteId)
         val running = jobs[key]
         if (running != null && running.isActive) {
@@ -544,6 +547,7 @@ internal fun RemoteLibraryPage(
                 val outcome = downloader.run(
                     sourceId = source.id,
                     remoteId = remoteId,
+                    bookIdentity = identity,
                     onDuplicate = { scanned ->
                         val deferred = CompletableDeferred<Boolean>()
                         dupQueue += DupConfirm(scanned.title, deferred)

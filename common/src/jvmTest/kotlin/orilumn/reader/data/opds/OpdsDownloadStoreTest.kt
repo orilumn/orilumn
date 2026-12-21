@@ -41,6 +41,14 @@ class OpdsDownloadStoreTest {
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Failure("本用例用不到 getBytes")
 
+            override suspend fun post(
+                url: String,
+                username: String?,
+                password: String?,
+                body: String,
+                contentType: String,
+            ): OpdsHttpResult = OpdsHttpResult.Failure("本用例用不到 post")
+
             override suspend fun download(
                 url: String,
                 username: String?,

@@ -188,4 +188,121 @@ class OpdsHttpTransportTest {
         assertTrue(failure is OpdsDownloadResult.Failure)
         assertTrue((failure as OpdsDownloadResult.Failure).message.contains("404"))
     }
+
+    @Test
+    fun jvmTransportPostSendsBodyAndResendsWithSameMethod() = runBlocking {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val requestBody = """{"highlight":[]}"""
+        val responseBody = """{"ok":true}"""
+        val requests = mutableListOf<List<String>>()
+        val bodies = mutableListOf<String>()
+        val worker = thread(isDaemon = true, name = "opds-post-test-server") {
+            try {
+                repeat(2) { index ->
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        val lines = mutableListOf<String>()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            lines += line
+                        }
+                        val length = lines.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                            ?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+                        val buf = CharArray(length)
+                        var read = 0
+                        while (read < length) {
+                            val n = reader.read(buf, read, length - read)
+                            if (n < 0) break
+                            read += n
+                        }
+                        synchronized(requests) {
+                            requests += lines
+                            bodies += String(buf.copyOfRange(0, read))
+                        }
+                        val out = socket.getOutputStream()
+                        if (index == 0) {
+                            out.write(
+                                ("HTTP/1.1 302 Found\r\n" +
+                                    "Location: /final\r\n" +
+                                    "Content-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1),
+                            )
+                        } else {
+                            val bytes = responseBody.toByteArray(Charsets.UTF_8)
+                            out.write(
+                                ("HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: application/json\r\n" +
+                                    "Content-Length: ${bytes.size}\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1),
+                            )
+                            out.write(bytes)
+                        }
+                        out.flush()
+                    }
+                }
+            } finally {
+                runCatching { server.close() }
+            }
+        }
+
+        val transport = createOpdsHttpTransport()
+        val result = transport.post(
+            "http://127.0.0.1:$port/book-update-annotations/lib/42/EPUB",
+            "alice", "pw", requestBody, "application/json",
+        )
+        worker.join(5000)
+
+        // 成功：响应体按文本解出、最终地址是重定向后的。
+        assertTrue(result is OpdsHttpResult.Success)
+        val ok = result as OpdsHttpResult.Success
+        assertEquals(responseBody, ok.response.body)
+        assertEquals("http://127.0.0.1:$port/final", ok.response.finalUrl)
+        assertEquals(2, requests.size)
+        assertEquals("POST /book-update-annotations/lib/42/EPUB HTTP/1.1", requests[0].first())
+        // 重定向后按同方法重发（不是 GET）。
+        assertEquals("POST /final HTTP/1.1", requests[1].first())
+        // 认证两程都带；Content-Type 声明；请求体一字节不差送达（重发也带同体）。
+        assertTrue(requests[0].any { it.equals("Authorization: Basic YWxpY2U6cHc=", ignoreCase = true) })
+        assertTrue(requests[1].any { it.equals("Authorization: Basic YWxpY2U6cHc=", ignoreCase = true) })
+        assertTrue(requests[0].any { it.equals("Content-Type: application/json", ignoreCase = true) })
+        assertEquals(requestBody, bodies[0])
+        assertEquals(requestBody, bodies[1])
+    }
+
+    @Test
+    fun jvmTransportPostFailureHasStatusCode() = runBlocking {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val worker = thread(isDaemon = true, name = "opds-post-fail-server") {
+            try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    socket.getOutputStream().write(
+                        ("HTTP/1.1 403 Forbidden\r\n" +
+                            "Content-Length: 0\r\n" +
+                            "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1),
+                    )
+                    socket.getOutputStream().flush()
+                }
+            } finally {
+                runCatching { server.close() }
+            }
+        }
+
+        val transport = createOpdsHttpTransport()
+        val result = transport.post("http://127.0.0.1:$port/deny", null, null, "{}", "application/json")
+        worker.join(5000)
+
+        // 非 2xx（写权限不足等）：Failure 带状态码文案，不抛。
+        assertTrue(result is OpdsHttpResult.Failure)
+        assertTrue((result as OpdsHttpResult.Failure).message.contains("403"))
+    }
 }

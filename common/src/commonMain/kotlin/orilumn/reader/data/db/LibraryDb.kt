@@ -39,6 +39,21 @@ import kotlinx.coroutines.withContext
 enum class BookSort { Added, Read, Name }
 
 /**
+ * 一条远程书绑定（`book_source_links` 行）：本地书 ↔ 远端条目的对应关系。
+ * `libraryId`/`remoteBookId` 是 Calibre 批注同步要用的库号与书号（迁移 25.sqm 起才有）；
+ * 老绑定或下载时解析不出为 null——书还在、标记还在，只是同步入口对它不可用。
+ */
+data class RemoteBookLink(
+    val bookId: Long,
+    val sourceId: Long,
+    val remoteId: String,
+    val format: String?,
+    val linkedAt: Long,
+    val libraryId: String?,
+    val remoteBookId: String?,
+)
+
+/**
  * S33 跨平台数据层门面：`OrilumnDb`（SQLDelight 生成）的类型安全封装。
  * S34a 接管阅读进度，S34b 接管字体池；Room 已整体移除。
  *
@@ -293,16 +308,38 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         }
     }
 
-    // ---- 远程书绑定（schema v21；迁移见 20.sqm；「已在本地」标记与删源/删书清理） ----
+    // ---- 远程书绑定（schema v21；迁移见 20.sqm；库号/书号列见 25.sqm；「已在本地」标记与删源/删书清理） ----
 
     /** 该源下已导入本地的书的 remoteId 集合（随库变化推送）。 */
     fun observeSourceRemoteIds(sourceId: Long): Flow<Set<String>> =
         sourceLinks.observeRemoteIdsForSource(sourceId).asFlow().mapToList(Dispatchers.IO).map { it.toSet() }
 
     /** 远程书下载导入成功后记绑定；同一本书重复导入会替换旧绑定（主键 book+source）。 */
-    suspend fun recordSourceLink(bookId: Long, sourceId: Long, remoteId: String, format: String?) {
+    suspend fun recordSourceLink(
+        bookId: Long,
+        sourceId: Long,
+        remoteId: String,
+        format: String?,
+        libraryId: String? = null,
+        remoteBookId: String? = null,
+    ) {
         withContext(Dispatchers.IO) {
-            sourceLinks.insertSourceLink(bookId, sourceId, remoteId, format, platformNowMs())
+            sourceLinks.insertSourceLink(bookId, sourceId, remoteId, format, platformNowMs(), libraryId, remoteBookId)
+        }
+    }
+
+    /** 单条绑定（批注同步要用 libraryId/remoteBookId）；无绑定回 null。 */
+    suspend fun sourceLink(bookId: Long, sourceId: Long): RemoteBookLink? = withContext(Dispatchers.IO) {
+        sourceLinks.selectSourceLink(bookId, sourceId).executeAsOneOrNull()?.let { row ->
+            RemoteBookLink(
+                bookId = row.bookId,
+                sourceId = row.sourceId,
+                remoteId = row.remoteId,
+                format = row.format,
+                linkedAt = row.linkedAt,
+                libraryId = row.libraryId,
+                remoteBookId = row.remoteBookId,
+            )
         }
     }
 

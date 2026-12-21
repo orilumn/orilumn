@@ -39,6 +39,19 @@ sealed interface OpdsDownloadResult {
 interface OpdsHttpTransport {
     suspend fun get(url: String, username: String?, password: String?): OpdsHttpResult
 
+    /**
+     * POST 一个文本请求体（Calibre 批注推送等 JSON 接口）：与 [get] 同一套重定向/认证语义，
+     * 重定向后按同方法同体重发；[contentType] 写进 Content-Type（如 `application/json`）。
+     * 响应体按文本解出（服务器 2xx 空响应体也当成功）。
+     */
+    suspend fun post(
+        url: String,
+        username: String?,
+        password: String?,
+        body: String,
+        contentType: String,
+    ): OpdsHttpResult
+
     /** 二进制抓取（logo 图片等）：与 [get] 同一套重定向/认证语义，响应体保留原始字节。 */
     suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult
 

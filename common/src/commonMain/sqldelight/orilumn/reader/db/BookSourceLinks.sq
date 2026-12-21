@@ -1,5 +1,7 @@
--- 远程书绑定（schema v21；迁移见 20.sqm）：OPDS 条目 <id> 与本地 books.id 的对应关系。
+-- 远程书绑定（schema v21；迁移见 20.sqm；库号/书号列见 25.sqm）：OPDS 条目 <id> 与本地 books.id 的对应关系。
 -- 只存绑定，不动 books 表；删源时绑定连带清掉（书保留），删书时绑定连带清掉。
+-- libraryId/remoteBookId 供 Calibre 批注同步用（/book-get-annotations 等接口要库号+书号）；
+-- 老绑定或解析不出时为 null，同步入口不可用。
 
 CREATE TABLE book_source_links(
   bookId INTEGER NOT NULL,
@@ -7,6 +9,8 @@ CREATE TABLE book_source_links(
   remoteId TEXT NOT NULL,
   format TEXT,
   linkedAt INTEGER NOT NULL,
+  libraryId TEXT,
+  remoteBookId TEXT,
   PRIMARY KEY(bookId, sourceId)
 );
 
@@ -15,9 +19,13 @@ CREATE INDEX book_source_links_by_source_remote ON book_source_links(sourceId, r
 observeRemoteIdsForSource:
 SELECT remoteId FROM book_source_links WHERE sourceId = ?;
 
+selectSourceLink:
+SELECT bookId, sourceId, remoteId, format, linkedAt, libraryId, remoteBookId
+FROM book_source_links WHERE bookId = ? AND sourceId = ?;
+
 insertSourceLink:
-INSERT OR REPLACE INTO book_source_links(bookId, sourceId, remoteId, format, linkedAt)
-VALUES (?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO book_source_links(bookId, sourceId, remoteId, format, linkedAt, libraryId, remoteBookId)
+VALUES (?, ?, ?, ?, ?, ?, ?);
 
 deleteSourceLinksForSource:
 DELETE FROM book_source_links WHERE sourceId = ?;

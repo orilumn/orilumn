@@ -1,0 +1,5 @@
+-- 远程书绑定补齐（25→26）：Calibre 批注同步需要库号与书号（可行性分析 §3.7、承接方案绑定表）。
+-- 下载时从 acquisition 链接解析出 libraryId/remoteBookId 写入；老绑定缺这两列，
+-- 批注同步入口对其不可用（重新下载即补齐）。
+ALTER TABLE book_source_links ADD COLUMN libraryId TEXT;
+ALTER TABLE book_source_links ADD COLUMN remoteBookId TEXT;

@@ -35,10 +35,15 @@ class RemoteBookDownloader(
      * 下载并导入一本远程书。[onDuplicate] 在查重命中时调用：回 true 覆盖导入、
      * false 取消本次下载；[onProgress] 上报落盘进度。取消异常原样上抛（结构化取消），
      * 其余异常收进 [RemoteDownloadOutcome.Failed]。
+     *
+     * [bookIdentity] 是从下载链接解出的远端书身份（Calibre 库号/书号，见
+     * [orilumn.reader.data.annotation.parseCalibreGetHref]）：随绑定一并记录，
+     * 批注同步靠它找服务器上的这本书；解不出为 null（只记条目 id，同步入口不可用）。
      */
     suspend fun run(
         sourceId: Long,
         remoteId: String,
+        bookIdentity: orilumn.reader.data.annotation.CalibreBookIdentity? = null,
         onDuplicate: suspend (ScannedShelfBook) -> Boolean = { false },
         onProgress: (written: Long, total: Long?) -> Unit = { _, _ -> },
     ): RemoteDownloadOutcome = try {
@@ -47,7 +52,7 @@ class RemoteBookDownloader(
         if (tempPath == null) {
             RemoteDownloadOutcome.Failed(fetched.message ?: "下载失败")
         } else {
-            importTempFile(tempPath, sourceId, remoteId, onDuplicate)
+            importTempFile(tempPath, sourceId, remoteId, bookIdentity, onDuplicate)
         }
     } catch (ce: CancellationException) {
         throw ce
@@ -61,6 +66,7 @@ class RemoteBookDownloader(
         tempPath: String,
         sourceId: Long,
         remoteId: String,
+        bookIdentity: orilumn.reader.data.annotation.CalibreBookIdentity?,
         onDuplicate: suspend (ScannedShelfBook) -> Boolean,
     ): RemoteDownloadOutcome {
         val file = platformFileOfPath(tempPath)
@@ -71,7 +77,13 @@ class RemoteBookDownloader(
         // 导入后按书名+作者找回书目记录记绑定；找不回（宿主未落库等）不挡「已导入」，
         // 只是少了「已在本地」标记——再下一次会撞查重，不会重复进书。
         repository.allBooks().firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
-            ?.let { repository.recordSourceLink(it.id, sourceId, remoteId, "epub") }
+            ?.let {
+                repository.recordSourceLink(
+                    it.id, sourceId, remoteId, "epub",
+                    libraryId = bookIdentity?.libraryId,
+                    remoteBookId = bookIdentity?.bookId?.toString(),
+                )
+            }
         return RemoteDownloadOutcome.Imported
     }
 }

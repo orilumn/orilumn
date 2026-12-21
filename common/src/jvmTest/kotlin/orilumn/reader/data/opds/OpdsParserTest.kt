@@ -308,6 +308,14 @@ class OpdsParserTest {
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Failure("本用例用不到")
 
+            override suspend fun post(
+                url: String,
+                username: String?,
+                password: String?,
+                body: String,
+                contentType: String,
+            ): OpdsHttpResult = OpdsHttpResult.Failure("本用例用不到 post")
+
             override suspend fun download(
                 url: String,
                 username: String?,
@@ -332,6 +340,14 @@ class OpdsParserTest {
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Failure("本用例用不到")
 
+            override suspend fun post(
+                url: String,
+                username: String?,
+                password: String?,
+                body: String,
+                contentType: String,
+            ): OpdsHttpResult = OpdsHttpResult.Failure("本用例用不到 post")
+
             override suspend fun download(
                 url: String,
                 username: String?,
@@ -348,6 +364,14 @@ class OpdsParserTest {
 
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Failure("本用例用不到")
+
+            override suspend fun post(
+                url: String,
+                username: String?,
+                password: String?,
+                body: String,
+                contentType: String,
+            ): OpdsHttpResult = OpdsHttpResult.Failure("本用例用不到 post")
 
             override suspend fun download(
                 url: String,
@@ -377,6 +401,14 @@ class OpdsParserTest {
             override suspend fun getBytes(url: String, username: String?, password: String?): OpdsBytesResult =
                 OpdsBytesResult.Success(OpdsBytesResponse(200, bytes, type, url))
 
+            override suspend fun post(
+                url: String,
+                username: String?,
+                password: String?,
+                body: String,
+                contentType: String,
+            ): OpdsHttpResult = OpdsHttpResult.Failure("本用例用不到 post")
+
             override suspend fun download(
                 url: String,
                 username: String?,
@@ -404,6 +436,14 @@ class OpdsParserTest {
                 asked = true
                 return OpdsBytesResult.Success(OpdsBytesResponse(200, image, "image/png", url))
             }
+
+            override suspend fun post(
+                url: String,
+                username: String?,
+                password: String?,
+                body: String,
+                contentType: String,
+            ): OpdsHttpResult = OpdsHttpResult.Failure("本用例用不到 post")
 
             override suspend fun download(
                 url: String,
@@ -514,6 +554,14 @@ class OpdsParserTest {
                 seenPass = password
                 return OpdsBytesResult.Success(OpdsBytesResponse(200, bytes, type, url))
             }
+
+            override suspend fun post(
+                url: String,
+                username: String?,
+                password: String?,
+                body: String,
+                contentType: String,
+            ): OpdsHttpResult = OpdsHttpResult.Failure("本用例用不到 post")
 
             override suspend fun download(
                 url: String,

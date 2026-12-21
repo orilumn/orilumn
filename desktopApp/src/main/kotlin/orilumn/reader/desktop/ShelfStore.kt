@@ -3,6 +3,7 @@ package orilumn.reader.desktop
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.DeletedAnnotation
 import orilumn.reader.data.book.Book
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.book.BookTag
@@ -434,6 +435,9 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     suspend fun deleteAnnotation(id: Long) = requireDb().deleteAnnotation(id)
 
     suspend fun backfillAnnotationQuote(id: Long, quote: String) = requireDb().backfillAnnotationQuote(id, quote)
+
+    suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
+        requireDb().deletedAnnotationsForBook(bookId)
 
     // ---- 正文修订（与平板同一共享表；方案 §8.9 第 1 步） ----
 

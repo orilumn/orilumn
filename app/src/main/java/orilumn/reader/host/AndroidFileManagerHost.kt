@@ -7,11 +7,14 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.first
+import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.DeletedAnnotation
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.epub.EpubFingerprint
 import orilumn.reader.data.epub.readEpubFingerprint
-import orilumn.reader.engine.epub.RevisedEpubExporter
+import orilumn.reader.data.revision.TextRevision
+import orilumn.reader.engine.epub.BookEpubExporter
 import orilumn.reader.ui.filemanager.ImportLibraryBook
 import orilumn.reader.ui.filemanager.inspectBookImports
 import java.util.concurrent.ConcurrentHashMap
@@ -377,15 +380,37 @@ class AndroidFileManagerHost(
                     val id = sourceId.toLongOrNull() ?: return@withContext null
                     val book = repository.getBook(id) ?: return@withContext null
                     val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext null
-                    if (!request.applyTextRevisions) return@withContext original
-                    val revisions = runCatching { repository.textRevisionsForBook(id) }
-                        .getOrElse {
-                            Logger.w("Orilumn.Export", "读取修订失败 book=$id ${it::class.simpleName}")
-                            return@withContext original
-                        }
-                    if (revisions.isEmpty()) return@withContext original
-                    val output = revisedTempPath(id)
-                    if (RevisedEpubExporter.export(original, output, revisions)) {
+                    val revisions: List<TextRevision> = if (request.applyTextRevisions) {
+                        runCatching { repository.textRevisionsForBook(id) }
+                            .getOrElse {
+                                Logger.w("Orilumn.Export", "读取修订失败 book=$id ${it::class.simpleName}")
+                                return@withContext original
+                            }
+                    } else {
+                        emptyList()
+                    }
+                    val annotations: List<Annotation>
+                    val removed: List<DeletedAnnotation>
+                    if (request.includeNotes) {
+                        annotations = runCatching { repository.annotationsForBook(id) }
+                            .getOrElse {
+                                Logger.w("Orilumn.Export", "读取笔记失败 book=$id ${it::class.simpleName}")
+                                return@withContext original
+                            }
+                        removed = runCatching { repository.deletedAnnotationsForBook(id) }
+                            .getOrElse {
+                                Logger.w("Orilumn.Export", "读取墓碑失败 book=$id ${it::class.simpleName}")
+                                return@withContext original
+                            }
+                    } else {
+                        annotations = emptyList()
+                        removed = emptyList()
+                    }
+                    if (revisions.isEmpty() && annotations.isEmpty() && removed.isEmpty()) {
+                        return@withContext original
+                    }
+                    val output = exportTempPath(id)
+                    if (BookEpubExporter.export(original, output, revisions, annotations, removed)) {
                         output
                     } else {
                         runCatching { File(output).delete() }
@@ -402,14 +427,18 @@ class AndroidFileManagerHost(
             }
         }
 
-    /** 修订版临时 EPUB：每次取唯一文件名，读方（本地复制 / 浏览器下载）用完前不会被同名覆盖。 */
-    private fun revisedTempPath(bookId: Long): String {
+    /** 导出副本临时 EPUB：每次取唯一文件名，读方（本地复制 / 浏览器下载）用完前不会被同名覆盖。 */
+    private fun exportTempPath(bookId: Long): String {
         val dir = File(transferTempDir()).apply { mkdirs() }
         val now = System.currentTimeMillis()
         dir.listFiles()
-            ?.filter { it.name.startsWith("revised-") && now - it.lastModified() > REVISED_TTL_MS }
+            ?.filter {
+                // "revised-" 是改名前的旧前缀，一并清理，不留孤儿文件。
+                (it.name.startsWith("export-") || it.name.startsWith("revised-")) &&
+                    now - it.lastModified() > REVISED_TTL_MS
+            }
             ?.forEach { runCatching { it.delete() } }
-        return File.createTempFile("revised-$bookId-", ".epub", dir).absolutePath
+        return File.createTempFile("export-$bookId-", ".epub", dir).absolutePath
     }
 
     override suspend fun exportSources(
@@ -445,9 +474,9 @@ class AndroidFileManagerHost(
         }
 
         val sourcePaths = sources.associate { it.id to sourcePath(request, it.id) }
-        // 修订版导出的源是临时副本：若目标恰好是书库原件（读者把导出目录选成了库目录），
-        // 仍按「已在目标位置」处理，绝不让副本盖掉原件。
-        val originalPaths = if (request.applyTextRevisions) {
+        // 导出副本（修订重放或笔记附件）的源是临时文件：若目标恰好是书库原件
+        // （读者把导出目录选成了库目录），仍按「已在目标位置」处理，绝不让副本盖掉原件。
+        val originalPaths = if (request.applyTextRevisions || request.includeNotes) {
             sources.mapNotNull { src ->
                 src.id.toLongOrNull()?.let { id -> repository.getBook(id)?.filePath }?.let { src.id to it }
             }.toMap()

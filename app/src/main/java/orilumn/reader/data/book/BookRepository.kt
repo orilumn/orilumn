@@ -1,6 +1,7 @@
 package orilumn.reader.data.book
 
 import orilumn.reader.data.annotation.Annotation
+import orilumn.reader.data.annotation.DeletedAnnotation
 import orilumn.reader.data.book.BookTag
 import orilumn.reader.data.book.BookTagLink
 import orilumn.reader.data.bookmark.Bookmark
@@ -117,6 +118,9 @@ class BookRepository(
     suspend fun deleteAnnotation(id: Long) = db.deleteAnnotation(id)
 
     suspend fun backfillAnnotationQuote(id: Long, quote: String) = db.backfillAnnotationQuote(id, quote)
+
+    suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
+        db.deletedAnnotationsForBook(bookId)
 
     // ---- 正文修订（schema v11；锚点为原书章内字符区间） ----
 

@@ -181,6 +181,23 @@ class OpdsParserTest {
     }
 
     @Test
+    fun availableFormatsListsAllDownloadFormatsDeduplicated() {
+        fun link(rel: String, type: String) = OpdsLink(rel = rel, href = "http://x/dl", type = type)
+        val epub = link("http://opds-spec.org/acquisition", "application/epub+zip")
+        val pdf = link("http://opds-spec.org/acquisition", "application/pdf; charset=binary")
+        val azw = link("http://opds-spec.org/acquisition", "application/vnd.amazon.ebook")
+        val cover = link("http://opds-spec.org/image", "image/jpeg")
+        // 去重、保持 feed 顺序；非 acquisition 链接不进格式清单。
+        assertEquals(
+            listOf("EPUB", "PDF", "AZW3"),
+            OpdsEntry(title = "t", links = listOf(epub, cover, pdf, epub, azw)).availableFormats,
+        )
+        // 没有下载链接 → 空清单；formatLabel 仍取首个下载链接的标签。
+        assertEquals(emptyList<String>(), OpdsEntry(title = "t").availableFormats)
+        assertEquals("PDF", OpdsEntry(title = "t", links = listOf(pdf)).formatLabel)
+    }
+
+    @Test
     fun recentlyAddedHintMatchesRecentTitles() {
         // 「最近添加」类分类的标题判定（首次进入的默认落点）：中文「最近」与英文 recent/new 系都认。
         assertTrue(OpdsEntry(title = "最近添加的书籍").recentlyAddedHint)

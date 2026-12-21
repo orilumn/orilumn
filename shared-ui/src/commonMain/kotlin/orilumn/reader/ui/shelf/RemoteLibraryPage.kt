@@ -27,10 +27,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -83,6 +85,7 @@ import orilumn.reader.data.opds.OpdsFetchResult
 import orilumn.reader.data.opds.OpdsLogoStore
 import orilumn.reader.data.opds.acquisitionLinks
 import orilumn.reader.data.opds.authorText
+import orilumn.reader.data.opds.availableFormats
 import orilumn.reader.data.opds.buildSearchUrl
 import orilumn.reader.data.opds.coverHref
 import orilumn.reader.data.opds.epubAcquisition
@@ -192,6 +195,8 @@ internal fun RemoteLibraryPage(
     var savingSource by remember { mutableStateOf(false) }
     // 搜索弹窗：null 为关闭，字符串为打开（值即已输入的关键词）。
     var searchQuery by remember { mutableStateOf<String?>(null) }
+    // 详情弹窗：点书籍条目（无导航链接）打开；null 为关闭。
+    var detailEntry by remember { mutableStateOf<OpdsEntry?>(null) }
 
     var activeSource by remember { mutableStateOf<BookSource?>(null) }
     var currentUrl by remember { mutableStateOf<String?>(null) }
@@ -432,6 +437,7 @@ internal fun RemoteLibraryPage(
 
     fun openSource(source: BookSource) {
         activeSource = source
+        detailEntry = null
         // 有上次使用的目录就直接到那里；首次进入走根目录。
         val saved = source.lastFeedUrl?.let { runCatching { normalizeBookSourceUrl(it) }.getOrNull() }
         currentUrl = saved ?: runCatching { normalizeBookSourceUrl(source.baseUrl) }.getOrElse { source.baseUrl }
@@ -444,6 +450,7 @@ internal fun RemoteLibraryPage(
 
     fun goBackToSources() {
         activeSource = null
+        detailEntry = null
         currentUrl = null
         feedState = OpdsUiState.Idle
         lastLoaded = null
@@ -454,6 +461,11 @@ internal fun RemoteLibraryPage(
         val href = entry.navigationHref ?: return
         pushNavStep()
         currentUrl = href
+    }
+
+    /** 条目点按：有导航链接 → 进目录（原行为）；没有（书籍条目）→ 打开详情弹窗。 */
+    fun openEntryOrDetail(entry: OpdsEntry) {
+        if (entry.navigationHref != null) openEntry(entry) else detailEntry = entry
     }
 
     /** 翻页：进同一目录的下一页；回上一页靠底栏「上一页」（历史栈后退）。 */
@@ -631,7 +643,8 @@ internal fun RemoteLibraryPage(
                 localRemoteIds = localRemoteIds,
                 downloads = downloads,
                 onRefresh = { reloadToken++ },
-                onOpenEntry = { openEntry(it) },
+                // 书籍条目（无导航链接）点按开详情弹窗，目录条目照旧进目录。
+                onOpenEntry = { openEntryOrDetail(it) },
                 onDownloadClick = { entry -> startDownload(source, entry) },
                 p = p,
             )
@@ -654,6 +667,21 @@ internal fun RemoteLibraryPage(
                 onDismiss = { searchQuery = null },
                 onConfirm = { openSearch(query) },
             )
+        }
+
+        // 书籍条目详情弹窗：仅在浏览某书库时渲染（回书库列表/换源已随源清掉）。
+        detailEntry?.let { entry ->
+            source?.let { src ->
+                OpdsEntryDetailDialog(
+                    source = src,
+                    entry = entry,
+                    client = client,
+                    downloadState = entry.downloadState(src.id, localRemoteIds, downloads),
+                    onDownloadClick = { startDownload(src, entry) },
+                    onDismiss = { detailEntry = null },
+                    p = p,
+                )
+            }
         }
 
         // 重复书确认：队列头一个上屏，其余排队（文案与书架本地导入的重复弹窗同款）。
@@ -1148,7 +1176,8 @@ private fun OpdsEntryRow(
 ) {
     val hasNavigation = entry.navigationHref != null
     val format = entry.formatLabel
-    val canClick = enabled && hasNavigation
+    // 整行可点：目录条目进目录、书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
+    val canClick = enabled
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1262,7 +1291,8 @@ private fun OpdsEntryGridItem(
     onDownloadClick: () -> Unit,
     p: AppPalette,
 ) {
-    val canClick = enabled && entry.navigationHref != null
+    // 整格可点：书籍条目开详情弹窗（见宿主 openEntryOrDetail）；下载芯片是独立点击点。
+    val canClick = enabled
     val monogram = entry.title.firstOrNull { !it.isWhitespace() }?.toString().orEmpty()
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1317,6 +1347,119 @@ private fun OpdsEntryGridItem(
             )
         }
     }
+}
+
+/** 详情弹窗封面显示宽（2:3，解码目标宽同值）。 */
+private val DetailCoverWidth = 180.dp
+
+/**
+ * 书籍条目详情弹窗（用户层）：列表/网格点书籍条目（无导航链接）打开；目录条目保持点按进目录。
+ * 显示标题、大封面、作者、标签、完整简介（不限行数）与全部可用格式；下载按钮沿用既有
+ * EPUB 下载流程（下载中点按即取消、已在本地置灰），非 EPUB 格式暂只展示——将来接入
+ * 多格式下载后在这里逐个出按钮。
+ * 封面按弹窗尺寸单独解码：内存缓存里是按网格档位采的小图、放大发糊；字节与网格共用
+ * 同一份磁盘缓存（[OpdsCoverStore]），有盘直读、没盘走网络并落盘。
+ */
+@Composable
+private fun OpdsEntryDetailDialog(
+    source: BookSource,
+    entry: OpdsEntry,
+    client: OpdsClient,
+    downloadState: EntryDownloadState,
+    onDownloadClick: () -> Unit,
+    onDismiss: () -> Unit,
+    p: AppPalette,
+) {
+    val href = entry.coverHref
+    var cover by remember(source.id, href) { mutableStateOf<ImageBitmap?>(null) }
+    val coverTargetPx = with(LocalDensity.current) { DetailCoverWidth.roundToPx() }
+    LaunchedEffect(href) {
+        if (href == null) return@LaunchedEffect
+        val disk = OpdsCoverStore.load(source.id, href)
+        val fetched = runCatching {
+            if (disk != null) null else client.fetchCoverBytes(href, source.username, source.password)
+        }
+        val bytes = disk ?: fetched.getOrNull()?.also { OpdsCoverStore.save(source.id, href, it) }
+        bytes?.let { cover = sampledImageBitmapOf(it, coverTargetPx) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.panelBg,
+        titleContentColor = p.panelFg,
+        textContentColor = p.panelFg,
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = AppDialogMaxWidth)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = entry.title,
+                    color = p.panelFg,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(10.dp))
+                cover?.let { bitmap ->
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .width(DetailCoverWidth)
+                            .aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                if (entry.authors.isNotEmpty()) {
+                    Text(text = entry.authorText, color = p.panelMuted, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (entry.categories.isNotEmpty()) {
+                    Text(
+                        text = entry.categories.joinToString(" · "),
+                        color = p.accent,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                val summary = entry.summary
+                if (!summary.isNullOrBlank()) {
+                    Text(text = summary, color = p.panelMuted, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (entry.availableFormats.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        entry.availableFormats.forEach { format ->
+                            Box(
+                                modifier = Modifier
+                                    .border(1.dp, p.panelBorder, RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(format, color = p.panelMuted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (downloadState) {
+                EntryDownloadState.NotDownloadable -> Unit
+                EntryDownloadState.Local ->
+                    TextButton(onClick = onDismiss, enabled = false) { Text("已在本地") }
+                is EntryDownloadState.Downloading ->
+                    TextButton(onClick = onDownloadClick) { Text("取消下载") }
+                EntryDownloadState.Idle ->
+                    TextButton(onClick = onDownloadClick) { Text("下载") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
 }
 
 /**

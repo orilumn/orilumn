@@ -127,20 +127,32 @@ val OpdsEntry.epubAcquisition: OpdsLink?
         it.type?.substringBefore(';')?.trim()?.lowercase() == "application/epub+zip"
     }
 
-/** 下载格式短标签（EPUB / PDF 等）；没有类型信息时返回 null。 */
-val OpdsEntry.formatLabel: String?
-    get() {
-        val type = acquisitionLinks.firstOrNull()?.type?.substringBefore(';')?.trim()?.lowercase()
-            ?: return null
-        return when (type) {
-            "application/epub+zip" -> "EPUB"
-            "application/pdf" -> "PDF"
-            "application/x-mobipocket-ebook" -> "MOBI"
-            "application/vnd.amazon.ebook" -> "AZW3"
-            "text/plain" -> "TXT"
-            else -> type.substringAfter('/').substringAfter('+').uppercase().takeIf { it.isNotEmpty() }
-        }
+/**
+ * 下载格式短标签（EPUB / PDF 等）；没有类型信息时返回 null。
+ * 分号后的参数（如 charset）截掉再比，大小写不敏感。
+ */
+private fun OpdsLink.formatLabelOf(): String? {
+    val type = type?.substringBefore(';')?.trim()?.lowercase() ?: return null
+    return when (type) {
+        "application/epub+zip" -> "EPUB"
+        "application/pdf" -> "PDF"
+        "application/x-mobipocket-ebook" -> "MOBI"
+        "application/vnd.amazon.ebook" -> "AZW3"
+        "text/plain" -> "TXT"
+        else -> type.substringAfter('/').substringAfter('+').uppercase().takeIf { it.isNotEmpty() }
     }
+}
+
+/** 条目首个下载链接的格式短标签；没有下载链接或没有类型信息时返回 null。 */
+val OpdsEntry.formatLabel: String?
+    get() = acquisitionLinks.firstOrNull()?.formatLabelOf()
+
+/**
+ * 条目全部可用格式（去重、保持 feed 顺序，如 EPUB · PDF）：详情弹窗的格式清单纯展示，
+ * 下载入口目前仍只认 EPUB（[epubAcquisition]），其余格式将来接入后据此逐个出按钮。
+ */
+val OpdsEntry.availableFormats: List<String>
+    get() = acquisitionLinks.mapNotNull { it.formatLabelOf() }.distinct()
 
 /**
  * 是否像「最近添加」分类条目：标题含「最近」，或含英文 recent / new 系词。

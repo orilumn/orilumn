@@ -2,6 +2,7 @@ package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -206,6 +207,24 @@ class NoteBlankRegionsTest {
         // 空行两侧不再拆段间距区：只剩下一行文字自己的右侧区。
         assertEquals(2, list.size)
         assertEquals(rect(300f, 80f, 600f, 120f), list.first { it.kind == NoteRegionKind.LINE_SIDE }.rect)
+    }
+
+    @Test
+    fun `区边与带边重合是开放边，墨迹缘不是`() {
+        // bounds 0..600，墨迹 50..200 把行带切成两块：
+        // 0..50 的左边与带边重合（页边距，开放）、右边被 50 处的墨迹切出（非开放）；
+        // 200..600 反之。开放边没有墨迹，远侧不留 0.5em（2026-12-22 用户定口）。
+        val list = regions(
+            lines = listOf(line(0f, 40f)),
+            textInk = listOf(rect(50f, 0f, 200f, 40f)),
+        )
+        assertEquals(2, list.size)
+        val left = list.first { it.rect.right == 50f }
+        assertTrue(left.openLeft)
+        assertFalse(left.openRight)
+        val right = list.first { it.rect.left == 200f }
+        assertFalse(right.openLeft)
+        assertTrue(right.openRight)
     }
 
     @Test

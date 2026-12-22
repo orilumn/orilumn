@@ -34,6 +34,11 @@ internal enum class NoteRegionKind {
  * @property id 页内稳定序号（自上而下、自左而右），保证同一输入同一结果。
  * @property lineIndex 锚定的正文行；段间距区取**上块末行**。
  * @property blockId 锚定行的块序号。
+ * @property openLeft / openRight 左 / 右竖直边是不是**开放边**（与行带边界重合，界外只有页边距、没有墨迹）。
+ *   行带从 [bounds] 两端切起：区的边与带边重合就是开放边，否则那条边是障碍墨迹（字 / 实体）的缘。
+ *   2026-12-22 用户定口：批注有底色 / 边框时，远侧（非出线侧）与遇到的墨迹之间留 0.5em
+ *   （见 [NoteMetrics.farInkGap]）；开放边没有墨迹，不留这个空隙。缺省 `true`（按开放处理，
+ *   手工构造的区与旧调用方行为不变）。
  */
 internal data class NoteBlankRegion(
     val id: Int,
@@ -41,6 +46,8 @@ internal data class NoteBlankRegion(
     val rect: Rect,
     val lineIndex: Int,
     val blockId: Int,
+    val openLeft: Boolean = true,
+    val openRight: Boolean = true,
 )
 
 /** 区宽的下限：少于 3 个汉字宽的字缝不算区（英文文档用同一绝对距离，§2.6）。 */
@@ -101,6 +108,10 @@ internal fun noteBlankRegions(
             rect = piece,
             lineIndex = lineIndex,
             blockId = blockId,
+            // 行带横向从 bounds 两端切起：区的边与带边重合 = 界外只有页边距（开放边）；
+            // 否则那条边是切它的洞（障碍墨迹）的缘。
+            openLeft = piece.left <= bounds.left + NOTE_GEOM_EPS,
+            openRight = piece.right >= bounds.right - NOTE_GEOM_EPS,
         )
     }
 

@@ -258,6 +258,11 @@ internal fun noteRankDistance(c: NoteSlotCandidate): Float {
  * - 锚行 = 离区最近的那一行：上方用**首行**、下方用**末行**——距离与横向对齐都按它量
  *   （2026-12-16 用户定口），同距时再按上优先比较。
  *
+ * 远侧墨迹空隙（2026-12-22 用户定口）：批注有底色 / 边框时，远侧（非出线侧）与它遇到的
+ * 墨迹之间留 0.5em（[NoteMetrics.farInkGap]）——侧位的远侧是区的另一条边、四角是非出线侧、
+ * 正上 / 正下左右两侧都算；空间不足时这个空隙压向 0（收窄放不下就退回原宽）。透明框
+ * （底色 / 边框都关）不留；区的开放边（页边距）没有墨迹，也不留。近侧（出线侧）仍 1em。
+ *
  * 侧位资格与优先档（2026-12-17 定口；2026-12-22 软优先档）：原文首字距行首不超过 5 个
  * 汉字宽度才使用左侧，超过就不用左侧；档值 = min(偏离, 6)——偏离 0（贴行首 / 贴行末）
  * 硬优先、不论距离排先，1～5 软优先每字降一档（仍压过相邻 / 隔行），≥6 不获优先、
@@ -498,6 +503,28 @@ private fun slot(
 }
 
 /**
+ * 整句折进 [maxW] × [maxH]，保住远侧墨迹空隙（2026-12-22 用户定口）。
+ *
+ * [farInset] > 0（有底色 / 边框，且区的远侧边是墨迹缘）时，先按 [maxW] − [farInset] 折；
+ * 收窄后仍放不下（空间不足）退回原宽——空隙缩小、直到 0。[farInset] = 0（透明框，
+ * 或远侧是开放边没有墨迹）时与原宽一次拟合等价。
+ */
+private fun fitWithFarGap(
+    text: String,
+    metrics: NoteMetrics,
+    maxW: Float,
+    maxH: Float,
+    sizer: NoteTextSizer,
+    farInset: Float,
+): NoteBoxSize {
+    if (farInset > 0f && maxW - farInset > 1f) {
+        val clamped = noteBoxFit(text, metrics, maxW - farInset, maxH, sizer, completeOnly = true)
+        if (clamped.complete) return clamped
+    }
+    return noteBoxFit(text, metrics, maxW, maxH, sizer, completeOnly = true)
+}
+
+/**
  * 侧位的一段：整句能在单区折下放下的就出候选；放不下就逐个串连续空白区
  * 向外扩出**一个矩形框**（§3.5，2026-12-17 用户定口；顶满版心的行切断连续性、
  * 仅页边距可扩展时不扩展）。侧位向下扩；扩展也放不下就不出候选（整页都没有
@@ -531,7 +558,17 @@ private fun addSideRegionSlots(
     } else {
         charDistanceToEnd(ink.charEnd, line)
     }
-    val box = noteBoxFit(ink.text, metrics, maxW, area.height, sizer, completeOnly = true)
+    // 2026-12-22 用户定口：有底色 / 边框时，远侧（非出线侧）与遇到的墨迹留 0.5em，
+    // 空间不足压向 0（[fitWithFarGap] 内兜底）。侧位的远侧是区的另一条边：左侧是区左缘、
+    // 右侧是区右缘；开放边（页边距）没有墨迹，不留。近侧（出线侧）仍按 1em，不受这条影响。
+    val farInset = if (
+        (side == NoteSide.LEFT && !region.openLeft) || (side == NoteSide.RIGHT && !region.openRight)
+    ) {
+        metrics.farInkGap
+    } else {
+        0f
+    }
+    val box = fitWithFarGap(ink.text, metrics, maxW, area.height, sizer, farInset)
     if (box.complete) {
         val top = clampTop(line.baseline - (metrics.inkTopInset + metrics.inkH), box.height, area)
         val rect = if (side == NoteSide.LEFT) {
@@ -709,10 +746,13 @@ private fun addVertical(
         // 右上 / 右下：框左缘在锚行选区左缘与区左界两者更靠右的基础上再留 1em。
         // 区左界可能是上一行末字的墨迹缘或高亮带边；不留这 1em，框会直接贴住上一行字，
         // 左侧引线走廊就没有空档（2026-12-16 真机「晨曦」）。
+        // 远侧是区右缘：有底色 / 边框且右缘是墨迹缘时留 0.5em（2026-12-22 用户定口），
+        // 空间不足压向 0；开放边（页边距）不留。
         val left = max(area.left, ax1) + gap
         val maxW = area.right - left
         if (maxW > 1f) {
-            val box = noteBoxFit(ink.text, metrics, maxW, maxH, sizer, completeOnly = true)
+            val rightInset = if (!region.openRight) metrics.farInkGap else 0f
+            val box = fitWithFarGap(ink.text, metrics, maxW, maxH, sizer, rightInset)
             if (box.complete) {
                 val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
                 val rect = Rect(left, top, left + box.width, top + box.height)
@@ -724,10 +764,12 @@ private fun addVertical(
         // 左上 / 左下：框右缘在锚行选区右缘与区右界两者更靠左的基础上再留 1em；
         // 右上 / 右下因左侧留白放不下整句时，这一侧仍可生成。定名按通道交叠
         // （[cornerSideOf]）：窄框的左侧通道压住原文时叫右下、引线从框左边出。
+        // 远侧是区左缘：同右上口径留 0.5em（2026-12-22 用户定口）。
         val right = min(area.right, ax2) - gap
         val leftMaxW = right - area.left
         if (leftMaxW > 1f) {
-            val box = noteBoxFit(ink.text, metrics, leftMaxW, maxH, sizer, completeOnly = true)
+            val leftInset = if (!region.openLeft) metrics.farInkGap else 0f
+            val box = fitWithFarGap(ink.text, metrics, leftMaxW, maxH, sizer, leftInset)
             if (box.complete) {
                 val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
                 val rect = Rect(right - box.width, top, right, top + box.height)
@@ -741,13 +783,29 @@ private fun addVertical(
     if (cornerSlots.isEmpty() && slotClass == NoteSlotClass.SKIP_LINE) {
         // 正上 / 正下：只用于隔行（§3.1）；相邻位置一律不生成，原文贴行首 / 行末也没有例外
         // （2026-12-17 用户定口复核：隔行不存在角位，相邻不存在正上 / 正下）。
-        val box = noteBoxFit(ink.text, metrics, area.width, maxH, sizer, completeOnly = true)
+        // 正上 / 正下没有横向出线侧，左右两侧都是远侧：有底色 / 边框时与不是开放边的
+        // 墨迹缘各留 0.5em（2026-12-22 用户定口）；空间不足压向 0（退回原宽与区左缘）。
+        val leftInset = if (!region.openLeft) metrics.farInkGap else 0f
+        val rightInset = if (!region.openRight) metrics.farInkGap else 0f
+        var box = noteBoxFit(ink.text, metrics, area.width, maxH, sizer, completeOnly = true)
+        var lo = area.left
+        var hi = area.right
+        if (leftInset + rightInset > 0f && area.width - leftInset - rightInset > 1f) {
+            val clamped = noteBoxFit(
+                ink.text, metrics, area.width - leftInset - rightInset, maxH, sizer, completeOnly = true,
+            )
+            if (clamped.complete) {
+                box = clamped
+                lo += leftInset
+                hi -= rightInset
+            }
+        }
         if (box.complete) {
             // 默认左对齐（§3.3）：框左缘对齐锚行选区左缘；整句在那儿放不下时**贴空白区左界**，
             // 不贴右界——贴右界会在框左边留出一段没用的空白，与同页其他批注的左侧 margin 不一致
             // （2026-12-22 真机 ch=373「真正」：整句 692 宽、区 152→901.5，夹到右头 219.5，
             // 离第 16 行字尾 67.5；「就像」「修复」都贴左界、距离 0）。
-            val left = if (ax1 + box.width > area.right) area.left else max(area.left, ax1)
+            val left = if (ax1 + box.width > hi) lo else max(lo, ax1)
             val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
             cornerSlots += VerticalSlot(
                 if (isAbove) NoteSide.ABOVE else NoteSide.BELOW,

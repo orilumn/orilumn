@@ -991,6 +991,16 @@ internal data class NoteMetrics(
     /** 背离正文那一侧的首选留白（横向）：0.5em。 */
     val farGap: Float get() = em * NOTE_FAR_GAP_EM
 
+    /**
+     * 有底色 / 边框时，远侧（非出线侧）与遇到的墨迹之间的最小横向空隙：0.5em。
+     *
+     * 2026-12-22 用户定口：批注有底色或边框时，批注与左右两侧各自遇到的墨迹
+     * （正文 / 别条批注 / 图形）之间留 0.5em；空间不足时这个空隙可以缩小，直到 0。
+     * 近侧（引线横着出去那一侧）仍按 [nearGapX]（1em），不受这条影响；底色与边框都关掉
+     * 时返回 0（维持现状）。区的开放边（页边距）没有墨迹，调用方也不对这个空隙。
+     */
+    val farInkGap: Float get() = if (framed) farGap else 0f
+
     /** 引线只能从框左 / 右侧横着出去时与文字的距离（留给箭头）。 */
     val sideGap: Float get() = em * style.sideGapEm
 

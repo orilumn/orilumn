@@ -137,6 +137,7 @@ internal fun noteBubblePlacements(
                 note.annotationId to noteSlotCandidates(
                     note, lines, regions, metrics, sizer,
                     contentLeft = contentLeft, contentRight = contentRight,
+                    bounds = blankBounds,
                 )
             }
         }.awaitAll().toMap()

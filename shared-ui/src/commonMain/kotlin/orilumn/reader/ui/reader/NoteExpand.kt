@@ -216,6 +216,9 @@ internal data class ExpandedSlot(
  *
  * - **留白**：侧位 / 角位在朝原文的横向侧里留 [NoteMetrics.nearGapX] 的引线通道；
  *   正上 / 正下不留横向（它们的 1em 通道是框朝原文那一侧的竖带）；
+ * - **远侧墨迹空隙**（2026-12-22 用户定口，与单区同口径）：[leftInset] / [rightInset] > 0
+ *   （有底色 / 边框，且框的那条竖直边是墨迹缘）时，整句按「框宽 − 留白 − 空隙」折行；
+ *   收窄后仍放不下退回原宽（空隙压向 0）。开放边（页边距）传 0，不留；
  * - **放得下**：整句按「框宽 − 留白 × 框高」折行复核（[noteBoxFit] completeOnly），放不下返回 `null`；
  * - **横向**：右侧族贴框左缘（留出通道）、左侧族贴框右缘；正上 / 正下对齐锚行选区左缘
  *   （`anchorLeft`），整句在那儿放不下时贴**框左界**（与单区同一把尺，§3.3）；
@@ -234,29 +237,49 @@ internal fun expandedSlot(
     anchorLeft: Float?,
     metrics: NoteMetrics,
     sizer: NoteTextSizer,
+    leftInset: Float = 0f,
+    rightInset: Float = 0f,
 ): ExpandedSlot? {
     val rightFamily =
         side == NoteSide.RIGHT || side == NoteSide.ABOVE_RIGHT || side == NoteSide.BELOW_RIGHT
     val leftFamily =
         side == NoteSide.LEFT || side == NoteSide.ABOVE_LEFT || side == NoteSide.BELOW_LEFT
     val reservX = if (rightFamily || leftFamily) metrics.nearGapX else 0f
-    val box = noteBoxFit(
-        ink.text, metrics, frame.width - reservX, frame.height, sizer, completeOnly = true,
-    )
-    if (!box.complete) return null
     val left: Float
     val right: Float
+    var box: NoteBoxSize
     if (rightFamily) {
+        // 远侧 = 框右缘：墨迹缘时留 0.5em，收窄折行放不下退回原宽（[fitWithFarGap] 兜底）。
+        box = fitWithFarGap(ink.text, metrics, frame.width - reservX, frame.height, sizer, rightInset)
+        if (!box.complete) return null
         left = frame.left + reservX
         right = left + box.width
     } else if (leftFamily) {
+        // 远侧 = 框左缘，同口径。
+        box = fitWithFarGap(ink.text, metrics, frame.width - reservX, frame.height, sizer, leftInset)
+        if (!box.complete) return null
         right = frame.right - reservX
         left = right - box.width
     } else {
+        // 正上 / 正下没有横向出线侧，左右都是远侧（与单区同口径）。
+        box = noteBoxFit(ink.text, metrics, frame.width, frame.height, sizer, completeOnly = true)
+        var lo = frame.left
+        var hi = frame.right
+        if (leftInset + rightInset > 0f && frame.width - leftInset - rightInset > 1f) {
+            val clamped = noteBoxFit(
+                ink.text, metrics, frame.width - leftInset - rightInset, frame.height, sizer, completeOnly = true,
+            )
+            if (clamped.complete) {
+                box = clamped
+                lo += leftInset
+                hi -= rightInset
+            }
+        }
+        if (!box.complete) return null
         // 默认左对齐（§3.3）：对齐锚行选区左缘；整句在那儿放不下时贴**框左界**，不贴右界
         // （与单区同一口径，2026-12-22 用户定口：贴右界会在左边留一段没用的空白）。
         val anchorX = anchorLeft ?: frame.left
-        left = if (anchorX + box.width > frame.right) frame.left else max(frame.left, anchorX)
+        left = if (anchorX + box.width > hi) lo else max(lo, anchorX)
         right = left + box.width
     }
     val top = when {

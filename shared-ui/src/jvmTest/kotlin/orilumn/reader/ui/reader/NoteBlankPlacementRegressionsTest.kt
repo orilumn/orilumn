@@ -445,6 +445,63 @@ class NoteBlankPlacementRegressionsTest {
     }
 
     @Test
+    fun `有底色时扩展框远侧留半字空隙，开放边不留（真机 ch=373「修复」同几何）`() {
+        // 与上一条同一现场几何（ch=373 页 4404-4834，id=317 锚「修复」），只把底色打开：
+        // 扩展框左缘 511 是行 13 字尾墨迹缘（非行带边界）→ 留 0.5em；右缘 1819.4 与
+        // 行带边界重合（页边距、开放边）→ 不留。折两行、收窄后仍放得下，碰不到压向 0。
+        val body = 57.22f
+        val m = NoteMetrics(NoteStyle.forBody(body), framed = true)
+        val lines = listOf(
+            NoteTextLine(rect(125f, 1203f, 1715f, 1268f), 0, 0, 0, 420, 1251.3f, inkTop = 1203f, inkBottom = 1268f, inkLeft = 127f, inkRight = 1713f),
+            NoteTextLine(rect(125f, 1268f, 1715f, 1333f), 0, 1, 0, 420, 1316.3f, inkTop = 1268f, inkBottom = 1333f, inkLeft = 128f, inkRight = 1713f),
+            NoteTextLine(rect(125f, 1333f, 999f, 1398f), 0, 2, 0, 420, 1381.3f, inkTop = 1333f, inkBottom = 1387.3f, inkLeft = 127f, inkRight = 971f),
+            NoteTextLine(rect(125f, 1444f, 1275f, 1509f), 1, 3, 0, 420, 1492.3f, inkTop = 1454.3f, inkBottom = 1498.3f, inkLeft = 156f, inkRight = 1245f),
+            NoteTextLine(rect(125f, 1555f, 539f, 1620f), 2, 4, 0, 420, 1603.3f, inkTop = 1565.3f, inkBottom = 1608.3f, inkLeft = 127f, inkRight = 511f),
+            NoteTextLine(rect(125f, 1666f, 401f, 1731f), 3, 5, 0, 420, 1714.3f, inkTop = 1666f, inkBottom = 1731f, inkLeft = 127f, inkRight = 370f),
+            NoteTextLine(rect(125f, 1777f, 1715f, 1842f), 4, 6, 0, 420, 1825.3f, inkTop = 1777f, inkBottom = 1842f, inkLeft = 128f, inkRight = 1713f),
+        )
+        val textInk = lines.map { rect(it.inkLeft, it.inkTop, it.inkRight, it.inkBottom) }
+        val notes = listOf(
+            NoteInk(
+                annotationId = 317L,
+                text = "还是要改成距离优先，页面/段落上方优先，短行右侧优先，折行少优先。空间不足直接折叠成图标。",
+                argb = 0xff1e88e4.toInt(),
+                rects = listOf(rect(585f, 1333f, 677f, 1398f)),
+                arrowRects = listOf(rect(585f, 1333f, 677f, 1398f)),
+                charStart = 373,
+                charEnd = 375,
+            ),
+        )
+        val bubble = noteBubblePlacements(
+            noteInk = notes,
+            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = textInk),
+            contentLeft = 20.6f,
+            contentRight = 1819.4f,
+            contentBottom = 1900f,
+            pageRight = 1840f,
+            fontPx = body,
+            pageBottom = 1900f,
+            noteFramed = true,
+            contentTop = 1203f,
+        ).single()
+        assertFalse("不能退回小图标：$bubble", bubble.compact)
+        assertEquals("整句仍折两行：收窄 0.5em 后放得下，不压向 0", 2, bubble.maxLines)
+        assertEquals(
+            "扩展框左缘是行 13 字尾墨迹缘：留 0.5em（511 + farInkGap）",
+            511f + m.farInkGap,
+            bubble.leftPx,
+            0.5f,
+        )
+        assertEquals("落位与透明框同一格（顶不动）", 1498.3f, bubble.topPx, 0.5f)
+        assertEquals(
+            "右缘与行带边界重合（开放边、没有墨迹）：不留空隙，框贴到版心右缘",
+            1819.4f,
+            bubble.leftPx + bubble.widthPx,
+            0.5f,
+        )
+    }
+
+    @Test
     fun `透明框落进比旁注行高矮一点的段间距区，而不是上一行行侧区`() {
         // 真机 ch=373「多小？」（id=320）：上一段末行与下一段首行之间的段间距高 56.3px，
         // 按字墨迹高 39.1px 收进区表、够一行透明框；整行行盒高 56.9px 比区高 0.6px。

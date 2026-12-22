@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Rect
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
@@ -280,6 +281,9 @@ internal fun noteRankDistance(c: NoteSlotCandidate): Float {
  * @param metrics 旁注像素度量。
  * @param contentLeft / @param contentRight 版心左右缘：扩展框判「顶满版心的行」用
  *   （§3.5：顶满的行切断空白连续性，链停在那里）。
+ * @param bounds 行带边界（[blankBounds]）：扩展框的左 / 右竖直边与它重合才是开放边
+ *   （界外只有页边距、没有墨迹），才不留远侧墨迹空隙（2026-12-22 用户定口，§3.5 同口径）。
+ *   不传时扩展框按开放边处理（不留空隙，与手工构造区的旧测试同行为）。
  */
 internal fun noteSlotCandidates(
     ink: NoteInk,
@@ -289,6 +293,7 @@ internal fun noteSlotCandidates(
     sizer: NoteTextSizer = EstimatedNoteTextSizer,
     contentLeft: Float = 0f,
     contentRight: Float = Float.POSITIVE_INFINITY,
+    bounds: Rect? = null,
 ): List<NoteSlotCandidate> {
     if (ink.rects.isEmpty() || lines.isEmpty() || regions.isEmpty()) return emptyList()
     val x1 = ink.rects.minOf { it.left }
@@ -352,6 +357,7 @@ internal fun noteSlotCandidates(
                         edge = edge, maxW = edge - area.left, lineRank = rank,
                         sidePrefRank = prefRank,
                         contentLeft = contentLeft, contentRight = contentRight,
+                        bounds = bounds,
                     )
                     return slots
                 }
@@ -379,6 +385,7 @@ internal fun noteSlotCandidates(
                         edge = edge, maxW = area.right - edge, lineRank = rank,
                         sidePrefRank = prefRank,
                         contentLeft = contentLeft, contentRight = contentRight,
+                        bounds = bounds,
                     )
                     return slots
                 }
@@ -434,6 +441,7 @@ internal fun noteSlotCandidates(
                 out, region, ink, lines, regions, metrics, sizer, aboveSpan,
                 distance = aboveSkipped, isAbove = true,
                 contentLeft = contentLeft, contentRight = contentRight,
+                bounds = bounds,
             )
         }
         if (belowSkipped != null) {
@@ -441,6 +449,7 @@ internal fun noteSlotCandidates(
                 out, region, ink, lines, regions, metrics, sizer, belowSpan,
                 distance = belowSkipped, isAbove = false,
                 contentLeft = contentLeft, contentRight = contentRight,
+                bounds = bounds,
             )
         }
     }
@@ -509,7 +518,7 @@ private fun slot(
  * 收窄后仍放不下（空间不足）退回原宽——空隙缩小、直到 0。[farInset] = 0（透明框，
  * 或远侧是开放边没有墨迹）时与原宽一次拟合等价。
  */
-private fun fitWithFarGap(
+internal fun fitWithFarGap(
     text: String,
     metrics: NoteMetrics,
     maxW: Float,
@@ -522,6 +531,24 @@ private fun fitWithFarGap(
         if (clamped.complete) return clamped
     }
     return noteBoxFit(text, metrics, maxW, maxH, sizer, completeOnly = true)
+}
+
+/**
+ * 扩展框（§3.5 串出来的矩形）的左 / 右远侧墨迹空隙（2026-12-22 用户定口，与单区同口径）：
+ * 框边与行带边界 [bounds] 重合 ⟺ 开放边（界外只有页边距、没有墨迹），不留空隙；
+ * 否则那条边是障碍墨迹（字 / 实体）的缘，有底色 / 边框时留 [NoteMetrics.farInkGap]。
+ * 框的竖直边等于链上某个区的竖直边（[expandNoteRegionFrame] 横向取交集），所以与行带边界
+ * 比一次就够，不必再按行逐段量。[bounds] 缺省（不传）时按开放边处理：不留空隙。
+ */
+internal fun expandedFarInsets(
+    frame: Rect,
+    bounds: Rect?,
+    metrics: NoteMetrics,
+): Pair<Float, Float> {
+    if (bounds == null) return 0f to 0f
+    val left = if (abs(frame.left - bounds.left) <= NOTE_GEOM_EPS) 0f else metrics.farInkGap
+    val right = if (abs(frame.right - bounds.right) <= NOTE_GEOM_EPS) 0f else metrics.farInkGap
+    return left to right
 }
 
 /**
@@ -551,6 +578,7 @@ private fun addSideRegionSlots(
     sidePrefRank: Int = 0,
     contentLeft: Float = 0f,
     contentRight: Float = Float.POSITIVE_INFINITY,
+    bounds: Rect? = null,
 ) {
     val area = region.rect
     val charDistance = if (side == NoteSide.LEFT) {
@@ -610,9 +638,13 @@ private fun addSideRegionSlots(
     ) ?: return
     // 候选框 = 扩展框内整句折行放下的实际矩形（留 1em 通道、按锚定行基线）；
     // 竞争、引线与热区都按这个框算，不按串出来的空框。
+    // 远侧墨迹空隙与单区同口径（2026-12-22 用户定口）：框边与行带边界不重合的一侧是
+    // 墨迹缘，有底色 / 边框时留 0.5em，收窄折行放不下退回原宽、压向 0。
+    val (frameLeftInset, frameRightInset) = expandedFarInsets(frame, bounds, metrics)
     val geo = expandedSlot(
         frame, ink, side, down = true, anchorLine = lineIndex,
         lines = lines, anchorLeft = null, metrics = metrics, sizer = sizer,
+        leftInset = frameLeftInset, rightInset = frameRightInset,
     ) ?: return
     out += slot(
         region, ink.annotationId, side, NoteSlotClass.SIDE, geo.rect,
@@ -731,6 +763,7 @@ private fun addVertical(
     isAbove: Boolean,
     contentLeft: Float = 0f,
     contentRight: Float = Float.POSITIVE_INFINITY,
+    bounds: Rect? = null,
 ) {
     val (ax1, ax2) = span
     val area = region.rect
@@ -843,11 +876,14 @@ private fun addVertical(
                 if (isAbove) NoteSide.ABOVE else NoteSide.BELOW
             }
             if (side != null) {
+                // 远侧墨迹空隙与单区同口径（2026-12-22 用户定口）：见 [expandedFarInsets]。
+                val (frameLeftInset, frameRightInset) = expandedFarInsets(frame, bounds, metrics)
                 val geo = expandedSlot(
                     frame, ink, side, down = !isAbove, anchorLine = anchor,
                     lines = lines,
                     anchorLeft = if (slotClass == NoteSlotClass.ADJACENT) null else ax1,
                     metrics = metrics, sizer = sizer,
+                    leftInset = frameLeftInset, rightInset = frameRightInset,
                 )
                 if (geo != null) {
                     cornerSlots += VerticalSlot(side, geo.rect, geo.lines, expanded = true)

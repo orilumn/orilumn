@@ -855,7 +855,8 @@ class NoteBubblesTest {
 
     @Test
     fun `line end selection drops the one em gap and reaches into the margin`() {
-        // 2026-11-23：选区是行末那几个字 ⇒ 右边就是页边空白，引线从那里竖着下去再横扎进字侧，
+        // 2026-11-23：选区是行末那几个字 ⇒ 右边就是页边空白，引线从那里竖着下去再横着停在
+        // 端字行盒朝页边那一侧的边框上（2026-12-22 修订：横段不侵进行盒），
         // 正下不再外推 1em：框贴到最小缝，并把右缘伸进页边空白一个「走廊」宽。
         val line = rect(0f, 0f, 600f, 40f)
         val list = candidates(
@@ -879,7 +880,8 @@ class NoteBubblesTest {
     }
     @Test
     fun `line end below note routes the leader as an L through the page margin`() {
-        // 同一件事的另一半：布线要把竖段放进右侧页边空白，最后横着扎进字的侧面。
+        // 同一件事的另一半：布线要把竖段放进右侧页边空白，最后横着停在行盒朝页边那一侧的
+        // 边框上（本例行盒即字框，也就是字的右缘）。
         val glyph = rect(0f, 0f, 600f, 40f)
         val leg = noteMarginLegPx(noteLine)
         val box = rect(600f + leg - 44f, 42f, 600f + leg, 64f)
@@ -896,7 +898,7 @@ class NoteBubblesTest {
         val pts = arrowPoints(arrow!!)
         assertTrue("竖段要落在选区右侧的页边空白里，实际=$pts", pts.first().x > glyph.right + 1f)
         assertEquals("首段竖直离开框边", 0f, startDir(arrow).x, 0.5f)
-        assertEquals("末段横着扎进字的右侧", glyph.right, pts.last().x, 0.5f)
+        assertEquals("末段横着停在行盒朝页边那一侧的边框上", glyph.right, pts.last().x, 0.5f)
         assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 
@@ -918,8 +920,69 @@ class NoteBubblesTest {
         val pts = arrowPoints(arrow!!)
         assertTrue("竖段要落在选区左侧的页边空白里，实际=$pts", pts.first().x < glyph.left - 1f)
         assertEquals("首段竖直离开框边", 0f, startDir(arrow).x, 0.5f)
-        assertEquals("末段横着扎进字的左侧", glyph.left, pts.last().x, 0.5f)
+        assertEquals("末段横着停在行盒朝页边那一侧的边框上", glyph.left, pts.last().x, 0.5f)
         assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
+    }
+
+    @Test
+    fun `margin leg stops at the line box edge instead of stabbing into it`() {
+        // 2026-12-22 用户定口，真机「不足以引发质的形变。」：行末的页边距 L 旧画法从页边空白
+        // 竖下来、再横着扎进末字侧面——横段加箭头整截侵入了原文行盒（高亮底色铺满整行，
+        // 「。」末字墨迹后面还挂着半格，那半格也在行盒里）。现在横段与箭头停在行盒朝页边
+        // 那一侧的边框上、整条 L 右移那半格。这里按产线几何摆：行盒右缘 = 末字 ink 缘 + 半格。
+        val glyphs = listOf(
+            rect(400f, 200f, 440f, 240f),
+            rect(444f, 200f, 476f, 240f),
+            rect(480f, 200f, 492f, 240f),
+        )
+        val line = rect(100f, 200f, 492f + noteLine * 0.5f, 240f)
+        val leg = noteMarginLegPx(noteLine)
+        val reach = noteLine * 0.5f
+        val arrow = routeNoteArrow(
+            bubble = rect(300f, 156f, line.right + leg, 198f),
+            inkRects = glyphs,
+            glyphs = glyphs,
+            lineH = noteLine,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(line),
+            targetInk = glyphs,
+            marginSide = 1,
+        )
+        assertTrue("贴行末的正上要画出来（弧线或折线），实际=$arrow", arrow is NoteArrow.Elbow || arrow is NoteArrow.Curve)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("箭头停在行盒朝页边那一侧的边框上", line.right, pts.last().x, 0.5f)
+        assertTrue(
+            "横段整截在行盒外（旧画法末字 ink 缘 ${glyphs.maxOf { it.right }} 在行盒内）：$pts",
+            pts.drop(1).all { it.x >= line.right - 0.5f },
+        )
+        assertTrue("箭头不碰末字墨迹：$pts", pts.last().x > glyphs.maxOf { it.right })
+        assertEquals("竖段从行盒缘再外退一个 reach", line.right + reach, pts.first().x, 0.5f)
+        // 行首镜像：行盒左缘比首字 ink 缘靠左一个侧边空隙，横段同样停在盒边、整条 L 左移。
+        val leftGlyphs = listOf(
+            rect(108f, 200f, 148f, 240f),
+            rect(152f, 200f, 184f, 240f),
+            rect(188f, 200f, 220f, 240f),
+        )
+        val leftLine = rect(100f, 200f, 500f, 240f)
+        val mirror = routeNoteArrow(
+            bubble = rect(leftLine.left - leg, 156f, 300f, 198f),
+            inkRects = leftGlyphs,
+            glyphs = leftGlyphs,
+            lineH = noteLine,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(leftLine),
+            targetInk = leftGlyphs,
+            marginSide = -1,
+        )
+        assertTrue("贴行首的正上要画出来（弧线或折线），实际=$mirror", mirror is NoteArrow.Elbow || mirror is NoteArrow.Curve)
+        val mpts = arrowPoints(mirror!!)
+        assertEquals("箭头停在行盒朝页边那一侧的边框上", leftLine.left, mpts.last().x, 0.5f)
+        assertTrue(
+            "横段整截在行盒外（旧画法首字 ink 缘 ${leftGlyphs.minOf { it.left }} 在行盒内）：$mpts",
+            mpts.drop(1).all { it.x <= leftLine.left + 0.5f },
+        )
+        assertTrue("箭头不碰首字墨迹：$mpts", mpts.last().x < leftGlyphs.minOf { it.left })
+        assertEquals("竖段从行盒缘再外退一个 reach", leftLine.left - reach, mpts.first().x, 0.5f)
     }
 
     @Test
@@ -964,15 +1027,19 @@ class NoteBubblesTest {
         // 真机「内 {}」（2026-11-24 用户定口）：选区在行末、框在上方。引线方向没错，但竖段
         // 必须落在「}」右侧的页边空白里；旧画法从框底直着下去，竖段夹在「内」与「{}」之间，
         // 看着就是画进正文里。这里按逐字墨迹复现：目标字不止一个时，端字要取选区最右那个。
+        // 2026-12-22 用户定口追加：横段与箭头停在**行盒朝页边那一侧的边框**上、整体在行盒外
+        // （真机「不足以引发质的形变。」：旧画法从页边侧横着扎进字侧面，横段整截侵进行盒）。
+        // 行盒右缘按产线口径 = 末字的 advance 缘（「。」后面那半格也算行盒），框的页边距那头
+        // 也从行盒缘伸出（与布点同源）。
         val glyphs = listOf(
             rect(400f, 200f, 440f, 240f),
             rect(444f, 200f, 476f, 240f),
             rect(476f, 200f, 508f, 240f),
         )
         val row = rect(400f, 200f, 508f, 240f)
-        val line = rect(0f, 200f, 600f, 240f)
+        val line = rect(0f, 200f, 508f + noteLine * 0.5f, 240f)
         val leg = noteMarginLegPx(noteLine)
-        val box = rect(420f, 156f, row.right + leg, 198f)
+        val box = rect(420f, 156f, line.right + leg, 198f)
         val arrow = routeNoteArrow(
             bubble = box,
             inkRects = listOf(row),
@@ -989,7 +1056,11 @@ class NoteBubblesTest {
             "竖段要落在「}」右侧的页边空白里，不能画进正文，实际=$pts（选区右缘 ${row.right}）",
             pts.first().x > row.right + 1f && abs(startDir(arrow).x) < 0.5f,
         )
-        assertEquals("末段横着扎进末字的右侧面", row.right, pts.last().x, 0.5f)
+        assertEquals("末段横着停在行盒朝页边那一侧的边框上", line.right, pts.last().x, 0.5f)
+        assertTrue(
+            "横段整截要在行盒外、不侵入原文行盒：$pts",
+            pts.drop(1).all { it.x >= line.right - 0.5f },
+        )
         assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 
@@ -997,7 +1068,8 @@ class NoteBubblesTest {
     fun `wrapped selection note skips a middle line through the right margin`() {
         // 2026-12-16 用户定口（折行选区）：批注与锚行（折行选区的首行）之间隔着正文、
         // 直上走不通时，框与行末原文同在右侧、右页边是一整条空白：引线先顺着页边距竖下去
-        // （隔多少行都不切字），再横着扎进行末字的右侧面——与行首 / 行末例外同一画法。
+        // （隔多少行都不切字），再横着停在行末字行盒朝页边那一侧的边框上（横段不侵进行盒）
+        // ——与行首 / 行末例外同一画法。
         // 左侧不对称：框不在最左时竖段会落进字列、outward 不成立，落回枚举直着走字缝。
         val glyphs = listOf(
             rect(400f, 200f, 440f, 240f),
@@ -1005,12 +1077,14 @@ class NoteBubblesTest {
             rect(476f, 200f, 508f, 240f),
         )
         val row = rect(400f, 200f, 508f, 240f)
-        val targetLine = rect(0f, 200f, 600f, 240f)
+        // 行盒右缘按产线口径 = 末字 advance 缘（2026-12-22 定口：横段停在行盒朝页边那一侧
+        // 的边框上、不侵进行盒；见「line end above note keeps the leader outside the selected text」）。
+        val targetLine = rect(0f, 200f, 508f + noteLine * 0.5f, 240f)
         // 中间隔着一行正文：竖段直着下去会切它，只能走页边距。
         val midGlyph = rect(380f, 130f, 500f, 170f)
         val midLine = rect(0f, 126f, 600f, 174f)
         val leg = noteMarginLegPx(noteLine)
-        val box = rect(420f, 60f, row.right + leg, 104f)
+        val box = rect(420f, 60f, targetLine.right + leg, 104f)
         val arrow = routeNoteArrow(
             bubble = box,
             inkRects = listOf(row),
@@ -1030,7 +1104,11 @@ class NoteBubblesTest {
             "竖段要落在「}」右侧的页边空白里、从中间那行右边绕过去，实际=$pts（选区右缘 ${row.right}）",
             pts.first().x > row.right + 1f && abs(startDir(arrow).x) < 0.5f,
         )
-        assertEquals("末段横着扎进行末字的右侧面", row.right, pts.last().x, 0.5f)
+        assertEquals("末段横着停在行盒朝页边那一侧的边框上", targetLine.right, pts.last().x, 0.5f)
+        assertTrue(
+            "横段整截要在行盒外、不侵入原文行盒：$pts",
+            pts.drop(1).all { it.x >= targetLine.right - 0.5f },
+        )
         assertEquals("末段水平", 0f, endDir(arrow).y, 0.5f)
     }
 

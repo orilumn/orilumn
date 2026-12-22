@@ -777,7 +777,8 @@ internal data class NoteCandidate(
     val corridorEnough: Boolean = true,
     /**
      * 这个框是**贴着原文**放的（近侧不足 1em），靠「页边距里的 L」画引线（规则 4 的唯一例外）：
-     * 原文贴行首 / 行末，框靠页边距那一头伸出了一个走廊宽，引线在那一侧竖下去、再横着扎进字侧。
+     * 原文贴行首 / 行末，框靠页边距那一头伸出了一个走廊宽，引线在那一侧竖下去、再横着停在
+     * 端字行盒朝页边那一侧的边框上（横段不侵进行盒，2026-12-22 用户定口）。
      *
      * 不做例外时，贴着放的竖直相邻候选一律不要——那几像素的缝里画不下箭头。
      */
@@ -1718,8 +1719,8 @@ internal fun noteCandidates(
         // 规则 4（2026-12-07 用户定口）：与原文上下相邻、横向**没有错开**的框不许贴着放——
         // 贴近的那几像素缝里画不下箭头，引线只能横着从字上方抹过去（真机「变化」）。
         //   1) 原文在任何一侧凸出框外 ≥ 1em ⇒ 算错开：L 的竖段落在框外、原文凸出的那一侧；
-        //   2) 原文贴行首 / 行末 ⇒ 允许贴着放：那一侧是页边距走廊，引线从旁边竖下去再横着扎进
-        //      字的侧面（行首 / 行末例外）；
+        //   2) 原文贴行首 / 行末 ⇒ 允许贴着放：那一侧是页边距走廊，引线从旁边竖下去再横着停在
+        //      端字行盒朝页边那一侧的边框上（行首 / 行末例外，横段不侵进行盒）；
         //   3) 其余（包含关系、凸出不足 1em）⇒ 贴着放不要，改由外推 1em 的那格参选。
         // 规则 4 量的是**字墨迹**，不是行盒（2026-12-08 真机）：行盒上下各带半段行距，
         // 框落在行距里时 `rect.bottom` 已经越过行盒上边，会被当成「压住行盒」而整条规则被绕过。
@@ -2440,8 +2441,8 @@ internal fun nearestLineIndex(ink: Rect, lines: List<NoteTextLine>): Int? {
  * 选区在 [rowIndex] 这一行是否紧贴**行首 / 行末**（2026-11-23 用户定口）。
  *
  * 贴行首 / 行末时，那一侧就是页边距空白：正上 / 正下不必再为「竖线引线」外推 1em，
- * 引线可以从那片页边空白里竖着绕上去（下来），再横着扎进字的侧面，画成 L 形
- * （见 [noteMarginLegPx] 与 [routeNoteArrow] 的 `marginSide`）。
+ * 引线可以从那片页边空白里竖着绕上去（下来），再横着停在端字行盒朝页边那一侧的
+ * 边框上（横段不侵进行盒），画成 L 形（见 [noteMarginLegPx] 与 [routeNoteArrow] 的 `marginSide`）。
  *
  * 度量与布点同源：选区和行框都由渲染层按同一条落墨轨给出（一行一个框），
  * 两者首 / 末字的边只差字自身的侧边空隙，所以容差按零点几个像素量。
@@ -3672,7 +3673,8 @@ private data class ArrowPath(
     val rawBends: Int = bends,
     /**
      * 这条 L 是「页边距里的 L」（行首 / 行末例外）：框在页边空白那一侧、整体在目标字
-     * 上方 / 下方，引线从框边竖下去（上来）再从页边空白横着扎进字的侧面。
+     * 上方 / 下方，引线从框边竖下去（上来）再从页边空白横着停在端字行盒朝页边那一侧
+     * 的边框上（横段不侵进行盒）。
      *
      * 收尾时四角一律换成 [routeNoteArrow] 里的 `cornerRoute()`（规则第 2 条）。这一条不能换：
      * cornerRoute 的横段从框的**侧边**横出去，落点仍在选区收角带里——框贴着页边距时，
@@ -4416,7 +4418,8 @@ internal fun routeNoteArrow(
      * `-1` = 贴行首（左边是页边空白），`+1` = 贴行末，`0` = 都不贴。
      *
      * 非 `0` 时，正上 / 正下的竖缝按「L 形」走：从框边竖着下去（上来）、在**页边空白**里
-     * 竖过字的高度，再横着扎进字的侧面（2026-11-23 用户定口）。这一侧不再受框本身的横向
+     * 竖过字的高度，再横着停在端字所在行盒朝页边那一侧的边框上（2026-11-23 用户定口；
+     * 2026-12-22 修订：横段与箭头不再侵进行盒）。这一侧不再受框本身的横向
      * 跨度限制——布点会把框靠页边距那一头伸出去一个 [noteMarginLegPx]。
      */
     marginSide: Int = 0,
@@ -4594,10 +4597,10 @@ internal fun routeNoteArrow(
     val targetPool = arrowTargetGlyphs(arrowSide, inkRects, bubble, targetInk)
         .sortedBy { rectDistance(bubble, it) }
         .take(ARROW_TARGET_LIMIT)
-    // 行首 / 行末例外（2026-12-16 折行选区补充）：页边距 L 要从**端字**的侧面横着扎进去——
-    // 右边距走行末字、左边距走行首字；「最近的几个字」未必含端字（框压在第一行中段时，
-    // 行末字离框远）。只补给 [marginLegRoute] 用，不进共享 targets——快路径与全量枚举
-    // 照旧按原口径跑。
+    // 行首 / 行末例外（2026-12-16 折行选区补充）：页边距 L 要横着停在**端字**行盒朝页边
+    // 那一侧的边框上（2026-12-22 起横段不侵进行盒）——右边距走行末字、左边距走行首字；
+    // 「最近的几个字」未必含端字（框压在第一行中段时，行末字离框远）。只补给
+    // [marginLegRoute] 用，不进共享 targets——快路径与全量枚举照旧按原口径跑。
     val marginEndGlyph = if (marginSide == 0) null else {
         val row = targetInk.ifEmpty { inkRects }
         val end = if (marginSide > 0) row.maxByOrNull { it.right } else row.minByOrNull { it.left }
@@ -4822,7 +4825,7 @@ internal fun routeNoteArrow(
         }
 
     val targets = buildTargets(targetPool)
-    // 端字（行末 / 行首字）目标只给 [marginLegRoute]：页边距 L 从它的侧面横着扎进去。
+    // 端字（行末 / 行首字）目标只给 [marginLegRoute]：页边距 L 横着停在它行盒朝页边那一侧的边框上。
     val marginEndTarget = marginEndGlyph?.let { buildTargets(listOf(it)).first() }
 
     var order = 0
@@ -5261,11 +5264,14 @@ internal fun routeNoteArrow(
      *
      * 布点把框摆进页边空白那一列（[NoteSide.ABOVE_LEFT] / `BELOW_LEFT` / 右上 / 右下），
      * 且框整体在目标字的上方 / 下方时，引线就该顺着那条空白走：从框朝字那条边竖下来
-     * （上去），贴着页边空白走到字的中线高度，再横着扎进首字（末字）的**侧面**。
+     * （上去），贴着页边空白走到字的中线高度，再横着停在目标字所在**行盒朝页边那一侧
+     * 的边框上**（2026-12-22 用户定口，真机「不足以引发质的形变。」）：横段与箭头整体
+     * 在行盒外，整条 L 比旧画法右移末字后面那半格——高亮底色铺满整行，「。」的末半格
+     * 也算行盒内，横段扎进字侧就是侵入了原文行盒。
      *
      * 框允许**横跨字列**：折行选区的批注压着锚行的选中部分（2026-12-16 用户定口），
      * 不再要求整块在页边列里；但竖段必须落在字缘**朝页边距的一侧之外**、横段画得下箭头，
-     * 否则竖段切字、横段扎进字侧，一律不认。于是右侧的框右缘伸进页边空白就走右边距；
+     * 否则竖段切字、横段侵进行盒，一律不认。于是右侧的框右缘伸进页边空白就走右边距；
      * 左侧的框只有本身就在最左时走左边距，其余退回枚举直着走字缝。
      *
      * 这条不能交给 [cornerRoute]：四角的横段从框的**侧边**横出去、落点在选区的收角带里
@@ -5288,7 +5294,7 @@ internal fun routeNoteArrow(
             return null
         }
         var out: ArrowPath? = null
-        // 端字（行末 / 行首字）不在共享 targets 里，这里补上：页边距 L 从它的侧面横着扎进去。
+        // 端字（行末 / 行首字）不在共享 targets 里，这里补上：页边距 L 从它的行盒边框横着停进去。
         for (t in targets + listOfNotNull(marginEndTarget)) {
             val g = t.glyph
             val above = bubble.bottom <= g.top + NOTE_GEOM_EPS
@@ -5297,14 +5303,18 @@ internal fun routeNoteArrow(
                 trace?.add("marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 不在框正上 / 正下，跳过")
                 continue
             }
-            val xEntry = if (marginSide < 0) g.left else g.right
+            // 入口缘取目标字所在**行盒**朝页边那一侧的边框，不取字的墨迹缘（2026-12-22 用户定口）：
+            // 墨迹缘比行盒边窄（「。」的墨迹后面还挂着半格），按墨迹缘取入口会让横段加箭头
+            // 整截侵进行盒——高亮底色铺满整行，读者看到的就是横段戳在原文上。行盒边即读者
+            // 看得见的那条行 / 底色缘：横段全走在盒外，箭头停在盒边上指着行末。
+            val xEntry = if (marginSide < 0) t.box.left else t.box.right
             val yEntry = clampInset(g.top, g.bottom, g.center.y)
-            // 竖段的 x：从字缘往页边那一侧退「画得下箭头」的长度，再夹进框边的 0.5em 内缩带。
+            // 竖段的 x：从行盒缘往页边那一侧退「画得下箭头」的长度，再夹进框边的 0.5em 内缩带。
             val reach = max(shortTail, bubbleEm * 0.5f)
             val xExit = clampInset(bandLo, bandHi, xEntry + marginSide * reach)
-            // 竖段要落在字缘**朝页边距的一侧之外**，横段才画得下箭头（第 11 条的另一半：
-            // 末折要看得见）。竖段落进字列里就是切字、横段横着扎进字侧面——框只有页边
-            // 那一头真的伸进页边空白时才放行（2026-12-16 用户定口，折行选区）。
+            // 竖段要落在行盒边**朝页边距的一侧之外**，横段才画得下箭头（第 11 条的另一半：
+            // 末折要看得见）。竖段落进字列里就是切字。框只有页边那一头真的伸进页边空白时才
+            // 放行（2026-12-16 用户定口，折行选区）。
             val outward = (xExit - xEntry) * marginSide
             if (outward < shortTail - NOTE_GEOM_EPS) {
                 trace?.add(
@@ -5851,8 +5861,9 @@ internal fun routeNoteArrow(
      * 框横跨选区、两侧都没有走廊时这里返回 `null`，调用方按竖着进枚举（竖段短就按末段缩箭头）。
      *
      * 页边距那一侧例外（2026-11-23 用户定口，第 13 条）：选区贴行首 / 行末、框贴在页边那一列时，
-     * 从框底（顶）顺着页边空白竖下去、竖起一段再横着扎进端字的侧面——那一侧是一整条长空白，
-     * 竖段才立得住；正文里同样形状的「先竖后横」一律不画（会横着戳在字侧面上）。
+     * 从框底（顶）顺着页边空白竖下去、竖起一段再横着停在端字行盒朝页边那一侧的边框上
+     * （2026-12-22 起横段不侵进行盒）——那一侧是一整条长空白，竖段才立得住；
+     * 正文里同样形状的「先竖后横」一律不画（会横着戳在字侧面上）。
      *
      * 两端都量一遍，按「通畅 → 更短」择优（规则第 1 / 6 / 8 条）。
      * 都画不成就返回 `null`，调用方照旧按「竖着进」枚举。
@@ -5954,9 +5965,18 @@ internal fun routeNoteArrow(
         // 选区在行末，竖段却画进「内」与「{}」中间），这一档一律不试。
         val marginOnly = marginSide != 0
         for (sign in if (marginOnly) intArrayOf(marginSide) else intArrayOf(1, -1)) {
-            val face = if (sign > 0) anchor.right else anchor.left
             val g = if (sign > 0) inkRects.maxByOrNull { it.right } else inkRects.minByOrNull { it.left }
             g ?: continue
+            // 页边那一侧（先竖后横的页边距 L）落点取端字所在**行盒**朝页边那一侧的边框
+            // （2026-12-22 用户定口，真机「不足以引发质的形变。」）：取选区墨迹缘的话，横段加
+            // 箭头整截侵入了原文行盒——高亮底色铺满整行，「。」后面挂的半格也在行盒里；取行盒
+            // 边则横段整截在盒外、整条 L 右移那半格，箭头停在盒边上指着行末。非页边侧的
+            // 「先横后竖」仍指选区缘，不变。
+            val face = if (marginOnly) {
+                if (sign > 0) boxOf(g).right else boxOf(g).left
+            } else {
+                if (sign > 0) anchor.right else anchor.left
+            }
             // 先横后竖：从框的侧边横出去，竖着落到行盒边（框横向错开在一边时的首选）。
             if (!marginOnly) {
                 val exitX = if (sign > 0) bubble.right else bubble.left
@@ -5982,7 +6002,8 @@ internal fun routeNoteArrow(
             }
             // 正文里不画「先竖后横」（横段会扎进字侧面）；只有「页边距里的 L」这道例外继续往下走。
             if (!marginOnly) continue
-            // 先竖后横：竖段在选区外侧的空白里竖过字高，再横着扎进端字的侧面。
+            // 先竖后横：竖段在选区外侧的空白里竖过字高，再横着停在端字的行盒朝页边那一侧
+            // 的边框上（横段与箭头整截在行盒外，见上面 face 的口径）。
             // 竖段要落在框边 0.5em 内缩带里，否则「从框底下竖下去」这一笔画不出来。
             // 贴页边距时按布点伸出去的那一截夹进来（伸出的宽度就是这个走廊宽），
             // 并且横段得画得下箭头——第 11 条的另一半：末折要看得见。
@@ -6101,8 +6122,8 @@ internal fun routeNoteArrow(
             }
             // 四角**先按 §6.1 的出边画 L**：左下 / 左上从框的**右边**横出去，再拐 90° 竖着
             // 扎进字里（2026-11-24 用户定口，真机「使用 val」：左上角的框要先向右画横线，
-            // 再向下画箭头）。「页边距里的 L」（先竖后横、箭头从字侧面扎进去）形状是反的，
-            // 只在四角走廊画不出来时接手。
+            // 再向下画箭头）。「页边距里的 L」（先竖后横、箭头停在端字行盒朝页边那一侧的
+            // 边框上）形状是反的，只在四角走廊画不出来时接手。
             if (cornerFamily) {
                 cornerRoute(preferSideY)?.let { corner ->
                     if (corner.clear && corner.crosses == 0) return finish(corner, null)

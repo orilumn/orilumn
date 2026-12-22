@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import java.awt.Dimension
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
@@ -311,6 +314,24 @@ fun main(args: Array<String>) {
         // 窗口级状态 + 全屏命令（平台层·桌面壳）：快捷键挂在 Window 参数上、拿不到窗口对象，
         // 故用这个 holder 把内容里的窗口挂上来（见 DesktopWindowChrome 的 KDoc）。
         val chrome = remember { DesktopWindowChrome() }
+        // Linux 桌面 UI 密度（平台层·桌面壳）：XWayland 上 AWT 的 defaultTransform 恒为单位矩阵，
+        // LocalDensity 永远 1，桌面缩放倍率只改窗口像素、不改字形（详见 [DesktopUiDensity]）。
+        // 启动读一次环境密度注入内容（见下方 Box 外的 CompositionLocalProvider）；窗口尺寸与
+        // 几何记忆留在注入之外——WindowState 的 dp 与 AWT 窗口坐标同口径，不乘 density。
+        // 倍率改了重开应用才生效。macOS / Windows 沿用 ambient（AWT 已报正确 transform）。
+        val ambientDensity = LocalDensity.current.density
+        val uiDensity = remember {
+            val resolved = DesktopUiDensity.resolve(
+                ambient = ambientDensity,
+                xrdbText = DesktopUiDensity.xrdbQuery(),
+                linux = System.getProperty("os.name").orEmpty().startsWith("Linux", ignoreCase = true),
+            )
+            orilumn.reader.io.Logger.i(
+                "Orilumn.Desktop",
+                "ui density=$resolved (ambient=$ambientDensity)",
+            )
+            resolved
+        }
         // 恢复是否允许落盘（平台层·桌面壳）。
         // 窗口刚创建时还没拿到存档尺寸（CMP 要等内容首帧之后才按 WindowState 设窗口），
         // 防抖若抢在这之前跑一次，就会把当时的尺寸当成读者调的窗口大小存回去 ——
@@ -467,14 +488,18 @@ fun main(args: Array<String>) {
                         if (c.background != fill) c.background = fill
                     }
                 }
-                Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
-                    DesktopRoot(
-                        store = store,
-                        startupPath = startupPath,
-                        settingsStore = globalSettingsStore,
-                        colorTheme = colorTheme,
-                        onColorThemeChange = { colorTheme = it },
-                    )
+                // 密度注入点（平台层·桌面壳）：整窗 UI（书架 / 阅读 / 面板）的 dp→px 一律走
+                // 环境密度；窗口几何、AWT 尺寸逻辑都在注入之外，不受影响。
+                CompositionLocalProvider(LocalDensity provides Density(uiDensity)) {
+                    Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
+                        DesktopRoot(
+                            store = store,
+                            startupPath = startupPath,
+                            settingsStore = globalSettingsStore,
+                            colorTheme = colorTheme,
+                            onColorThemeChange = { colorTheme = it },
+                        )
+                    }
                 }
             }
         }

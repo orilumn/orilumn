@@ -2,11 +2,11 @@
 
 ## 0. 工作流程（每轮必走）
 
-1. **先核查规则再动手**：做任何事前先核查本文件与 `docs/` 的相关规则；需要突破规则的，先取得用户认可，不得先做后报。
+1. **先核查规则再动手**：动手前先看本文件与 `docs/` 的相关规则；需破例先征得用户同意。
 2. **任务完成即更新 `CHANGELOG.md`**：
-   - 一句话说明，自然语言；不堆类名、函数名、常量名、日志字段等内部标识符。
+   - 自然语言一句话说明，不堆类名、函数名、常量名、日志字段等内部标识符。
    - 内部重构、文档修订也要记；**测试不记**。
-   - 只记相对上次发版的净变化：被回退、最终与已发版状态相同的不写；新功能的内部迭代（改名、微调、反复修补）合并成一条最终结果。
+   - 只记相对上次发版的净变化：被回退或最终与已发版状态相同的不写；新功能的内部迭代（改名、微调、反复修补）合并成一条最终结果。
 
 ## 1. 分页调度（最高依据：让用户少等待）
 
@@ -75,7 +75,7 @@
 
 ## 5. 校验规则
 
-- 任何代码修改/方案设计，若违反第 3 节的架构约束或第 4 节的层叠优先级，禁止直接生成实现代码；先指出冲突点，并给出合规调整思路。
+- 改动或方案若违反第 3、4 节，先停下指出冲突并给出合规方案，不得直接写实现。
 - 涉及样式/级联的改动，必答三问：
   1. 这条声明进哪一层、哪个 tier？相对书本侧（author 20 / inline-important 41）是赢是输？
   2. 它会盖掉书在同名元素上的什么声明？量过没有（按标签归属统计，不是数规则条数）？
@@ -83,15 +83,14 @@
 
 ## 6. 行尾
 
-1. 仓里的文本文件一律 LF；在 Windows 上写文件也不许 CRLF，否则 `git status` 会把整份文件报成改动，刷出上万行假 diff。
-2. `.gitattributes`（`* text=auto eol=lf`）在 git 层兜底；`.editorconfig` 让 IntelliJ / Android Studio / VS Code 在 Windows 上也按 LF 存。例外：`.bat` / `.cmd` 仓里存 LF、签出成 CRLF。
-3. 发现“内容没改却被标成改动”，先 `git diff --ignore-cr-at-eol` 确认；是行尾就 `git checkout -- <文件>` 恢复（或 `git add` 一次归一后确认暂存区为空）。不要把这种假 diff 直接提交。
+1. 仓里的文本文件一律 LF，Windows 上也不许 CRLF：`.gitattributes`（`* text=auto eol=lf`）兜底，`.editorconfig` 让 IDE 按 LF 存；例外 `.bat` / `.cmd` 仓里存 LF、签出成 CRLF。
+2. 内容没改却被标成改动时，先用 `git diff --ignore-cr-at-eol` 确认；只是行尾就 `git checkout -- <文件>` 恢复（或 `git add` 归一后确认暂存区为空），不要把假 diff 提交。
 
 ## 7. 发版与 tag
 
 1. **tag 必须与 `gradle.properties` 的 `orilumn.versionName` 完全一致**（带 `v` 前缀）。`build-release.yml` 的 `Verify tag matches versionName` 是硬门禁，不一致直接 `exit 1`。
-2. **打 tag 前先提一个 bump 提交**：`versionName` 增到与 tag 相同，`app/build.gradle.kts` 的 `versionCode` 同步 `+1`，tag 落在该提交上。同一提交里必须把 `CHANGELOG.md` 的“未发布”落实为 `<版本号> - <日期>`（自 0.4.3 起记录，之前版本不追述；内部重构与文档也记，测试不记；自然语言，不堆内部标识符）。`versionCode` 只是发版时把旧分页表全量作废一次的兜底；实际保障是 `common` 的 `LAYOUT_VERSION` 引擎源码指纹（见该文件注释，生产额外成本 0）。
-3. **`orilumn.versionName` 是版本号唯一来源**（app 与 desktopApp 共读），同时决定 `versionName` / `archivesBaseName`（APK 文件名）/ 桌面 `packageVersion`。历史坑：`versionName` 0.3.0 而 `archivesName` 0.2.2，产出包内容新号、文件名旧号的 APK 且无人报错。全仓不留硬编码版本号（`grep -rn "0\.3\.0"` 命中处只应剩注释里的历史事故记述）。
+2. **打 tag 前先提一个 bump 提交**：`versionName` 增到与 tag 相同，`app/build.gradle.kts` 的 `versionCode` 同步 `+1`，tag 落在该提交上。同一提交里必须把 `CHANGELOG.md` 的“未发布”落实为 `<版本号> - <日期>`（自 0.4.3 起记录，之前版本不追述；写法按第 0 节）。`versionCode` 只是发版时把旧分页表全量作废一次的兜底；实际保障是 `common` 的 `LAYOUT_VERSION` 引擎源码指纹（见该文件注释，生产额外成本 0）。
+3. **`orilumn.versionName` 是版本号唯一来源**（app 与 desktopApp 共读），决定 `versionName` / `archivesBaseName`（APK 文件名）/ 桌面 `packageVersion`；全仓不留硬编码版本号（曾因版本号分家出现包内容新号、文件名旧号的事故；`grep -rn "0\.3\.0"` 只应命中历史注释）。
 4. **推 tag 是不可逆的公开副作用**：会触发签名 Release workflow（构建 APK + 建 Release）。推前本地模拟门禁，并确认版本联动生效：
 
    ```bash
@@ -100,15 +99,15 @@
    ./gradlew :app:assembleDebug && ls app/build/outputs/apk/debug/*.apk   # 文件名应随 versionName 变
    ```
 
-5. **装机验证前必须 `assembleDebug`**：只跑 `jvmTest` 不会重建 APK，push 的是旧产物。历史坑：拿旧产物当 A/B 基线，把正确实现测成“反斜”，差点改回符号。任何截图/像素 A/B，两个输入都必须当次构建，并用 `shasum -a256` 确认是不同版本。
-6. **README 的“点此下载”链接要跟版本一起改**，否则新版本首页全是 404。链接形如 `https://github.com/orilumn/orilumn/releases/latest/download/Orilumn-<版本>-windows-x64.msi`；`latest/download` 按精确资产名找文件，文件名带版本号，所以 bump 提交里必须同步改 **8 个下载链接**的文件名（带 `latest` 是为了不用改 tag，只改文件名里的版本号）。改完逐条核对：链接里的资产名必须与 `build-release.yml` 里 `Rename … with version` 生成的最终文件名逐字一致——APK 是小写 `orilumn-<版本>-android.apk`，桌面产物是大写 `Orilumn-<版本>-…`；平台后缀见该文件（`macos-x64` / `macos-arm64` / `linux-x64.deb` / `linux-x64.rpm` / `linux-x64.AppImage` / `linux-x64.pkg.tar.zst` / `windows-x64.msi`）。发布后 `gh release view --json assets -q '.assets[].name'` 对一遍最省事。
+5. **装机验证前必须 `assembleDebug`**：只跑 `jvmTest` 不会重建 APK。任何截图/像素 A/B，两个输入都必须当次构建，并用 `shasum -a256` 确认是不同版本。
+6. **README 的“点此下载”链接要跟版本一起改**，否则新版本首页全是 404。链接形如 `https://github.com/orilumn/orilumn/releases/latest/download/Orilumn-<版本>-windows-x64.msi`；`latest/download` 按精确资产名匹配，所以 bump 提交里必须同步改 **8 个下载链接**里的版本号。改完逐条核对：链接里的资产名必须与 `build-release.yml` 里 `Rename … with version` 生成的最终文件名逐字一致——APK 是小写 `orilumn-<版本>-android.apk`，桌面产物是大写 `Orilumn-<版本>-…`；平台后缀见该文件（`macos-x64` / `macos-arm64` / `linux-x64.deb` / `linux-x64.rpm` / `linux-x64.AppImage` / `linux-x64.pkg.tar.zst` / `windows-x64.msi`）。发布后 `gh release view --json assets -q '.assets[].name'` 对一遍最省事。
 
 ## 8. 平板日志（无线 adb，vivo PA2353）
 
 详见 `docs/调试日志与分页跟踪.md`；下面是每次必走的摘要。
 
-- **连接**：端口每次会变，优先 mDNS 自查：`dns-sd -L "adb-400D91019H00000-rg2R7j" _adb-tls-connect._tcp local` 取端口（输出 `Android.local.:<端口>`），再 `adb connect 172.16.0.203:<端口>`；Linux 上没有 `dns-sd`，组播也常收不到，改用 `python3 tools/adb_port.py 172.16.0.203`（单播 mDNS 查 SRV）取端口；两样都不行才去平板无线调试界面抄；双条目时命令一律带 `-s`。
-- **定论只看落盘**：`adb -s <addr> shell run-as orilumn.reader cat files/logs/日志_YYYYMMDD.txt`，配 `grep -E "Orilumn.FLIP|PGAP|PGL|DISK-HIT"`。logcat 会被 OEM 限流丢行，只做实时 tail。
-- **禁止拉取 logcat**（`logcat -d` 等）：系统级日志含其他应用隐私，只看 APP 私有目录落盘文件。
+- **连接**：端口每次会变，优先 mDNS 自查：`dns-sd -L "adb-400D91019H00000-rg2R7j" _adb-tls-connect._tcp local` 取端口（输出 `Android.local.:<端口>`），再 `adb connect 172.16.0.203:<端口>`；Linux 无 `dns-sd` 或收不到组播时，用 `python3 tools/adb_port.py 172.16.0.203`（单播 mDNS 查 SRV），再不行才去平板无线调试界面抄；双条目时命令一律带 `-s`。
+- **定论只看落盘**：`adb -s <addr> shell run-as orilumn.reader cat files/logs/日志_YYYYMMDD.txt`，配 `grep -E "Orilumn.FLIP|PGAP|PGL|DISK-HIT"`；logcat 会被 OEM 限流丢行，只做实时 tail。
+- **禁止拉取 logcat**（`logcat -d` 等）：系统日志含其他应用隐私，只看 APP 私有目录落盘文件。
 - 先看文件时间戳：无新日志 = 新包没跑起来；先 `am force-stop orilumn.reader` 再 `am start -n orilumn.reader/.MainActivity`。
 - `Orilumn.DBGPAGE` / `Orilumn.View` 已退役（R1 后零调用）；当页区间看 `FLIP` 的 `slice`。

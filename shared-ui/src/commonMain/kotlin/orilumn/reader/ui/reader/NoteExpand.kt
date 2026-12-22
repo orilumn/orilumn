@@ -218,7 +218,7 @@ internal data class ExpandedSlot(
  *   正上 / 正下不留横向（它们的 1em 通道是框朝原文那一侧的竖带）；
  * - **放得下**：整句按「框宽 − 留白 × 框高」折行复核（[noteBoxFit] completeOnly），放不下返回 `null`；
  * - **横向**：右侧族贴框左缘（留出通道）、左侧族贴框右缘；正上 / 正下对齐锚行选区左缘
- *   （`anchorLeft`，夹进框里，与单区同一把尺）；
+ *   （`anchorLeft`），整句在那儿放不下时贴**框左界**（与单区同一把尺，§3.3）；
  * - **纵向**：侧位按锚定行基线、正上 / 正下与角位按 [verticalTop]（上对齐末行、下对齐首行），
  *   都夹进框；没有锚定行（空行区 / 段间距区）时向下串贴框顶、向上串贴框底；
  * - **通道**：框朝原文那一侧的 1em 带（侧位 / 角位横向、正上 / 正下纵向），
@@ -253,10 +253,10 @@ internal fun expandedSlot(
         right = frame.right - reservX
         left = right - box.width
     } else {
-        left = (anchorLeft ?: frame.left).coerceIn(
-            frame.left,
-            max(frame.left, frame.right - box.width),
-        )
+        // 默认左对齐（§3.3）：对齐锚行选区左缘；整句在那儿放不下时贴**框左界**，不贴右界
+        // （与单区同一口径，2026-12-22 用户定口：贴右界会在左边留一段没用的空白）。
+        val anchorX = anchorLeft ?: frame.left
+        left = if (anchorX + box.width > frame.right) frame.left else max(frame.left, anchorX)
         right = left + box.width
     }
     val top = when {

@@ -775,6 +775,38 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `正上框左缘对齐选区，整句放不下时贴空白区左界`() {
+        // 2026-12-22 用户定口：夹不进时贴**空白区左界**，不贴右界。贴右界会在框左边留出
+        // 一段没用的空白，与同页其他批注的左侧 margin 对不上（真机 ch=373「真正」：整句
+        // 692 宽、区 152→901.5，夹到右头 219.5、离第 16 行字尾 67.5；「就像」「修复」都贴左界）。
+        val lines = listOf(
+            NoteTextLine(rect(0f, 0f, 600f, 40f), blockId = 0, index = 0, inkRight = 100f),
+            line(40f, 80f, blockId = 1, index = 1),
+            NoteTextLine(
+                rect(0f, 80f, 600f, 120f), blockId = 2, index = 2,
+                charFirst = 0, charLast = 14, inkRight = 500f,
+            ),
+        )
+        // 选区在第 2 行、区在第 0 行 → 隔一行，只有正上；选区左缘 180 紧贴区右界 200。
+        val note = ink(rect(180f, 80f, 200f, 120f), charStart = 5, charEnd = 10)
+
+        val tight = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(100f, 0f, 200f, 40f), lineIndex = 0)),
+        ).first()
+        assertEquals(NoteSlotClass.SKIP_LINE, tight.slotClass)
+        assertEquals("整句在选区左缘那儿放不下 → 贴空白区左界", 100f, tight.rect.left, 0.01f)
+
+        val loose = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(100f, 0f, 600f, 40f), lineIndex = 0)),
+        ).first()
+        assertEquals("放得下 → 对齐选区左缘", 180f, loose.rect.left, 0.01f)
+    }
+
+    @Test
     fun `整句放不下的区不生成候选`() {
         val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
         val list = candidates(

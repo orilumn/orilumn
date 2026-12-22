@@ -613,8 +613,12 @@ internal fun corridorOf(rect: Rect, corridor: Rect): NoteCorridor =
  * 都错得开，旧判据永远出不了右下，新口径按通道交叠定名）。
  * 原文这里指**锚行**（上方 = 首行 / 下方 = 末行）的选中墨迹，与槽位生成同一把尺子
  * （横向 1em 用 [NoteMetrics.nearGapX]，量到看得见的那条边）。
- * 两侧通道都交叠不了（框与锚行完全脱开，两边都画不出 L）属退化情形，沿用旧判据
- * （原文右缘比框右缘突出 ≥1em 记左、否则记右）保持结果确定。
+ * **两侧通道都交叠不了、且框横向把选区整个罩住**（左缘在选区左缘之左、右缘在选区右缘之右）：
+ * 引线只能竖直出去、两侧都画不出 L——这其实就是正上 / 正下，返回 `null` 让调用方丢掉它
+ * （正上 / 正下只用于隔行，相邻位置一律不用，规则第 13 条）。
+ * 旧代码在这里走退化判据硬记成左上 / 右上，相邻档于是凭空多出一个正上候选——
+ * 2026-12-22 真机 ch=373「真正」：框压在选区正上方、框底离原文 0.9px，引线只剩 1px 画不出箭头。
+ * 框整体在选区一侧、只是离得远（走廊够不到原文）不在此列：那仍是角位，沿用旧判据定名。
  */
 private fun cornerSideOf(
     rect: Rect,
@@ -622,10 +626,12 @@ private fun cornerSideOf(
     x2: Float,
     gap: Float,
     isAbove: Boolean,
-): NoteSide {
+): NoteSide? {
     // 框左 / 右侧那 1em 引线通道与锚行选中墨迹的 x 轴交叠宽度。
     val leftOverlaps = min(rect.left, x2) - max(rect.left - gap, x1) > NOTE_GEOM_EPS
     val rightOverlaps = min(rect.right + gap, x2) - max(rect.right, x1) > NOTE_GEOM_EPS
+    val straddles = rect.left <= x1 + NOTE_GEOM_EPS && rect.right >= x2 - NOTE_GEOM_EPS
+    if (!leftOverlaps && !rightOverlaps && straddles) return null
     val isLeft = if (leftOverlaps || rightOverlaps) {
         !leftOverlaps
     } else {
@@ -710,11 +716,9 @@ private fun addVertical(
             if (box.complete) {
                 val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
                 val rect = Rect(left, top, left + box.width, top + box.height)
-                cornerSlots += VerticalSlot(
-                    cornerSideOf(rect, ax1, ax2, gap, isAbove),
-                    rect,
-                    box.lines,
-                )
+                // 罩住选区的框其实是正上 / 正下，相邻档不用（规则第 13 条）→ 不生成。
+                val side = cornerSideOf(rect, ax1, ax2, gap, isAbove)
+                if (side != null) cornerSlots += VerticalSlot(side, rect, box.lines)
             }
         }
         // 左上 / 左下：框右缘在锚行选区右缘与区右界两者更靠左的基础上再留 1em；
@@ -727,11 +731,9 @@ private fun addVertical(
             if (box.complete) {
                 val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
                 val rect = Rect(right - box.width, top, right, top + box.height)
-                cornerSlots += VerticalSlot(
-                    cornerSideOf(rect, ax1, ax2, gap, isAbove),
-                    rect,
-                    box.lines,
-                )
+                // 同上：罩住选区的框是正上 / 正下，相邻档不用。
+                val side = cornerSideOf(rect, ax1, ax2, gap, isAbove)
+                if (side != null) cornerSlots += VerticalSlot(side, rect, box.lines)
             }
         }
     }
@@ -741,7 +743,11 @@ private fun addVertical(
         // （2026-12-17 用户定口复核：隔行不存在角位，相邻不存在正上 / 正下）。
         val box = noteBoxFit(ink.text, metrics, area.width, maxH, sizer, completeOnly = true)
         if (box.complete) {
-            val left = ax1.coerceIn(area.left, max(area.left, area.right - box.width))
+            // 默认左对齐（§3.3）：框左缘对齐锚行选区左缘；整句在那儿放不下时**贴空白区左界**，
+            // 不贴右界——贴右界会在框左边留出一段没用的空白，与同页其他批注的左侧 margin 不一致
+            // （2026-12-22 真机 ch=373「真正」：整句 692 宽、区 152→901.5，夹到右头 219.5，
+            // 离第 16 行字尾 67.5；「就像」「修复」都贴左界、距离 0）。
+            val left = if (ax1 + box.width > area.right) area.left else max(area.left, ax1)
             val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
             cornerSlots += VerticalSlot(
                 if (isAbove) NoteSide.ABOVE else NoteSide.BELOW,
@@ -771,18 +777,23 @@ private fun addVertical(
         )
         if (frame != null) {
             val side = if (slotClass == NoteSlotClass.ADJACENT) {
+                // 扩出来的框把选区整个罩在横向里面时，它其实是正上 / 正下：引线只能竖直
+                // 出去、两侧都画不出 L。相邻档一律不用（规则第 13 条），这个候选不生成，
+                // 由链上隔行的正上 / 正下接手（2026-12-22 真机 ch=373「真正」）。
                 cornerSideOf(frame, ax1, ax2, gap, isAbove)
             } else {
                 if (isAbove) NoteSide.ABOVE else NoteSide.BELOW
             }
-            val geo = expandedSlot(
-                frame, ink, side, down = !isAbove, anchorLine = anchor,
-                lines = lines,
-                anchorLeft = if (slotClass == NoteSlotClass.ADJACENT) null else ax1,
-                metrics = metrics, sizer = sizer,
-            )
-            if (geo != null) {
-                cornerSlots += VerticalSlot(side, geo.rect, geo.lines, expanded = true)
+            if (side != null) {
+                val geo = expandedSlot(
+                    frame, ink, side, down = !isAbove, anchorLine = anchor,
+                    lines = lines,
+                    anchorLeft = if (slotClass == NoteSlotClass.ADJACENT) null else ax1,
+                    metrics = metrics, sizer = sizer,
+                )
+                if (geo != null) {
+                    cornerSlots += VerticalSlot(side, geo.rect, geo.lines, expanded = true)
+                }
             }
         }
     }

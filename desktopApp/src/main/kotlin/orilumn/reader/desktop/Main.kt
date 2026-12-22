@@ -45,6 +45,7 @@ import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.io.File
+import javax.swing.Timer
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPlacement
@@ -237,6 +238,49 @@ internal fun mayPersistGeometry(
     val atFloor = size.width.value <= MinContentW && size.height.value <= MinContentH
     val storedLarger = stored.widthPx > MinContentW || stored.heightPx > MinContentH
     return !(atFloor && storedLarger)
+}
+
+/** 启动宽限期内重发存档尺寸的次数上限：到顶仍对不上说明 WM 在钳尺寸，放弃。 */
+internal const val MAX_REASSERT = 3
+
+/** 尺寸在存档上停多久才算「恢复证实」（WM 装饰协商实测发生在映射后几十毫秒内）。 */
+private const val SETTLE_MS = 400
+
+/**
+ * 是否重发存档尺寸（平台层·桌面壳）。
+ *
+ * 由来：CMP 应用初始 WindowState 时窗口可能尚未 displayable，走 `setPreferredSize + pack()
+ * + setSize` 一路（CMP `setSizeImpl` 的 `!isDisplayable` 分支）；映射时 WM 的装饰协商改变
+ * insets，而 pack 过的窗口在 insets 变化时**保客户区**，外框尺寸被 inset 差值顶掉。实测
+ * （KDE XWayland、Xft.dpi=144）：insets 从 (top25,left5,right5,bottom5) 变到
+ * (top54,left0,right0,bottom0)，990×1428 被顶成 980×1452（宽 −10、高 +24）。落盘又记实际
+ * 尺寸 ⇒ 每次启动漂一截、窗口越开越窄越长，runaway 循环；批注落位按页行现算，版面每次启动
+ * 都不同，无从对比。这里把存档尺寸重发钉回（稳定后重发实测钉得住；不 pack 的裸 setSize
+ * 不漂，漂的根源就是 pack 这条路）。
+ *
+ * 三道闸防止误伤：
+ * - 窗口已映射（[visible]）才动：setup 期那次同步调用与映射前的中间态不碰——那时的「对上」
+ *   不算数，映射后还有一场 inset 协商；
+ * - 至多 [MAX_REASSERT] 次：WM 钳尺寸（存档超屏）时重发无效，放弃后照旧走 2 秒兜底落实际值；
+ * - 最大化 / 全屏不碰：那种尺寸归 WM 管，本来也不落盘。
+ *
+ * 调用方只在「恢复尚未证实」期间问这个函数：证实（尺寸稳定落在存档上）之后，窗口当前尺寸
+ * 就是读者自己调的，再重发等于跟读者抢窗口。
+ */
+internal fun shouldReassertRestoredSize(
+    actualW: Int,
+    actualH: Int,
+    restored: RestoredWindowGeometry,
+    visible: Boolean,
+    reasserts: Int,
+    fullscreen: Boolean,
+): Boolean {
+    if (actualW == restored.widthPx && actualH == restored.heightPx) return false
+    if (!visible) return false
+    if (reasserts >= MAX_REASSERT) return false
+    if (fullscreen) return false
+    if (restored.placement != WindowPlacement.Floating) return false
+    return true
 }
 
 /**
@@ -456,15 +500,48 @@ fun main(args: Array<String>) {
                 w.addWindowListener(listener)
                 onDispose { w.removeWindowListener(listener) }
             }
-            // 恢复是否已落到真实窗口上：窗口真实尺寸与存档一致才允许落盘（见 [persistAllowed]）。
-            // 用窗口监听而不是 `windowState.size` 做 key —— 尺寸对上时状态值可能本来就是这个数，
-            // 不产生重组，靠 key 变化会漏判。
+            // 恢复是否已落到真实窗口上：窗口真实尺寸**稳定**落在存档上一段时间才允许落盘
+            //（见 [persistAllowed]）。用窗口监听而不是 `windowState.size` 做 key —— 尺寸对上时
+            // 状态值可能本来就是这个数，不产生重组，靠 key 变化会漏判。
             DisposableEffect(awtWin) {
                 val w = awtWin ?: return@DisposableEffect onDispose {}
+                var reasserts = 0
+                var settle: Timer? = null
+                fun atArchive() =
+                    w.width == restoredGeometry.widthPx && w.height == restoredGeometry.heightPx
                 fun verifyRestored() {
-                    if (w.width == restoredGeometry.widthPx && w.height == restoredGeometry.heightPx) {
-                        restoreVerified.value = true
-                        persistAllowed.value = true
+                    if (atArchive()) {
+                        // 映射前的「对上」不算数：那只是 CMP 把存档值写进了还没实现的窗口，
+                        // 映射后还有一场 WM inset 协商可能把外框顶偏（见 [shouldReassertRestoredSize]）。
+                        // 尺寸在存档上停稳 [SETTLE_MS] 才算恢复证实。
+                        if (!w.isVisible || settle != null) return
+                        settle = Timer(SETTLE_MS) {
+                            settle = null
+                            if (atArchive() && w.isVisible) {
+                                restoreVerified.value = true
+                                persistAllowed.value = true
+                            }
+                        }.apply { start() }
+                        return
+                    }
+                    settle?.stop()
+                    settle = null
+                    // 还没证实、尺寸又被顶偏：重发存档尺寸钉回去（次数封顶，见 [shouldReassertRestoredSize]）。
+                    if (!restoreVerified.value &&
+                        shouldReassertRestoredSize(
+                            w.width, w.height, restoredGeometry,
+                            visible = w.isVisible,
+                            reasserts = reasserts,
+                            fullscreen = chrome.fullscreen,
+                        )
+                    ) {
+                        reasserts++
+                        orilumn.reader.io.Logger.d(
+                            "Orilumn.WIN",
+                            "re-assert ${w.width}x${w.height} -> " +
+                                "${restoredGeometry.widthPx}x${restoredGeometry.heightPx}",
+                        )
+                        w.setSize(restoredGeometry.widthPx, restoredGeometry.heightPx)
                     }
                 }
                 val listener = object : ComponentAdapter() {
@@ -472,7 +549,10 @@ fun main(args: Array<String>) {
                 }
                 w.addComponentListener(listener)
                 verifyRestored()
-                onDispose { w.removeComponentListener(listener) }
+                onDispose {
+                    settle?.stop()
+                    w.removeComponentListener(listener)
+                }
             }
             OrilumnAppTheme(colorTheme) {
                 // 新露出来的那条区域交给 X11 立刻填成窗口底色（而不是默认的黑）：窗口被拉大

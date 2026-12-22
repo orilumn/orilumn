@@ -427,8 +427,9 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `名次距离按勾股合成取整，半点进位`() {
-        // 2026-12-19 用户定口：d = round(√((横向整 em / 2)² + 隔行数²))，0.5 进位。
+    fun `名次距离按勾股平方和直接比，不开根号不取整`() {
+        // 2026-12-22 用户定口：d = (横向整em / 2.5)² + (隔行数 + 折行惩罚)²，直接比浮点。
+        // 推翻 2026-12-19 的「0.5 进位取整」——取整把远近不同的候选压成同档、交给区序号决胜。
         fun d(horizontalEm: Int, lineDistance: Int) = noteRankDistance(
             NoteSlotCandidate(
                 annotationId = 1L,
@@ -440,21 +441,24 @@ class NoteCandidatesTest {
                 lineDistance = lineDistance,
             )
         )
-        assertEquals(0, d(0, 0))
-        assertEquals("0.5 进位", 1, d(1, 0))
-        assertEquals(1, d(2, 0))
-        assertEquals("1.5 进位", 2, d(3, 0))
-        assertEquals(2, d(4, 0))
-        assertEquals(1, d(0, 1))
-        assertEquals(2, d(0, 2))
-        assertEquals("勾股：隔 1 行 + 2em ≈ 1.41 → 1", 1, d(2, 1))
-        assertEquals("勾股：隔 1 行 + 3em ≈ 1.80 → 2", 2, d(3, 1))
-        assertEquals("勾股：隔 2 行 + 1em ≈ 2.06 → 2", 2, d(1, 2))
-        assertEquals("勾股：隔 2 行 + 4em ≈ 2.83 → 3", 3, d(4, 2))
+        // 纵向单独：隔 n 行 → d = n²。
+        assertEquals("隔 0 行", 0f, d(0, 0), 1e-4f)
+        assertEquals("隔 1 行", 1f, d(0, 1), 1e-4f)
+        assertEquals("隔 2 行", 4f, d(0, 2), 1e-4f)
+        assertEquals("隔 4 行", 16f, d(0, 4), 1e-4f)
+        // 横向单独：h em → d = (h / 2.5)²（2026-12-22 由 /2 调大横向优先级）。
+        assertEquals("横向 1em", 0.16f, d(1, 0), 1e-4f)
+        assertEquals("横向 2em", 0.64f, d(2, 0), 1e-4f)
+        assertEquals("横向 5em = 4", 4f, d(5, 0), 1e-4f)
+        // 合成。
+        assertEquals("隔 1 行 + 2em", 1.64f, d(2, 1), 1e-4f)
+        assertEquals("隔 1 行 + 3em", 2.44f, d(3, 1), 1e-4f)
+        // 不再取整打平：旧公式 d(3,1) 与 d(4,0) 都进位成 2；新公式分开，隔 1 行 + 3em 更近。
+        assertTrue("隔 1 行 + 3em(2.44) 近于横向 4em(2.56)", d(3, 1) < d(4, 0))
     }
 
     @Test
-    fun `折行惩罚：多折一行等价多隔一行，折进行为在勾股之前`() {
+    fun `折行惩罚：多折一行等价多隔一行，折进行为在合成之前`() {
         // 2026-12-22 用户定口（所有框都罚）：纵向 = 隔行数 + (折行数 − 1) × NOTE_WRAP_LINE_PENALTY，k=1。
         // 候选默认 expanded=false（单区框）——惩罚不分单区 / 扩展框。
         fun d(horizontalEm: Int, lineDistance: Int, lines: Int) = noteRankDistance(
@@ -469,17 +473,18 @@ class NoteCandidatesTest {
                 lines = lines,
             )
         )
-        assertEquals("单行框惩罚为 0", 1, d(1, 1, 1))
-        assertEquals("折 2 行：纵向 1+1=2，√(0.25+4) ≈ 2.06 → 2", 2, d(1, 1, 2))
-        assertEquals("折 4 行：纵向 1+3=4，√(0.25+16) ≈ 4.03 → 4", 4, d(1, 1, 4))
-        assertEquals("折 3 行 + 隔 2 行：纵向 2+2=4，仍 4", 4, d(0, 2, 3))
+        // 横向 1em → dx² = 0.16；纵向 = 隔行 + 折行。
+        assertEquals("单行框惩罚为 0：纵向 1", 1.16f, d(1, 1, 1), 1e-4f)
+        assertEquals("折 2 行：纵向 1+1=2", 4.16f, d(1, 1, 2), 1e-4f)
+        assertEquals("折 4 行：纵向 1+3=4", 16.16f, d(1, 1, 4), 1e-4f)
+        assertEquals("折 3 行 + 隔 2 行：纵向 2+2=4", 16f, d(0, 2, 3), 1e-4f)
         assertEquals("折行与隔行同档：隔 2 行（纵向2）= 折 2 行隔 1 行（纵向2）", d(0, 2, 1), d(0, 1, 2))
     }
 
     @Test
-    fun `真机 ch=373「就像」：折行框抬到与单区平档后让位`() {
-        // 2026-12-22 用户定口的动机例：折 4 行的框（横向 1em、隔 1 行）基准 d=1 曾压过
-        // 一行放得下的单区（d=4）；折行惩罚后两候选同为 d=4，由既有决胜键「单区先于扩展框」让位。
+    fun `真机 ch=373「就像」：折行框抬到与单区同距附近，单区凭横向 0 略胜`() {
+        // 2026-12-22 用户定口的动机例：折 4 行的框（横向 1em、隔 1 行）折行惩罚后纵向抬到 4，
+        // 与一行放得下的单区（横向 0、隔 4 行，纵向 4）几乎同距；单区横向 0、平方和更小，排前。
         fun candidate(expanded: Boolean, horizontalEm: Int, lineDistance: Int, lines: Int) = NoteSlotCandidate(
             annotationId = 4L,
             regionId = 7,
@@ -495,11 +500,35 @@ class NoteCandidatesTest {
         )
         val wrapped = candidate(expanded = true, horizontalEm = 1, lineDistance = 1, lines = 4)
         val single = candidate(expanded = false, horizontalEm = 0, lineDistance = 4, lines = 1)
-        assertEquals("折行惩罚把折行框从 d=1 抬到 d=4", 4, noteRankDistance(wrapped))
-        assertEquals("单区基准 d=4", 4, noteRankDistance(single))
+        assertEquals("折行框纵向抬到 4：平方和 16.16", 16.16f, noteRankDistance(wrapped), 1e-4f)
+        assertEquals("单区基准：平方和 16", 16f, noteRankDistance(single), 1e-4f)
         assertTrue(
-            "同 d 时单区先于扩展框（折行框不再凭距离压过单区）",
+            "单区平方和更小（横向 0），排在折行框前",
             noteSlotOrder().compare(single, wrapped) < 0,
+        )
+    }
+
+    @Test
+    fun `真机 ch=373：短行右侧（隔 1 行、横向 7em）凭距离胜正上方（隔 4 行）`() {
+        // 2026-12-22 用户定口动机：旧公式把两者都进位成 d=4，靠区序号 3 < 8 让正上方赢，
+        // 批注被推离锚点。新公式直接比平方和——短行右侧 8.84 < 正上方 16，距离自己定胜负。
+        fun candidate(regionId: Int, horizontalEm: Int, lineDistance: Int, side: NoteSide) = NoteSlotCandidate(
+            annotationId = 4L,
+            regionId = regionId,
+            regionKind = NoteRegionKind.LINE_SIDE,
+            rect = Rect.Zero,
+            side = side,
+            slotClass = NoteSlotClass.SKIP_LINE,
+            horizontalEm = horizontalEm,
+            lineDistance = lineDistance,
+        )
+        val rightSide = candidate(regionId = 8, horizontalEm = 7, lineDistance = 1, side = NoteSide.RIGHT)
+        val above = candidate(regionId = 3, horizontalEm = 0, lineDistance = 4, side = NoteSide.ABOVE)
+        assertEquals("区8 短行右侧平方和 8.84", 8.84f, noteRankDistance(rightSide), 1e-4f)
+        assertEquals("区3 正上方平方和 16", 16f, noteRankDistance(above), 1e-4f)
+        assertTrue(
+            "短行右侧（区8）凭距离排在正上方（区3）之前，不再靠区序号",
+            noteSlotOrder().compare(rightSide, above) < 0,
         )
     }
 

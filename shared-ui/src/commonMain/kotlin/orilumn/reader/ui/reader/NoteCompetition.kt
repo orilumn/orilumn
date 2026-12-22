@@ -397,10 +397,13 @@ internal fun assignNoteSlots(
                     ) < 0
                 }
                 if (losers.size != clashes.size) continue
-                if (current != null) {
+                // 自我退位：放掉原单区落位、占住名次更高的扩展框。记下让出的区，
+                // 占位落定后把被这个占位推离自然位的批注送回重竞（占位释放 → 推挤成孤儿）。
+                val releasedRegionId = if (current != null) {
                     placed.remove(id)
                     placedIdx.remove(id)
-                }
+                    current.regionId
+                } else null
                 for (other in losers) {
                     val loserId = other.annotationId
                     // 让出的位置的名次用记下的下标：让出的槽位可能已被竞争推开（副本），
@@ -418,6 +421,28 @@ internal fun assignNoteSlots(
                 placed[id] = candidate
                 placedIdx[id] = idx
                 evicted = true
+                // 占位释放后的孤儿推挤（§4.4「循环直到稳定」；④a 的镜像）：让出的区里，落位被竞争
+                // 推离自然位的批注（槽位是 [NoteSlotCandidate.at] 产生的副本、≠ 链里那个对象），其推挤
+                // 已失去依据，送回第一阶段按自然候选重竞、落回自然位。真机 ch=373「就像」：短批注升级
+                // 走掉、释放单区占位后，长批注不再被这个幽灵占位顶到页边、引线绕半页。每次自我退位
+                // 严格降低该批注的落位名次（[placedIdx] 递减），重竞轮数有界、不会震荡。
+                if (releasedRegionId != null) {
+                    val orphaned = ArrayList<Long>()
+                    for ((otherId, slot) in placed) {
+                        if (otherId == id || slot.regionId != releasedRegionId) continue
+                        val otherIdx = placedIdx[otherId] ?: continue
+                        val natural = candidatesByNote[otherId]?.getOrNull(otherIdx) ?: continue
+                        if (slot !== natural) orphaned += otherId
+                    }
+                    for (otherId in orphaned) {
+                        val otherIdx = placedIdx.getValue(otherId)
+                        placed.remove(otherId)
+                        placedIdx.remove(otherId)
+                        cursor[otherId] = otherIdx // 回到自然候选重竞（名次不变）。
+                        pending.add(otherId)
+                        evicted = true
+                    }
+                }
                 break
             }
         }

@@ -617,4 +617,33 @@ class NoteCompetitionTest {
         assertEquals("note3 没被挤，留在原位", c3.rect, placed.getValue(3L).rect)
         assertEquals(1L, evictedBy[2L])
     }
+
+    @Test
+    fun `自我退位释放单区占位后，被它推开的批注回自然位重竞`() {
+        // ④a 的镜像情形（真机 ch=373「就像」00:48 回归）：短批注 2 的首选是扩展框（链首），
+        // 第一阶段只能先用次选单区位 (20..120) 占位，把长批注 4 的单区候选 (100..300) 右推到 121.15；
+        // 第二阶段短批注 2 升级占住扩展框 (400..560)、释放自己的单区占位——但长批注 4 被推走的位置
+        // 再没人回头修正，引线从远处绕回锚点。§4.4「循环直到稳定」：占位释放后，同区被推离自然位
+        // 的批注要回候选链重竞，落回自然位（④a 修的是「被推开后按链找回名次」，这里是反向的占位释放）。
+        val area = region(id = 0, rect = Rect(0f, 0f, 600f, 40f))
+        val single2 = candidate(2L, Rect(20f, 5f, 120f, 25f), side = NoteSide.ABOVE, regionId = 0)
+        val expanded2 = expandedCandidate(2L, Rect(400f, 5f, 560f, 25f), regionId = 0)
+        val single4 = candidate(4L, Rect(100f, 5f, 300f, 25f), side = NoteSide.ABOVE, regionId = 0)
+        val notes = listOf(
+            NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
+            NoteInk(annotationId = 4L, text = "长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
+        )
+        val chains = mapOf(
+            2L to listOf(expanded2, single2),
+            4L to listOf(single4),
+        )
+        val placed = assignNoteSlots(notes, chains, listOf(area), metrics)
+        assertEquals(setOf(2L, 4L), placed.keys)
+        assertEquals("短批注升级占住扩展框", expanded2.rect, placed.getValue(2L).rect)
+        assertEquals("长批注回自然位，不被释放的幽灵占位推到远处", single4.rect, placed.getValue(4L).rect)
+        // 同一输入重跑一遍，结果必须逐字相同（稳定性）。
+        val again = assignNoteSlots(notes, chains, listOf(area), metrics)
+        assertEquals(placed.getValue(2L).rect, again.getValue(2L).rect)
+        assertEquals(placed.getValue(4L).rect, again.getValue(4L).rect)
+    }
 }

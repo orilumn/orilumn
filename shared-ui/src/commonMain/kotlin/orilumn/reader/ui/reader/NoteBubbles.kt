@@ -5011,7 +5011,48 @@ internal fun routeNoteArrow(
             }
             val b = best
             if (b != null && b.clear && b.drawable && b.crosses == 0 && !b.corner && b.bends == 0) {
-                return true // ③ 已拿到通畅直线，不必再试①
+                return true // ③ 已拿到通畅直线，不必再试①④
+            }
+            // ④ 折行侧批注的横线（2026-12-22 用户定口）：框折成多行落在侧边、与原文同一行时，
+            //    从框朝原文那一侧的边**直接横着出**，横线走在**行间墨迹中点**上
+            //    （[ArrowTarget.sideYs]：上一行墨迹下缘 ↔ 本行墨迹上缘的中点，下方同理），
+            //    箭头停在原文朝框那一侧的竖直边线上；横线的高度落在原文上下范围之外时，
+            //    停在那条竖边线的**延长线**上。
+            //    出线点跟着横线走、不钉在 0.5em 处（用户定口）：缝在哪，就从框边的那个高度出去。
+            //    取哪条缝：离框纵向跨度最近的那条（框跨在缝里就是它本身）。
+            //    ③ 已经画出干净横线时不走这里（选区顶到行首 / 行末字，横线本就在字墨迹竖带里）。
+            //    真机 2026-12-22「加个批注看看」：两行框沉在被标注行下方，竖横竖只能绕到下一行
+            //    下面兜一圈（框底 → 行间 → 扎回原文底边）；而被标注行与下一行之间那条缝正好横在
+            //    框的跨度里，横着出去一步就到位。
+            if (noteLines > 1) {
+                val gap = t.sideYs.minByOrNull {
+                    when {
+                        it < bubble.top -> bubble.top - it
+                        it > bubble.bottom -> it - bubble.bottom
+                        else -> 0f
+                    }
+                }
+                if (gap != null &&
+                    gap >= bubble.top - NOTE_GEOM_EPS && gap <= bubble.bottom + NOTE_GEOM_EPS
+                ) {
+                    rawX[0] = if (right) bubble.left else bubble.right
+                    rawY[0] = gap
+                    rawX[1] = if (right) {
+                        max(t.glyph.right, cornerAnchor.right)
+                    } else {
+                        min(t.glyph.left, cornerAnchor.left)
+                    }
+                    rawY[1] = gap
+                    if (endpointsOutward(rawX, rawY, 2, exitEdge, entryEdge)) {
+                        consider(rawX, rawY, 2, t, breakout = false)
+                    }
+                }
+            }
+            val b4 = best
+            if (b4 != null && b4.clear && b4.drawable && b4.crosses == 0 && !b4.corner &&
+                b4.bends == 0
+            ) {
+                return true // ④ 已拿到通畅直线，不必再试①
             }
             // ① 竖横竖：走廊取现行折点池（[ArrowTarget.gapYs]，按现行口径排好序）里落在
             // 框纵向跨度外、且落在入口边外侧的那些 y；出 / 入的 x 取现行沿边取点的第一候选

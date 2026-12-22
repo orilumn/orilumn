@@ -2440,12 +2440,62 @@ class NoteBubblesTest {
             cornerInk = listOf(rect(309.5f, 1285f, 401.5f, 1354f)),
         )
         val pts = arrowPoints(arrow!!)
-        assertTrue("从框右边平着出去，不再先横后竖再横：$pts", pts.size <= 3)
+        // 2026-12-22 用户定口：折行侧批注直接从框边横着出、横线走在行间墨迹中点上，
+        // 箭头停在原文朝框那一侧的竖直边线上。这里看得见的那条边是 309.5（字墨迹从 311.5 起），
+        // 与布点的留白同一把尺子；不再绕成「框底 → 行间 → 扎回原文底边」的竖横竖。
+        assertEquals("一条横线就到：$pts", 2, pts.size)
         assertTrue("出口在框右边：$pts", abs(pts[0].x - 190.9f) <= 0.5f)
         assertTrue("出口高度走行间走廊（≈1356），不从 1344 掉下去：$pts", pts[0].y >= 1354f)
         // 整条线都贴在走廊上：旧实现先停在 1344，再向下折 12px 才回到走廊。
         assertTrue("横段不能先停在 1344：$pts", pts.all { it.y >= 1353.9f })
-        assertTrue("横段沿 x 直走：$pts", abs(pts.last().x - 333.5f) <= 0.5f)
+        assertTrue("横段沿 x 直走：$pts", abs(pts.last().x - 309.5f) <= 0.5f)
+    }
+
+    /**
+     * 真机 2026-12-22「加个批注看看」（id=2，ch373 第 17 章）：两行扩展框沉在被标注行下方
+     * （框 320.5–367.7，原文那一行 310–345），旧的竖横竖只能从框底下去、绕到下一行下面、
+     * 再竖着扎回原文底边（真机日志：`Rounded (67,367),(67,382),(154,382),(154,345)`）。
+     *
+     * 2026-12-22 用户定口：折行侧批注改从框朝原文那一侧的边**直接横着出**，横线走在
+     * **行间墨迹中点**上，箭头停在原文朝框那一侧的竖直边线上（够不到时停在其延长线上）。
+     * 出线点跟着横线走，不钉在 0.5em 处。
+     *
+     * 行盒取真机日志的行几何；逐字墨迹按行盒上下各让 7px 摆（真机日志只给行盒与逐行墨迹
+     * 左右缘，逐字上下缘日志里没有），这样两条行间中点是算得出来的定值。
+     */
+    @Test
+    fun `a wrapped side note draws a horizontal leader on the interline ink midpoint`() {
+        val lineH = 35f
+        val boxes = listOf(
+            rect(96f, 275f, 579f, 310f),
+            rect(96f, 310f, 308.8f, 345f),
+            rect(96f, 345f, 880f, 380f),
+            rect(50f, 380f, 880f, 415f),
+        )
+        // 被标注的那两个字 + 同一行它左边的正文（目标字不是行首字，③ 的行线豁免不适用）。
+        val selection = rect(142f, 317f, 193.8f, 338f)
+        val preceding = rect(96f, 317f, 142f, 338f)
+        // 上一行墨迹下缘 303、下一行墨迹上缘 352：两条行间中点分别是 310 / 345。
+        val above = rect(96f, 282f, 568f, 303f)
+        val below = rect(96f, 352f, 880f, 373f)
+        val arrow = routeNoteArrow(
+            bubble = rect(8.6f, 320.5f, 78.9f, 367.7f),
+            inkRects = listOf(selection),
+            glyphs = listOf(selection, preceding, above, below),
+            lineH = lineH,
+            noteLines = 2,
+            side = NoteSide.LEFT,
+            lineBoxes = boxes,
+            targetInk = listOf(selection),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("一条横线就到：$pts", 2, pts.size)
+        assertTrue("从框右边出去，不从框底下去：$pts", abs(pts[0].x - 78.9f) <= 0.5f)
+        // 出线点跟着横线走：被标注行与下一行之间那条缝的中点 345，落在框的跨度里。
+        assertTrue("横线走在行间墨迹中点 345：$pts", abs(pts[0].y - 345f) <= 0.5f)
+        assertTrue("整条线都在这条缝上：$pts", pts.all { abs(it.y - 345f) <= 0.5f })
+        assertTrue("箭头停在原文左侧那条竖边线上：$pts", abs(pts.last().x - 142f) <= 0.5f)
+        assertTrue("不再绕到下一行下面（旧画法要到 382）：$pts", pts.all { it.y < 380f })
     }
 
     /**

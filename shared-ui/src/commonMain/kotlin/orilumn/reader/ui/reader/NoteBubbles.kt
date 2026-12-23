@@ -4905,12 +4905,15 @@ internal fun routeNoteArrow(
         }
     }
 
-    // 正左 / 正右、且框与原文同一行（2026-12-12 用户定口）：标准画法只有**竖横竖**
-    // （从框的上 / 下边竖着出、行间走廊横穿、再竖着落进目标字上 / 下边，两直角改弧线）。
-    // 「贴着字头横着出」那种横出不算一种可选形状，直接不进候选——否则它凭折数少赢下
-    // 走廊（真机「变化呢？」：横线停在字顶上方、箭头朝左）。
-    // 个别几何画不出竖横竖（多行框正落在行间走廊里、框的上下都没有可用走廊）时
-    // [select] 会放开这把锁重测一遍：箭头必画，不能因为锁形状就一条都不出。
+    // 正左 / 正右、且框与原文同一行（2026-12-12 用户定口）：标准画法是**竖横竖**
+    // （从框的上 / 下边竖着出、行间走廊横穿、再竖着落进目标字上 / 下边，两直角改弧线），
+    // 由 [sideDirect] 的快路径直接构造；画得干净就按它收尾。
+    // **2026-12-23 用户定口（真机 ch373「原样。」id=10）：竖横竖画不干净时不再硬收弧**。
+    // 旧口径在这一遍禁止横出 / 横进（「贴着字头横着出」不算可选形状，真机「变化呢？」：
+    // 横线停在字顶上方、箭头朝左），于是选区不贴行末、行距又紧得没有行间走廊的几何
+    // 只剩末折太短的竖横竖，被收成一条弧垂到行下方的空白里。现在快路径画不出干净结果时，
+    // 枚举放开横出 / 横进：横竖横 / 横线接棒，横段走障碍（上标标记等）下方的缝，
+    // 箭头横着停在原文朝框那一侧的边上；快路径干净时仍按竖横竖，与 12-12 一致。
     var vhvOnly = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
     // 重测时要恢复的侧边出线高度（[select] 里可能把它清掉，见那段注释）。
     val sideY0 = preferSideY
@@ -5069,6 +5072,40 @@ internal fun routeNoteArrow(
             ) {
                 return true // ④ 已拿到通畅直线，不必再试①
             }
+            // ⑤ 横竖横 / 横线（2026-12-23 用户定口：左右侧横竖横是标准画法）：横段从框朝
+            // 原文那一侧的边直接横到目标字朝框那一侧的边上，不再先绕竖横竖。取点走目标字竖边
+            // 的 [edgePoints]（0.5em 带 + 障碍边 ±2px）：真机 ch373「原样。」id=10 的横线就
+            // 走 [10] 上标标记下方的缝（带心 885 被标记挡住，障碍边 891 通畅）。
+            // 画不干净才落回①竖横竖——行间有阻挡块一类横不过去的几何仍靠它接手。
+            val entryX5 = if (right) {
+                max(t.glyph.right, cornerAnchor.right)
+            } else {
+                min(t.glyph.left, cornerAnchor.left)
+            }
+            val h5 = t.glyph.height
+            val bandA5 = max(t.glyph.top, anchor.top + h5 * 0.5f)
+            val bandB5 = min(t.glyph.bottom, anchor.bottom - h5 * 0.5f)
+            for (p in edgePoints(
+                t.glyph.top, t.glyph.bottom, bandA5, bandB5,
+                floatArrayOf(bubble.center.y), t.obstacleRects, vertical = false,
+                breakoutAllowed = true,
+            )) {
+                val y = p.at
+                if (y < bubble.top - NOTE_GEOM_EPS || y > bubble.bottom + NOTE_GEOM_EPS) continue
+                rawX[0] = if (right) bubble.left else bubble.right
+                rawY[0] = y
+                rawX[1] = entryX5
+                rawY[1] = y
+                if (endpointsOutward(rawX, rawY, 2, exitEdge, entryEdge)) {
+                    consider(rawX, rawY, 2, t, breakout = p.breakout)
+                }
+            }
+            val b5 = best
+            if (b5 != null && b5.clear && b5.drawable && b5.crosses == 0 && !b5.corner &&
+                b5.bends == 0
+            ) {
+                return true // ⑤ 已拿到通畅横线，不必再试①
+            }
             // ① 竖横竖：走廊取现行折点池（[ArrowTarget.gapYs]，按现行口径排好序）里落在
             // 框纵向跨度外、且落在入口边外侧的那些 y；出 / 入的 x 取现行沿边取点的第一候选
             // （对齐另一端、离角 0.5em）。逐条构造、逐条量，择优交给 [consider]。
@@ -5113,10 +5150,6 @@ internal fun routeNoteArrow(
 
     /** 一组「出口 × 入口」：直线能走就直线，走不通再按折数由少到多试正交折线。 */
     fun tryRoute(exit: ArrowEnd, entry: ArrowEnd, target: ArrowTarget) {
-        val pureSide = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
-        val sameRow = bubble.top < target.box.bottom - NOTE_GEOM_EPS &&
-            bubble.bottom > target.box.top + NOTE_GEOM_EPS
-        if (vhvOnly && pureSide && sameRow && (exit.horizontal || entry.horizontal)) return
         // 这一组端点开始时的候选序号：判断「best 是不是这一组刚找到的」，
         // 免得把上一组端点找到的折线当成「本组已达标」而过早收手。
         val orderBefore = order
@@ -5357,6 +5390,55 @@ internal fun routeNoteArrow(
         trace?.add(
             if (out == null) "marginLeg: 没有可用路径" else "marginLeg: 命中页边距 L",
         )
+        return out
+    }
+
+    /**
+     * 侧位批注的「角上横线」（2026-12-23 用户定口，真机「不足以引发质的形变。」）。
+     *
+     * 批注框整体落在目标行选区的正上 / 正下（不同行）、且框与选区之间的竖向空档短到画不下
+     * 一个箭头（< [shortTail]）时，竖横竖的两条竖腿（出框首段、进选区末段）都立不住，收角后
+     * 整条成了弧+线+弧，读者看不出它指这一行。这时把两条竖腿都省掉，只画**从框朝原文那一侧
+     * 的角横着出去的一条横线**，箭头停在原文朝框那一侧行盒缘的**延长线**上——横段不侵进选区，
+     * 口径与 [marginLegRoute]、sideDirect 的横线一致（字墨迹缘与选区并集缘取外缘）。
+     *
+     * 只在竖横竖被锁死（无同行目标）且空档确实短时试；画不干净返回 `null`，调用方照旧交给
+     * [select] 的解锁重测 / 枚举。
+     */
+    fun shortGapSideHorizontal(): ArrowPath? {
+        val right = arrowSide == NoteSide.RIGHT
+        val exitEdge = if (right) ARROW_EDGE_LEFT else ARROW_EDGE_RIGHT
+        val entryEdge = if (right) ARROW_EDGE_RIGHT else ARROW_EDGE_LEFT
+        var out: ArrowPath? = null
+        for (t in targets) {
+            // 框整体在选区正上 / 正下：竖横竖的两条竖腿才成了「首段 / 末段」、才谈得上省掉。
+            // 纵向范围取选区片段并集（[cornerAnchor]），不取行盒（可能整行宽）——现行竖横竖
+            // 的落点 y 用的就是选区底这条尺子。
+            val below = bubble.top >= cornerAnchor.bottom - NOTE_GEOM_EPS
+            val above = bubble.bottom <= cornerAnchor.top + NOTE_GEOM_EPS
+            if (!below && !above) continue
+            // 竖向空档短到画不下带箭头的竖段：首段、末段都省掉。
+            val gap = if (below) bubble.top - cornerAnchor.bottom else cornerAnchor.top - bubble.bottom
+            if (gap >= shortTail - NOTE_GEOM_EPS) continue
+            // 横线：从框朝原文那一侧的角，横到原文朝框那一侧行盒缘的延长线上。
+            val endX = if (right) {
+                max(t.glyph.right, cornerAnchor.right)
+            } else {
+                min(t.glyph.left, cornerAnchor.left)
+            }
+            val y = if (below) bubble.top else bubble.bottom
+            rawX[0] = if (right) bubble.left else bubble.right
+            rawY[0] = y
+            rawX[1] = endX
+            rawY[1] = y
+            if (!endpointsOutward(rawX, rawY, 2, exitEdge, entryEdge)) continue
+            val route = measureArrowRoute(
+                rawX, rawY, 2, order++, t.index, bubble, drawnIndex, scan, hugDistance,
+                side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.headBand,
+            ) ?: continue
+            if (!route.clear || route.crosses > 0) continue
+            if (out == null || route.betterThan(out)) out = route
+        }
         return out
     }
 
@@ -6142,7 +6224,14 @@ internal fun routeNoteArrow(
                 // ② 解锁预检（2026-12-12 用户定口）：所有目标都画不出竖横竖（走廊全落在
                 // 框纵向跨度里，例如多行框正落在行间走廊）时，锁定枚举这遍注定白跑——
                 // 直接返回空，交给 [select] 的解锁重测接手（箭头必画，语义不变）。
-                if (targets.none { vhvGeometryPossible(it) }) return null
+                if (targets.none { vhvGeometryPossible(it) }) {
+                    // 竖横竖锁死时先试「角上横线」（2026-12-23 用户定口，真机「不足以引发
+                    // 质的形变。」）：框整体在选区正上 / 正下、竖向空档短到竖腿立不住时，
+                    // 省掉两条竖腿、只画框角到选区行盒缘延长线的一条横线。画不干净仍交给
+                    // [select] 的解锁重测（箭头必画）。
+                    shortGapSideHorizontal()?.let { return finish(it, null) }
+                    return null
+                }
                 if (sideDirect()) return finish(best!!, bestTarget)
                 best = null
                 bestTarget = null

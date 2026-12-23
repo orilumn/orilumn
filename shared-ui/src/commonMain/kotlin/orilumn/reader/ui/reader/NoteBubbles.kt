@@ -6104,7 +6104,7 @@ internal fun routeNoteArrow(
                 for (entry in arrowBelowEntries(
                     bubble, t.glyph, anchor, t.box, below,
                     t.obstacleRects, breakoutAllowed, t.noTouch,
-                    rowInk = hugInk, rowGlyphs = targetInk,
+                    rowInk = hugInk,
                 )) {
                     for (exit in arrowBelowExits(
                         bubble, below, entry, bubbleEm, t.obstacleRects, breakoutAllowed,
@@ -6985,7 +6985,7 @@ private fun verticalGapCentres(
 ): List<Float> {
     val lo = min(y0, y1)
     val hi = max(y0, y1)
-    val minGap = ARROW_GLYPH_TOL_PX * 2f + 0.2f
+    val minGap = ARROW_GLYPH_TOL_PX * 2f
     val blocked = obstacles
         .filter { it.bottom > lo + 0.5f && it.top < hi - 0.5f }
         .sortedBy { it.left }
@@ -7029,11 +7029,6 @@ private fun arrowBelowEntries(
      * 真机「霎时里」的引线就是这么落到上一行字缝里的。缺省 = [anchor]（单行选区两者相同）。
      */
     rowInk: Rect = anchor,
-    /**
-     * 目标行选区**逐字**墨迹：字缝只许用来穿上一行，不许当落点（方案 §0.1：
-     * 「不落在两个字之间的缝里」）。空 = 判不了，按旧口径。
-     */
-    rowGlyphs: List<Rect> = emptyList(),
 ): List<ArrowEnd> {
     val y = verticalEntryEdge(box, above = !below, noTouch = noTouch)
     val h = glyph.height
@@ -7081,16 +7076,12 @@ private fun arrowBelowEntries(
     // （[breakoutAllowed]）再放进来，跟 [edgePoints] 的 `put` 一个口径。
     val bandLo = min(bandA, bandB) - NOTE_GEOM_EPS
     val bandHi = max(bandA, bandB) + NOTE_GEOM_EPS
-    // 「不落在两个字之间的缝里」（方案 §0.1）：目标行这一行的字缝只用来穿上一行，不许当落点。
-    // 缝正好落在某个选区字身上时仍可用——竖线就是落在这个字上。
     val gaps = verticalGapCentres(rowInk.left, rowInk.right, y, nearBubble, obstacles)
         .filter { g -> breakoutAllowed || (g >= bandLo && g <= bandHi) }
         .filter { g -> picked.none { abs(it.at - g) < 0.5f } }
-        .filter { g -> rowGlyphs.isEmpty() || rowGlyphs.any { g > it.left && g < it.right } }
         .map { g -> ArrowEdgePoint(g, breakout = g < bandLo || g > bandHi) }
     // 「正上 / 正下落在要指的那个字的字心」（2026-12-08 用户定口）：字心排在贴边点前面，
-    // 但排在**穿过上一行的字缝**后面——缝本身是空着的，竖线从那儿下来最干净；
-    // 上面已把落在目标行自己字缝里的候选剔掉，这里的缝一定落在某个选区字身上。
+    // 但排在**穿过上一行的字缝**后面——缝本身是空着的，竖线从那儿下来最干净。
     val lo = min(bandA, bandB)
     val hi = max(bandA, bandB)
     val centerX = clampInset(lo, hi, glyph.center.x)

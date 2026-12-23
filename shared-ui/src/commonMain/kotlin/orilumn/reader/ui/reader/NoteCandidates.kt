@@ -423,7 +423,10 @@ internal fun noteSlotCandidates(
             continue // 与选区同一行的区已经在侧位里处理
         }
         // 段间距区坐在 lineIndex 行**下方**、lineIndex+1 行上方；有效行按 lineIndex+1 与行带同尺。
-        val isGap = region.kind == NoteRegionKind.PARAGRAPH_GAP
+        // 页边距带同尺（2026-12-23 用户定口，与其他空白区处理方式相同）：上带 lineIndex=-1
+        // 坐在首行上方（有效行 0），下带 lineIndex=末行坐在末行下方。
+        val isGap = region.kind == NoteRegionKind.PARAGRAPH_GAP ||
+            region.kind == NoteRegionKind.PAGE_MARGIN
         val eff = if (isGap) region.lineIndex + 1 else region.lineIndex
         // 上方：行带区坐在 eff 行上，eff 与 first 之间的行才是夹住的（first − eff − 1）；
         // 段间距区坐在 eff 行**上方**，eff 行本身就算夹在中间（first − eff；eff == first 时
@@ -957,9 +960,11 @@ internal fun verticalTop(
 private fun clampTop(top: Float, height: Float, area: Rect): Float =
     top.coerceIn(area.top, max(area.top, area.bottom - height))
 
-/** 区的锚定行：空行区 / 段间距区没有锚定行（§3.4）。 */
+/** 区的锚定行：空行区 / 段间距区 / 页边距带没有锚定行（§3.4）。 */
 internal fun anchorLineOf(region: NoteBlankRegion, lines: List<NoteTextLine>): Int {
-    if (region.kind == NoteRegionKind.PARAGRAPH_GAP) return -1
+    if (region.kind == NoteRegionKind.PARAGRAPH_GAP || region.kind == NoteRegionKind.PAGE_MARGIN) {
+        return -1
+    }
     val line = lines.getOrNull(region.lineIndex) ?: return -1
     return if (line.blank) -1 else region.lineIndex
 }

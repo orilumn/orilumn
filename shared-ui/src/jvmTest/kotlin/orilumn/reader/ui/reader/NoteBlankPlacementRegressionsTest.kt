@@ -282,7 +282,15 @@ class NoteBlankPlacementRegressionsTest {
         )
         val bubble = noteBubblePlacements(
             noteInk = notes,
-            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = textInk),
+            obstacles = NoteObstacles(
+                textInk = textInk,
+                textLines = lines,
+                arrowInk = textInk,
+                // 用例是真机页的片段：真机上版心上方还有正文，这里用一个图形障碍代表。
+                // 不填的话上边距带（2026-12-23 起切带）成了巨型幻影空白区，
+                // 同距「上优先下」会把下方角位翻到版心上方去。
+                figures = listOf(rect(0f, 0f, 1840f, 2218f)),
+            ),
             contentLeft = 0f,
             contentRight = 1840f,
             contentBottom = 2356f,
@@ -344,7 +352,13 @@ class NoteBlankPlacementRegressionsTest {
         )
         val placed = noteBubblePlacements(
             noteInk = notes,
-            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = textInk),
+            obstacles = NoteObstacles(
+                textInk = textInk,
+                textLines = lines,
+                arrowInk = textInk,
+                // 同上：片段世界的版心上方用图形障碍占住，别让上边距带成幻影空白区。
+                figures = listOf(rect(0f, 0f, 1840f, 1423f)),
+            ),
             contentLeft = 20.6f,
             contentRight = 1819.4f,
             contentBottom = 1900f,
@@ -563,6 +577,129 @@ class NoteBlankPlacementRegressionsTest {
         assertTrue(
             "字墨迹要落进段间距区 1157.0–1213.3（上一行行侧区在 1099.5）：top=$inkTop bottom=$inkBottom",
             inkTop >= 1157f - 0.5f && inkBottom <= 1213.3f + 0.5f,
+        )
+    }
+
+    @Test
+    fun `首行批注在版心内上沿空白不足一行时落进上边距带`() {
+        // 2026-12-23 用户定口：上下边距也作为空白区（取与版心同宽的部分）。
+        // 首行墨迹顶着版心上缘（版心内空白不足一行旁注高），上边距带是首行批注唯一的
+        // 上方位置：框应落进版心上方、底边贴版心上缘，横向不越版心。
+        val body = 48f
+        val m = NoteMetrics(NoteStyle.forBody(body), framed = false)
+        val lines = listOf(
+            NoteTextLine(
+                rect = rect(50f, 100f, 550f, 140f),
+                blockId = 0,
+                index = 0,
+                charFirst = 0,
+                charLast = 10,
+                baseline = 134f,
+                inkTop = 102f,
+                inkBottom = 138f,
+                inkLeft = 50f,
+                inkRight = 550f,
+            ),
+        )
+        val textInk = listOf(rect(50f, 102f, 550f, 138f))
+        val notes = listOf(
+            NoteInk(
+                annotationId = 1L,
+                text = "测试批注",
+                argb = 0xff8800.toInt(),
+                rects = listOf(rect(200f, 102f, 320f, 138f)),
+            ),
+        )
+        val bubble = noteBubblePlacements(
+            noteInk = notes,
+            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = textInk),
+            contentLeft = 50f,
+            contentRight = 550f,
+            contentBottom = 140f,
+            pageRight = 600f,
+            fontPx = body,
+            pageBottom = 240f,
+            noteFramed = false,
+            contentTop = 100f,
+        ).single()
+        assertFalse("不能退回小图标：$bubble", bubble.compact)
+        assertTrue(
+            "框要落在版心上方（上边距带 ${m.edge}–100）：top=${bubble.topPx}",
+            bubble.topPx >= m.edge - 0.5f,
+        )
+        assertTrue(
+            "框底贴版心上缘、不伸进版心：bottom=${bubble.topPx + bubble.heightPx}",
+            bubble.topPx + bubble.heightPx <= 100f + 0.5f,
+        )
+        assertTrue("横向在版心宽内：left=${bubble.leftPx}", bubble.leftPx >= 50f - 0.5f)
+        assertTrue(
+            "横向不越版心右缘：right=${bubble.leftPx + bubble.widthPx}",
+            bubble.leftPx + bubble.widthPx <= 550f + 0.5f,
+        )
+    }
+
+    @Test
+    fun `末行批注落进下边距带而不是更远的正上`() {
+        // 下边距带对末行选区是相邻（角位，d=0），上边距带要隔一行（正上，d=1）：
+        // 按名次距离，批注应落进下边距带、顶边贴版心下缘。
+        val body = 48f
+        val m = NoteMetrics(NoteStyle.forBody(body), framed = false)
+        val lines = listOf(
+            NoteTextLine(
+                rect = rect(50f, 100f, 550f, 140f),
+                blockId = 0,
+                index = 0,
+                charFirst = 0,
+                charLast = 10,
+                baseline = 134f,
+                inkTop = 102f,
+                inkBottom = 138f,
+                inkLeft = 50f,
+                inkRight = 550f,
+            ),
+            NoteTextLine(
+                rect = rect(50f, 160f, 550f, 200f),
+                blockId = 0,
+                index = 1,
+                charFirst = 10,
+                charLast = 20,
+                baseline = 194f,
+                inkTop = 162f,
+                inkBottom = 198f,
+                inkLeft = 50f,
+                inkRight = 550f,
+            ),
+        )
+        val textInk = listOf(rect(50f, 102f, 550f, 138f), rect(50f, 162f, 550f, 198f))
+        val notes = listOf(
+            NoteInk(
+                annotationId = 1L,
+                text = "测试批注",
+                argb = 0xff8800.toInt(),
+                rects = listOf(rect(200f, 162f, 320f, 198f)),
+            ),
+        )
+        val bubble = noteBubblePlacements(
+            noteInk = notes,
+            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = textInk),
+            contentLeft = 50f,
+            contentRight = 550f,
+            contentBottom = 200f,
+            pageRight = 600f,
+            fontPx = body,
+            pageBottom = 300f,
+            noteFramed = false,
+            contentTop = 100f,
+        ).single()
+        assertFalse("不能退回小图标：$bubble", bubble.compact)
+        assertTrue(
+            "顶边应贴版心下缘（落进下边距带 200–${300f - m.edge}）：top=${bubble.topPx}",
+            bubble.topPx >= 200f - 0.5f && bubble.topPx <= 200f + 0.5f,
+        )
+        assertTrue("横向在版心宽内：left=${bubble.leftPx}", bubble.leftPx >= 50f - 0.5f)
+        assertTrue(
+            "横向不越版心右缘：right=${bubble.leftPx + bubble.widthPx}",
+            bubble.leftPx + bubble.widthPx <= 550f + 0.5f,
         )
     }
 }

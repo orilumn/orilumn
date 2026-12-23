@@ -7,8 +7,9 @@ import kotlin.math.min
 /**
  * 一个空白区是**怎么来的**。
  *
- * 三种粒度对着 `docs/批注空白区与定位-重构方案.md` §2：
- * 行侧（一条行带里的空档）、空行（整行空着一个区）、段间距（两块之间合并后的那一段）。
+ * 四种粒度对着 `docs/批注空白区与定位-重构方案.md` §2：
+ * 行侧（一条行带里的空档）、空行（整行空着一个区）、段间距（两块之间合并后的那一段）、
+ * 页边距带（首行之上 / 末行之下的页边距，2026-12-23 用户定口启用）。
  */
 internal enum class NoteRegionKind {
     /** 一条正文行的**行带**里、被字与图形切出来的空档。 */
@@ -19,6 +20,13 @@ internal enum class NoteRegionKind {
 
     /** 相邻两块之间合并后的段间距，可以放多行批注。 */
     PARAGRAPH_GAP,
+
+    /**
+     * 页边距带：页面缘到版心上缘（上）/ 版心下缘到页面缘（下）的一条横带，
+     * **横向只取版心宽**（[noteBlankRegions] 的 contentLeft / contentRight）——
+     * 两侧角条属左右边距，不独立成区（2026-12-23 用户定口）。
+     */
+    PAGE_MARGIN,
 }
 
 /**
@@ -28,11 +36,13 @@ internal enum class NoteRegionKind {
  * 所以「放不放得下」直接拿它的高去比旁注行高，不必再扣一遍。
  *
  * 横向范围含左右页边距（从页面边内收 [NoteMetrics.edge] 起算）；纵向按 §2.1 的**行带**，
- * 首行上缘 / 末行下缘用版心（`contentTop` / `contentBottom`）。行带在行间空档处与上下相邻行**有重叠**
+ * 首行上缘 / 末行下缘用版心（`contentTop` / `contentBottom`）；给出版心左右缘时，版心外的
+ * 上下页边距各切一条 [NoteRegionKind.PAGE_MARGIN] 带（2026-12-23 用户定口，只取版心宽）。
+ * 行带在行间空档处与上下相邻行**有重叠**
  * （本行上缘 = 上一行墨迹下缘），这是方案允许的：每条候选只认自己锚定的行带，落位时按已占矩形避让。
  *
  * @property id 页内稳定序号（自上而下、自左而右），保证同一输入同一结果。
- * @property lineIndex 锚定的正文行；段间距区取**上块末行**。
+ * @property lineIndex 锚定的正文行；段间距区取**上块末行**；页边距带上带取 -1（首行之上）、下带取末行。
  * @property blockId 锚定行的块序号。
  * @property openLeft / openRight 左 / 右竖直边是不是**开放边**（与行带边界重合，界外只有页边距、没有墨迹）。
  *   行带从 [bounds] 两端切起：区的边与带边重合就是开放边，否则那条边是障碍墨迹（字 / 实体）的缘。
@@ -83,6 +93,12 @@ internal const val NOTE_REGION_MIN_CHARS: Float = 3f
  * @param contentBottom 版心下缘（末行行带的下界）。
  * @param bodyEm 正文字号（像素）：3 字阈值按它算。
  * @param minHeight 一行旁注的高度（透明框按字墨迹高）：矮于此的区直接丢掉。
+ * @param contentLeft / @param contentRight 版心左右缘：给定时（两者都非 null）在上下页边距
+ *   各切一条 [NoteRegionKind.PAGE_MARGIN] 带（2026-12-23 用户定口：上下边距也作为空白区，
+ *   横向只取与版心同宽的部分，两侧角条属左右边距、不独立成区）。**缺省 null = 不切**
+ *   （旧口径，纯行带测试与旧调用方行为不变）。
+ * @param headerFooter 页眉 / 页脚占位（页坐标）：与 [solids] 同路作为障碍扣除——将来页眉页脚
+ *   接入时把它们的矩形传进来，边距带按它切（2026-12-23 用户定口：要扣除）。现在恒空。
  */
 internal fun noteBlankRegions(
     lines: List<NoteTextLine>,
@@ -93,12 +109,18 @@ internal fun noteBlankRegions(
     contentBottom: Float,
     bodyEm: Float,
     minHeight: Float,
+    contentLeft: Float? = null,
+    contentRight: Float? = null,
+    headerFooter: List<Rect> = emptyList(),
 ): List<NoteBlankRegion> {
     if (lines.isEmpty() || bounds.width <= 0f || bounds.height <= 0f) return emptyList()
     val minW = max(bodyEm * NOTE_REGION_MIN_CHARS, 1f)
     val minH = max(minHeight, 1f)
     val inkByLine = textInkByLine(lines, textInk)
     val out = ArrayList<NoteBlankRegion>()
+    // 页眉 / 页脚占位与实体障碍同路扣除（2026-12-23 用户定口：要扣除）——现在恒空；
+    // 将来接入时把页眉页脚的矩形传进来，行带与边距带都按它切。
+    val allSolids = if (headerFooter.isEmpty()) solids else solids + headerFooter
 
     fun push(kind: NoteRegionKind, piece: Rect, lineIndex: Int, blockId: Int) {
         if (piece.width + NOTE_GEOM_EPS < minW || piece.height + NOTE_GEOM_EPS < minH) return
@@ -135,7 +157,7 @@ internal fun noteBlankRegions(
         if (line.blank) {
             // 空行一个字也没有：整条行带都是空白，只扣实体障碍。
             val band = Rect(bounds.left, top, bounds.right, bottom)
-            for (piece in splitBlank(band, solids)) {
+            for (piece in splitBlank(band, allSolids)) {
                 push(NoteRegionKind.EMPTY_LINE, piece, i, line.blockId)
             }
             continue
@@ -148,9 +170,9 @@ internal fun noteBlankRegions(
         // 所以首行洞顶取墨迹上缘、末行洞底取墨迹下缘；只有一行的页面两头都取墨迹。
         val holeTop = if (i == 0) line.inkTop else top
         val holeBottom = if (i == lines.size - 1) line.inkBottom else bottom
-        val holes = ArrayList<Rect>(inkByLine[i].size + solids.size)
+        val holes = ArrayList<Rect>(inkByLine[i].size + allSolids.size)
         for (ink in inkByLine[i]) holes += Rect(ink.left, holeTop, ink.right, holeBottom)
-        holes += solids
+        holes += allSolids
         val band = Rect(bounds.left, top, bounds.right, bottom)
         for (piece in splitBlank(band, holes)) {
             val aboveText = piece.bottom <= line.inkTop + NOTE_GEOM_EPS
@@ -179,8 +201,46 @@ internal fun noteBlankRegions(
         val bottom = min(lower.inkTop, bounds.bottom)
         if (bottom - top < minH) continue
         val band = Rect(bounds.left, top, bounds.right, bottom)
-        for (piece in splitBlank(band, solids)) {
+        for (piece in splitBlank(band, allSolids)) {
             push(NoteRegionKind.PARAGRAPH_GAP, piece, i, upper.blockId)
+        }
+    }
+
+    // 上下边距带（2026-12-23 用户定口）：页面缘到版心上缘 / 版心下缘到页面缘各一条横带，
+    // 横向**只取版心宽**——两侧角条属左右边距，不独立成区。给出版心左右缘才切
+    // （contentLeft / contentRight 缺省 null = 旧口径不切）；页眉页脚占位随障碍扣除。
+    if (contentLeft != null && contentRight != null) {
+        val spanLeft = max(contentLeft, bounds.left)
+        val spanRight = min(contentRight, bounds.right)
+        if (spanRight - spanLeft > NOTE_GEOM_EPS) {
+            fun pushMargin(piece: Rect, lineIndex: Int, blockId: Int) {
+                if (piece.width + NOTE_GEOM_EPS < minW || piece.height + NOTE_GEOM_EPS < minH) return
+                out += NoteBlankRegion(
+                    id = 0,
+                    kind = NoteRegionKind.PAGE_MARGIN,
+                    rect = piece,
+                    lineIndex = lineIndex,
+                    blockId = blockId,
+                    // 带从版心左右缘切起：区的边与带边重合 = 界外只有左右边距列
+                    // （没有墨迹），按开放边算；被页眉页脚切出的内缘才是障碍缘。
+                    openLeft = piece.left <= spanLeft + NOTE_GEOM_EPS,
+                    openRight = piece.right >= spanRight - NOTE_GEOM_EPS,
+                )
+            }
+            if (contentTop > bounds.top + NOTE_GEOM_EPS) {
+                val band = Rect(spanLeft, bounds.top, spanRight, min(contentTop, bounds.bottom))
+                for (piece in splitBlank(band, allSolids)) {
+                    // 上带锚在首行之上：lineIndex = -1（与「首行上方版心空白」区同一把尺）。
+                    pushMargin(piece, -1, lines.first().blockId)
+                }
+            }
+            if (contentBottom < bounds.bottom - NOTE_GEOM_EPS) {
+                val band = Rect(spanLeft, max(contentBottom, bounds.top), spanRight, bounds.bottom)
+                for (piece in splitBlank(band, allSolids)) {
+                    // 下带锚在末行：lineIndex = 末行（与「末行下方版心空白」区同一把尺）。
+                    pushMargin(piece, lines.size - 1, lines.last().blockId)
+                }
+            }
         }
     }
 

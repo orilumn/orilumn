@@ -123,6 +123,9 @@ internal fun noteBubblePlacements(
         contentBottom = contentBottom,
         bodyEm = body,
         minHeight = regionMinH,
+        // 上下边距带（2026-12-23 用户定口）：横向取版心宽，两侧角条属左右边距。
+        contentLeft = contentLeft,
+        contentRight = contentRight,
     )
     val regionsMs = startMark.elapsedNow().inWholeMilliseconds
 

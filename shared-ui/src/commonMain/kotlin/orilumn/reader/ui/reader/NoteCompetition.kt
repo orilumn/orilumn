@@ -18,11 +18,12 @@ import kotlin.math.min
  *    沿区的排列方向推开；推不出区就淘汰，由调用方推进到自己的下一个候选（§4.3）；
  * 4. 排列方向（§4.2）：行侧区竖排、空行区 / 段间距区横排，宽高比接近时按货架式
  *    先横后竖；所有落位都按实际矩形避让，不按区的整块占位。
- * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）与已放批注的冲突同按
- *    此规则裁决（§4.4，2026-12-17 用户定口：竞争条件按 §4.1 / §4.3，没有「扩展框不挤
- *    单区」的特例）：框撞或占住别人的 1em 通道、不算同时放下时，按「长 → 原文顺序 → id」
- *    取舍；赢家占位，**输家若已放好就被挤回自己的候选链找次优**（§4.1 第 6 条）。
- *    驱逐按静态属性的严格全序走，不会往返；「最多条数」只在区装箱里做安排比较。
+ * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）是一条独立的竞争条目，
+ *    只跟**已落位**的框查冲突（§4.3：框撞或占住别人的 1em 通道都不算同时放下），
+ *    挡着就删掉自己的第一格、下一格顶上；**不挤掉谁**——先挑好的位置不会被后来者抢走
+ *    （2026-12-24 用户定口：旧的两阶段 + 驱逐会让「长批注拿备用格挤掉短批注的首选格、
+ *    自己转头走掉、短批注回不去」，真机 ch=373「这是排比句吧？」被顶到页边距）。
+ *    「最多条数」只在区装箱里做安排比较。
  */
 
 /** 一条批注想在某个区里落位的请求（单区竞争的输入）。 */
@@ -279,17 +280,23 @@ private fun tryPackOrder(
 private const val NOTE_PACK_MAX_PERMUTE: Int = 5
 
 /**
- * 单区竞争接到候选链上：反复「每条的下一候选 → 按区竞争 → 赢的落位、输的推进候选」，
- * 直到每条的候选用完（方案 §4.1「输的那条按自己的候选链找次优位置」）。
+ * 单区竞争接到候选链上（方案 §4.1、§4.3）。
  *
- * 分两个阶段（§4.4）：先把**单区候选**放完，再放**跨区扩展框**（§3.5：逐个串连续
- * 空白区扩出的一个矩形框）。扩展框不参与单区装箱（它跨好几个区），但与已放批注
- * 冲突时按 §4.1 竞争裁决（长 → 原文顺序 → id；§4.3：框相撞或占住别人的 1em 通道
- * 都算「不算同时放下」），赢家占位，输家的已放批注被挤回自己的候选链找次优；
- * 有驱逐就回到第一阶段重竞，循环到不再有驱逐为止。
+ * **一轮一轮比，每条批注每轮只拿自己候选链的第一格去竞争**（第一格 = 名次最高的那一格）：
+ *
+ * 1. 单区的第一格按区归组，走区内装箱（§4.1：全放得下按原文位置排位、放不下才最多条数 →
+ *    长优先 → id；§4.2 的排列方向与就近让开都在这一步里）；
+ * 2. 跨区扩展框（§3.5）的第一格各自一条，只跟**已落位**的框查冲突（§4.3：框相撞或占住
+ *    别人的 1em 通道都不算同时放下）；
+ * 3. 条目之间按落位优先级排（§4.1 第 4、5 条：长 → 原文顺序 → id），排定在先的先挑位置；
+ * 4. **输掉的把第一格从自己的链里删掉，后面的依次顶上来**，下一轮拿新的第一格再比。
+ *
+ * 删掉的位置不会再回来，所以「输的那条沿候选链找次优」是单向的：不存在旧做法里
+ * 「长批注拿第 3 格（单区备用）挤掉紧贴原文的短批注的第 1 格、自己转头升级到名次更高的
+ * 扩展框走掉、短批注却回不到原位被顶到页边距」（真机 ch=373「这是排比句吧？」）。
+ * 也没有「落位后被挤掉」这回事——先挑好的位置不会被后来者抢走。
  *
  * @param candidatesByNote 每条批注的候选链（各自已按 [noteSlotOrder] 由好到差排好）。
- * @param evictedBy 可选输出：被挤掉的批注 → 挤掉它的批注（§4.1 竞争），供调试日志用。
  * @return 放下的批注 → 最终落位；没放下的不在表里。
  */
 internal fun assignNoteSlots(
@@ -297,153 +304,80 @@ internal fun assignNoteSlots(
     candidatesByNote: Map<Long, List<NoteSlotCandidate>>,
     regions: List<NoteBlankRegion>,
     metrics: NoteMetrics,
-    evictedBy: MutableMap<Long, Long>? = null,
 ): Map<Long, NoteSlotCandidate> {
     if (notes.isEmpty() || regions.isEmpty()) return emptyMap()
     val byId = notes.associateBy { it.annotationId }
-    val cursor = HashMap<Long, Int>(notes.size)
+    // 每条批注一份工作候选链：竞争输掉就删掉第一格，后面的依次顶上来。
+    val chain = HashMap<Long, ArrayDeque<NoteSlotCandidate>>(notes.size)
+    for (note in notes) {
+        chain[note.annotationId] = ArrayDeque(candidatesByNote[note.annotationId].orEmpty())
+    }
+    // 落位优先级（§4.1 第 4、5 条）：批注长的先挑，长度相同按原文位置（上 → 下、左 → 右），
+    // 再按 id。id 互不相同，所以这个次序是全序、可复现。
+    val rank = HashMap<Long, Int>(notes.size)
+    notes.sortedWith(
+        compareByDescending<NoteInk> { it.text.trim().length }
+            .thenBy { it.rects.minOfOrNull { r -> r.top } ?: 0f }
+            .thenBy { it.rects.minOfOrNull { r -> r.left } ?: 0f }
+            .thenBy { it.annotationId },
+    ).forEachIndexed { i, note -> rank[note.annotationId] = i }
+
     val placed = LinkedHashMap<Long, NoteSlotCandidate>(notes.size)
-    // 每条已落位批注在候选链里的下标。装箱让位时 [NoteSlotCandidate.at] 对新 rect 产生副本，
-    // 落位槽位不再是链里的那个对象，按身份（`===`）找回名次会失败——§4.4.3「名次更高的
-    // 扩展框仍要回头争取」与 §4.1 第 6 条「输的沿候选链找次优」都靠这个名次（真机 ch=373
-    // 「就像」：单区落位被推开后，链上名次更高的扩展框再也没被试）。落位时显式记下，
-    // 与 `placed` 同步增删。
-    val placedIdx = HashMap<Long, Int>(notes.size)
     val pending = notes.mapTo(LinkedHashSet(notes.size)) { it.annotationId }
-    // 驱逐按静态属性的严格全序裁决（长 → 原文顺序 → id），不会往返；预算是防御性上限：
-    // 全部批注的候选总数（每次驱逐至少消耗输家候选链的一步）。
-    var budget = notes.sumOf { candidatesByNote[it.annotationId].orEmpty().size }
-    var evicted = true
-    while (evicted && budget > 0) {
-        evicted = false
-
-        // ── 第一阶段：单区候选之间按区竞争（扩展框先跳过）。
-        while (pending.isNotEmpty()) {
-            val groups = LinkedHashMap<Int, MutableList<Long>>()
-            for (id in pending.sorted()) {
-                val list = candidatesByNote[id].orEmpty()
-                var next = cursor[id] ?: 0
-                // 扩展框（跨区矩形）留给第二阶段：先在单区候选里竞争（§4.4）。
-                while (next < list.size && list[next].expanded) next++
-                cursor[id] = next
-                val candidate = list.getOrNull(next)
-                if (candidate == null) {
-                    // 单区候选走完：等第二阶段的扩展框。
-                    pending.remove(id)
-                    continue
-                }
-                groups.getOrPut(candidate.regionId) { ArrayList() }.add(id)
-            }
-            if (groups.isEmpty()) break
-            var progressed = false
-            for ((regionId, ids) in groups) {
-                val region = regions.getOrNull(regionId)
-                if (region == null) {
-                    // 候选指向了不存在的区（输入不一致）：这一格作废，继续往后走。
-                    for (id in ids) cursor[id] = (cursor[id] ?: 0) + 1
-                    progressed = true
-                    continue
-                }
-                val claims = ids.map { id ->
-                    claimOf(byId[id], candidatesByNote.getValue(id)[cursor[id] ?: 0])
-                }
-                val winners = packNoteRegion(region, claims, metrics, placed.values.toList())
-                val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
-                for (winner in winners) {
-                    placed[winner.annotationId] = winner
-                    // 这条被认领时的名次就是它当前的 cursor（扩展框在建组时已跳过）。
-                    placedIdx[winner.annotationId] = cursor[winner.annotationId] ?: 0
-                    pending.remove(winner.annotationId)
-                }
-                for (id in ids) {
-                    if (id in won) continue
-                    // 这一格输了：推进到自己的下一个候选（§4.1 第 5 条）。
-                    cursor[id] = (cursor[id] ?: 0) + 1
-                    progressed = true
-                }
-            }
-            if (!progressed) break
+    // 每一轮：没落位的批注要么落位、要么删掉自己链的第一格；链总长有限，循环必然结束。
+    while (pending.isNotEmpty()) {
+        val front = LinkedHashMap<Long, NoteSlotCandidate>(pending.size)
+        for (id in pending.toList()) {
+            val candidate = chain.getValue(id).firstOrNull()
+            if (candidate == null) pending.remove(id) else front[id] = candidate
         }
+        if (front.isEmpty()) break
 
-        // ── 第二阶段：扩展框按剩余空间落位；与已放批注冲突时按 §4.1 竞争裁决
-        //    （长 → 原文顺序 → id；§4.3：框相撞或占住别人的 1em 通道都算「不算同时放下」）。
-        //    赢家占位；输家若已放好，被挤回自己的候选链找次优（§4.1 第 6 条）。
-        val evictedThisPass = HashSet<Long>()
-        for (note in notes) {
-            val id = note.annotationId
-            // 本轮被挤掉的不再本轮抢位：先回第一阶段按单区候选重竞。
-            if (id in evictedThisPass) continue
-            val list = candidatesByNote[id].orEmpty()
-            val current = placed[id]
-            // 扩展框是候选链里名次更高的位置时（例如段间距区第一候选是扩展框、单区候选排在它后面），
-            // 第一阶段先把这条批注放到了较差的单区候选；第二阶段仍要回头试它更好的扩展框，
-            // 否则「扩展框」退成了「单区全失败才试」，名次更高的段间距会在第一阶段被跳过。
-            // 名次用记下的 [placedIdx]：单区落位被竞争推开时槽位是副本，按身份在链里找不到。
-            val currentIdx = placedIdx[id] ?: list.size
-            for ((idx, candidate) in list.withIndex()) {
-                if (!candidate.expanded) continue
-                // 已放批注只试名次比当前落位更靠前的扩展框；同一条链后面的扩展框不改已落好的位置。
-                if (current != null && idx >= currentIdx) break
-                // 扩展框就是一个矩形：按它自己避让（§3.5：框 = 各区并集里的最大矩形，
-                // 不压任何一行的墨迹）。
-                val clashes = placed.values.filter { other ->
-                    other.annotationId != id && conflicts(candidate.rect, candidate, other, metrics)
+        // 单区的按区归组，扩展框各自一条。
+        val groups = LinkedHashMap<Int, MutableList<Long>>()
+        val frames = ArrayList<Long>()
+        for ((id, candidate) in front) {
+            if (candidate.expanded) frames += id else groups.getOrPut(candidate.regionId) { ArrayList() }.add(id)
+        }
+        // 条目按各自最靠前的批注的落位优先级排；一条批注只在一个条目里，这个键互不相同。
+        val entries = ArrayList<List<Long>>(groups.size + frames.size)
+        entries += groups.values
+        for (id in frames) entries += listOf(id)
+        entries.sortBy { entry -> entry.minOf { rank.getValue(it) } }
+
+        for (ids in entries) {
+            val candidate = front.getValue(ids[0])
+            if (candidate.expanded) {
+                // 扩展框就是一个矩形：只跟已落位的框查冲突，不挤掉谁（§4.3）。
+                val id = ids[0]
+                val blocked = placed.values.any {
+                    it.annotationId != id && conflicts(candidate.rect, candidate, it, metrics)
                 }
-                // §4.1：冲突的已放批注**全部**输给它才落位；有更强的挡着就跳过这个候选。
-                val losers = clashes.filter { other ->
-                    claimPriority().compare(
-                        claimOf(note, candidate),
-                        claimOf(byId[other.annotationId], other),
-                    ) < 0
+                if (blocked) {
+                    chain.getValue(id).removeFirst()
+                } else {
+                    placed[id] = candidate
+                    pending.remove(id)
                 }
-                if (losers.size != clashes.size) continue
-                // 自我退位：放掉原单区落位、占住名次更高的扩展框。记下让出的区，
-                // 占位落定后把被这个占位推离自然位的批注送回重竞（占位释放 → 推挤成孤儿）。
-                val releasedRegionId = if (current != null) {
-                    placed.remove(id)
-                    placedIdx.remove(id)
-                    current.regionId
-                } else null
-                for (other in losers) {
-                    val loserId = other.annotationId
-                    // 让出的位置的名次用记下的下标：让出的槽位可能已被竞争推开（副本），
-                    // 按身份在链里找不到时 cursor 也必须越过该名次（§4.1 第 6 条）。
-                    val loserIdx = placedIdx[loserId] ?: -1
-                    placed.remove(loserId)
-                    placedIdx.remove(loserId)
-                    // 输家回自己的候选链：从让出的位置往后起算（§4.1 第 6 条），回第一阶段重竞。
-                    if (loserIdx >= 0) cursor[loserId] = max(cursor[loserId] ?: 0, loserIdx + 1)
-                    pending.add(loserId)
-                    evictedThisPass += loserId
-                    evictedBy?.put(loserId, id)
-                    budget--
-                }
-                placed[id] = candidate
-                placedIdx[id] = idx
-                evicted = true
-                // 占位释放后的孤儿推挤（§4.4「循环直到稳定」；④a 的镜像）：让出的区里，落位被竞争
-                // 推离自然位的批注（槽位是 [NoteSlotCandidate.at] 产生的副本、≠ 链里那个对象），其推挤
-                // 已失去依据，送回第一阶段按自然候选重竞、落回自然位。真机 ch=373「就像」：短批注升级
-                // 走掉、释放单区占位后，长批注不再被这个幽灵占位顶到页边、引线绕半页。每次自我退位
-                // 严格降低该批注的落位名次（[placedIdx] 递减），重竞轮数有界、不会震荡。
-                if (releasedRegionId != null) {
-                    val orphaned = ArrayList<Long>()
-                    for ((otherId, slot) in placed) {
-                        if (otherId == id || slot.regionId != releasedRegionId) continue
-                        val otherIdx = placedIdx[otherId] ?: continue
-                        val natural = candidatesByNote[otherId]?.getOrNull(otherIdx) ?: continue
-                        if (slot !== natural) orphaned += otherId
-                    }
-                    for (otherId in orphaned) {
-                        val otherIdx = placedIdx.getValue(otherId)
-                        placed.remove(otherId)
-                        placedIdx.remove(otherId)
-                        cursor[otherId] = otherIdx // 回到自然候选重竞（名次不变）。
-                        pending.add(otherId)
-                        evicted = true
-                    }
-                }
-                break
+                continue
+            }
+            val region = regions.getOrNull(candidate.regionId)
+            if (region == null) {
+                // 候选指向了不存在的区（输入不一致）：这一格作废。
+                for (id in ids) chain.getValue(id).removeFirst()
+                continue
+            }
+            val claims = ids.map { id -> claimOf(byId[id], front.getValue(id)) }
+            val winners = packNoteRegion(region, claims, metrics, placed.values.toList())
+            val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
+            for (winner in winners) {
+                placed[winner.annotationId] = winner
+                pending.remove(winner.annotationId)
+            }
+            for (id in ids) {
+                if (id in won) continue
+                // 这一格输了：删掉第一格，后面的依次顶上来（§4.1 第 6 条）。
+                chain.getValue(id).removeFirst()
             }
         }
     }

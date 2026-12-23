@@ -9,9 +9,9 @@ import org.junit.Test
  * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4）的单元测试。
  *
  * 覆盖：全部放得下时按原文位置分配（不按长短抢位）、放不下时先取最多条数再长优先、
- * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠、1em 通道被占时少放一条、
- * 输的那条沿自己的候选链找次优位置；以及 §4.4 跨区扩展框与已放批注的冲突裁决
- * （长优先挤掉已放的、更短的不挤、占通道同样算冲突、一次挤掉多条）。
+ * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠、1em 通道被占时少放一条；
+ * 以及跨区扩展框按落位优先级直接占位、不挤掉已落位的批注（§4.3 冲突口径），
+ * 竞争输掉的那条删掉第一格、后面的候选依次顶上来。
  */
 class NoteCompetitionTest {
 
@@ -370,13 +370,12 @@ class NoteCompetitionTest {
             1L to listOf(expanded),
             2L to listOf(shortC, shortNext),
         )
-        val evictedBy = HashMap<Long, Long>()
-        val placed = assignNoteSlots(notes, chains, listOf(tight, roomy), metrics, evictedBy)
+
+        val placed = assignNoteSlots(notes, chains, listOf(tight, roomy), metrics)
         assertEquals(setOf(1L, 2L), placed.keys)
         assertEquals("长扩展框占上位", expanded.rect, placed.getValue(1L).rect)
         assertEquals("短批注被挤到次优区", 1, placed.getValue(2L).regionId)
         assertEquals(shortNext.rect, placed.getValue(2L).rect)
-        assertEquals(1L, evictedBy[2L])
         // 同一输入重跑一遍，结果必须逐字相同（稳定性）。
         val again = assignNoteSlots(notes, chains, listOf(tight, roomy), metrics)
         assertEquals(placed.keys, again.keys)
@@ -396,17 +395,15 @@ class NoteCompetitionTest {
             NoteInk(annotationId = 1L, text = "短", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
             NoteInk(annotationId = 2L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
         )
-        val evictedBy = HashMap<Long, Long>()
+
         val placed = assignNoteSlots(
             notes,
             mapOf(1L to listOf(expanded), 2L to listOf(shortC)),
             listOf(tight, roomy),
             metrics,
-            evictedBy,
         )
         assertEquals("只有长的那条落位", setOf(2L), placed.keys)
         assertEquals(shortC.rect, placed.getValue(2L).rect)
-        assertTrue("不许挤掉已放的", evictedBy.isEmpty())
     }
 
     @Test
@@ -429,17 +426,15 @@ class NoteCompetitionTest {
             NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
             NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
         )
-        val evictedBy = HashMap<Long, Long>()
+
         val placed = assignNoteSlots(
             notes,
             mapOf(1L to listOf(expanded), 2L to listOf(shortC, shortNext)),
             listOf(zero, one, roomy),
             metrics,
-            evictedBy,
         )
         assertEquals(setOf(1L, 2L), placed.keys)
         assertEquals("通道冲突也要按长优先裁决", expanded.rect, placed.getValue(1L).rect)
-        assertEquals("被挤掉的是短批注、挤它的是长扩展框", 1L, evictedBy[2L])
         assertEquals("挤掉的走次优", shortNext.rect, placed.getValue(2L).rect)
     }
 
@@ -458,7 +453,7 @@ class NoteCompetitionTest {
             NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
             NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
         )
-        val evictedBy = HashMap<Long, Long>()
+
         val placed = assignNoteSlots(
             notes,
             mapOf(
@@ -467,12 +462,10 @@ class NoteCompetitionTest {
             ),
             listOf(tight, roomy, far),
             metrics,
-            evictedBy,
         )
         assertEquals(setOf(1L, 2L), placed.keys)
         assertEquals("扩展框排第一时，已放单区落位要提升回扩展框", expanded.rect, placed.getValue(1L).rect)
         assertEquals("被挤掉的短批注走次优", shortNext.rect, placed.getValue(2L).rect)
-        assertEquals(1L, evictedBy[2L])
     }
 
     @Test
@@ -490,7 +483,7 @@ class NoteCompetitionTest {
             NoteInk(annotationId = 2L, text = "中等长度的一条批注", argb = 0, rects = listOf(Rect(100f, 30f, 196f, 50f))),
             NoteInk(annotationId = 3L, text = "短", argb = 0, rects = listOf(Rect(100f, 60f, 196f, 80f))),
         )
-        val evictedBy = HashMap<Long, Long>()
+
         val placed = assignNoteSlots(
             notes,
             mapOf(
@@ -500,28 +493,23 @@ class NoteCompetitionTest {
             ),
             listOf(zero, one, roomy),
             metrics,
-            evictedBy,
         )
         assertEquals(setOf(1L, 2L, 3L), placed.keys)
         assertEquals(expanded.rect, placed.getValue(1L).rect)
-        assertEquals(mapOf(2L to 1L, 3L to 1L), evictedBy)
         assertEquals(aNext.rect, placed.getValue(2L).rect)
         assertEquals(bNext.rect, placed.getValue(3L).rect)
     }
 
     @Test
-    fun `单区落位被竞争推开后，名次更高的扩展框仍要回头争取，被挤掉的沿链走次优`() {
-        // 真机 ch=373「就像」：第一阶段单区框被同区两条短批注推开，落位槽位成了副本
-        // （at(newRect)）；第二阶段「名次更高的扩展框仍要回头争取」（§4.4.3）按身份
-        // 找回名次会失败，扩展框被永远挡在门外，批注留在推开的远位、引线绕半页。
-        // 被挤掉的短批注同理：cursor 必须按记下的名次越过让出的位置（§4.1 第 6 条）。
+    fun `长批注先占扩展框，两条短批注就近让开留在同区`() {
+        // 长批注（名次最高）的第一格就是跨区扩展框，直接占位；两条短批注的首选被它挡住，
+        // 按 §4.2「所有落位都按实际矩形避让」在同一个区里往右让开，不换区、也不丢位置。
         val wide = region(id = 0, rect = Rect(0f, 0f, 700f, 40f))
         val roomy = region(id = 1, rect = Rect(0f, 60f, 700f, 100f))
         val c2 = candidate(2L, Rect(50f, 5f, 150f, 25f), regionId = 0)
         val c3 = candidate(3L, Rect(200f, 5f, 300f, 25f), regionId = 0)
         val c2next = candidate(2L, Rect(50f, 65f, 150f, 85f), regionId = 1)
         val c3next = candidate(3L, Rect(200f, 65f, 300f, 85f), regionId = 1)
-        val c1 = candidate(1L, Rect(40f, 5f, 340f, 25f), regionId = 0)
         val expanded = expandedCandidate(1L, Rect(40f, 5f, 340f, 25f), regionId = 0)
         val notes = listOf(
             NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 20f, 196f, 40f))),
@@ -529,19 +517,24 @@ class NoteCompetitionTest {
             NoteInk(annotationId = 3L, text = "也短", argb = 0, rects = listOf(Rect(100f, 10f, 196f, 30f))),
         )
         val chains = mapOf(
-            1L to listOf(expanded, c1),
+            1L to listOf(expanded),
             2L to listOf(c2, c2next),
             3L to listOf(c3, c3next),
         )
-        val evictedBy = HashMap<Long, Long>()
-        val placed = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics, evictedBy)
+
+        val placed = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics)
         assertEquals(setOf(1L, 2L, 3L), placed.keys)
-        assertEquals("名次更高的扩展框要回头争取，不能留在被推开的单区位", expanded.rect, placed.getValue(1L).rect)
-        assertEquals("被挤掉的短批注沿候选链走次优区", 1, placed.getValue(2L).regionId)
-        assertEquals(c2next.rect, placed.getValue(2L).rect)
-        assertEquals("另一条被挤掉的同样沿链走次优区", 1, placed.getValue(3L).regionId)
-        assertEquals(c3next.rect, placed.getValue(3L).rect)
-        assertEquals(mapOf(2L to 1L, 3L to 1L), evictedBy)
+        assertEquals("长批注的第一格就是扩展框，直接占位", expanded.rect, placed.getValue(1L).rect)
+        assertEquals("两条短批注就近让开、留在同一区", 0, placed.getValue(2L).regionId)
+        assertEquals(0, placed.getValue(3L).regionId)
+        assertTrue(
+            "短批注不能压着扩展框：${placed.getValue(2L).rect}",
+            placed.getValue(2L).rect.left >= expanded.rect.right,
+        )
+        assertTrue(
+            "两条短批注不能互相压：${placed.getValue(2L).rect} / ${placed.getValue(3L).rect}",
+            placed.getValue(3L).rect.left >= placed.getValue(2L).rect.right,
+        )
         // 同一输入重跑一遍，结果必须逐字相同（稳定性）。
         val again = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics)
         assertEquals(placed.keys, again.keys)
@@ -551,80 +544,47 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `被挤掉且落位曾被推开的批注，cursor 越过让出的名次走次优`() {
-        // 驱逐找回「让出的位置」不能按身份比较：被竞争推开的槽位是副本，链里找不到它，
-        // cursor 不推进就会退回同一个首选位再被推开一次（§4.1 第 6 条：沿候选链找次优）。
-        val wide = region(id = 0, rect = Rect(0f, 0f, 700f, 40f))
+    fun `第一格竞争不过就删掉它，后面的候选依次顶上来`() {
+        // 旧做法里「输的那条」只是把游标往前挪，位置让出来时回不去（真机 ch=373「这是排比句吧？」
+        // 被顶到页边距）。新规则：输掉就把第一格从自己的链里删掉，后面的依次顶上来，
+        // 下一轮拿新的第一格再比；删掉的位置不会再回来。
+        val area = region(id = 0, rect = Rect(0f, 0f, 230f, 40f))
         val roomy = region(id = 1, rect = Rect(0f, 60f, 700f, 100f))
-        // 原文顺序：note3 先占 (50..150)，note2 的首选 (140..240) 被它推开到右侧（副本），
-        // note1 的单区 (300..400) 不冲突、按身份留在首选位。
-        val c3 = candidate(3L, Rect(50f, 5f, 150f, 25f), regionId = 0)
-        val c2 = candidate(2L, Rect(140f, 5f, 240f, 25f), regionId = 0)
-        val c2next = candidate(2L, Rect(50f, 65f, 150f, 85f), regionId = 1)
-        val c1 = candidate(1L, Rect(300f, 5f, 400f, 25f), regionId = 0)
-        // note1 名次更高的扩展框压在 note2 被推开的落位上（162.67.. 一带）。
-        val expanded = expandedCandidate(1L, Rect(160f, 5f, 260f, 25f), regionId = 0)
+        // 长批注的扩展框压在短批注的首选位上；短批注的首选放不下、次优在 roomy 里。
+        val first = candidate(2L, Rect(50f, 5f, 150f, 25f), regionId = 0)
+        val next = candidate(2L, Rect(50f, 65f, 150f, 85f), regionId = 1)
+        val expanded = expandedCandidate(1L, Rect(40f, 5f, 200f, 25f), regionId = 0)
         val notes = listOf(
             NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 20f, 196f, 40f))),
-            NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 10f, 196f, 30f))),
-            NoteInk(annotationId = 3L, text = "也短", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
+            NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
         )
-        val chains = mapOf(
-            1L to listOf(expanded, c1),
-            2L to listOf(c2, c2next),
-            3L to listOf(c3),
+        val placed = assignNoteSlots(
+            notes,
+            mapOf(1L to listOf(expanded), 2L to listOf(first, next)),
+            listOf(area, roomy),
+            metrics,
         )
-        val evictedBy = HashMap<Long, Long>()
-        val placed = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics, evictedBy)
-        assertEquals(setOf(1L, 2L, 3L), placed.keys)
-        assertEquals("扩展框按长优先占位", expanded.rect, placed.getValue(1L).rect)
-        assertEquals("被挤掉的走次优区，不是退回首选位再被推开", 1, placed.getValue(2L).regionId)
-        assertEquals(c2next.rect, placed.getValue(2L).rect)
-        assertEquals("挤掉扩展框的是长批注", 1L, evictedBy[2L])
+        assertEquals(setOf(1L, 2L), placed.keys)
+        assertEquals("长批注先挑，占住扩展框", expanded.rect, placed.getValue(1L).rect)
+        assertEquals("短批注的首选删掉，顶上的次优落位", next.rect, placed.getValue(2L).rect)
+        assertEquals("次优在另一个区", 1, placed.getValue(2L).regionId)
+        // 同一输入重跑一遍，结果必须逐字相同（稳定性）。
+        val again = assignNoteSlots(
+            notes,
+            mapOf(1L to listOf(expanded), 2L to listOf(first, next)),
+            listOf(area, roomy),
+            metrics,
+        )
+        assertEquals(placed.getValue(2L).rect, again.getValue(2L).rect)
     }
 
     @Test
-    fun `被挤掉且落位曾被推开的批注，名次按记下的下标越过让出的位置`() {
-        // 单独钉驱逐路径的名次找回：note2 的首选被 note3 推开（落位是副本），
-        // note1 的扩展框挤掉它时，链里按身份找不到那个副本 → 名次找回失败，
-        // cursor 不推进 → note2 退回首选位 (140..240) 再被推开一次，而不是沿链走次优（§4.1 第 6 条）。
-        val wide = region(id = 0, rect = Rect(0f, 0f, 700f, 40f))
-        val roomy = region(id = 1, rect = Rect(0f, 60f, 700f, 100f))
-        // note3 先占 (50..150)；note2 首选 (140..240) 被推开到 (151.152..251.152)（副本）；
-        // note1 的单区 (300..400) 不冲突、按身份留在首选位。
-        val c3 = candidate(3L, Rect(50f, 5f, 150f, 25f), regionId = 0)
-        val c2 = candidate(2L, Rect(140f, 5f, 240f, 25f), regionId = 0)
-        val c2next = candidate(2L, Rect(50f, 65f, 150f, 85f), regionId = 1)
-        val c1 = candidate(1L, Rect(300f, 5f, 400f, 25f), regionId = 0)
-        // note1 名次更高的扩展框压在 note2 被推开的落位上。
-        val expanded = expandedCandidate(1L, Rect(160f, 5f, 260f, 25f), regionId = 0)
-        val notes = listOf(
-            NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 20f, 196f, 40f))),
-            NoteInk(annotationId = 2L, text = "短", argb = 0, rects = listOf(Rect(100f, 10f, 196f, 30f))),
-            NoteInk(annotationId = 3L, text = "也短", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
-        )
-        val chains = mapOf(
-            1L to listOf(expanded, c1),
-            2L to listOf(c2, c2next),
-            3L to listOf(c3),
-        )
-        val evictedBy = HashMap<Long, Long>()
-        val placed = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics, evictedBy)
-        assertEquals(setOf(1L, 2L, 3L), placed.keys)
-        assertEquals("扩展框按长优先占位", expanded.rect, placed.getValue(1L).rect)
-        assertEquals("被挤掉的沿链走次优区，不是退回首选位再被推开", 1, placed.getValue(2L).regionId)
-        assertEquals(c2next.rect, placed.getValue(2L).rect)
-        assertEquals("note3 没被挤，留在原位", c3.rect, placed.getValue(3L).rect)
-        assertEquals(1L, evictedBy[2L])
-    }
-
-    @Test
-    fun `自我退位释放单区占位后，被它推开的批注回自然位重竞`() {
-        // ④a 的镜像情形（真机 ch=373「就像」00:48 回归）：短批注 2 的首选是扩展框（链首），
-        // 第一阶段只能先用次选单区位 (20..120) 占位，把长批注 4 的单区候选 (100..300) 右推到 121.15；
-        // 第二阶段短批注 2 升级占住扩展框 (400..560)、释放自己的单区占位——但长批注 4 被推走的位置
-        // 再没人回头修正，引线从远处绕回锚点。§4.4「循环直到稳定」：占位释放后，同区被推离自然位
-        // 的批注要回候选链重竞，落回自然位（④a 修的是「被推开后按链找回名次」，这里是反向的占位释放）。
+    fun `短批注的扩展框直接占位，长批注留在自然位不被推走`() {
+        // 真机 ch=373「就像」00:48 回归的同一组几何：短批注 2 的第一格就是扩展框 (400..560)，
+        // 次选单区位 (20..120)；长批注 4 的单区候选 (100..300)。旧的两阶段做法先把短批注放到
+        // 次选单区位、把长批注右推，等短批注升级占住扩展框、释放占位时，被推走的长批注没人
+        // 回头修正，引线从远处绕回锚点。现在短批注第一轮就拿扩展框（名次最高的格子），
+        // 长批注的首选从没被谁推走，不存在「幽灵占位」要释放。
         val area = region(id = 0, rect = Rect(0f, 0f, 600f, 40f))
         val single2 = candidate(2L, Rect(20f, 5f, 120f, 25f), side = NoteSide.ABOVE, regionId = 0)
         val expanded2 = expandedCandidate(2L, Rect(400f, 5f, 560f, 25f), regionId = 0)
@@ -639,8 +599,8 @@ class NoteCompetitionTest {
         )
         val placed = assignNoteSlots(notes, chains, listOf(area), metrics)
         assertEquals(setOf(2L, 4L), placed.keys)
-        assertEquals("短批注升级占住扩展框", expanded2.rect, placed.getValue(2L).rect)
-        assertEquals("长批注回自然位，不被释放的幽灵占位推到远处", single4.rect, placed.getValue(4L).rect)
+        assertEquals("短批注的第一格就是扩展框，直接占位", expanded2.rect, placed.getValue(2L).rect)
+        assertEquals("长批注留在自然位", single4.rect, placed.getValue(4L).rect)
         // 同一输入重跑一遍，结果必须逐字相同（稳定性）。
         val again = assignNoteSlots(notes, chains, listOf(area), metrics)
         assertEquals(placed.getValue(2L).rect, again.getValue(2L).rect)

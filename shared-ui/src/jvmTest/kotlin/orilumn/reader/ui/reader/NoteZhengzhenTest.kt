@@ -115,9 +115,7 @@ class NoteZhengzhenTest {
         for (i in 0 until 30) {
             padded += regions.getOrNull(i - 20) ?: region(-1, 0, Rect(0f, 0f, 0f, 0f))
         }
-        val placed = assignNoteSlots(
-            listOf(note), mapOf(11L to chain), padded, metrics, HashMap(),
-        )[11L]
+        val placed = assignNoteSlots(listOf(note), mapOf(11L to chain), padded, metrics)[11L]
 
         assertTrue("批注要落得下，不该退成小图标", placed != null)
         val choice = placed!!

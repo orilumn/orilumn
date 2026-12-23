@@ -152,8 +152,7 @@ internal fun noteBubblePlacements(
     }
     val candMs = startMark.elapsedNow().inWholeMilliseconds - regionsMs
 
-    val evictedBy = HashMap<Long, Long>()
-    val placed = assignNoteSlots(ordered, candidatesByNote, regions, metrics, evictedBy)
+    val placed = assignNoteSlots(ordered, candidatesByNote, regions, metrics)
     val assignMs = startMark.elapsedNow().inWholeMilliseconds - regionsMs - candMs
 
     val routeMark = TimeSource.Monotonic.markNow()
@@ -184,7 +183,6 @@ internal fun noteBubblePlacements(
         lines = lines,
         metrics = metrics,
         compactById = baseOut.associate { it.annotationId to it.compact },
-        evictedById = evictedBy,
     )
 
     // 引线沿用《新版批注与引线规则》的 12 条：直线 / 折线 / 弧线与避障、行间中线、
@@ -306,7 +304,6 @@ private fun logNotePlacementDebug(
     lines: List<NoteTextLine>,
     metrics: NoteMetrics,
     compactById: Map<Long, Boolean>,
-    evictedById: Map<Long, Long> = emptyMap(),
 ) {
     fun f(v: Float): String = ((v * 10f).roundToInt() / 10f).toString()
     fun r(rect: Rect): String = "(${f(rect.left)},${f(rect.top)},${f(rect.right)},${f(rect.bottom)})"
@@ -360,8 +357,7 @@ private fun logNotePlacementDebug(
             val rule = if (chain.isEmpty()) {
                 "整页没有整句放得下的合法候选（空白区不足 / 分类不匹配）→ 退小图标"
             } else {
-                "候选链 ${chain.size} 个都在单区竞争或扩展框裁决中失败 → 退小图标" +
-                    (evictedById[id]?.let { "；曾被 #$it 按 §4.1 竞争挤掉" } ?: "")
+                "候选链 ${chain.size} 个都在单区竞争中没放下 → 退小图标"
             }
             Logger.d(
                 "Orilumn.NOTE",
@@ -477,10 +473,7 @@ private fun logNotePlacementDebug(
 
         val reason = buildString {
             append("按排序规则命中第 ${if (index >= 0) index + 1 else 1} 个候选")
-            if (index > 0) append("（前 $index 个候选在竞争中未放下）")
-            evictedById[id]?.let {
-                append("；曾落位、被 #$it 按 §4.1 竞争（长→原文顺序→id）挤掉，沿候选链重找")
-            }
+            if (index > 0) append("（前 $index 个候选在竞争中没放下，已删掉、后面的依次顶上来）")
             if (movedByPack) {
                 append("；同区竞争：全放得下按原文位置（上→下、左→右）排位，" +
                     "放不下才按最多条数→长优先→id；避让后位置调整为 ${r(choice.rect)}")

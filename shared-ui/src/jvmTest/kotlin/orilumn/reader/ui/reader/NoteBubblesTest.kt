@@ -3319,6 +3319,59 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `pointBeforeEnd measures back from the end, not mirrored within the segment`() {
+        // 2026-12-23：旧实现把段内比例用反（该用 1-f 却用了 f），锚点在所属段里被镜像到另一侧——
+        // 箭头中轴因此偏出近一个整段（真机 id=5「不足以引发质的形变。」偏 6.8px）。钉死「距终点
+        // back 弧长」的语义：锚点永远落在终点往回 back 的那一点，而不是段内镜像点。
+        // 直线：终点 (20,0) 往回 5 → (15,0)（镜像错值 (5,0)）。
+        val straight = listOf(Offset(0f, 0f), Offset(20f, 0f))
+        val a = pointBeforeEnd(straight, 5f)
+        assertEquals("直线往回 5：x", 15f, a.x, 0.01f)
+        assertEquals("直线往回 5：y", 0f, a.y, 0.01f)
+        // 三段折线、锚点落在中间长段里：终点 (20,0) 往回 8 → (12,0)（镜像错值 (18,0)）。
+        val three = listOf(Offset(0f, 0f), Offset(10f, 0f), Offset(20f, 0f))
+        val b = pointBeforeEnd(three, 8f)
+        assertEquals("折线中间段往回 8：x", 12f, b.x, 0.01f)
+        // 锚点落在靠终点那一小段里：终点 (10,10) 往回 3 → (10,7)（镜像错值 (10,3)）。
+        val elbow = listOf(Offset(0f, 0f), Offset(10f, 0f), Offset(10f, 10f))
+        val c = pointBeforeEnd(elbow, 3f)
+        assertEquals("末段往回 3：x", 10f, c.x, 0.01f)
+        assertEquals("末段往回 3：y", 7f, c.y, 0.01f)
+        // 边界：back 超过总长退到首点；back≤0 退到终点。
+        assertEquals("back 超总长退首点", 0f, pointBeforeEnd(three, 99f).x, 0.01f)
+        assertEquals("back=0 退终点", 20f, pointBeforeEnd(three, 0f).x, 0.01f)
+        assertEquals("back<0 退终点", 20f, pointBeforeEnd(three, -5f).x, 0.01f)
+    }
+
+    @Test
+    fun `rounded arrow anchor follows the last arc instead of walking back into the previous leg`() {
+        // 真机 id=5「不足以引发质的形变。」（2026-12-23）：箭头骨架 Rounded (145,661),(145,656),(126,656),(126,654)，
+        // 末折圆弧半径 2px，短于一个箭头长 5px。沿整条圆角折线往回量 5px 会越过末段弧、落到前面
+        // 那段横线上，锚点被拉到 (130,656)，箭头中轴只斜约 26°、与末段弧 45° 的切线错开，箭头 y 与
+        // 引线末端对不齐；只量末段弧时锚点停在弧起点 (128,656)，中轴 (-2,-2) 顺着弧的末端切线。
+        val arrow = NoteArrow.Rounded(
+            points = listOf(
+                Offset(145f, 661f),
+                Offset(145f, 656f),
+                Offset(126f, 656f),
+                Offset(126f, 654f),
+            ),
+            radii = listOf(0f, 5f, 2f, 0f),
+        )
+        val anchor = roundedArrowAnchor(arrow, headPx = 5f)
+        assertEquals("锚点停在末段弧起点", 128f, anchor.x, 0.05f)
+        assertEquals("锚点停在末段弧起点", 656f, anchor.y, 0.05f)
+        val dir = arrow.end - anchor
+        val len = sqrt(dir.x * dir.x + dir.y * dir.y)
+        assertEquals("中轴 x 顺弧末切线（-1/√2）", -0.7071f, dir.x / len, 0.01f)
+        assertEquals("中轴 y 顺弧末切线（-1/√2）", -0.7071f, dir.y / len, 0.01f)
+        val (base, half) = arcArrowHead(arrow.end, anchor, headPx = 5f, halfPx = 2.4f)
+        assertEquals("箭头基线落在末段弧起点：x", anchor.x, base.x, 0.05f)
+        assertEquals("箭头基线落在末段弧起点：y", anchor.y, base.y, 0.05f)
+        assertTrue("箭头半宽随短末段等比缩窄：half=$half", half > 0f && half <= 2.4f)
+    }
+
+    @Test
     fun `leader crossing two lines goes through the middle of the gap`() {
         // 真机第 6 条：从两行字之间横穿时要走**正中间**，不贴着任何一边。
         val anchorGlyph = rect(0f, 100f, 40f, 140f)

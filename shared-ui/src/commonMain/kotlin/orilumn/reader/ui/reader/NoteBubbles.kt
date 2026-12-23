@@ -9034,12 +9034,39 @@ internal fun pointBeforeEnd(points: List<Offset>, back: Float): Offset {
         val seg = (cur - p).getDistance()
         if (seg > 0.0001f && acc + seg >= back) {
             val f = (back - acc) / seg
-            return p + (cur - p) * f
+            return cur + (p - cur) * f
         }
         acc += seg
         cur = p
     }
     return points.first()
+}
+
+/**
+ * 圆角折线箭头的尾锚点：只在**末段**（最后一段直线或圆弧）上往回量 [headPx]，
+ * 不越过末段退进前面的直线段。
+ *
+ * 末段短于一个箭头长时（真机「不足以引发质的形变。」：末折圆弧只剩 2px、箭头长 5px），
+ * 沿整条折线往回量会落到前面的横段上，箭头中轴被拉成横斜一截、与末段弧的切线错开；
+ * 只量末段时锚点最多停在末段起点，箭头顺着末段自己的方向收尾。
+ */
+internal fun roundedArrowAnchor(arrow: NoteArrow.Rounded, headPx: Float): Offset {
+    val pieces = roundedPieces(arrow)
+    if (pieces.isEmpty()) return arrow.end
+    var from = arrow.start
+    for (i in 0 until pieces.size - 1) {
+        from = when (val piece = pieces[i]) {
+            is ArcPiece.Line -> piece.to
+            is ArcPiece.Cubic -> piece.to
+        }
+    }
+    val points = when (val last = pieces.last()) {
+        is ArcPiece.Line -> listOf(from, last.to)
+        is ArcPiece.Cubic -> (0..ARROW_HEAD_SAMPLES).map { i ->
+            cubicPoint(from, last.c1, last.c2, last.to, i / ARROW_HEAD_SAMPLES.toFloat())
+        }
+    }
+    return pointBeforeEnd(points, headPx)
 }
 
 /**
@@ -9111,7 +9138,7 @@ internal fun DrawScope.drawNoteArrow(arrow: NoteArrow, color: Color) {
                 }
             }
             // 同上：贴着落点的那段弧（含末折圆角）决定箭头朝向。
-            arcAnchor = pointBeforeEnd(roundedPolyline(arrow, ARROW_HEAD_SAMPLES), headPx)
+            arcAnchor = roundedArrowAnchor(arrow, headPx)
             tail = arcAnchor
         }
     }

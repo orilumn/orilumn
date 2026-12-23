@@ -3411,8 +3411,8 @@ class NoteBubblesTest {
     @Test
     fun `leader stays clear of a wavy underline lying in the gap`() {
         // 2026-10-31 真机「函数体」：波浪线比字墨迹低一截。按墨迹量出来的两行中线正好落在
-        // 波峰上，引线横穿时压着线走。划线带也是墨：引线不得压上去，横穿要走
-        // 「线带下缘 → 下一行字顶」这段的正中间（引线规则第 8 / 10 条）。
+        // 波峰上，引线横穿时压着线走。划线可以穿（2026-12-23），但横穿仍尽量走
+        // 「线带下缘 → 下一行字顶」这段的正中间（引线规则第 10 条）。
         val xs = listOf(0f to 40f, 60f to 100f, 120f to 160f, 180f to 220f)
         fun row(top: Float) = xs.map { rect(it.first, top, it.second, top + 40f) }
         val rowOne = row(100f)
@@ -3443,6 +3443,38 @@ class NoteBubblesTest {
             .firstOrNull { it > 140.5f && it < 159.5f }
         assertTrue("应在两行之间横穿，实际 $pts", crossing != null)
         assertEquals("横穿要走线带下缘与下一行之间的正中间", 156f, crossing!!, 1.5f)
+    }
+
+    @Test
+    fun `leader may cross an underline to reach the target straight up`() {
+        // 真机「修复」（2026-12-23）：批注框在原文正下方，中间隔着一行正文；目标字正下方的
+        // 字缝是通畅的，可那行字挂着另一条批注的波浪线。旧规则把划线当硬障碍，竖线被逼着
+        // 先借别处字缝上去再横移回来；现在允许穿下划线，应直接一根竖线指回原文。
+        val rowOne = rect(0f, 80f, 400f, 120f)
+        val rowTwo = rect(0f, 120f, 400f, 160f)
+        val target = rect(120f, 90f, 180f, 110f)
+        // 中间一行：x 100..160 是字缝，两侧是字；波浪线横跨整段字。
+        val gapLeft = rect(60f, 130f, 100f, 150f)
+        val gapRight = rect(160f, 130f, 200f, 150f)
+        val wavy = rect(60f, 160f, 200f, 165f)
+        val arrow = routeNoteArrow(
+            bubble = rect(80f, 220f, 320f, 260f),
+            inkRects = listOf(target),
+            glyphs = listOf(target, gapLeft, gapRight),
+            lineH = 40f,
+            side = NoteSide.BELOW,
+            lineBoxes = listOf(rowOne, rowTwo),
+            targetInk = listOf(target),
+            pageLines = listOf(wavy),
+        )
+        val pts = arrowPoints(arrow!!)
+        assertEquals("应直接一根竖线，不再绕行：$pts", 2, pts.size)
+        assertTrue("要竖着指回原文：$pts", abs(pts[0].x - pts[1].x) < 0.01f)
+        assertTrue("竖线穿过中间行的字缝：$pts", pts[0].x > 100f && pts[0].x < 160f)
+        assertTrue(
+            "竖线确实穿过了波浪线：$pts",
+            pts[0].y > wavy.top && pts[1].y < wavy.bottom,
+        )
     }
 
     @Test

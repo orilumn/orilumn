@@ -484,8 +484,8 @@ internal fun computePageNotes(
             contentTop = contentTop,
         )
     }
-    // 本页**所有**划线标注的落墨带（不只是有批注的那几条）：引线不得压在上面，
-    // 行间中线也得按它们的下缘量——波浪线比字墨迹低一截，只按墨迹量，
+    // 本页**所有**划线标注的落墨带（不只是有批注的那几条）：引线可以穿过去，但行间中线
+    // 仍得按它们的下缘量——波浪线比字墨迹低一截，只按墨迹量，
     // 横穿的中线正好落在波峰上（2026-10-31 真机「函数体」）。
     val annotationLines = if (collapseAll) {
         emptyList()
@@ -608,7 +608,8 @@ internal fun computePageNotes(
                     rowBoxEntry = a.kind == AnnotationKind.Underline,
                     charStart = a.charStart,
                     charEnd = a.charEnd,
-                    // 划线自己的落墨带：引线要绕开它，折叠态下小图标还要**贴着它右端居中**
+                    // 划线自己的落墨带：行间中线按它量（引线可以穿），箭头指向它时停在外侧；
+                    // 折叠态下小图标还要**贴着它右端居中**
                     // （§1.6）——只有划线类才有这段几何，高亮直接返回空，代价可忽略。
                     underlineRects = pageAnnotationLineRects(
                         drawer = drawer,

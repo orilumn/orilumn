@@ -2598,7 +2598,7 @@ internal data class NoteObstacles(
     /**
      * 本页**所有读者标注划线**的落墨带（下划线 / 波浪线 / 虚线，页坐标）。
      *
-     * 引线不得压在这些线上（引线规则第 8 条「尽量不穿越文字」）；更要紧的是它们比字墨迹
+     * 引线可以穿过这些线（2026-12-23 用户定口）；但要紧的是它们比字墨迹
      * 低一截，行间中线必须按它们的下缘量，否则中线正好落在波浪的波峰上
      * （2026-10-31 真机「函数体」：引线在两行之间横穿，压着波浪线走）。
      * 空 = 页上没有划线标注（旧调用与纯几何测试）。
@@ -2614,7 +2614,7 @@ internal data class NoteObstacles(
  * @param shift [readerPageShift] 的结果：章内绝对 Y → 页坐标。
  * @param contentLeft 内容区左缘（插图/背景的 X 是内容区相对坐标）。
  * @param arrowInk 箭头专用的逐字墨迹（页坐标）；空 = 箭头退回行框避让。
- * @param arrowLines 本页读者标注划线的落墨带（页坐标）：引线不得压在线上，行间中线也按它量。
+ * @param arrowLines 本页读者标注划线的落墨带（页坐标）：引线可以穿，不挡路；行间中线按它量。
  */
 internal fun noteObstacles(
     textInk: List<Rect>,
@@ -3611,8 +3611,8 @@ private fun isWideCodePoint(code: Int): Boolean =
  *
  * [box] 标记「别人的框」——图形、表格、别的批注框。引线沿这种框的边抹过去不好看
  * （[ARROW_SOLID_CLEAR_EM]），量路径时要单独记一笔（见 [ArrowPath.grip]）；
- * [band] 标记**读者标注划线**的落墨带：箭头本来就停在它旁边，所以不算「贴别人的框」，
- * 但同样不该沿着它抹过去（并进 [ArrowPath.hug]）。
+ * [band] 标记**读者标注划线**的落墨带：引线可以穿过去（2026-12-23 用户定口），所以不判撞线，
+ * 只参与行间中线量算与「贴着它抹过去」的扣分（并进 [ArrowPath.hug]）。
  */
 private data class ArrowObstacle(
     val rect: Rect,
@@ -3966,17 +3966,18 @@ private class ArrowTarget(
     val noTouch: Rect? = null,
 ) {
     /**
-     * 折点坐标的来源（就是 [obstacles] 那批矩形）：**一条目标只建一次**。
-     * 真机上一条批注要问十来组「出口 × 入口」，每组都重新 map 一遍就是白扔几十个列表。
+     * 折点坐标的来源（[obstacles] 里真正挡路的那批矩形，不含可穿的划线带）：
+     * **一条目标只建一次**。真机上一条批注要问十来组「出口 × 入口」，每组都重新 map 一遍
+     * 就是白扔几十个列表。
      */
-    val obstacleRects: List<Rect> = obstacles.map { it.rect }
+    val obstacleRects: List<Rect> = obstacles.filter { !it.band }.map { it.rect }
 
     /**
      * 横段（折点的 y）能取的障碍边：**只算图形 / 表格 / 旁注框，不算文字墨迹、不算划线**。
      *
      * 第 10 条要的是「在行间穿行时布置在两行中间」；文字行的上 / 下缘外 1px 那条线
      * 既不是行间中间，也是贴着这一行抹过去（真机上就是「从字顶上 1px 蹭过去」）。
-     * 划线带同理：它的边外 1px 就是贴着波浪线抹，走廊只能取行间中线
+     * 划线带可以穿，但它的边外 1px 仍是贴着波浪线抹，走廊只能取行间中线
      * （[gapYs]，按划线下缘量的那条）与框外那条空白，所以两者都只当障碍量、不当折点来源；
      * 图形 / 表格绕不开，它们的边仍然是合法折点。
      */
@@ -4258,7 +4259,8 @@ private class ArrowSegmentScan {
                 continue
             }
             val span = insideSpan(ax, ay, bx - ax, by - ay, o.rect, o.tol)
-            if (span > 1e-6f) {
+            // 读者标注划线可以穿（2026-12-23 用户定口）：不记穿字、也不挡路，只留下面贴线的扣分。
+            if (!o.band && span > 1e-6f) {
                 hits += span * len
                 blocked = true
             }
@@ -4386,8 +4388,8 @@ internal fun noteArrowRelation(bubble: Rect, anchor: Rect): NoteArrowRelation {
  *   高亮标注为 false，仍停在行盒边框上。
  * @param underlineBands 这条标注自己的划线在本页的落墨矩形：进得行盒时，箭头停在它们与墨迹
  *   并集的外侧 [ARROW_NO_TOUCH_GAP_PX]，不得触及。
- * @param pageLines 本页**所有**读者标注划线的落墨带（含本条自己的）：引线不但不得压在上面
- *   （规则第 8 条），横段也不能贴着它们抹过去，行间中线还得按它们的下缘量
+ * @param pageLines 本页**所有**读者标注划线的落墨带（含本条自己的）：引线可以穿过去
+ *   （2026-12-23 用户定口），但不该贴着它们平行抹，行间中线还得按它们的下缘量
  *   （2026-10-31 真机「函数体」：波浪线比字墨迹低一截，按墨迹量的中线正好落在波峰上）。
  */
 internal fun routeNoteArrow(
@@ -5701,14 +5703,13 @@ internal fun routeNoteArrow(
                 }
             }
         }
-        // 挪完以后这一段横线还得是干净的：碰字 / 别的框 / 图形 / 划线就整体保持原样
-        // （宁可贴边，也不能为了好看压住别的墨）。
+        // 挪完以后这一段横线还得是干净的：碰字 / 别的框 / 图形就整体保持原样
+        // （宁可贴边，也不能为了好看压住别的墨；划线可以穿，不在此列）。
         val x0 = min(end.x, out[out.size - 2].x)
         val x1 = max(end.x, out[out.size - 2].x)
         fun blocked(r: Rect): Boolean =
             r.right > x0 && r.left < x1 && r.top <= y + 1f && r.bottom >= y - 1f
         if (glyphs.any(::blocked) || solids.any(::blocked) || otherBubbles.any(::blocked)) return path
-        if (pageLines.any(::blocked) || underlineBands.any(::blocked)) return path
         return path.copy(points = out)
     }
 
@@ -5907,6 +5908,7 @@ internal fun routeNoteArrow(
             val hi = max(y0, y1)
             val clear = max(bubbleEm * ARROW_SOLID_CLEAR_EM, NOTE_GEOM_EPS)
             return obstacles.none { o ->
+                if (o.band) return@none false
                 val r = o.rect
                 r.bottom > lo - NOTE_GEOM_EPS && r.top < hi + NOTE_GEOM_EPS &&
                     x > r.left - clear && x < r.right + clear

@@ -4483,7 +4483,8 @@ internal fun routeNoteArrow(
     // 布点的 `side` 说的是「框落在**生成它的那一行**的哪一侧」；箭头要指的却可能是另一行。
     // 真机「弹簧」：框落在上一行的右侧空白 ⇒ side=RIGHT，但原文在下面两行、横向还重叠，
     // 按 side 走右侧入口，线就会横着扎进字边（读者要的是竖着从上面扎下来）。
-    // 方向以**框相对要指那一行**的几何关系为准（§6.1 的关系判定），四个角仍按原 side 走角部 L。
+    // 非角位的引线方向以**框相对要指那一行**的几何关系为准（§6.1 的关系判定）；
+    // 四个角仍按原 side 走角部 L（见下）。
     val relationSide = when (relation) {
         NoteArrowRelation.ABOVE -> NoteSide.ABOVE
         NoteArrowRelation.BELOW -> NoteSide.BELOW
@@ -4492,11 +4493,14 @@ internal fun routeNoteArrow(
         NoteArrowRelation.SIDE -> null
     }
     val cornerSide = side.isCornerFamily
-    // 方向按**框与要指那一行**的真实关系走（2026-12-08）：框在那一行上方 / 下方就是正上 / 正下，
-    // 哪怕它在斜角（几何上算「右下」）——角部的 L 只在框确实在字的一侧时才用。
-    // 真机 313：框被推到字下沿 15px（右下角），角部 L 的竖段太短被省掉，读者只看到一根横线。
+    // 四个角按布点记录的方向走角部 L，**不重判**（实施方案「四个角的角部 L 仍按布点方向走，
+    // 不受这一条影响」，2026-12-07 定口）。角位只在相邻档生成、纵向近侧只留 2px，
+    // 新规则口径「斜向近侧只留 2px 的那种情形仍旧走 L」——竖直直线只给被推远又横向重叠
+    // 的正上 / 正下，角位不适用。真机 313（框被推到字下沿）是正下（side=BELOW），
+    // 走下面的重判，不受这条影响。
+    // 非角位按**框与要指那一行**的真实关系重判（2026-12-08）：布点的 side 说的是生成它
+    // 那一行的哪一侧，箭头要指的却可能是另一行（真机「弹簧」）。
     val arrowSide = when {
-        relationSide == NoteSide.ABOVE || relationSide == NoteSide.BELOW -> relationSide
         cornerSide -> side
         relationSide != null -> relationSide
         else -> side
@@ -5562,12 +5566,12 @@ internal fun routeNoteArrow(
      * 箭头落在竖段末端。斜向的框本来就挨着那一行（近侧只留 2px），竖着直出只剩几像素；
      * 错开一个字就是为了腾出这条走廊。
      *
-     * 落点按「近哪头 → 另一头 → 收角带里扫字缝」三档找：近端常常落在**框底下**（长批注的框
-     * 伸到正文下面，近侧那一头就被自己盖住），这时先看**框边外侧半个字**能不能直接拐下去
-     * （整条选区都是文字，不必横穿到选区角上，2026-11-01 用户定口），再改指同一选区的另一头；
-     * 两头都画不成干净的路（那一竖扎进下一行的字里）才退到收角带里扫几个点。只有整条带都被框
-     * 盖住、一个字也扫不出干净 L 时才返回 null，让调用方退回通畅路径（2026-10-28 真机：
-     * 四角「很多个不是 L」）。
+     * 落点先取**贴框边的改道点**（2026-12-17 口径：从框边往走廊里取、择优最短的干净点；
+     * 整条选区都是文字，落点只要还在这一行的选区字上，不必横穿到选区角上，2026-11-01 用户定口），
+     * 再退回收角带边缘「近哪头 → 另一头」（近端常常落在**框底下**——长批注的框伸到正文下面，
+     * 近侧那一头就被自己盖住），最后才在收角带里扫字缝（那一竖扎进下一行的字里时）。
+     * 只有整条带都被框盖住、一个字也扫不出干净 L 时才返回 null，让调用方退回通畅路径
+     * （2026-10-28 真机：四角「很多个不是 L」）。
      */
     fun cornerRoute(preferSideY: Float? = null): ArrowPath? {
         var nearBest: ArrowPath? = null
@@ -5671,20 +5675,23 @@ internal fun routeNoteArrow(
                 if (route != null && route.betterThan(bestOfTarget)) bestOfTarget = route
             }
 
-            tryAt(near)
-            // 近端被框自己盖住时，别一下子跳到另一头：整条选区都是文字，横段只要走出半个字
-            // 就能拐下去，落点仍在**这一行选区**的字上，引线短得多（2026-11-01 用户定口，
-            // 真机「把握基本面」：横段横穿五个字，其实第一个字上方就有选区文字）。
+            // 改道点贴框边先取（2026-12-17 口径）：落点贴框边、落在这一行选区的字上，
+            // 同缩进给同落点（2026-11-01 用户定口，真机「把握基本面」：横段横穿五个字，
+            // 其实第一个字上方就有选区文字，落点只要还在这一行的选区字上，不必横穿到选区角）。
+            // 透明框的 1em 走廊只到框边前 0.65em（扣掉内边距），固定半个字会越过走廊边界、
+            // 撞上前一行末字（2026-12-16 真机「晨曦」：引线被迫改从背面绕），所以从框边
+            // 往走廊里依次取几个点、择优最干净的短点；收角带边缘（near / far）随后兜底再试。
             val turnGap = max(bubbleEm * 0.5f, minCorridor)
-            val rowLo = max(insetLo, t.own.left + minCorridor)
-            val rowHi = min(insetHi, t.own.right - minCorridor)
-            if (bestOfTarget == null && rowLo <= rowHi) {
+            // 改道落点要落在这一行的字上：按**整行墨迹**量（含目标字自己）。[ArrowTarget.own]
+            // 剔除了目标字（它供「穿字」量测用），缘正好落在目标字前一步（末字墨迹 280~300、
+            // own.right 只有 280），会把该落在目标字身上的改道点整个夹掉。
+            val rowInk = rectUnion(listOf(t.own, t.glyph))
+            val rowLo = max(insetLo, rowInk.left + minCorridor)
+            val rowHi = min(insetHi, rowInk.right - minCorridor)
+            if (rowLo <= rowHi) {
                 val exitRight = side == NoteSide.BELOW_LEFT || side == NoteSide.ABOVE_LEFT
                 val edgeX = if (exitRight) bubble.right else bubble.left
                 val dir = if (exitRight) 1f else -1f
-                // 除了「框边外侧半个字」那条常规改道，再从框边往走廊里依次取几个点：
-                // 透明框的 1em 走廊只到框边前 0.65em（扣掉内边距），固定半个字会越过
-                // 走廊边界、撞上前一行末字（2026-12-16 真机「晨曦」：引线被迫改从背面绕）。
                 val offsets = floatArrayOf(
                     minCorridor + 1f,
                     turnGap * 0.5f,
@@ -5699,6 +5706,7 @@ internal fun routeNoteArrow(
                     tryAt(x)
                 }
             }
+            tryAt(near)
             // 近端**画不成 L**（那一头落在框底下 / 走廊太窄）时，改指另一头——与缝宽无关：
             // 真机上常见的正是「长批注的框伸到正文底下，近端被自己盖住」，而框离正文并不近，
             // 旧判据（缝 < 8px 才换头）于是根本不试另一头，四角就没了 L（2026-10-28 真机）。

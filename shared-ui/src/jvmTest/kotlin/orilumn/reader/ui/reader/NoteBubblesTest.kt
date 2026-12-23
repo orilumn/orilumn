@@ -3752,6 +3752,71 @@ class NoteBubblesTest {
         )
     }
 
+    /**
+     * 真机 ch373「拉动弹簧、扭动弹簧、破坏弹簧」批注「这是排比句吧？」（2026-12-23）：
+     * 布点选右上（角位、相邻档、纵向近侧只留 2px），框落在选区首行正上方、横向罩住选区中段，
+     * 左边留着 1em 的 L 走廊。引线路由曾按「框与目标行的几何关系」把它重判成正上、从框底
+     * 中点画一条竖直短线，角部 L 永远轮不到（实施方案：「四个角的角部 L 仍按布点方向走，
+     * 不受这一条影响」，2026-12-07 定口）。现在：从框的**左边**横出去进走廊、拐下去，
+     * 落在选区首行首字上。
+     */
+    @Test
+    fun `adjacent above-right corner over its selection draws the corridor L, not a vertical line`() {
+        val bubble = rect(433.8f, 871.8f, 627.8f, 906.9f)
+        // 行盒（版面坐标取自真机日志）：行17（墨迹到 320.5 为止，走廊上方是空的）/
+        // 行18 = 选区首行 / 行19 = 选区末行。
+        val lineAbove = rect(130.5f, 864f, 322.5f, 906f)
+        val lineTarget = rect(130.5f, 906f, 732f, 948f)
+        val lineBelow = rect(75f, 948f, 732f, 990f)
+        // 逐字墨迹：行17 整段、行18 前缀正文（130.5..417.2）+ 选区 14 字（417.2..732）、
+        // 行19 的选区部分。
+        val glyphs = buildList {
+            add(rect(130.5f, 870f, 320.5f, 900f))
+            add(rect(130.5f, 912f, 417.2f, 944f))
+            var x = 417.2f
+            repeat(14) {
+                add(rect(x, 912f, x + 22.486f, 944f))
+                x += 22.486f
+            }
+            add(rect(75f, 954f, 166.8f, 986f))
+        }
+        val selFirst = rect(417.2f, 906f, 732f, 948f)
+        val underline = rect(417.2f, 944f, 732f, 947f)
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(selFirst, rect(75f, 948f, 166.8f, 990f)),
+            glyphs = glyphs,
+            lineH = 35f,
+            side = NoteSide.ABOVE_RIGHT,
+            lineBoxes = listOf(lineAbove, lineTarget, lineBelow),
+            targetInk = listOf(selFirst),
+            rowBoxEntry = true,
+            underlineBands = listOf(underline),
+            pageLines = listOf(underline),
+            cornerInk = listOf(selFirst),
+            marginSide = 1,
+            noteLines = 1,
+        )
+        assertTrue("应画得出箭头：$arrow", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        // 旧误判的形态：按「正上」从框底中点（x≈530.8）竖着扎一条短线。
+        assertTrue(
+            "角位不该退成竖直直线：$pts",
+            !(pts.size == 2 && abs(pts[0].x - pts[1].x) < 0.5f),
+        )
+        // 出边由摆法定死：右上从框的左边横出去（「四角的出边由摆法定死，不许从背面绕」）。
+        assertEquals("起点落在框的左边：$pts", bubble.left, pts[0].x, 0.5f)
+        // 落点拐进左边的 L 走廊（框左缘与选区左缘之间那条 1em 缝），落在选区首行首字上。
+        assertTrue("落点应进左边的走廊：$pts", pts.last().x < bubble.left)
+        // 划线标注不触墨（ARROW_NO_TOUCH_GAP_PX=2）：停在选区顶（906）外 2px = 904，
+        // 横坐标仍在首字墨迹（417.2~439.7）身上。
+        assertTrue(
+            "落点在选区首行、首字身上：$pts",
+            pts.last().x >= 416.7f && pts.last().x <= 440.2f &&
+                pts.last().y >= 903.5f && pts.last().y <= 912.5f,
+        )
+    }
+
     @Test
     fun `single line corner note points at the near end of the line`() {
         // 2026-10-27 用户定口：右上角的默认位置是「首字右偏一个字」，框本来就贴着手边这几个字；

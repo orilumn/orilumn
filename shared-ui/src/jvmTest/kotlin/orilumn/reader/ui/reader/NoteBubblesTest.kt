@@ -1023,6 +1023,50 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `short gap below note centres its horizontal leader in the visible gap`() {
+        // 真机「相邻批注左右留引线空间。」（桌面日志 2026-12-24 13:47，id=5）：框整体落在选区
+        // 正下方、竖向空档 9.2px 画不下竖腿，改画一条横线指回原文。旧画法横线贴在框顶（453.2），
+        // 与字之间整截空着；规则第 10 条要它走在可见缝的正中，与框脱开的那一截用弧连
+        // （2026-12-24 用户定口）。
+        //
+        // 缝的上缘按**字墨迹**量、不按高亮底色（2026-12-24 用户）：底色是整行行盒高
+        // （402..444），比字底低一截；而且横段与高亮在 x 上不重合（高亮 75..330、横段 330..430.8），
+        // 横段头上那一截是本行**没被选中**的正文。这里按逐字墨迹复现：选区两个字 + 它右边
+        // 同一行的正文一个字（字底同取真机实测的 438）。
+        val selectionGlyphs = listOf(
+            rect(75f, 412f, 103f, 438f),
+            rect(304.00552f, 429f, 314.00552f, 438f),
+        )
+        val rowGlyphs = selectionGlyphs + rect(335f, 412f, 363f, 438f)
+        val rowInk = rect(75f, 402f, 330f, 444f)
+        val trace = mutableListOf<String>()
+        val arrow = routeNoteArrow(
+            bubble = rect(430.8f, 453.2f, 730.2f, 486.4f),
+            inkRects = listOf(rect(814f, 360f, 842f, 402f), rowInk),
+            glyphs = rowGlyphs,
+            lineH = 42f,
+            side = NoteSide.RIGHT,
+            lineBoxes = listOf(
+                rect(75f, 360f, 842f, 402f),
+                rect(75f, 402f, 842f, 444f),
+                rect(75f, 444f, 446.8f, 486f),
+            ),
+            targetInk = selectionGlyphs,
+            cornerInk = listOf(rowInk),
+            marginSide = -1,
+            noteLines = 1,
+            trace = trace,
+        )
+        assertTrue("这条要画出引线，实际=$arrow", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals(
+            "横线走在可见缝的正中（字墨迹下缘 438 ↔ 框顶 453.2），实际=$arrow trace=${trace.joinToString("; ")}",
+            445.6f, pts.last().y, 0.6f,
+        )
+        assertEquals("箭头停在选区右缘", 330f, pts.last().x, 0.6f)
+    }
+
+    @Test
     fun `line end above note keeps the leader outside the selected text`() {
         // 真机「内 {}」（2026-11-24 用户定口）：选区在行末、框在上方。引线方向没错，但竖段
         // 必须落在「}」右侧的页边空白里；旧画法从框底直着下去，竖段夹在「内」与「{}」之间，

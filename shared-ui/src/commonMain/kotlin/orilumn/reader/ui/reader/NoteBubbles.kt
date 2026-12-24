@@ -3681,6 +3681,12 @@ private data class ArrowPath(
      * 那一竖会正好落在两个字的缝里（真机「在几章中」：x≈134.3 夹在「在」「几」之间）。
      */
     val marginLeg: Boolean = false,
+    /**
+     * 短空档横线（[routeNoteArrow] 里的 `shortGapSideHorizontal`）横线与框脱开时补的那一折：
+     * 收尾时**保留成圆角**，不整条扫成一根长弧（2026-12-24 用户：弧线太长了——横段要留在
+     * 缝里，读者才看得出它走在两行中间）。
+     */
+    val shortGapCorner: Boolean = false,
 ) {
     val clear: Boolean get() = hits <= 1e-4f && !entersBubble && !entersInk
 
@@ -4839,6 +4845,8 @@ internal fun routeNoteArrow(
     var best: ArrowPath? = null
     // [best] 是从哪个目标字量出来的：收弧线时要拿它的障碍表验「这条弧鼓出来压不压东西」。
     var bestTarget: ArrowTarget? = null
+    // [shortGapSideHorizontal] 命中时的目标字：[finish] 收弧要拿它的障碍表验那条弧。
+    var shortGapTarget: ArrowTarget? = null
 
     // 热路径的暂存区：候选折线先写进这两对数组，量完就丢。
     // 真机上「一条候选 0.12ms」的大头就是每条候选一组短命对象（点列表 / 装箱的坐标），
@@ -5420,28 +5428,98 @@ internal fun routeNoteArrow(
             // 的落点 y 用的就是选区底这条尺子。
             val below = bubble.top >= cornerAnchor.bottom - NOTE_GEOM_EPS
             val above = bubble.bottom <= cornerAnchor.top + NOTE_GEOM_EPS
-            if (!below && !above) continue
+            if (!below && !above) {
+                trace?.add("shortGap: 目标不在框正上 / 正下（选区纵向=${cornerAnchor.top}..${cornerAnchor.bottom}）")
+                continue
+            }
             // 竖向空档短到画不下带箭头的竖段：首段、末段都省掉。
             val gap = if (below) bubble.top - cornerAnchor.bottom else cornerAnchor.top - bubble.bottom
-            if (gap >= shortTail - NOTE_GEOM_EPS) continue
+            if (gap >= shortTail - NOTE_GEOM_EPS) {
+                trace?.add("shortGap: 空档=$gap 画得下竖腿（门槛=$shortTail），不走这条")
+                continue
+            }
             // 横线：从框朝原文那一侧的角，横到原文朝框那一侧行盒缘的延长线上。
             val endX = if (right) {
                 max(t.glyph.right, cornerAnchor.right)
             } else {
                 min(t.glyph.left, cornerAnchor.left)
             }
-            val y = if (below) bubble.top else bubble.bottom
-            rawX[0] = if (right) bubble.left else bubble.right
-            rawY[0] = y
-            rawX[1] = endX
-            rawY[1] = y
-            if (!endpointsOutward(rawX, rawY, 2, exitEdge, entryEdge)) continue
+            // 横线的高度走**可见缝的正中**（规则第 10 条「引线在行间穿行时尽量布置在两行中间」）：
+            // 原文朝框那一侧的**字墨迹**缘 ↔ 框朝原文那一侧的边。
+            // 旧口径直接贴框边（2026-12-23），横段就压在框的上 / 下边那条线上、与墨迹之间整截
+            // 空着（真机「相邻批注左右留引线空间。」：墨迹下缘 444、框顶 453.2，横线落在 453.2）。
+            // 中线落进框的纵向跨度里就是一条横线直接从框边出去；落在框外时横线与框脱开，
+            // 补一截竖腿走上去、由 [finish] 把那一折收成弧（2026-12-24 用户定口：脱开部分用弧线连接）。
+            val edgeX = if (right) bubble.left else bubble.right
+            val bubbleEdge = if (below) bubble.top else bubble.bottom
+            // 原文那一侧的缘按**字墨迹**量，不按 [cornerAnchor]：它是高亮底色（[NoteInk.rects]，
+            // 整行行盒高），比字底低一截行距，中线被它往下拽（2026-12-24 用户：横段要走行间空白
+            // 的正中）。而且横段与高亮在 x 上根本不重合（真机「相邻批注左右留引线空间。」：
+            // 高亮 75..330、横段 330..430.8），量到的本就不是横段头上那一截——横段头上是这一行
+            // 没被选中的正文，字底实测 441、底色下缘 444，旧横线落在 448.6、新落在 447.1。
+            // 只量横段那一段正上方 / 正下方看得见的东西，口径同 [arrowGapMidYs]。
+            val runLo = min(endX, edgeX)
+            val runHi = max(endX, edgeX)
+            fun overRun(r: Rect): Boolean = r.right > runLo && r.left < runHi
+            val visibleInk = obstacles.asSequence()
+                .filter { it.tol <= ARROW_GLYPH_TOL_PX + 1e-4f }
+                .map { it.rect } + otherInk.asSequence() + inkRects.asSequence()
+            val facingEdge = if (below) {
+                visibleInk.filter { overRun(it) && it.bottom <= bubbleEdge + NOTE_GEOM_EPS }
+                    .maxOfOrNull { it.bottom }
+            } else {
+                visibleInk.filter { overRun(it) && it.top >= bubbleEdge - NOTE_GEOM_EPS }
+                    .minOfOrNull { it.top }
+            }
+            val facingInk = facingEdge ?: (if (below) cornerAnchor.bottom else cornerAnchor.top)
+            val y = if (below) (facingInk + bubble.top) * 0.5f
+            else (bubble.bottom + facingInk) * 0.5f
+            val attached = y >= bubble.top - NOTE_GEOM_EPS && y <= bubble.bottom + NOTE_GEOM_EPS
+            val n = if (attached) 2 else 3
+            rawX[0] = edgeX
+            rawY[0] = if (attached) y else bubbleEdge
+            if (!attached) {
+                rawX[1] = edgeX
+                rawY[1] = y
+            }
+            rawX[n - 1] = endX
+            rawY[n - 1] = y
+            // 脱开那一截是竖腿（从框边走到中线），出口不按横边验、只验它真的朝框外走；
+            // 入口仍按横边验（横段朝原文进）。attached 时整条就是横线，照旧走 [endpointsOutward]。
+            val outward = if (attached) {
+                endpointsOutward(rawX, rawY, n, exitEdge, entryEdge)
+            } else {
+                val stubOut = if (below) rawY[1] < rawY[0] - 0.01f else rawY[1] > rawY[0] + 0.01f
+                val enters = when (entryEdge) {
+                    ARROW_EDGE_LEFT -> rawX[n - 2] < rawX[n - 1] - 0.01f
+                    ARROW_EDGE_RIGHT -> rawX[n - 2] > rawX[n - 1] + 0.01f
+                    ARROW_EDGE_TOP -> rawY[n - 2] < rawY[n - 1] - 0.01f
+                    ARROW_EDGE_BOTTOM -> rawY[n - 2] > rawY[n - 1] + 0.01f
+                    else -> true
+                }
+                stubOut && enters
+            }
+            if (!outward) {
+                trace?.add("shortGap: 端点不外向（n=$n y=$y），拒")
+                continue
+            }
             val route = measureArrowRoute(
-                rawX, rawY, 2, order++, t.index, bubble, drawnIndex, scan, hugDistance,
+                rawX, rawY, n, order++, t.index, bubble, drawnIndex, scan, hugDistance,
                 side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.headBand,
-            ) ?: continue
-            if (!route.clear || route.crosses > 0) continue
-            if (out == null || route.betterThan(out)) out = route
+            )
+            if (route == null) {
+                trace?.add("shortGap: 量路失败（n=$n y=$y），拒")
+                continue
+            }
+            if (!route.clear || route.crosses > 0) {
+                trace?.add("shortGap: 不通（clear=${route.clear} crosses=${route.crosses}），拒")
+                continue
+            }
+            trace?.add("shortGap: 横线 y=$y attached=$attached endX=$endX 框边=$bubbleEdge")
+            if (out == null || route.betterThan(out)) {
+                out = if (attached) route else route.copy(shortGapCorner = true)
+                shortGapTarget = t
+            }
         }
         return out
     }
@@ -5905,6 +5983,13 @@ internal fun routeNoteArrow(
                 it.center.y > lo + NOTE_GEOM_EPS && it.center.y < hi - NOTE_GEOM_EPS
             }
         }
+        // 短空档横线脱开框的那一折保留成圆角（2026-12-24 用户：弧线太长了）：整条扫成一根
+        // 长弧会从半空斜掠过，读者看不出横段走在缝里；只把框角那一折收圆，横段保持水平。
+        if (chosen.shortGapCorner && clipped.points.size == 3) {
+            val stub = abs(clipped.points[1].y - clipped.points[0].y)
+            val r = min(stub, bubbleEm * 0.25f) * 0.5f
+            if (r > NOTE_GEOM_EPS) return NoteArrow.Rounded(clipped.points, listOf(0f, r, 0f))
+        }
         if (chosen.clear && clipped.points.size == 3 && rowsBetween == 0) {
             arrowArcFromElbow(
                 clipped.points,
@@ -6237,7 +6322,7 @@ internal fun routeNoteArrow(
                     // 质的形变。」）：框整体在选区正上 / 正下、竖向空档短到竖腿立不住时，
                     // 省掉两条竖腿、只画框角到选区行盒缘延长线的一条横线。画不干净仍交给
                     // [select] 的解锁重测（箭头必画）。
-                    shortGapSideHorizontal()?.let { return finish(it, null) }
+                    shortGapSideHorizontal()?.let { return finish(it, shortGapTarget) }
                     return null
                 }
                 if (sideDirect()) return finish(best!!, bestTarget)

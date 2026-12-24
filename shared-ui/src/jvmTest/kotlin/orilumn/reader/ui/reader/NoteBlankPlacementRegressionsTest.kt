@@ -10,7 +10,7 @@ import org.junit.Test
  * 新版空白区布点的真机回归（2026-12-16）。
  *
  * 这些用例从 [noteBubblePlacements] 公共入口走完整条管道（切空白区 → 候选 → 落位），
- * 覆盖真机上用户指出的几处几何：侧位从区可见边界留 1em、窄侧位压到最小留白仍用本行，
+ * 覆盖真机上用户指出的几处几何：侧位从区可见边界留 1rem、窄侧位压到最小留白仍用本行，
  * 以及跨行选区上下同距时上方优先的候选规则（后者在 [NoteCandidatesTest] 里逐条断言）。
  */
 class NoteBlankPlacementRegressionsTest {
@@ -21,7 +21,7 @@ class NoteBlankPlacementRegressionsTest {
     @Test
     fun `本行左侧窄空白压到最小留白后仍优先于远处隔行`() {
         // 真机行 17：行带 2006.5–2093.5，左侧空白 20.6–218.5（宽 197.9），
-        // 四字批注整句宽约 193.6，1em 留白时只够 3 个字，旧逻辑直接丢掉本行侧位、跑去远处隔行。
+        // 四字批注整句宽约 193.6，1rem 留白时只够 3 个字，旧逻辑直接丢掉本行侧位、跑去远处隔行。
         val body = 57.22f
         val lines = listOf(
             NoteTextLine(
@@ -99,7 +99,7 @@ class NoteBlankPlacementRegressionsTest {
     }
 
     @Test
-    fun `高亮带右缘比字墨迹宽时侧位仍从带边留出 1em`() {
+    fun `高亮带右缘比字墨迹宽时侧位仍从带边留出 1rem`() {
         // 真机行 4：「了」的选区末字墨迹到 420，高亮带铺到 447。右侧空白从 447 起，
         // 旧逻辑按字墨迹 420 量再夹到区边 447，框边直接贴住高亮带、引线没有间隔。
         val body = 57.22f
@@ -156,9 +156,9 @@ class NoteBlankPlacementRegressionsTest {
             contentTop = 1114f,
         ).single()
         assertFalse("不能退回小图标：$bubble", bubble.compact)
-        assertEquals("框左缘从高亮带右缘 447 再留 1em（透明框扣内缩）", 447f + m.nearGapX, bubble.leftPx, 0.5f)
+        assertEquals("框左缘从高亮带右缘 447 再留 1rem（透明框扣内缩）", 447f + m.nearGapX, bubble.leftPx, 0.5f)
         assertEquals(
-            "可见字缘离高亮带边正好 1em",
+            "可见字缘离高亮带边正好 1rem",
             447f + m.sideGap,
             bubble.leftPx + m.padX,
             0.5f,
@@ -170,9 +170,9 @@ class NoteBlankPlacementRegressionsTest {
     }
 
     @Test
-    fun `上方角位从上一行可见字缘再留出 1em`() {
+    fun `上方角位从上一行可见字缘再留出 1rem`() {
         // 真机「晨曦」：选区在带缩进的行，上一行末字墨迹到 420，右上区的左界就是 420。
-        // 旧逻辑把框左缘夹到区界 420，直接贴住上一行文字；现在还要从区界再留 1em。
+        // 旧逻辑把框左缘夹到区界 420，直接贴住上一行文字；现在还要从区界再留 1rem。
         val body = 57.22f
         val m = NoteMetrics(NoteStyle.forBody(body), framed = false)
         val lines = listOf(
@@ -228,7 +228,7 @@ class NoteBlankPlacementRegressionsTest {
         assertFalse("不能退回小图标：$bubble", bubble.compact)
         assertTrue("应落在选区上方，实际 top=${bubble.topPx}", bubble.topPx < 1735f)
         assertEquals(
-            "右上框左缘 = 上一行可见字缘 420 + 区界留白（透明框折算到可见字缘 1em）",
+            "右上框左缘 = 上一行可见字缘 420 + 区界留白（透明框折算到可见字缘 1rem）",
             420f + m.nearGapX,
             bubble.leftPx,
             0.5f,
@@ -237,9 +237,9 @@ class NoteBlankPlacementRegressionsTest {
     }
 
     @Test
-    fun `下方角位从下一行可见字缘再留出 1em`() {
+    fun `下方角位从下一行可见字缘再留出 1rem`() {
         // 真机「协调的交响乐」：选区在倒数第二行，下一行短行右侧空白从 788 起。
-        // 旧逻辑 max(区左界, x1+1em) 会取 788 让框贴住下一行文字；现在从区左界再留 1em。
+        // 旧逻辑 max(区左界, x1+1em) 会取 788 让框贴住下一行文字；现在从区左界再留 1rem。
         val body = 57.22f
         val m = NoteMetrics(NoteStyle.forBody(body), framed = false)
         val lines = listOf(
@@ -303,7 +303,7 @@ class NoteBlankPlacementRegressionsTest {
         assertFalse("不能退回小图标：$bubble", bubble.compact)
         assertTrue("应落在选区下方，实际 top=${bubble.topPx}", bubble.topPx >= 2287f - 0.5f)
         assertEquals(
-            "右下框左缘 = 下一行可见字缘 788 + 区界留白（透明框折算到可见字缘 1em）",
+            "右下框左缘 = 下一行可见字缘 788 + 区界留白（透明框折算到可见字缘 1rem）",
             788f + m.nearGapX,
             bubble.leftPx,
             0.5f,

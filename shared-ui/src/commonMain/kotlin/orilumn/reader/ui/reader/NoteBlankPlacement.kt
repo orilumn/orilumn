@@ -45,6 +45,7 @@ internal fun noteBubblePlacements(
         // 墨迹带按真实字体度量算（半行距居中），量画同源；尺子量不到才回落常量。
         fontBoxPx = noteTextSizer.fontBoxPx(noteStyle.fontPx),
         ascentPx = noteTextSizer.fontAscentPx(noteStyle.fontPx),
+        bodyPx = fontPx.coerceAtLeast(1f),
     )
     val body = fontPx.coerceAtLeast(1f)
     val small = metrics.em
@@ -491,7 +492,7 @@ private fun logNotePlacementDebug(
             choice.expanded ->
                 "单区候选放完/放不下 → 扩展框（逐个串连续空白区，最多串到整句放得下；" +
                     "顶满版心的行切断连续性、仅页边距可扩展时不串，§3.5）；" +
-                    "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id；占住别人的 1em 通道" +
+                    "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id；占住别人的 1rem 通道" +
                     "同样算冲突，§4.3），赢家占位、输家回自己的候选链找次优"
             choice.slotClass == NoteSlotClass.SIDE ->
                 (if (isDemotedRight(choice))
@@ -504,11 +505,11 @@ private fun logNotePlacementDebug(
                     "距离按字数=${choice.charDistance}；整行选区两侧同贴边同档取右；" +
                     "右侧硬优先只在右侧单区放得下整句时成立，只能扩框时作废、由距离接手；" +
                     "同距右优先左；" +
-                    "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（1em 放不下整句的回退）" else "1em（透明框折算到可见字缘）"}"
+                    "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（1rem 放不下整句的回退）" else "1rem（透明框折算到可见字缘）"}"
             choice.slotClass == NoteSlotClass.ADJACENT ->
                 "${if (choice.side.isAboveSlot) "上" else "下"}方相邻（首行基准行距=${choice.lineDistance}）压过隔行；" +
                     "同距上优先下、右优先左、与原文 x 轴重叠大优先；" +
-                    "角位横向近侧从空白区可见边界留 1em"
+                    "角位横向近侧从空白区可见边界留 1rem"
             else ->
                 "${if (choice.side.isAboveSlot) "上" else "下"}方隔行按首行基准行距=${choice.lineDistance}；" +
                     "同距上优先下；横向与原文重叠大优先；留白从空白区可见边界量"

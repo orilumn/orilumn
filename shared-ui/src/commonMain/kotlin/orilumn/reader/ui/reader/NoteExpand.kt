@@ -214,7 +214,7 @@ private fun expandChainEligible(
     ChainSide.FULL -> true
 }
 
-/** 扩展候选的实际框：[rect] = 整句在扩展框内折行放下的那**一个矩形**，[corridor] = 朝原文那一侧的 1em 通道。 */
+/** 扩展候选的实际框：[rect] = 整句在扩展框内折行放下的那**一个矩形**，[corridor] = 朝原文那一侧的 1rem 通道。 */
 internal data class ExpandedSlot(
     val rect: Rect,
     val corridor: Rect,
@@ -226,7 +226,7 @@ internal data class ExpandedSlot(
  * （2026-12-17 用户定口：整条批注用一个矩形框放置，文字在框内折行）：
  *
  * - **留白**：侧位 / 角位在朝原文的横向侧里留 [NoteMetrics.nearGapX] 的引线通道；
- *   正上 / 正下不留横向（它们的 1em 通道是框朝原文那一侧的竖带）；
+ *   正上 / 正下不留横向（它们的 1rem 通道是框朝原文那一侧的竖带）；
  * - **远侧墨迹空隙**（2026-12-22 用户定口，与单区同口径）：[leftInset] / [rightInset] > 0
  *   （有底色 / 边框，且框的那条竖直边是墨迹缘）时，整句按「框宽 − 留白 − 空隙」折行；
  *   收窄后仍放不下退回原宽（空隙压向 0）。开放边（页边距）传 0，不留；
@@ -236,7 +236,7 @@ internal data class ExpandedSlot(
  * - **纵向**：侧位按锚定行基线、正上 / 正下与角位按 [verticalTop]（上对齐末行、下对齐首行），
  *   都夹进框；没有锚定行（空行区 / 段间距区 / 页边距带）时 [anchorBaseline] 是推算行基线
  *   （2026-12-25 用户定口，见 [verticalBaselineOf]），一样夹进框；
- * - **通道**：框朝原文那一侧的 1em 带（侧位 / 角位横向、正上 / 正下纵向），
+ * - **通道**：框朝原文那一侧的 1rem 带（侧位 / 角位横向、正上 / 正下纵向），
  *   竞争与引线都按它判「有没有占住别人的走廊」。
  */
 internal fun expandedSlot(

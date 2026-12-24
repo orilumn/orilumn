@@ -115,7 +115,7 @@ internal fun pageTextLines(
     frameLead: Int,
     contentLeft: Float,
     contentTop: Float,
-    /** 本页逐字墨迹（页坐标，[pageGlyphRects] 的结果）：正右 / 正左的 1em 从它量起。 */
+    /** 本页逐字墨迹（页坐标，[pageGlyphRects] 的结果）：正右 / 正左的 1rem 从它量起。 */
     glyphInk: List<Rect> = emptyList(),
     includeBlankLines: Boolean = false,
 ): List<NoteTextLine> {

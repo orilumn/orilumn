@@ -9,7 +9,7 @@ import org.junit.Test
  * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4）的单元测试。
  *
  * 覆盖：全部放得下时按原文位置分配（不按长短抢位）、放不下时先取最多条数再长优先、
- * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠、1em 通道被占时少放一条；
+ * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠、1rem 通道被占时少放一条；
  * 以及跨区扩展框按落位优先级直接占位、不挤掉已落位的批注（§4.3 冲突口径），
  * 竞争输掉的那条删掉第一格、后面的候选依次顶上来。
  */
@@ -31,7 +31,7 @@ class NoteCompetitionTest {
         regionId: Int = 0,
         corridor: Rect? = null,
     ): NoteSlotCandidate {
-        // 缺省通道：框朝原文那一侧留 1em（右侧 = 框左边那段）。
+        // 缺省通道：框朝原文那一侧留 1rem（右侧 = 框左边那段）。
         val c = corridor ?: when (side) {
             NoteSide.LEFT, NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
                 Rect(rect.right, rect.top, rect.right + metrics.em, rect.bottom)
@@ -229,8 +229,8 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `占住别人的 1em 通道不算同时放下`() {
-        // 右侧那条的框伸进左侧那条的 1em 通道；左侧那条只能往左让，让不出去就淘汰。
+    fun `占住别人的 1rem 通道不算同时放下`() {
+        // 右侧那条的框伸进左侧那条的 1rem 通道；左侧那条只能往左让，让不出去就淘汰。
         // 区左缘就卡在「再往左让就出区」的位置上（§4.2：避让只能挪到区里）。
         val area = region(rect = Rect(248f, 0f, 310f, 20f))
         val rightNote = candidate(2L, Rect(280f, 0f, 310f, 20f), side = NoteSide.RIGHT)
@@ -249,7 +249,7 @@ class NoteCompetitionTest {
     fun `方形区按货架式排列，一行放不下换下一行且越过行间通道`() {
         // 宽高比 100:80 接近方形 → 货架式：先横排，排不下再换行。
         val area = region(kind = NoteRegionKind.PARAGRAPH_GAP, rect = Rect(0f, 0f, 100f, 80f))
-        // 正上位：1em 通道在框下方，会探进下一行，换行时必须越过它。
+        // 正上位：1rem 通道在框下方，会探进下一行，换行时必须越过它。
         val first = candidate(2L, Rect(0f, 0f, 40f, 20f), side = NoteSide.ABOVE)
         val second = candidate(3L, Rect(0f, 0f, 40f, 20f), side = NoteSide.ABOVE)
         val third = candidate(1L, Rect(0f, 0f, 40f, 20f), side = NoteSide.ABOVE)
@@ -264,7 +264,7 @@ class NoteCompetitionTest {
         // 前两条同一行，一左一右。
         assertEquals(placed[0].rect.top, placed[1].rect.top, 0.01f)
         assertTrue(placed[1].rect.left >= placed[0].rect.right - 0.01f)
-        // 第三条换行：顶要越过上一行的框与 1em 通道（20 + 11.52 = 31.52）。
+        // 第三条换行：顶要越过上一行的框与 1rem 通道（20 + 11.52 = 31.52）。
         assertTrue("换行要越过上一行的通道", placed[2].rect.top >= 31.52f - NOTE_GEOM_EPS)
         for (i in placed.indices) {
             assertTrue("不许出区", placed[i].rect.right <= area.rect.right + 0.01f)
@@ -323,7 +323,7 @@ class NoteCompetitionTest {
     // ── §4.4（2026-12-17 用户定口：竞争条件按 §4.1 / §4.3）：跨区扩展框与已放批注冲突时
     //    按「长 → 原文顺序 → id」裁决，输家（含已放好的）回自己的候选链找次优。
 
-    /** 手工造一个跨区扩展框候选（§3.5：**一个矩形框**）；通道默认在框上方 1em（正下族）。 */
+    /** 手工造一个跨区扩展框候选（§3.5：**一个矩形框**）；通道默认在框上方 1rem（正下族）。 */
     private fun expandedCandidate(
         id: Long,
         rect: Rect,
@@ -407,8 +407,8 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `占住已放批注的 1em 通道同样算冲突，按长优先挤掉`() {
-        // 扩展框与已放框隔着 10px（远大于 marginX），但自己的 1em 通道压上去了：
+    fun `占住已放批注的 1rem 通道同样算冲突，按长优先挤掉`() {
+        // 扩展框与已放框隔着 10px（远大于 marginX），但自己的 1rem 通道压上去了：
         // §4.3「占住别人的通道不算同时放下」→ 进 §4.1 竞争，长的赢。
         val zero = region(id = 0, rect = Rect(200f, 0f, 360f, 40f))
         val one = region(id = 1, rect = Rect(360f, 0f, 500f, 40f))

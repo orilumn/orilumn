@@ -12,7 +12,7 @@ import org.junit.Test
 /**
  * 距离优先布点（2026-12-07 用户定稿）的单元测试。
  *
- * 这里只测 [NotePlacement.kt] 里的纯几何口径：距离 → 方向 → 1em 引线走廊 → 折行数，
+ * 这里只测 [NotePlacement.kt] 里的纯几何口径：距离 → 方向 → 1rem 引线走廊 → 折行数，
  * 以及共用空白时的滑动与联合布放。候选生成（空白切分、规则 4 的错开判定）由 `NoteBubblesTest` 覆盖。
  */
 class NotePlacementTest {
@@ -120,7 +120,7 @@ class NotePlacementTest {
         val narrow = cand(3, rect(0f, 0f, 40f, 20f), corridorEnough = false)
         val wide = cand(4, rect(0f, 0f, 40f, 20f), corridorEnough = true, lines = 3)
         assertEquals(
-            "1em 走廊够了优先于折行更少",
+            "1rem 走廊够了优先于折行更少",
             listOf(4L, 3L),
             listOf(narrow, wide).sortedWith(notePlacementOrder()).map { it.annotationId },
         )
@@ -302,31 +302,31 @@ class NotePlacementTest {
     @Test
     fun `corner side prefers left when both sides can stagger one em`() {
         val anchor = anchorBelow()
-        // 框下沿正好在原文上方，左右两侧都错得开 1em：按右侧突出记左上。
+        // 框下沿正好在原文上方，左右两侧都错得开 1rem：按右侧突出记左上。
         assertEquals(NoteSide.ABOVE_LEFT, anchor.sideOf(rect(130f, 70f, 190f, 100f)))
         assertEquals(NoteSide.BELOW_LEFT, anchor.sideOf(rect(130f, 130f, 190f, 160f)))
-        // 只有右侧错得开 1em：右上 / 右下。
+        // 只有右侧错得开 1rem：右上 / 右下。
         assertEquals(NoteSide.ABOVE_RIGHT, anchor.sideOf(rect(200f, 70f, 260f, 100f)))
         assertEquals(NoteSide.BELOW_RIGHT, anchor.sideOf(rect(200f, 130f, 260f, 160f)))
     }
 
     /**
-     * 2026-12-12 用户定口：正上 / 正下留不满 1em 的格子直接淘汰。
-     * 框比原文宽、原文没有 ≥1em 的凸出（画不出 L）时，12px 的缝（真机「弹簧」）不成立；
-     * 留满 1em 才放行。
+     * 2026-12-12 用户定口：正上 / 正下留不满 1rem 的格子直接淘汰。
+     * 框比原文宽、原文没有 ≥1rem 的凸出（画不出 L）时，12px 的缝（真机「弹簧」）不成立；
+     * 留满 1rem 才放行。
      */
     @Test
     fun `plain above or below box needs one em of vertical gap`() {
         val src = rect(80f, 100f, 240f, 130f)
         val anchor = anchorBelow()
         val snug = rect(70f, 142f, 250f, 162f)   // 离字墨迹 12px
-        val roomy = rect(70f, 150f, 250f, 170f)  // 离字墨迹 20px = 1em
+        val roomy = rect(70f, 150f, 250f, 170f)  // 离字墨迹 20px = 1rem
         assertFalse(
-            "12px 的缝画不出 1em 引线，不能落位",
+            "12px 的缝画不出 1rem 引线，不能落位",
             noteVerticalGapOk(snug, src, 20f, false, anchor, 20f),
         )
         assertTrue(
-            "留满 1em 就成立",
+            "留满 1rem 就成立",
             noteVerticalGapOk(roomy, src, 20f, false, anchor, 20f),
         )
     }
@@ -358,8 +358,8 @@ class NotePlacementTest {
 
     /**
      * 2026-12-12 真机「拉动弹簧」：选区很长、批注框窄，框横着压在原文上。此时原文从框两侧
-     * 各伸出去一大截，「凸出 ≥ 1em」为真，但框底下没有横向走廊——L 的竖段无处落脚。
-     * 这种框仍要整条 1em；只有整条框落在原文一侧时才免。
+     * 各伸出去一大截，「凸出 ≥ 1rem」为真，但框底下没有横向走廊——L 的竖段无处落脚。
+     * 这种框仍要整条 1rem；只有整条框落在原文一侧时才免。
      */
     @Test
     fun `overlapping box still needs one em even when the source protrudes`() {
@@ -371,7 +371,7 @@ class NotePlacementTest {
         )
         val roomy = rect(100f, 150f, 270f, 170f)
         assertTrue(
-            "留满 1em 才成立",
+            "留满 1rem 才成立",
             noteVerticalGapOk(roomy, src, 20f, false, anchorBelow(), 20f),
         )
     }
@@ -392,13 +392,14 @@ class NotePlacementTest {
      * 透明框只让出 0.65em（1em − 0.35em 内缩）；旧滑动端按框边多要 0.35em（1em），
      * 同一条几何生成端活着、滑动端却判死。
      *
-     * 几何：横带宽 45（按 2px 外扩后 49，放不下「框 40 + 1em = 50」、刚好放得下
-     * 「框 40 + 0.65em = 46.5」），走廊实量 7px（≥ 0.65em、< 1em）。
+     * 几何：横带宽 45（按 2px 外扩后 49，放不下「框 40 + 1rem = 50」、刚好放得下
+     * 「框 40 + 0.65em = 46.5」），走廊实量 7px（≥ 0.65em、< 1rem）。
      * 旧尺所有格子都死（返回 null）；新尺 x=105 那格活。
      */
     @Test
     fun `slide corridor is measured to the visible edge like generation`() {
-        val metrics = NoteMetrics(NoteStyle(fontPx = 10f), framed = false)
+        // bodyPx 显式同 em：本题量的是「量到可见边」的口径，通道宽度按 em=10 调几何。
+        val metrics = NoteMetrics(NoteStyle(fontPx = 10f), framed = false, bodyPx = 10f)
         val src = rect(90f, 100f, 140f, 130f)
         val free = rect(100f, 84f, 145f, 96f)
         val c = cand(1, rect(102f, 84f, 142f, 104f), free = free)
@@ -426,7 +427,8 @@ class NotePlacementTest {
      */
     @Test
     fun `slid rank subtracts the invisible bottom lead like generation`() {
-        val metrics = NoteMetrics(NoteStyle(fontPx = 10f), framed = false)
+        // bodyPx 显式同 em：本题量的是名次公式，通道宽度按 em=10 调几何。
+        val metrics = NoteMetrics(NoteStyle(fontPx = 10f), framed = false, bodyPx = 10f)
         val src = rect(80f, 100f, 140f, 130f)
         val free = rect(100f, 78f, 146f, 92f)
         val c = cand(1, rect(105f, 82.1f, 145f, 102.1f), free = free, side = NoteSide.ABOVE)
@@ -457,11 +459,11 @@ class NotePlacementTest {
             noteRule4Ok(rect(2f, 80f, 98f, 100f), ink, 10f),
         )
         assertTrue(
-            "推到 1em 外可以画直引线",
+            "推到 1rem 外可以画直引线",
             noteRule4Ok(rect(10f, 70f, 90f, 90f), ink, 10f),
         )
         assertTrue(
-            "原文凸出框外 1em ⇒ 竖段落在框外那一侧，贴着放也画得出来",
+            "原文凸出框外 1rem ⇒ 竖段落在框外那一侧，贴着放也画得出来",
             noteRule4Ok(rect(10f, 80f, 110f, 100f), ink, 10f),
         )
         assertFalse(
@@ -485,11 +487,11 @@ class NotePlacementTest {
         val band = rect(686f, 1768f, 1340f, 1836f)
         val box = rect(857f, 1737.6f, 1169f, 1778f)
         assertFalse(
-            "框整个在原文里、竖直只差 4.5px：必须按「近侧留 1em」处理",
+            "框整个在原文里、竖直只差 4.5px：必须按「近侧留 1rem」处理",
             noteRule4Ok(box, ink, 44.1f, srcUnion = band),
         )
         assertTrue(
-            "原文右边凸出框外 1em 以上才是真的错开",
+            "原文右边凸出框外 1rem 以上才是真的错开",
             noteRule4Ok(rect(900f, 1737.6f, 1400f, 1778f), ink, 44.1f, srcUnion = band),
         )
     }
@@ -862,7 +864,7 @@ class NotePlacementTest {
      * 借这块空白落脚、离自己原文更近的另一条改到旁边，不能把长批注挤到版心右缘
      * （真机「拉动弹簧」：328 的框被 329 挤到最右，和所选长句一个字都不交叠）。
      *
-     * 这块空白高 20、竖直门槛 10：贴着原文的框永远留不出 1em，只有候选表里那一格
+     * 这块空白高 20、竖直门槛 10：贴着原文的框永远留不出 1rem，只有候选表里那一格
      * （横向压住原文、竖缝只有 3px）能让它坐在原文正下方；按纯距离均衡，短批注的近位会把
      * 这一格占掉，长批注只能滑到空白右端（不在原文横向范围里）。
      */

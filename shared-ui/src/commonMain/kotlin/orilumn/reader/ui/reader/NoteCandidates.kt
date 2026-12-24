@@ -69,7 +69,7 @@ internal enum class NoteSlotClass {
 }
 
 /**
- * 一条批注在候选框与原文之间的 **1em 通道**（方案 §4.3），存**相对框的偏移**：
+ * 一条批注在候选框与原文之间的 **1rem 通道**（方案 §4.3），存**相对框的偏移**：
  *
  * 通道是给引线留的走廊，不是批注之间的固定间隙。框在区内被挪动（竞争、排列）时，
  * 通道跟着框一起走，所以只存相对坐标；用 [at] 取回绝对矩形。
@@ -94,14 +94,14 @@ internal data class NoteCorridor(
  * 一条批注落在一个空白区的结果（纯几何，方案 §3）。
  *
  * 只服务**排序**与**落位**：单区竞争（§4.1）用 [corridor] 判断「这条框有没有占住别人的
- * 1em 通道」；引线在后面几步做。
+ * 1rem 通道」；引线在后面几步做。
  *
  * @property annotationId 批注 id（竞争与回填用）。
  * @property regionId 来自哪个区（[NoteBlankRegion.id]）。
  * @property regionKind 区的类型（方案 §2：行侧 / 空行 / 段间距）。同为空档、其它名次键
  *   全平时，空行区 / 段间距区优先于行侧区：相邻行带会伸进段间距与空行，若让行侧区靠
  *   区序号赢，批注会被摆到上一行字旁边而不是整段空白里。
- * @property rect 批注框（已按行数定好高、按 1em 规则定好横向）。
+ * @property rect 批注框（已按行数定好高、按 1rem 规则定好横向）。
  * @property side 框相对原文的方向。
  * @property charDistance 侧位的字数距离（其他类别为 0）。
  * @property lineDistance 相邻 / 隔行的行数距离（侧位为 0）。
@@ -109,7 +109,7 @@ internal data class NoteCorridor(
  *   取整成整数、只比整数；0 = 水平字投影重叠）。侧位直接数字距。
  * @property anchorLine 基线对齐用的正文行下标；`-1` = 该区没有锚定行（空行区 / 段间距区）。
  * @property lines 批注排了几行。
- * @property corridor 这条批注自己的 1em 通道（方案 §4.3）。
+ * @property corridor 这条批注自己的 1rem 通道（方案 §4.3）。
  * @property expanded 跨区扩展框（§3.5：单区放不下整句时，逐个串连续空白区扩出的**一个矩形框**）。
  *   扩展框不参与单区装箱，竞争时按 §4.4 裁决（长 → 原文顺序 → id）。
  */
@@ -248,13 +248,13 @@ internal fun noteRankDistance(c: NoteSlotCandidate): Float {
  * 向外扩出**一个矩形框**（§3.5，2026-12-17 用户定口；顶满版心的行切断连续性、
  * 仅页边距可扩展时不扩展），扩出来仍放不下、或整页都没有放得下的位置时不生成候选
  * （折叠成小图标，§3.6）。
- * 1em 规则在这里落地（留白从空白区的可见边界量起，透明框按可见字缘折算）：
+ * 1rem 规则在这里落地（留白从空白区的可见边界量起，透明框按可见字缘折算）：
  *
- * - 侧位：`note.right ≤ 区右缘 − 1em` / `note.left ≥ 区左缘 + 1em`；1em 放不下整句时
+ * - 侧位：`note.right ≤ 区右缘 − 1rem` / `note.left ≥ 区左缘 + 1rem`；1rem 放不下整句时
  *   退到最小留白 `NOTE_MIN_MARGIN_PX`，仍优先用本行同侧空白；
- * - 相邻：右上 / 右下 `note.left ≥ max(区左缘, 锚行选区左缘) + 1em`，
- *   左上 / 左下 `note.right ≤ min(区右缘, 锚行选区右缘) − 1em`；
- * - 正上 / 正下只在原文贴行首 / 行末、错不开 1em 时生成；
+ * - 相邻：右上 / 右下 `note.left ≥ max(区左缘, 锚行选区左缘) + 1rem`，
+ *   左上 / 左下 `note.right ≤ min(区右缘, 锚行选区右缘) − 1rem`；
+ * - 正上 / 正下只在原文贴行首 / 行末、错不开 1rem 时生成；
  * - 隔行只有上 / 下，横向压住**锚行**的选中部分（`note.left` = 锚行选区左缘，再夹进区里）；
  * - 锚行 = 离区最近的那一行：上方用**首行**、下方用**末行**——距离与横向对齐都按它量
  *   （2026-12-16 用户定口），同距时再按上优先比较。
@@ -262,7 +262,7 @@ internal fun noteRankDistance(c: NoteSlotCandidate): Float {
  * 远侧墨迹空隙（2026-12-22 用户定口）：批注有底色 / 边框时，远侧（非出线侧）与它遇到的
  * 墨迹之间留 0.5em（[NoteMetrics.farInkGap]）——侧位的远侧是区的另一条边、四角是非出线侧、
  * 正上 / 正下左右两侧都算；空间不足时这个空隙压向 0（收窄放不下就退回原宽）。透明框
- * （底色 / 边框都关）不留；区的开放边（页边距）没有墨迹，也不留。近侧（出线侧）仍 1em。
+ * （底色 / 边框都关）不留；区的开放边（页边距）没有墨迹，也不留。近侧（出线侧）仍 1rem。
  *
  * 侧位资格与优先档（2026-12-17 定口；2026-12-22 软优先档）：原文首字距行首不超过 5 个
  * 汉字宽度才使用左侧，超过就不用左侧；档值 = min(偏离, 6)——偏离 0（贴行首 / 贴行末）
@@ -346,7 +346,7 @@ internal fun noteSlotCandidates(
             val area = region.rect
             if (side == NoteSide.LEFT) {
                 if (area.right > inkLeft + NOTE_GEOM_EPS) continue
-                // 左侧：框右缘 = 区右缘 − 1em（§3.3）。留白从区的可见边界量起：
+                // 左侧：框右缘 = 区右缘 − 1rem（§3.3）。留白从区的可见边界量起：
                 // 区内边界就是字墨迹 / 高亮 / 其他障碍的边；不让框贴到区边，把引线走廊挤没。
                 fun tryLeft(gapPx: Float): List<NoteSlotCandidate> {
                     val edge = area.right - gapPx
@@ -362,7 +362,7 @@ internal fun noteSlotCandidates(
                     )
                     return slots
                 }
-                // 首选 1em 放不下整句时，才退到最小留白（沿用旧口径：空间不足先压近侧），
+                // 首选 1rem 放不下整句时，才退到最小留白（沿用旧口径：空间不足先压近侧），
                 // 否则窄缩进旁边的同侧空白会被漏掉、批注反而跑到远处。
                 // 单区候选优先于扩展框（与旧口径同：真单区格先于跨区退路）。
                 val preferred = tryLeft(gap)
@@ -375,7 +375,7 @@ internal fun noteSlotCandidates(
                 out += chosen
             } else {
                 if (area.left < inkRight - NOTE_GEOM_EPS) continue
-                // 右侧：框左缘 = 区左缘 + 1em（§3.3），同理从区的可见边界量起。
+                // 右侧：框左缘 = 区左缘 + 1rem（§3.3），同理从区的可见边界量起。
                 fun tryRight(gapPx: Float): List<NoteSlotCandidate> {
                     val edge = area.left + gapPx
                     if (area.right - edge <= 1f) return emptyList()
@@ -592,7 +592,7 @@ private fun addSideRegionSlots(
     }
     // 2026-12-22 用户定口：有底色 / 边框时，远侧（非出线侧）与遇到的墨迹留 0.5em，
     // 空间不足压向 0（[fitWithFarGap] 内兜底）。侧位的远侧是区的另一条边：左侧是区左缘、
-    // 右侧是区右缘；开放边（页边距）没有墨迹，不留。近侧（出线侧）仍按 1em，不受这条影响。
+    // 右侧是区右缘；开放边（页边距）没有墨迹，不留。近侧（出线侧）仍按 1rem，不受这条影响。
     val farInset = if (
         (side == NoteSide.LEFT && !region.openLeft) || (side == NoteSide.RIGHT && !region.openRight)
     ) {
@@ -640,7 +640,7 @@ private fun addSideRegionSlots(
         metrics = metrics,
         sizer = sizer,
     ) ?: return
-    // 候选框 = 扩展框内整句折行放下的实际矩形（留 1em 通道、按锚定行基线）；
+    // 候选框 = 扩展框内整句折行放下的实际矩形（留 1rem 通道、按锚定行基线）；
     // 竞争、引线与热区都按这个框算，不按串出来的空框。
     // 远侧墨迹空隙与单区同口径（2026-12-22 用户定口）：框边与行带边界不重合的一侧是
     // 墨迹缘，有底色 / 边框时留 0.5em，收窄折行放不下退回原宽、压向 0。
@@ -679,13 +679,13 @@ internal fun corridorOf(rect: Rect, corridor: Rect): NoteCorridor =
 /**
  * 角位方向按**引线通道压不压得住原文**判，不按生成它的槽位（2026-12-17 用户定口，
  * 取代 12-16 的「突出 ≥1em」判据）：
- * 批注左侧加 1em 引线通道后，这 1em 能够与原文在 x 轴上形成交叠 → 右上 / 右下
- * （引线从框的左边横出去）；左侧通道交叠不了、右侧加 1em 通道后这 1em 能与原文形成
+ * 批注左侧加 1rem 引线通道后，这 1rem 能够与原文在 x 轴上形成交叠 → 右上 / 右下
+ * （引线从框的左边横出去）；左侧通道交叠不了、右侧加 1rem 通道后这 1rem 能与原文形成
  * x 轴交叠 → 左上 / 左下（引线从框的右边横出去）；**两侧通道都能交叠时按右上 / 右下记**
  * （12-16「两侧都突出按左记」作废；真机「拉动弹簧、扭动弹簧、破坏弹簧」的短框两侧
  * 都错得开，旧判据永远出不了右下，新口径按通道交叠定名）。
  * 原文这里指**锚行**（上方 = 首行 / 下方 = 末行）的选中墨迹，与槽位生成同一把尺子
- * （横向 1em 用 [NoteMetrics.nearGapX]，量到看得见的那条边）。
+ * （横向 1rem 用 [NoteMetrics.nearGapX]，量到看得见的那条边）。
  * **两侧通道都交叠不了、且框横向把选区整个罩住**（左缘在选区左缘之左、右缘在选区右缘之右）：
  * 引线只能竖直出去、两侧都画不出 L——这其实就是正上 / 正下，返回 `null` 让调用方丢掉它
  * （正上 / 正下只用于隔行，相邻位置一律不用，规则第 13 条）。
@@ -700,7 +700,7 @@ private fun cornerSideOf(
     gap: Float,
     isAbove: Boolean,
 ): NoteSide? {
-    // 框左 / 右侧那 1em 引线通道与锚行选中墨迹的 x 轴交叠宽度。
+    // 框左 / 右侧那 1rem 引线通道与锚行选中墨迹的 x 轴交叠宽度。
     val leftOverlaps = min(rect.left, x2) - max(rect.left - gap, x1) > NOTE_GEOM_EPS
     val rightOverlaps = min(rect.right + gap, x2) - max(rect.right, x1) > NOTE_GEOM_EPS
     val straddles = rect.left <= x1 + NOTE_GEOM_EPS && rect.right >= x2 - NOTE_GEOM_EPS
@@ -745,12 +745,12 @@ private fun noteVerticalCorridor(
 }
 
 /**
- * 竖直方向（上 / 下）的候选：先按四个斜角生成，错不开 1em 时才退成正上 / 正下；隔行只有正上 / 正下。
+ * 竖直方向（上 / 下）的候选：先按四个斜角生成，错不开 1rem 时才退成正上 / 正下；隔行只有正上 / 正下。
  * 整句放不进一个区时，逐个串连续空白区向外扩出**一个矩形框**（§3.5，2026-12-17 用户定口：
  * 方向远离原文——正下 / 下角位向下、正上 / 上角位向上；顶满版心的行切断连续性）。
  * 扩展也排不完就不生成这个候选（整页都没有放得下的位置时折叠成小图标，§3.6）。
  *
- * @param span **锚行**（上方 = 首行 / 下方 = 末行）的选中墨迹范围（左、右）：角位的 1em 错开、
+ * @param span **锚行**（上方 = 首行 / 下方 = 末行）的选中墨迹范围（左、右）：角位的 1rem 错开、
  *   横向对齐与重叠名次都按它量，不按整段选区的并集（2026-12-16 用户定口：批注要与
  *   锚点行最大程度重叠——首行锚点靠右、末行锚点靠左）。
  */
@@ -783,8 +783,8 @@ private fun addVertical(
     val cornerSlots = ArrayList<VerticalSlot>(2)
 
     if (slotClass == NoteSlotClass.ADJACENT) {
-        // 右上 / 右下：框左缘在锚行选区左缘与区左界两者更靠右的基础上再留 1em。
-        // 区左界可能是上一行末字的墨迹缘或高亮带边；不留这 1em，框会直接贴住上一行字，
+        // 右上 / 右下：框左缘在锚行选区左缘与区左界两者更靠右的基础上再留 1rem。
+        // 区左界可能是上一行末字的墨迹缘或高亮带边；不留这 1rem，框会直接贴住上一行字，
         // 左侧引线走廊就没有空档（2026-12-16 真机「晨曦」）。
         // 远侧是区右缘：有底色 / 边框且右缘是墨迹缘时留 0.5em（2026-12-22 用户定口），
         // 空间不足压向 0；开放边（页边距）不留。
@@ -801,7 +801,7 @@ private fun addVertical(
                 if (side != null) cornerSlots += VerticalSlot(side, rect, box.lines)
             }
         }
-        // 左上 / 左下：框右缘在锚行选区右缘与区右界两者更靠左的基础上再留 1em；
+        // 左上 / 左下：框右缘在锚行选区右缘与区右界两者更靠左的基础上再留 1rem；
         // 右上 / 右下因左侧留白放不下整句时，这一侧仍可生成。定名按通道交叠
         // （[cornerSideOf]）：窄框的左侧通道压住原文时叫右下、引线从框左边出。
         // 远侧是区左缘：同右上口径留 0.5em（2026-12-22 用户定口）。
@@ -857,7 +857,7 @@ private fun addVertical(
 
     // 整句放不进任何单区：串连续空白区扩一个矩形框（§3.5；方向远离原文）。
     // 框始终是**一个矩形**（各区并集里的最大矩形），文字在框内整体折行；
-    // 候选框收成整句的实际矩形（留 1em 通道、按基线口径），竞争与引线都按它算。
+    // 候选框收成整句的实际矩形（留 1rem 通道、按基线口径），竞争与引线都按它算。
     // 扩展也放不下就不生成这个候选（§3.6）。
     if (cornerSlots.isEmpty()) {
         val frame = expandNoteRegionFrame(
@@ -904,7 +904,7 @@ private fun addVertical(
         val horizontalEm = round(
             maxOf(0f, ax1 - v.rect.right, v.rect.left - ax2) / em,
         ).toInt()
-        // 1em 通道（方案 §4.3）：角位 / 侧位是横向，正上 / 正下是纵向；贴着**框自己**那条
+        // 1rem 通道（方案 §4.3）：角位 / 侧位是横向，正上 / 正下是纵向；贴着**框自己**那条
         // 朝原文的边，别人才不会挤进框与原文之间把引线走廊堵住。
         // 竖直通道的宽度取框与锚字的横向交集带（[noteVerticalCorridor]），不按框全宽——
         // 全宽会把框上下整条行带锁成两条批注之间的固定间隙（2026-12-17 真机 ch=373）。

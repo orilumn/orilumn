@@ -92,7 +92,7 @@ class NoteExpandTest {
                 assertTrue("扩展框不许压正文墨迹", l.inkRight <= c.rect.left + 0.01f)
             }
         }
-        // 通道 = 框朝原文那一侧的 1em 带（存相对偏移，取回绝对坐标）。
+        // 通道 = 框朝原文那一侧的 1rem 带（存相对偏移，取回绝对坐标）。
         val corridor = c.corridor.at(c.rect)
         assertEquals(400f, corridor.left, 0.01f)
         assertEquals(400f + metrics.nearGapX, corridor.right, 0.01f)

@@ -9,7 +9,7 @@ import org.junit.Test
 /**
  * 候选分类与名次（`docs/批注空白区与定位-重构方案.md` §3）的单元测试。
  *
- * 只测纯几何：侧位 / 相邻 / 隔行的分类、字数与行数距离、1em 规则、上下左右与重叠的先后、
+ * 只测纯几何：侧位 / 相邻 / 隔行的分类、字数与行数距离、1rem 规则、上下左右与重叠的先后、
  * 基线对齐与「没有锚定行」的贴边。竞争（同区多条）在后边的步骤里测。
  */
 class NoteCandidatesTest {
@@ -104,8 +104,8 @@ class NoteCandidatesTest {
         assertEquals(NoteSlotClass.SIDE, list[0].slotClass)
         assertEquals(NoteSide.RIGHT, list[0].side)
         assertTrue(list.any { it.slotClass == NoteSlotClass.ADJACENT })
-        // 右侧框左缘 = 区的可见左界（150）+ 1em；不能只按字墨迹 140 量，否则框会贴到区边。
-        assertEquals(150f + metrics.em, list[0].rect.left, 0.01f)
+        // 右侧框左缘 = 区的可见左界（150）+ 1rem；不能只按字墨迹 140 量，否则框会贴到区边。
+        assertEquals(150f + metrics.nearGapX, list[0].rect.left, 0.01f)
     }
 
     @Test
@@ -129,8 +129,8 @@ class NoteCandidatesTest {
         assertEquals(NoteSide.LEFT, list[1].side)
         assertEquals(0, list[1].sidePrefRank)
         assertEquals(0, list[1].charDistance)
-        // 左侧框右缘 = 区可见右界 100 − 1em。
-        assertEquals(100f - metrics.em, list[1].rect.right, 0.01f)
+        // 左侧框右缘 = 区可见右界 100 − 1rem。
+        assertEquals(100f - metrics.nearGapX, list[1].rect.right, 0.01f)
     }
 
     @Test
@@ -459,7 +459,7 @@ class NoteCandidatesTest {
         assertEquals("隔 2 行", 4f, d(0, 2), 1e-4f)
         assertEquals("隔 4 行", 16f, d(0, 4), 1e-4f)
         // 横向单独：h em → d = (h / 2.5)²（2026-12-22 由 /2 调大横向优先级）。
-        assertEquals("横向 1em", 0.16f, d(1, 0), 1e-4f)
+        assertEquals("横向 1rem", 0.16f, d(1, 0), 1e-4f)
         assertEquals("横向 2em", 0.64f, d(2, 0), 1e-4f)
         assertEquals("横向 5em = 4", 4f, d(5, 0), 1e-4f)
         // 合成。
@@ -485,7 +485,7 @@ class NoteCandidatesTest {
                 lines = lines,
             )
         )
-        // 横向 1em → dx² = 0.16；纵向 = 隔行 + 折行。
+        // 横向 1rem → dx² = 0.16；纵向 = 隔行 + 折行。
         assertEquals("单行框惩罚为 0：纵向 1", 1.16f, d(1, 1, 1), 1e-4f)
         assertEquals("折 2 行：纵向 1+1=2", 4.16f, d(1, 1, 2), 1e-4f)
         assertEquals("折 4 行：纵向 1+3=4", 16.16f, d(1, 1, 4), 1e-4f)
@@ -495,7 +495,7 @@ class NoteCandidatesTest {
 
     @Test
     fun `真机 ch=373「就像」：折行框抬到与单区同距附近，单区凭横向 0 略胜`() {
-        // 2026-12-22 用户定口的动机例：折 4 行的框（横向 1em、隔 1 行）折行惩罚后纵向抬到 4，
+        // 2026-12-22 用户定口的动机例：折 4 行的框（横向 1rem、隔 1 行）折行惩罚后纵向抬到 4，
         // 与一行放得下的单区（横向 0、隔 4 行，纵向 4）几乎同距；单区横向 0、平方和更小，排前。
         fun candidate(expanded: Boolean, horizontalEm: Int, lineDistance: Int, lines: Int) = NoteSlotCandidate(
             annotationId = 4L,
@@ -680,7 +680,7 @@ class NoteCandidatesTest {
             note,
             lines,
             listOf(
-                // 区在第 2 行行带、却推到右边：相邻下的角位框左缘 = 区左界 + 1em，
+                // 区在第 2 行行带、却推到右边：相邻下的角位框左缘 = 区左界 + 1rem，
                 // 离锚行选区（100,140）很远。
                 region(0, NoteRegionKind.LINE_SIDE, rect(400f, 160f, 600f, 200f), lineIndex = 2),
                 // 段间距区在选区下方隔一行：正下横向压住锚行（d=1）。
@@ -698,7 +698,7 @@ class NoteCandidatesTest {
 
     @Test
     fun `两侧通道都压住原文的角位按右上算`() {
-        // 2026-12-17 用户定口（取代 12-16「两侧都能错开按左上算」）：批注左侧加 1em 引线
+        // 2026-12-17 用户定口（取代 12-16「两侧都能错开按左上算」）：批注左侧加 1rem 引线
         // 通道后能与原文在 x 轴上交叠就叫右上，走廊在框左侧；两侧通道都压住原文时按右上记。
         // 长选区正上方的窄框两侧都错得开，按新口径叫右上。
         val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
@@ -724,7 +724,7 @@ class NoteCandidatesTest {
         // 2026-12-17 真机「拉动弹簧、扭动弹簧、破坏弹簧」（ch=373 id=328）：短框（约 288px）
         // 在长选区（约 655px）下方，旧判据「原文右缘比框右缘突出 ≥1em 才叫左」要求框宽
         // ≥ 选区宽 − 2em 才出得了右下，永远够不着，相邻下方只剩左下候选、批注被挤成正下隔行。
-        // 新口径：右偏槽框左侧的 1em 通道压在原文上 → 右下，引线从框左边横出去扎进原文。
+        // 新口径：右偏槽框左侧的 1rem 通道压在原文上 → 右下，引线从框左边横出去扎进原文。
         val lines = listOf(
             line(0f, 40f, blockId = 0),
             line(80f, 120f, blockId = 1, index = 1),
@@ -748,7 +748,7 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `相邻的右上右下留 1em，右优先左`() {
+    fun `相邻的右上右下留 1rem，右优先左`() {
         val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
         val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10)
         val list = candidates(
@@ -758,9 +758,9 @@ class NoteCandidatesTest {
         )
         assertEquals(2, list.size)
         assertEquals(NoteSide.ABOVE_RIGHT, list[0].side)
-        assertEquals(100f + metrics.em, list[0].rect.left, 0.01f)
+        assertEquals(100f + metrics.nearGapX, list[0].rect.left, 0.01f)
         assertEquals(NoteSide.ABOVE_LEFT, list[1].side)
-        assertEquals(140f - metrics.em, list[1].rect.right, 0.01f)
+        assertEquals(140f - metrics.nearGapX, list[1].rect.right, 0.01f)
     }
 
     @Test
@@ -1024,7 +1024,7 @@ class NoteCandidatesTest {
     @Test
     fun `透明框的侧位留白从空白区的可见边界量起`() {
         // 真机「了」：高亮带边 170 比末字墨迹 140 宽，旧逻辑按墨迹量再夹到区边，
-        // 结果框边直接贴住高亮带。现在 1em 从区的可见边界量起，可见字缘离区边正好 1em。
+        // 结果框边直接贴住高亮带。现在 1rem 从区的可见边界量起，可见字缘离区边正好 1rem。
         val m = NoteMetrics(NoteStyle.forBody(16f), framed = false)
         val lines = listOf(
             NoteTextLine(
@@ -1044,7 +1044,7 @@ class NoteCandidatesTest {
         )
         val right = list.first { it.side == NoteSide.RIGHT }
         assertEquals(170f + m.nearGapX, right.rect.left, 0.01f)
-        assertEquals("可见字缘离区边界正好 1em", 170f + m.sideGap, right.rect.left + m.padX, 0.01f)
+        assertEquals("可见字缘离区边界正好 1rem", 170f + m.sideGap, right.rect.left + m.padX, 0.01f)
         assertEquals(
             "通道落在区边界与框左缘之间",
             Rect(170f, right.rect.top, right.rect.left, right.rect.bottom),
@@ -1053,9 +1053,9 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `侧位 1em 放不下整句时压到最小留白，仍优先用本行同侧空白`() {
-        // 真机「首次听说」：本行左侧区宽 58，1em 只够一行 3 个字；压到最小留白后整句一行放得下，
-        // 不能因为没有 1em 就把这条本行侧位丢掉、跑到远处隔行。
+    fun `侧位 1rem 放不下整句时压到最小留白，仍优先用本行同侧空白`() {
+        // 真机「首次听说」：本行左侧区宽 58，1rem 只够一行 3 个字；压到最小留白后整句一行放得下，
+        // 不能因为没有 1rem 就把这条本行侧位丢掉、跑到远处隔行。
         // 选区首字距行首 3 字，在左侧 5 字资格门槛内（2026-12-17 用户定口），左侧照用。
         val lines = listOf(
             NoteTextLine(
@@ -1113,8 +1113,8 @@ class NoteCandidatesTest {
         val right = list.firstOrNull { it.side == NoteSide.RIGHT && it.slotClass == NoteSlotClass.SIDE }
         assertTrue("本行左侧位要生成（旧口径会被 1px 承掐掉）：$list", left != null)
         assertTrue("本行右侧位要生成（旧口径会被 31px 标点空格掐掉）：$list", right != null)
-        assertEquals("左侧框右缘 = 区右缘 − 1em", 121f - metrics.nearGapX, left!!.rect.right, 0.01f)
-        assertEquals("右侧框左缘 = 区左缘 + 1em", 369f + metrics.nearGapX, right!!.rect.left, 0.01f)
+        assertEquals("左侧框右缘 = 区右缘 − 1rem", 121f - metrics.nearGapX, left!!.rect.right, 0.01f)
+        assertEquals("右侧框左缘 = 区左缘 + 1rem", 369f + metrics.nearGapX, right!!.rect.left, 0.01f)
     }
 
     @Test
@@ -1137,10 +1137,10 @@ class NoteCandidatesTest {
         val gap = region(0, NoteRegionKind.PARAGRAPH_GAP, rect(200f, 40f, 600f, 80f), lineIndex = 0)
         val right = candidates(shortNote, lines, listOf(gap)).first()
         assertEquals(NoteSide.ABOVE_RIGHT, right.side)
-        // 区左界 200 是上一行末字墨迹缘：框左缘再留 1em，不贴着上一行字摆。
-        assertEquals(200f + metrics.em, right.rect.left, 0.01f)
+        // 区左界 200 是上一行末字墨迹缘：框左缘再留 1rem，不贴着上一行字摆。
+        assertEquals(200f + metrics.nearGapX, right.rect.left, 0.01f)
 
-        // 窄区里右侧放不下整句时，左上（贴区右界留 1em）仍可生成，引线改从右侧出。
+        // 窄区里右侧放不下整句时，左上（贴区右界留 1rem）仍可生成，引线改从右侧出。
         val longLines = listOf(
             NoteTextLine(rect = rect(0f, 0f, 600f, 18f), inkLeft = 0f, inkRight = 180f, baseline = 18f),
             NoteTextLine(rect = rect(0f, 38f, 600f, 56f), charFirst = 0, charLast = 14, baseline = 56f),
@@ -1155,7 +1155,7 @@ class NoteCandidatesTest {
         )
         val left = fallback.firstOrNull { it.side == NoteSide.ABOVE_LEFT }
         assertTrue("右上放不下时左上要能生成：$fallback", left != null)
-        assertEquals(140f - metrics.em, left!!.rect.right, 0.01f)
+        assertEquals(140f - metrics.nearGapX, left!!.rect.right, 0.01f)
         assertTrue("左上框不能贴区左界", left.rect.left >= 0f - 0.01f)
     }
 
@@ -1216,7 +1216,7 @@ class NoteCandidatesTest {
             ),
         )
         val gap = metrics.nearGapX
-        // 上方相邻（区 0）：框左缘 = 首行选区左缘 300 + 1em，不被末行行首 100 拉走。
+        // 上方相邻（区 0）：框左缘 = 首行选区左缘 300 + 1rem，不被末行行首 100 拉走。
         val above = list.first { it.regionId == 0 }
         assertEquals(300f + gap, above.rect.left, 0.01f)
         // 隔行正上（区 1，隔 1 行）：框左缘 = 首行选区左缘 300，不是并集左缘 100。
@@ -1229,7 +1229,7 @@ class NoteCandidatesTest {
     }
 
     // ── 远侧墨迹空隙（2026-12-22 用户定口）：有底色 / 边框时，远侧（非出线侧）与遇到的
-    //    墨迹之间留 0.5em；空间不足压向 0；透明框与开放边（页边距）不留。近侧仍 1em。
+    //    墨迹之间留 0.5em；空间不足压向 0；透明框与开放边（页边距）不留。近侧仍 1rem。
 
     private val farGapNote = "这是一条比较长的批注文字" // 12 个全角字：整句宽超过区宽，框会铺满可用宽
 
@@ -1245,7 +1245,7 @@ class NoteCandidatesTest {
             listOf(region(0, NoteRegionKind.LINE_SIDE, rect(140f, 0f, areaRight, 40f), lineIndex = 0, openRight = false)),
         )
         val c = list.first { it.side == NoteSide.RIGHT && !it.expanded }
-        // 近侧（出线侧）仍 1em，不受这条影响。
+        // 近侧（出线侧）仍 1rem，不受这条影响。
         assertEquals(140f + m.nearGapX, c.rect.left, 0.01f)
         // 远侧与区右缘的墨迹留 0.5em、不贴住：框按收窄后的宽度折行。
         assertTrue("远侧必须留 0.5em 墨迹空隙：${c.rect}", areaRight - c.rect.right >= m.farInkGap - 0.01f)

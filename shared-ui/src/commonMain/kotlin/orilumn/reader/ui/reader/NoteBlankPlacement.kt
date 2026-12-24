@@ -265,6 +265,7 @@ internal fun noteBubblePlacements(
             cornerInk = cornerInk,
             marginSide = marginSide,
             bubbleSolid = noteFramed,
+            halfGap = interlineHalfGap(lines),
             trace = arrowTrace,
         )
         if (arrow != null) drawn += arrow

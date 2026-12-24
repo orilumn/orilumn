@@ -4470,6 +4470,13 @@ internal fun routeNoteArrow(
      */
     bubbleSolid: Boolean = true,
     /**
+     * 全页统一的「横段离字墨迹的留白」（[interlineHalfGap]）：横段量不到行间缝时按它从
+     * 字墨迹让开（2026-12-24 用户定口，见 [keepOffInk]）。
+     *
+     * `0` = 调用方没给（单测 / 纯几何场景）：不启用这一条，横段照旧贴框边。
+     */
+    halfGap: Float = 0f,
+    /**
      * 批注文字排了几行（[noteBubblePlacements] 的 `NoteBubble.maxLines`）。
      *
      * 多行批注从左右两侧出线时，起点默认取**离原文最近的那一行**的竖直中线（2026-12-11 用户定口）：
@@ -5573,9 +5580,26 @@ internal fun routeNoteArrow(
         var bestInBand: ArrowPath? = null
         var bestOutside: ArrowPath? = null
         val pad = max(bubbleEm * 0.5f, NOTE_GEOM_EPS)
+        // 看得见的墨迹（口径同 [arrowGapMidYs]：逐字墨迹 + 划线带；划线带算这一行看得见的下缘，
+        // 见 [visualRows]）。邻批注的字与选区本身也算——量不到行间缝时按它让开半个行距。
+        val visibleInk = buildList {
+            for (o in obstacles) {
+                if (o.tol <= ARROW_GLYPH_TOL_PX + 1e-4f || o.band) add(o.rect)
+            }
+            addAll(otherInk)
+            addAll(inkRects)
+        }
         for (t in targets) {
             val edgeY = interlineLeaderY(bubble, t.box, lineBoxes, anchor) ?: continue
             val above = bubble.bottom <= anchor.top + NOTE_GEOM_EPS
+            // 横段的横向范围：竖段只能落在选区上（下面 [verticalGapCentres] 就在选区跨度里找字缝），
+            // 横段于是从选区那一头走到框朝原文那条边。只量这一段正上方 / 正下方看得见的东西——
+            // 别处更靠下的字不该把横段拽过去（口径同 [buildTargets] 的 upBottom / downTop）。
+            // [interlineLeaderY] 已经保证框与选区横向完全错开，两侧只会出现一边。
+            val bubbleRightOf = bubble.left >= anchor.right - NOTE_GEOM_EPS
+            val runLo = if (bubbleRightOf) anchor.left else bubble.right
+            val runHi = if (bubbleRightOf) bubble.left else anchor.right
+            fun overRun(r: Rect): Boolean = r.right > runLo && r.left < runHi
             // 规则第 10 条：在行间穿行的横段走**两行正中间**（见 [arrowGapMidYs]）。
             // 框有底 / 边框时中线进不了框（那一截会被框盖住），贴框边是唯一放得下的位置；
             // 框是透明的，中线就算落在框底那一截行距里也看得见，按中线走。
@@ -5583,7 +5607,12 @@ internal fun routeNoteArrow(
                 .filter { abs(it - edgeY) <= lineH }
                 .minByOrNull { abs(it - edgeY) }
             val nearY = when {
-                gapMid == null -> edgeY
+                // 量不到缝（横段那一截的上下不是紧挨着的两行）：横段不许贴着框边走——框边
+                // 常常正压在上一行的字底上（真机 ch=373 id=6：框顶 522 正是上一行字底，
+                // 横段与字之间一点空白都不留）。按看得见的墨迹让出半个行距，
+                // 与「走行间中线」时离字的距离同一个数。
+                gapMid == null ->
+                    keepOffInk(edgeY, visibleInk.filter(::overRun), halfGap)
                 !bubbleSolid -> gapMid
                 above -> max(gapMid, edgeY)
                 else -> min(gapMid, edgeY)
@@ -6598,6 +6627,55 @@ private fun arrowGapMidYs(
         }
     }
     return out.toList()
+}
+
+/**
+ * 全页统一的「横段离字墨迹的留白」：正常段落里**相邻两行字墨迹**的空档取中位数、除以 2
+ * （2026-12-24 用户定口）。
+ *
+ * 为什么取它：引线在行间穿行时走两行正中间（规则第 10 条），离上下字各半个空档；
+ * 量不到那条缝时横段只能贴着框边走，而框边常常正压在上一行的字底上，读者看到的就是
+ * 「横线紧贴正文、中间一点空白都没有」。让出的量用同一个数，两种摆法离字的距离才一致。
+ *
+ * 只数**同一块里**的相邻行：段与段之间是段间距，混进来会把中位数抬上去。
+ * 空行没有墨迹，跳过。数不出来时给 `0`，调用方按「没有这把尺子」处理（横段照旧贴框边）。
+ */
+internal fun interlineHalfGap(lines: List<NoteTextLine>): Float {
+    val gaps = ArrayList<Float>(lines.size)
+    for (i in 0 until lines.size - 1) {
+        val up = lines[i]
+        val down = lines[i + 1]
+        if (up.blank || down.blank || up.blockId != down.blockId) continue
+        val gap = down.inkTop - up.inkBottom
+        if (gap > NOTE_GEOM_EPS) gaps += gap
+    }
+    if (gaps.isEmpty()) return 0f
+    gaps.sort()
+    return gaps[gaps.size / 2] * 0.5f
+}
+
+/**
+ * 横段不在两行之间时，把它从字墨迹让开 [gap]。
+ *
+ * [ink] 是**看得见的墨迹**：逐字墨迹、划线带、邻批注的字都算（2026-12-24 用户：有底色 /
+ * 边框 / 下划线时按可见缘量，不按行盒）。上下各量一次，哪一侧不够 [gap] 就往反方向让；
+ * 两侧都不够时让向空档更大的那一侧。两侧本来就够远就原样返回。
+ */
+private fun keepOffInk(y: Float, ink: List<Rect>, gap: Float): Float {
+    if (gap <= 0f || ink.isEmpty()) return y
+    var above = Float.NEGATIVE_INFINITY
+    var below = Float.POSITIVE_INFINITY
+    for (r in ink) {
+        if (r.bottom <= y + NOTE_GEOM_EPS) above = max(above, r.bottom)
+        if (r.top >= y - NOTE_GEOM_EPS) below = min(below, r.top)
+    }
+    val roomAbove = if (above.isFinite()) y - above else Float.POSITIVE_INFINITY
+    val roomBelow = if (below.isFinite()) below - y else Float.POSITIVE_INFINITY
+    return when {
+        roomAbove >= gap && roomBelow >= gap -> y
+        roomBelow >= roomAbove -> above + gap
+        else -> below - gap
+    }
 }
 
 /**

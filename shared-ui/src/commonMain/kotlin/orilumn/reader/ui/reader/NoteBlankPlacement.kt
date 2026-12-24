@@ -39,7 +39,12 @@ internal fun noteBubblePlacements(
     if (noteInk.isEmpty()) return emptyList()
     val startMark = TimeSource.Monotonic.markNow()
     noteArrowRouteTries = 0
-    val metrics = NoteMetrics(noteStyle, framed = noteFramed)
+    val metrics = NoteMetrics(
+        noteStyle,
+        framed = noteFramed,
+        // 墨迹带按真实字体度量算（半行距居中），量画同源；尺子量不到才回落常量。
+        fontBoxPx = noteTextSizer.fontBoxPx(noteStyle.fontPx),
+    )
     val body = fontPx.coerceAtLeast(1f)
     val small = metrics.em
     val lineH = metrics.lineH

@@ -465,6 +465,17 @@ internal interface NoteTextSizer {
      * @param maxLines [Int.MAX_VALUE] = 不限行数（量整句要几行）。
      */
     fun fit(text: String, fontPx: Float, widthPx: Float, maxLines: Int): NoteTextFit
+
+    /**
+     * 旁注字体栈在 [fontPx] 下的**字形盒高**（ascent + descent，px）；null = 量不到，调用方回落
+     * 常量近似（[NOTE_BUBBLE_INK_RATIO] / [NOTE_BUBBLE_INK_TOP_RATIO]）。
+     *
+     * 透明框「放不放得下」按字墨迹量，墨迹在行盒里的位置由字体度量定（半行距居中，见
+     * [NoteMetrics]）——常量与字体无关，霞鹜文楷这类字体的真实墨迹比常量低也更厚，按常量落位
+     * 末行字会压进下一行正文的墨迹。引擎实现与落墨基线同一张面、同一份度量
+     * （[NoteTextLayout.fontBoxPx]）；粗估尺子不碰字体，返 null。
+     */
+    fun fontBoxPx(fontPx: Float): Float? = null
 }
 
 /** 粗估尺子：中文 / 全角按一个字宽、西文 0.55、空白 0.3（不依赖文字测量，单测的默认口径）。 */
@@ -543,6 +554,9 @@ internal class CachingNoteTextSizer(
         fits[key] = value
         return value
     }
+
+    // 字体盒高与文字无关、每页只问一次（布点建 [NoteMetrics] 时），直接透传不缓存。
+    override fun fontBoxPx(fontPx: Float): Float? = delegate.fontBoxPx(fontPx)
 }
 
 /**
@@ -918,6 +932,15 @@ internal data class NoteMetrics(
      * 读者关掉底色与边框后，行距里什么都不画，空白矮半行时不该判成「放不下」。
      */
     val framed: Boolean = true,
+    /**
+     * 旁注字体栈的**字形盒高**（ascent + descent，px）；null = 量不到，按常量近似。
+     *
+     * 有值时墨迹带按**半行距居中**算（CSS 2.2 §10.8.1，与落墨侧 [LineAligner.boxBaselineOffset]
+     * 同式）：行盒顶到墨迹顶 = `(lineH − 盒高) / 2`，墨迹高 = 盒高。常量（顶 0.04em、高 0.95em）
+     * 与字体无关，真实字形盒更低也更厚（霞鹜文楷盒高 ≈ 1.18em ⇒ 墨迹底距行盒顶 ≈ 1.28em，
+     * 常量只给 0.99em），透明框按常量落位末行字会压进下一行正文的墨迹（真机 ch=373 id=6）。
+     */
+    val fontBoxPx: Float? = null,
 ) {
     /** 旁注字号。 */
     val em: Float get() = style.fontPx
@@ -925,11 +948,12 @@ internal data class NoteMetrics(
     /** 旁注行高：旁注自己排自己的，与正文行高无关。 */
     val lineH: Float get() = em * style.lineHeightRatio
 
-    /** 一行**字墨迹**的高度（见 [NOTE_BUBBLE_INK_RATIO]）。 */
-    val inkH: Float get() = em * NOTE_BUBBLE_INK_RATIO
+    /** 一行**字墨迹**的高度（见 [NOTE_BUBBLE_INK_RATIO]；有 [fontBoxPx] 时即字形盒高）。 */
+    val inkH: Float get() = fontBoxPx ?: em * NOTE_BUBBLE_INK_RATIO
 
     /** 框顶到首行字墨迹顶的那一小截（行盒顶上不落墨的部分，见 [NOTE_BUBBLE_INK_TOP_RATIO]）。 */
-    val inkTopInset: Float get() = em * NOTE_BUBBLE_INK_TOP_RATIO
+    val inkTopInset: Float
+        get() = fontBoxPx?.let { (lineH - it) / 2f } ?: em * NOTE_BUBBLE_INK_TOP_RATIO
 
     /** 一条批注占 [lines] 行时**字墨迹**的高度：首行整字，之后每多一行只多一段行距。 */
     fun inkHeight(lines: Int): Float = max(0, lines - 1) * lineH + inkH
@@ -2810,7 +2834,11 @@ internal fun noteBubblePlacementsLegacy(
     // 分阶段计时：真机上「一页十条批注」慢的时候，要知道是切空白、量候选、还是排位置慢。
     val placeMark = TimeSource.Monotonic.markNow()
     noteArrowRouteTries = 0
-    val metrics = NoteMetrics(noteStyle, framed = noteFramed)
+    val metrics = NoteMetrics(
+        noteStyle,
+        framed = noteFramed,
+        fontBoxPx = noteTextSizer.fontBoxPx(noteStyle.fontPx),
+    )
     val body = fontPx.coerceAtLeast(1f)
     val small = metrics.em
     val lineH = metrics.lineH
@@ -9110,6 +9138,9 @@ private class EngineNoteTextSizer(private val spec: NoteTextSpec) : NoteTextSize
             totalChars = total,
         )
     }
+
+    // 字形盒高与落墨基线同一张面、同一份度量（量画同源）：布点据此算墨迹在行盒里的位置。
+    override fun fontBoxPx(fontPx: Float): Float? = NoteTextLayout.fontBoxPx(spec, fontPx)
 }
 
 /**

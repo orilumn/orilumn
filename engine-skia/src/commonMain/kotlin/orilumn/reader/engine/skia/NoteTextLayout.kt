@@ -1,5 +1,6 @@
 package orilumn.reader.engine.skia
 
+import org.jetbrains.skia.Font
 import orilumn.reader.engine.css.TextAlign
 import orilumn.reader.engine.laying.BrokenLine
 import orilumn.reader.engine.laying.ParagraphBreaker
@@ -108,6 +109,35 @@ object NoteTextLayout {
         }
         return if (widest <= 0f) 0f else widest + NATURAL_SLACK_PX
     }
+
+    /**
+     * 旁注字体栈的**字形盒高**（ascent + descent，px，正数）——与落墨基线**同一张面、同一份
+     * `Font.getMetrics()`**。
+     *
+     * 落墨侧（[LineWindowDrawer] 的 `baselineY`）取面走 [GlyphPainter.baseGlyphStyle]（内部即
+     * [SkiaRunMeasurer.faceForCp]，码本固定 `'H'`），再按半行距居中算基线
+     * （[LineAligner.boxBaselineOffset]）：`baseline = (lineH − (A+D)) / 2 + A`。字形盒相对基线是
+     * `[−A, +D]`，换算到行盒顶就**恰是** `[(lineH − (A+D)) / 2, (lineH − (A+D)) / 2 + (A+D)]`。
+     * 布点侧据此算「字墨迹落在行盒里的哪一段」（见 [NoteMetrics]），量画才同源。
+     *
+     * 为什么要它：旧的墨迹模型用与字体无关的常量（顶 0.04em、高 0.95em），而真实字形盒按半行距
+     * 居中后**更低也更厚**（霞鹜文楷 A+D ≈ 1.18em，行盒 1.38em ⇒ 墨迹底距行盒顶 ≈ 1.28em，
+     * 常量只给 0.99em）。透明框按常量落位，末行字就压进行下方正文的墨迹里（真机 ch=373 id=6）。
+     *
+     * 取不到面时回落空 `Font`（与 [GlyphPainter.baseGlyphStyle] 同一态度：Skia 用默认面落墨，
+     * 度量也按默认面，绝不崩、也不与绘制失配）。[fontPx] 非正才返 null（调用方回落常量近似）。
+     */
+    fun fontBoxPx(spec: NoteTextSpec, fontPx: Float): Float? {
+        if (fontPx <= 0f) return null
+        val font = measurer.faceForCp(
+            'H'.code, null, spec.families, spec.weight, spec.italic, spec.monospace,
+            fontPx.coerceAtLeast(1f),
+        ) ?: Font()
+        val fm = font.metrics
+        return fm.descent - fm.ascent
+    }
+
+    private val measurer = SkiaRunMeasurer()
 
     /**
      * 断行 + 按 [maxLines] 截断（不出 Y 坐标、不建绘制指令——布点会问几千次）。

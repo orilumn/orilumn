@@ -1928,6 +1928,26 @@ class NoteBubblesTest {
         assertEquals(0, noteArrowRow(rect(0f, 0f, 90f, 40f), listOf(ink[0]), lines))
     }
 
+    @Test
+    fun `near tie between the two ends points at the base (last) row`() {
+        // 真机 ch=373 id=5「相邻批注左右留引线空间。」：选区跨两行，首行只剩行末一小段。
+        // 框在选区下方偏右：离开头角点 113.3px、离末尾（窄字形，墨迹右缘 314 而非行盒 330）
+        // 角点 117.1px——差不到一个行高。浮点零头判给首行，框上移 7px 锚行就翻向
+        // （2026-12-24 日志：同一份墨迹，框 453.2 指末行、框 446.2 指首行）。
+        // 定口：差一个行高以内算同样近，同样近仍贴基准行（末行）。
+        val lines = listOf(
+            NoteTextLine(rect(75f, 360f, 842f, 402f), blockId = 0, index = 5),
+            NoteTextLine(rect(75f, 402f, 842f, 444f), blockId = 0, index = 6),
+        )
+        val ink = listOf(
+            rect(814f, 370f, 841f, 396f),
+            rect(75f, 412f, 103f, 438f),
+            rect(304f, 429f, 314f, 438f),
+        )
+        val bubble = rect(430.8f, 446.2f, 730.2f, 479.4f)
+        assertEquals("同样近仍贴基准行：指末行", 1, noteArrowRow(bubble, ink, lines))
+    }
+
     /**
      * 规则 2（2026-12-07）：左右两侧距离相同时「右」先于「左」，即使右边只剩版心内一窄条。
      * 上下都用满行挡住，只看左右。

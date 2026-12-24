@@ -3223,7 +3223,8 @@ private fun interlineLeaderY(
  * 引线该指哪一行（引线规则第 6 条，2026-10-25 用户定口）。
  *
  * 框的位置定下来以后，比一比框离**选区开头**（首字左上角）近、还是离**选区末尾**
- * （末字右下角）近：近开头就指首行，近末尾就指末行。单行选区不用挑，仍是它自己那一行；
+ * （末字右下角）近：近开头就指首行，近末尾就指末行。差一个行高以内算同样近，
+ * 同样近仍贴基准行（末行，2026-12-24 用户定口）。单行选区不用挑，仍是它自己那一行；
  * 逐字几何量不出来时退回 [fallbackRow]（哪一行决定落位就指哪一行，旧口径）。
  */
 internal fun noteArrowRow(
@@ -3255,7 +3256,12 @@ internal fun noteArrowRow(
         }
         return sqrt(dx * dx + dy * dy)
     }
-    return if (toPoint(start.left, start.top) < toPoint(end.right, end.bottom)) startRow else endRow
+    // 差一个行高以内算同样近（同档），同样近仍贴基准行：指末行（2026-12-24 用户定口）。
+    // 真机 ch=373 id=5：首行角点 113.3px、末行末字（窄字形，墨迹右缘比行盒窄一截）角点
+    // 117.1px——浮点零头判给首行，框上移 7px 锚行就翻向；新版规则 §14「那一头引线更短」
+    // 也站在末行（末行是通畅横线，首行要绕上去 274px）。
+    val lineH = lines.maxOf { it.rect.height }
+    return if (toPoint(start.left, start.top) + lineH < toPoint(end.right, end.bottom)) startRow else endRow
 }
 
 /**

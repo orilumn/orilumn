@@ -881,6 +881,37 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `隔行的段间距候选按区邻行推算基线、推算基线留在区内`() {
+        // 2026-12-25 真机日志 id=4 / id=6：区与选区之间夹着正文行（隔行）时，参考行取
+        // 选区首 / 末行会把推算基线推出区外、夹取推回区边、基线对齐静默丢失；改取区靠
+        // 选区一侧的邻行，推算基线留在区内。
+        val lines = listOf(
+            line(0f, 40f, blockId = 0, baseline = 32f),
+            line(100f, 140f, blockId = 1, index = 1, baseline = 132f),
+            line(200f, 240f, blockId = 2, index = 2, baseline = 232f),
+        )
+        // 区坐在行 0 / 1 之间（lineIndex=0，竖直 [40,100]），选区在行 2：隔行数 = 2 − (0+1) = 1。
+        val above = candidates(
+            ink(rect(200f, 200f, 240f, 240f), charStart = 5, charEnd = 10),
+            lines,
+            listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 100f), lineIndex = 0)),
+        ).first()
+        // 上方候选的邻行 = 区下缘坐的行 = 行 1；推算 = 132 − 40 = 92，在区 [40,100] 内。
+        val est = 132f - 40f
+        assertEquals(est - metrics.baselineInset, above.rect.top, 0.01f)
+
+        // 区坐在行 1 / 2 之间（lineIndex=1，竖直 [140,200]），选区在行 0：隔行数 = (1+1) − 0 − 1 = 1。
+        val below = candidates(
+            ink(rect(0f, 0f, 40f, 40f), charStart = 5, charEnd = 10),
+            lines,
+            listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 140f, 600f, 200f), lineIndex = 1)),
+        ).first()
+        // 下方候选的邻行 = 区上缘坐的行 = 行 1；推算 = 132 + 40 = 172，在区 [140,200] 内。
+        val estBelow = 132f + 40f
+        assertEquals(estBelow - metrics.baselineInset, below.rect.top, 0.01f)
+    }
+
+    @Test
     fun `侧位按原文行基线对齐首行`() {
         val lines = listOf(line(0f, 40f, baseline = 100f))
         val note = ink(rect(100f, 0f, 140f, 40f), charStart = 0, charEnd = 15)

@@ -444,9 +444,13 @@ class NoteBlankPlacementRegressionsTest {
         ).single()
         assertFalse("不能退回小图标：$bubble", bubble.compact)
         assertEquals("原句仍折成两行，不因收窄的相邻扩展框折成四行", 2, bubble.maxLines)
+        // 2026-12-25 推算行改按区邻行：区上缘坐的行 12（基线 1492.3）推一个行盒高 = 1557.3，
+        // 在扩展框内；首行基线对齐它，框顶 = 1557.3 − 基线内缩（透明口径 0.99em）。
+        // 旧值 1498.3 是框顶——推算线（选区末行推）在框外、夹取 coincident 到框顶的巧合。
+        val noteEm = body * NOTE_BUBBLE_FONT_RATIO
         assertEquals(
-            "应是下一行行侧区的宽框上移一行：落进行 12 后的段间距扩展框（顶 1498.3、左 511）",
-            1498.3f,
+            "首行基线对齐区邻行推算行（1492.3 + 65 = 1557.3），框顶 = 推算 − 基线内缩",
+            1557.3f - noteEm * (NOTE_BUBBLE_INK_TOP_RATIO + NOTE_BUBBLE_INK_RATIO),
             bubble.topPx,
             0.5f,
         )
@@ -506,7 +510,13 @@ class NoteBlankPlacementRegressionsTest {
             bubble.leftPx,
             0.5f,
         )
-        assertEquals("落位与透明框同一格（顶不动）", 1498.3f, bubble.topPx, 0.5f)
+        // 与透明框同一条推算行规则：区上缘邻行（行 12）基线 + 一个行盒高 = 1557.3，首行对齐它。
+        assertEquals(
+            "落位与透明框同一格（顶不动）：首行基线 = 1557.3",
+            1557.3f - body * NOTE_BUBBLE_FONT_RATIO * (NOTE_BUBBLE_INK_TOP_RATIO + NOTE_BUBBLE_INK_RATIO),
+            bubble.topPx,
+            0.5f,
+        )
         assertEquals(
             "右缘与行带边界重合（开放边、没有墨迹）：不留空隙，框贴到版心右缘",
             1819.4f,

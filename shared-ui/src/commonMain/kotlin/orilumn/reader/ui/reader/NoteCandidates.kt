@@ -274,8 +274,8 @@ internal fun noteRankDistance(c: NoteSlotCandidate): Float {
  * 且扩展框让位——排到所有相邻 / 隔行候选之后，没有更近位置时扩展框仍兜底（修订 2）。
  *
  * 纵向按基线对齐（§3.4）：侧位与下方用**首行**基线，上方用**末行**基线；
- * 空行区 / 段间距区 / 页边距带没有锚定行，用推算行基线（原文行按正文行距向外推一个
- * 行盒高，2026-12-25 用户定口，见 [verticalBaselineOf]），够不着时贴原文一侧区边。
+ * 空行区 / 段间距区 / 页边距带没有锚定行，用推算行基线（区靠选区一侧的邻行按正文行距
+ * 向外推一个行盒高，2026-12-25 用户定口，见 [verticalBaselineOf]），够不着时贴原文一侧区边。
  *
  * @param ink 这条批注在本页的墨迹（[NoteInk.charStart] / [charEnd] 缺省时字数距离按 0）。
  * @param lines 本页正文行（要含空行：`pageTextLines(includeBlankLines = true)`）。
@@ -938,7 +938,7 @@ private fun addVertical(
 /**
  * 竖直位置的基线对齐（§3.4，2026-12-25 用户定口扩展）：上方用**末行**基线、下方用**首行**基线。
  * [anchorBaseline] 由调用方给：有锚定行的区用它自己行的基线（[estimated] = false，越界就近夹取）；
- * 无锚定行的区（段间距 / 空行 / 页边距带 / 扩展框）用推算行——原文行（选区首 / 末行）按正文
+ * 无锚定行的区（段间距 / 空行 / 页边距带 / 扩展框）用推算行——区靠选区一侧的邻行按正文
  * 行距向外推一个行盒高（[verticalBaselineOf]），批注不贴原文、也不越过空白去贴对侧。
  * 推算基线够不着且落在对侧区外（区矮于一个行距）时回退贴原文一侧的区边（旧口径）。
  *
@@ -976,9 +976,15 @@ internal fun anchorLineOf(region: NoteBlankRegion, lines: List<NoteTextLine>): I
 
 /**
  * 竖直对齐用的基线（2026-12-25 用户定口，§3.4 扩展）：有锚定行的区用它自己行的基线；
- * 无锚定行的区改按正文节奏推算一条——原文行（上方 = 选区首行、下方 = 选区末行）的基线
- * 向外推一个行盒高，批注最靠近原文的那一行与它对齐。宽段间距里批注由此与原文保持
- * 约一个行距的呼吸感，不贴原文、也不越过空白去贴对侧的下一段。
+ * 无锚定行的区改按正文节奏推算一条——**区靠选区一侧的邻行**（[neighborLineOf]：上方候选 =
+ * 区下缘坐的那行、下方候选 = 区上缘坐的那行）的基线向外推一个行盒高，批注最靠近原文的
+ * 那一行与它对齐。宽段间距里批注由此与原文保持约一个行距的呼吸感，不贴原文、也不越过
+ * 空白去贴对侧的下一段。
+ *
+ * 参考行不能取选区首 / 末行：隔行候选（区与选区之间夹着正文行）时推算基线落在区外，
+ * 夹取把它推回区边、基线对齐静默丢失（2026-12-25 真机日志 id=4 / id=6：推算 421.6 在区
+ * [362, 397.6] 之外，落位末行基线离推算 37px）。取区邻行则推算基线留在区内。邻行越界
+ * 时回退选区首 / 末行。
  */
 internal fun verticalBaselineOf(
     region: NoteBlankRegion,
@@ -989,8 +995,19 @@ internal fun verticalBaselineOf(
 ): Float {
     val anchor = anchorLineOf(region, lines)
     if (anchor >= 0) return lines[anchor].baseline
-    val ref = lines[if (isAbove) first else last]
+    val refIdx = neighborLineOf(region, isAbove)
+    val ref = lines.getOrNull(refIdx) ?: lines[if (isAbove) first else last]
     return if (isAbove) ref.baseline - ref.rect.height else ref.baseline + ref.rect.height
+}
+
+/** 区靠选区一侧的邻行（无锚定行的区推算基线用，见 [verticalBaselineOf]）。 */
+private fun neighborLineOf(region: NoteBlankRegion, isAbove: Boolean): Int = when (region.kind) {
+    // 空行区就是那一空行的整条行带：上缘坐 lineIndex−1、下缘坐 lineIndex+1。
+    NoteRegionKind.EMPTY_LINE -> if (isAbove) region.lineIndex + 1 else region.lineIndex - 1
+    // 段间距区坐在 lineIndex 行下方、lineIndex+1 行上方：上方候选的邻行 = lineIndex+1、
+    // 下方候选的邻行 = lineIndex。上边距带 lineIndex=-1 坐在首行上方（下缘邻行 = 0）、
+    // 下边距带 lineIndex=末行坐在末行下方（上缘邻行 = 末行），同式。
+    else -> if (isAbove) region.lineIndex + 1 else region.lineIndex
 }
 
 /** 本行上的字墨迹。 */

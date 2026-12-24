@@ -25,7 +25,9 @@ import kotlin.math.min
  * 从 [start] 起沿 [down] 方向串连续空白区，扩出放得下整句的矩形框。
  *
  * 每一步取「延伸最远且横向交集最大」的候选区，把框扩成并集里的最大矩形，
- * 再用 [noteBoxFit]（completeOnly）复核整句放不放得下；放得下就返回这个框。
+ * 再用 [noteBoxFit]（completeOnly）复核整句放不放得下；放得下、且**框高装得下框本身**
+ * （否则 [verticalTop] 的夹取区间塌成区顶、基线对齐落不了）才返回这个框；
+ * 串无可串时退回第一个放得下的框（旧口径，候选不丢）。
  * 中途任何一步没有可串的区、或交集塌成零宽，整条扩展作废（返回 `null`，
  * 调用方换下一个候选；整页都扩不出就折叠成小图标，§3.6）。
  *
@@ -56,6 +58,9 @@ internal fun expandNoteRegionFrame(
     var frame = start.rect
     val chained = HashSet<Int>(regions.size.coerceAtLeast(1))
     chained += start.id
+    // 第一个「capacity 放得下」的框（旧口径）留作退路：链串不到「框得住框」时用它，
+    // 不弄丢候选（2026-12-25）。
+    var fallback: Rect? = null
     while (true) {
         var best: NoteBlankRegion? = null
         var bestFrame: Rect? = null
@@ -123,12 +128,18 @@ internal fun expandNoteRegionFrame(
                 bestFrame = extended
             }
         }
-        val next = best ?: return null
-        frame = bestFrame ?: return null
+        val next = best ?: return fallback
+        frame = bestFrame ?: return fallback
         chained += next.id
         // 整句在这个框里折行放得下才算「够用」。
         val box = noteBoxFit(content, metrics, frame.width, frame.height, sizer, completeOnly = true)
-        if (box.complete) return frame
+        if (!box.complete) continue
+        if (fallback == null) fallback = frame
+        // **框得住框本身**才算够（2026-12-25 用户定口）：capacity 口径不计透明行距，
+        // 框可能比框矮——[verticalTop] 的夹取区间于是塌成区顶，基线对齐被静默丢弃
+        // （真机 ch=373「还是要改成距离优先…」：框 97.8 < 框高 99.4，首行基线浮高 ~12px）。
+        // 串无可串时退回第一个 capacity 口径的框，候选不丢。
+        if (frame.height + NOTE_GEOM_EPS >= box.height) return frame
     }
 }
 
@@ -223,7 +234,8 @@ internal data class ExpandedSlot(
  * - **横向**：右侧族贴框左缘（留出通道）、左侧族贴框右缘；正上 / 正下对齐锚行选区左缘
  *   （`anchorLeft`），整句在那儿放不下时贴**框左界**（与单区同一把尺，§3.3）；
  * - **纵向**：侧位按锚定行基线、正上 / 正下与角位按 [verticalTop]（上对齐末行、下对齐首行），
- *   都夹进框；没有锚定行（空行区 / 段间距区）时向下串贴框顶、向上串贴框底；
+ *   都夹进框；没有锚定行（空行区 / 段间距区 / 页边距带）时 [anchorBaseline] 是推算行基线
+ *   （2026-12-25 用户定口，见 [verticalBaselineOf]），一样夹进框；
  * - **通道**：框朝原文那一侧的 1em 带（侧位 / 角位横向、正上 / 正下纵向），
  *   竞争与引线都按它判「有没有占住别人的走廊」。
  */
@@ -231,9 +243,8 @@ internal fun expandedSlot(
     frame: Rect,
     ink: NoteInk,
     side: NoteSide,
-    down: Boolean,
-    anchorLine: Int,
-    lines: List<NoteTextLine>,
+    anchorBaseline: Float,
+    estimated: Boolean = false,
     anchorLeft: Float?,
     metrics: NoteMetrics,
     sizer: NoteTextSizer,
@@ -283,15 +294,13 @@ internal fun expandedSlot(
         right = left + box.width
     }
     val top = when {
-        anchorLine in lines.indices && (side == NoteSide.LEFT || side == NoteSide.RIGHT) -> {
+        side == NoteSide.LEFT || side == NoteSide.RIGHT -> {
             // 侧位：与单区同一把尺（锚定行基线），夹进扩展框。
-            val t = lines[anchorLine].baseline - metrics.baselineInset
+            val t = anchorBaseline - metrics.baselineInset
             t.coerceIn(frame.top, max(frame.top, frame.bottom - box.height))
         }
-        anchorLine in lines.indices ->
-            verticalTop(frame, lines, anchorLine, box.lines, box.height, side.isAboveSlot, metrics)
-        down -> frame.top
-        else -> frame.bottom - box.height
+        // 正上 / 正下与角位：与单区同一把尺（锚定行或推算行基线），夹进扩展框。
+        else -> verticalTop(frame, anchorBaseline, box.lines, box.height, side.isAboveSlot, metrics, estimated)
     }
     val rect = Rect(left, top, right, top + box.height)
     val em = metrics.em

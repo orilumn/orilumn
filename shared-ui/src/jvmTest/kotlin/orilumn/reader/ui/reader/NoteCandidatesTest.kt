@@ -830,7 +830,8 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `没有锚定行的区贴住靠原文那一侧的区边`() {
+    fun `无锚定行的区推算行够不着时回退贴原文一侧区边`() {
+        // 区矮于一个行距：推算基线落在区外，回退旧口径（贴原文一侧），不跳到对侧。
         val lines = listOf(
             line(0f, 40f, blockId = 0),
             line(80f, 120f, blockId = 1, index = 1),
@@ -850,6 +851,33 @@ class NoteCandidatesTest {
             listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 120f, 600f, 160f), lineIndex = 1)),
         ).first()
         assertEquals(120f, below.rect.top, 0.01f)
+    }
+
+    @Test
+    fun `宽段间距里无锚定行的批注按推算行基线落位`() {
+        // 2026-12-25 用户定口：段间距宽时，批注最靠近原文的行与推算行（原文行基线
+        // 向外推一个行盒高）对齐——不贴原文、也不越过段间距去贴下一段。
+        val lines = listOf(
+            line(0f, 40f, blockId = 0, baseline = 32f),
+            line(100f, 140f, blockId = 1, index = 1, baseline = 132f),
+        )
+        val above = candidates(
+            ink(rect(100f, 100f, 140f, 140f), charStart = 5, charEnd = 10),
+            lines,
+            listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 100f), lineIndex = 0)),
+        ).first()
+        // 上方：末行基线 = 原文首行基线 − 一个行盒高 = 132 − 40 = 92；框顶 = 92 − 基线内缩。
+        val estAbove = 132f - 40f
+        assertEquals(estAbove - metrics.baselineInset, above.rect.top, 0.01f)
+
+        val below = candidates(
+            ink(rect(100f, 0f, 140f, 40f), charStart = 5, charEnd = 10),
+            lines,
+            listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 100f), lineIndex = 0)),
+        ).first()
+        // 下方：首行基线 = 原文末行基线 + 一个行盒高 = 32 + 40 = 72。
+        val estBelow = 32f + 40f
+        assertEquals(estBelow - metrics.baselineInset, below.rect.top, 0.01f)
     }
 
     @Test

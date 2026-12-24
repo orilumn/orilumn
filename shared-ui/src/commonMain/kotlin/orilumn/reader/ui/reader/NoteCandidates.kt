@@ -274,7 +274,8 @@ internal fun noteRankDistance(c: NoteSlotCandidate): Float {
  * 且扩展框让位——排到所有相邻 / 隔行候选之后，没有更近位置时扩展框仍兜底（修订 2）。
  *
  * 纵向按基线对齐（§3.4）：侧位与下方用**首行**基线，上方用**末行**基线；
- * 空行区 / 段间距区没有锚定行，改为贴住靠原文那一侧的区边。
+ * 空行区 / 段间距区 / 页边距带没有锚定行，用推算行基线（原文行按正文行距向外推一个
+ * 行盒高，2026-12-25 用户定口，见 [verticalBaselineOf]），够不着时贴原文一侧区边。
  *
  * @param ink 这条批注在本页的墨迹（[NoteInk.charStart] / [charEnd] 缺省时字数距离按 0）。
  * @param lines 本页正文行（要含空行：`pageTextLines(includeBlankLines = true)`）。
@@ -442,7 +443,7 @@ internal fun noteSlotCandidates(
         if (aboveSkipped != null) {
             addVertical(
                 out, region, ink, lines, regions, metrics, sizer, aboveSpan,
-                distance = aboveSkipped, isAbove = true,
+                distance = aboveSkipped, isAbove = true, first = first, last = last,
                 contentLeft = contentLeft, contentRight = contentRight,
                 bounds = bounds,
             )
@@ -450,7 +451,7 @@ internal fun noteSlotCandidates(
         if (belowSkipped != null) {
             addVertical(
                 out, region, ink, lines, regions, metrics, sizer, belowSpan,
-                distance = belowSkipped, isAbove = false,
+                distance = belowSkipped, isAbove = false, first = first, last = last,
                 contentLeft = contentLeft, contentRight = contentRight,
                 bounds = bounds,
             )
@@ -645,8 +646,8 @@ private fun addSideRegionSlots(
     // 墨迹缘，有底色 / 边框时留 0.5em，收窄折行放不下退回原宽、压向 0。
     val (frameLeftInset, frameRightInset) = expandedFarInsets(frame, bounds, metrics)
     val geo = expandedSlot(
-        frame, ink, side, down = true, anchorLine = lineIndex,
-        lines = lines, anchorLeft = null, metrics = metrics, sizer = sizer,
+        frame, ink, side, anchorBaseline = line.baseline,
+        anchorLeft = null, metrics = metrics, sizer = sizer,
         leftInset = frameLeftInset, rightInset = frameRightInset,
     ) ?: return
     out += slot(
@@ -764,6 +765,8 @@ private fun addVertical(
     span: Pair<Float, Float>,
     distance: Int,
     isAbove: Boolean,
+    first: Int,
+    last: Int,
     contentLeft: Float = 0f,
     contentRight: Float = Float.POSITIVE_INFINITY,
     bounds: Rect? = null,
@@ -775,7 +778,8 @@ private fun addVertical(
     // 档位按隔行数（2026-12-17 用户定口）：0 = 相邻（角位），≥1 = 隔行（只有正上 / 正下）。
     val slotClass = if (distance == 0) NoteSlotClass.ADJACENT else NoteSlotClass.SKIP_LINE
     val maxH = area.height
-    val anchor = anchorLineOf(region, lines)
+    val anchorBaseline = verticalBaselineOf(region, lines, first, last, isAbove)
+    val estimated = anchorLineOf(region, lines) < 0
     val cornerSlots = ArrayList<VerticalSlot>(2)
 
     if (slotClass == NoteSlotClass.ADJACENT) {
@@ -790,7 +794,7 @@ private fun addVertical(
             val rightInset = if (!region.openRight) metrics.farInkGap else 0f
             val box = fitWithFarGap(ink.text, metrics, maxW, maxH, sizer, rightInset)
             if (box.complete) {
-                val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+                val top = verticalTop(area, anchorBaseline, box.lines, box.height, isAbove, metrics, estimated)
                 val rect = Rect(left, top, left + box.width, top + box.height)
                 // 罩住选区的框其实是正上 / 正下，相邻档不用（规则第 13 条）→ 不生成。
                 val side = cornerSideOf(rect, ax1, ax2, gap, isAbove)
@@ -807,7 +811,7 @@ private fun addVertical(
             val leftInset = if (!region.openLeft) metrics.farInkGap else 0f
             val box = fitWithFarGap(ink.text, metrics, leftMaxW, maxH, sizer, leftInset)
             if (box.complete) {
-                val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+                val top = verticalTop(area, anchorBaseline, box.lines, box.height, isAbove, metrics, estimated)
                 val rect = Rect(right - box.width, top, right, top + box.height)
                 // 同上：罩住选区的框是正上 / 正下，相邻档不用。
                 val side = cornerSideOf(rect, ax1, ax2, gap, isAbove)
@@ -842,7 +846,7 @@ private fun addVertical(
             // （2026-12-22 真机 ch=373「真正」：整句 692 宽、区 152→901.5，夹到右头 219.5，
             // 离第 16 行字尾 67.5；「就像」「修复」都贴左界、距离 0）。
             val left = if (ax1 + box.width > hi) lo else max(lo, ax1)
-            val top = verticalTop(area, lines, anchor, box.lines, box.height, isAbove, metrics)
+            val top = verticalTop(area, anchorBaseline, box.lines, box.height, isAbove, metrics, estimated)
             cornerSlots += VerticalSlot(
                 if (isAbove) NoteSide.ABOVE else NoteSide.BELOW,
                 Rect(left, top, left + box.width, top + box.height),
@@ -882,8 +886,7 @@ private fun addVertical(
                 // 远侧墨迹空隙与单区同口径（2026-12-22 用户定口）：见 [expandedFarInsets]。
                 val (frameLeftInset, frameRightInset) = expandedFarInsets(frame, bounds, metrics)
                 val geo = expandedSlot(
-                    frame, ink, side, down = !isAbove, anchorLine = anchor,
-                    lines = lines,
+                    frame, ink, side, anchorBaseline = anchorBaseline, estimated = estimated,
                     anchorLeft = if (slotClass == NoteSlotClass.ADJACENT) null else ax1,
                     metrics = metrics, sizer = sizer,
                     leftInset = frameLeftInset, rightInset = frameRightInset,
@@ -924,7 +927,7 @@ private fun addVertical(
             slotClass = slotClass,
             lineDistance = distance,
             horizontalEm = horizontalEm,
-            anchorLine = anchor,
+            anchorLine = anchorLineOf(region, lines),
             lines = v.lines,
             corridor = corridorOf(v.rect, corridor),
             expanded = v.expanded,
@@ -933,27 +936,29 @@ private fun addVertical(
 }
 
 /**
- * 竖直位置的基线对齐（§3.4）：上方用**末行**基线、下方用**首行**基线；
- * 没有锚定行（空行区 / 段间距区）时贴住靠原文那一侧的区边。
+ * 竖直位置的基线对齐（§3.4，2026-12-25 用户定口扩展）：上方用**末行**基线、下方用**首行**基线。
+ * [anchorBaseline] 由调用方给：有锚定行的区用它自己行的基线（[estimated] = false，越界就近夹取）；
+ * 无锚定行的区（段间距 / 空行 / 页边距带 / 扩展框）用推算行——原文行（选区首 / 末行）按正文
+ * 行距向外推一个行盒高（[verticalBaselineOf]），批注不贴原文、也不越过空白去贴对侧。
+ * 推算基线够不着且落在对侧区外（区矮于一个行距）时回退贴原文一侧的区边（旧口径）。
  *
  * @return 框顶 y（已夹进区里）。
  */
 internal fun verticalTop(
     area: Rect,
-    lines: List<NoteTextLine>,
-    anchor: Int,
+    anchorBaseline: Float,
     boxLines: Int,
     boxHeight: Float,
     isAbove: Boolean,
     metrics: NoteMetrics,
+    estimated: Boolean = false,
 ): Float {
-    if (anchor < 0) {
-        return if (isAbove) area.bottom - boxHeight else area.top
-    }
-    val baseline = lines[anchor].baseline
     val baselineOffset = metrics.baselineInset +
         if (isAbove) (boxLines - 1) * metrics.lineH else 0f
-    return clampTop(baseline - baselineOffset, boxHeight, area)
+    val raw = anchorBaseline - baselineOffset
+    val hi = max(area.top, area.bottom - boxHeight)
+    if (estimated && raw > hi && !isAbove) return area.top
+    return raw.coerceIn(area.top, hi)
 }
 
 /** 框顶夹进区里：区比框矮时按区顶放（放不下已经在 [noteBoxFit] 里淘汰）。 */
@@ -967,6 +972,25 @@ internal fun anchorLineOf(region: NoteBlankRegion, lines: List<NoteTextLine>): I
     }
     val line = lines.getOrNull(region.lineIndex) ?: return -1
     return if (line.blank) -1 else region.lineIndex
+}
+
+/**
+ * 竖直对齐用的基线（2026-12-25 用户定口，§3.4 扩展）：有锚定行的区用它自己行的基线；
+ * 无锚定行的区改按正文节奏推算一条——原文行（上方 = 选区首行、下方 = 选区末行）的基线
+ * 向外推一个行盒高，批注最靠近原文的那一行与它对齐。宽段间距里批注由此与原文保持
+ * 约一个行距的呼吸感，不贴原文、也不越过空白去贴对侧的下一段。
+ */
+internal fun verticalBaselineOf(
+    region: NoteBlankRegion,
+    lines: List<NoteTextLine>,
+    first: Int,
+    last: Int,
+    isAbove: Boolean,
+): Float {
+    val anchor = anchorLineOf(region, lines)
+    if (anchor >= 0) return lines[anchor].baseline
+    val ref = lines[if (isAbove) first else last]
+    return if (isAbove) ref.baseline - ref.rect.height else ref.baseline + ref.rect.height
 }
 
 /** 本行上的字墨迹。 */

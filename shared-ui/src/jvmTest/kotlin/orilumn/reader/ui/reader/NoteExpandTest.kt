@@ -99,6 +99,39 @@ class NoteExpandTest {
     }
 
     @Test
+    fun `第一个放得下的框比框矮时继续串，直到框得住框、基线对齐落位`() {
+        // 2026-12-25：透明框（无底色 / 边框）的容量口径不计透明行距，第一个「放得下」的框
+        // 可能比框本身矮——verticalTop 的夹取区间塌成区顶，基线对齐被静默丢弃
+        // （真机 ch=373「还是要改成距离优先…」：框 97.8 < 框高 99.4，首行基线浮高 ~12px）。
+        // 停止条件收紧为「框高装得下框本身」；串无可串时退回第一个放得下的框（候选不丢）。
+        val m = NoteMetrics(NoteStyle.forBody(16f), framed = false)
+        val lines = listOf(
+            line(0f, 23f, index = 0),
+            line(23f, 46f, index = 1),
+            line(46f, 69f, index = 2),
+            line(69f, 92f, index = 3),
+        )
+        val regions = listOf(
+            region(0, Rect(400f, 0f, 690f, 23f), 0),
+            region(1, Rect(400f, 23f, 690f, 46f), 1),
+            region(2, Rect(400f, 46f, 690f, 69f), 2),
+            region(3, Rect(400f, 69f, 690f, 92f), 3),
+        )
+        val text = "批".repeat(60)
+        val list = noteSlotCandidates(
+            ink(text, inkRect = Rect(0f, 0f, 400f, 23f)), lines, regions, m, sizer,
+            contentLeft = 0f, contentRight = 600f,
+        )
+        val c = list.single { it.expanded && it.regionId == 1 }
+        // 第一个放得下的框（区 1+2，高 46）比框高（3 × 行高 ≈ 47.7）矮 → 继续串到区 3
+        // （框高 69 ≥ 47.7）。下方首行基线对齐锚定行（第 1 行）基线，夹在框里——
+        // 旧口径在这里把 top 钉在区顶（23），本用例按对齐值断言。
+        val expectedTop = lines[1].baseline - m.baselineInset
+        assertEquals(expectedTop, c.rect.top, 0.01f)
+        assertTrue("框不得越过扩展范围", c.rect.bottom <= 92f + 0.01f)
+    }
+
+    @Test
     fun `顶满版心的行切断连续性，仅页边距可扩展时不扩展`() {
         // 第 1 行墨迹顶到版心右缘（600）：它右侧只剩页边距——链停在这一行，
         // 既不并进它的行带、也不跳过它去串第 2 行（2026-12-17 用户定口）。
@@ -114,6 +147,33 @@ class NoteExpandTest {
             ink("批".repeat(20)), lines, regions, metrics, sizer, contentLeft = 0f, contentRight = 600f,
         )
         assertTrue("短批注应仍有单区候选", short.any { !it.expanded })
+    }
+
+    @Test
+    fun `无锚定行的向上扩展框按推算行基线落位`() {
+        // 2026-12-25 用户定口：合并空白区（扩展框）无锚定行时，最靠近原文的行对齐推算行
+        // （原文行基线向外推一个行盒高），夹进扩展框；不再贴框底。
+        val lines = listOf(
+            line(0f, 40f, index = 0),
+            line(40f, 80f, index = 1),
+            line(80f, 120f, index = 2),
+        )
+        val regions = listOf(
+            NoteBlankRegion(0, NoteRegionKind.PARAGRAPH_GAP, Rect(400f, 0f, 690f, 44f), 0, 0),
+            NoteBlankRegion(1, NoteRegionKind.PARAGRAPH_GAP, Rect(400f, 44f, 690f, 88f), 1, 0),
+        )
+        val text = "批".repeat(55)
+        val list = noteSlotCandidates(
+            ink(text, inkRect = Rect(0f, 80f, 400f, 120f)),
+            lines, regions, metrics, sizer, contentLeft = 0f, contentRight = 600f,
+        )
+        val expanded = list.filter { it.expanded }
+        assertEquals("向上链应出一个扩展框候选", 1, expanded.size)
+        val c = expanded.single()
+        assertTrue("扩展框方向应在上方", c.side.isAboveSlot)
+        // 三行框：末行基线 = 推算行（120 − 40 = 80），框顶 = 80 − 基线内缩 − 2 × 行高。
+        val est = lines[2].baseline - lines[2].rect.height
+        assertEquals(est - metrics.baselineInset - 2 * metrics.lineH, c.rect.top, 0.01f)
     }
 
     @Test
@@ -139,7 +199,7 @@ class NoteExpandTest {
         assertEquals(box.height, c.rect.height, 0.01f)
         // 纵向按 verticalTop 的基线口径（上方对齐末行），夹在扩展框里。
         val frame = Rect(400f, 0f, 690f, 80f)
-        val expectedTop = verticalTop(frame, lines, 1, box.lines, box.height, true, metrics)
+        val expectedTop = verticalTop(frame, lines[1].baseline, box.lines, box.height, true, metrics)
         assertEquals(expectedTop, c.rect.top, 0.01f)
         assertTrue("扩展框不许越过扩展范围", c.rect.bottom <= frame.bottom + 0.01f)
     }

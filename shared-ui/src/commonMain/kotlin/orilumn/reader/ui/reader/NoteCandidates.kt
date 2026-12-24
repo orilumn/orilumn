@@ -601,7 +601,7 @@ private fun addSideRegionSlots(
     }
     val box = fitWithFarGap(ink.text, metrics, maxW, area.height, sizer, farInset)
     if (box.complete) {
-        val top = clampTop(line.baseline - (metrics.inkTopInset + metrics.inkH), box.height, area)
+        val top = clampTop(line.baseline - metrics.baselineInset, box.height, area)
         val rect = if (side == NoteSide.LEFT) {
             Rect(edge - box.width, top, edge, top + box.height)
         } else {
@@ -951,9 +951,9 @@ internal fun verticalTop(
         return if (isAbove) area.bottom - boxHeight else area.top
     }
     val baseline = lines[anchor].baseline
-    val inkBottomOffset = metrics.inkTopInset + metrics.inkH +
+    val baselineOffset = metrics.baselineInset +
         if (isAbove) (boxLines - 1) * metrics.lineH else 0f
-    return clampTop(baseline - inkBottomOffset, boxHeight, area)
+    return clampTop(baseline - baselineOffset, boxHeight, area)
 }
 
 /** 框顶夹进区里：区比框矮时按区顶放（放不下已经在 [noteBoxFit] 里淘汰）。 */

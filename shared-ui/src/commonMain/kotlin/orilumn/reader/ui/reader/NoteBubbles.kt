@@ -476,6 +476,15 @@ internal interface NoteTextSizer {
      * （[NoteTextLayout.fontBoxPx]）；粗估尺子不碰字体，返 null。
      */
     fun fontBoxPx(fontPx: Float): Float? = null
+
+    /**
+     * 旁注字体栈在 [fontPx] 下的**升部**（px，正数）；null = 量不到，调用方回落常量近似。
+     *
+     * 基线对齐的锚（方案 §3.4）：批注首 / 末行基线落在锚定行基线上，框顶到首行基线
+     * = 半行距 + 升部（见 [NoteMetrics.baselineInset]）。引擎实现与 [fontBoxPx]、落墨基线
+     * 同一张面、同一份度量（[NoteTextLayout.fontAscentPx]）；粗估尺子不碰字体，返 null。
+     */
+    fun fontAscentPx(fontPx: Float): Float? = null
 }
 
 /** 粗估尺子：中文 / 全角按一个字宽、西文 0.55、空白 0.3（不依赖文字测量，单测的默认口径）。 */
@@ -555,8 +564,9 @@ internal class CachingNoteTextSizer(
         return value
     }
 
-    // 字体盒高与文字无关、每页只问一次（布点建 [NoteMetrics] 时），直接透传不缓存。
+    // 字体盒高与升部与文字无关、每页只问一次（布点建 [NoteMetrics] 时），直接透传不缓存。
     override fun fontBoxPx(fontPx: Float): Float? = delegate.fontBoxPx(fontPx)
+    override fun fontAscentPx(fontPx: Float): Float? = delegate.fontAscentPx(fontPx)
 }
 
 /**
@@ -941,6 +951,10 @@ internal data class NoteMetrics(
      * 常量只给 0.99em），透明框按常量落位末行字会压进下一行正文的墨迹（真机 ch=373 id=6）。
      */
     val fontBoxPx: Float? = null,
+    /**
+     * 旁注字体的**升部**（px，正数）；null = 量不到（基线对齐回落旧口径，见 [baselineInset]）。
+     */
+    val ascentPx: Float? = null,
 ) {
     /** 旁注字号。 */
     val em: Float get() = style.fontPx
@@ -954,6 +968,15 @@ internal data class NoteMetrics(
     /** 框顶到首行字墨迹顶的那一小截（行盒顶上不落墨的部分，见 [NOTE_BUBBLE_INK_TOP_RATIO]）。 */
     val inkTopInset: Float
         get() = fontBoxPx?.let { (lineH - it) / 2f } ?: em * NOTE_BUBBLE_INK_TOP_RATIO
+
+    /**
+     * 框顶到首行**基线**的距离——基线对齐的锚（方案 §3.4：批注首 / 末行基线 = 锚定行基线）。
+     * 可测面 = 半行距 + 升部（与落墨基线同式）；常量模式回落 `inkTopInset + inkH`
+     * （旧口径 ≈ 基线位置，行为不变）。与 [inkH]（字形盒高）差一个降部：对齐拿 [inkH]
+     * 当锚，批注文字会整体浮高一个降部（2026-12-24 真机缺陷）。
+     */
+    val baselineInset: Float
+        get() = inkTopInset + (ascentPx ?: inkH)
 
     /** 一条批注占 [lines] 行时**字墨迹**的高度：首行整字，之后每多一行只多一段行距。 */
     fun inkHeight(lines: Int): Float = max(0, lines - 1) * lineH + inkH
@@ -2532,7 +2555,7 @@ internal data class NoteTextLine(
     val charFirst: Int = -1,
     val charLast: Int = -1,
     /**
-     * 本行**基线**（页坐标）：批注首 / 末行的字墨迹底边对齐到它（方案 §3.4）。
+     * 本行**基线**（页坐标）：批注首 / 末行的**基线**对齐到它（方案 §3.4）。
      * 缺省 = 行盒底（拿不到渲染层基线时的退化口径）。
      */
     val baseline: Float = rect.bottom,
@@ -2838,6 +2861,7 @@ internal fun noteBubblePlacementsLegacy(
         noteStyle,
         framed = noteFramed,
         fontBoxPx = noteTextSizer.fontBoxPx(noteStyle.fontPx),
+        ascentPx = noteTextSizer.fontAscentPx(noteStyle.fontPx),
     )
     val body = fontPx.coerceAtLeast(1f)
     val small = metrics.em
@@ -9225,6 +9249,9 @@ private class EngineNoteTextSizer(private val spec: NoteTextSpec) : NoteTextSize
 
     // 字形盒高与落墨基线同一张面、同一份度量（量画同源）：布点据此算墨迹在行盒里的位置。
     override fun fontBoxPx(fontPx: Float): Float? = NoteTextLayout.fontBoxPx(spec, fontPx)
+
+    // 基线对齐的锚（方案 §3.4）：与落墨基线同一张面、同一份度量。
+    override fun fontAscentPx(fontPx: Float): Float? = NoteTextLayout.fontAscentPx(spec, fontPx)
 }
 
 /**

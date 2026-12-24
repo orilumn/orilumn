@@ -867,6 +867,29 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `可测面时侧位按升部取锚、首行基线落在正文行基线上`() {
+        // 模拟可测面：字形盒高 1.18em、升部 0.88em（半行距 0.1em）。
+        val em = 10f
+        val box = em * 1.18f
+        val ascent = em * 0.88f
+        val m = NoteMetrics(NoteStyle(fontPx = em), fontBoxPx = box, ascentPx = ascent)
+        val lines = listOf(line(0f, 40f, baseline = 100f))
+        val note = ink(rect(100f, 0f, 140f, 40f), charStart = 0, charEnd = 15)
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(140f, 0f, 600f, 120f), lineIndex = 0)),
+            m,
+        )
+        val c = list.first { it.anchorLine == 0 }
+        // 框顶 = 正文行基线 − (半行距 + 升部)；落墨首行基线 = 框顶 + 半行距 + 升部，
+        // 恰等于正文行基线（方案 §3.4）。锚若误用字形盒高（inkH），整体浮高一个降部，此例即红。
+        val halfLeading = (em * NOTE_BUBBLE_LINE_RATIO - box) / 2f
+        assertEquals(100f - halfLeading - ascent, c.rect.top, 0.01f)
+        assertEquals(100f, c.rect.top + halfLeading + ascent, 0.01f)
+    }
+
+    @Test
     fun `隔行的上下位置比与原文的横向整 em`() {
         val lines = (0 until 4).map { i -> line(i * 40f, i * 40f + 40f, blockId = i, index = i) }
         val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10)

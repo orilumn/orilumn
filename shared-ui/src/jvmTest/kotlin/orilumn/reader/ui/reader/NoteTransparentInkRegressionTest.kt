@@ -46,6 +46,8 @@ class NoteTransparentInkRegressionTest {
         }
 
         override fun fontBoxPx(fontPx: Float): Float? = NoteTextLayout.fontBoxPx(spec, fontPx)
+
+        override fun fontAscentPx(fontPx: Float): Float? = NoteTextLayout.fontAscentPx(spec, fontPx)
     }
 
     /** 按 [PageOverlay.drawNoteBubbles] 同一口径重建这条批注实际落墨的逐字矩形（页坐标）。 */

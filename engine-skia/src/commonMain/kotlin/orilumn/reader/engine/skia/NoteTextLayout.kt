@@ -1,6 +1,7 @@
 package orilumn.reader.engine.skia
 
 import org.jetbrains.skia.Font
+import org.jetbrains.skia.FontMetrics
 import orilumn.reader.engine.css.TextAlign
 import orilumn.reader.engine.laying.BrokenLine
 import orilumn.reader.engine.laying.ParagraphBreaker
@@ -127,14 +128,27 @@ object NoteTextLayout {
      * 取不到面时回落空 `Font`（与 [GlyphPainter.baseGlyphStyle] 同一态度：Skia 用默认面落墨，
      * 度量也按默认面，绝不崩、也不与绘制失配）。[fontPx] 非正才返 null（调用方回落常量近似）。
      */
-    fun fontBoxPx(spec: NoteTextSpec, fontPx: Float): Float? {
+    fun fontBoxPx(spec: NoteTextSpec, fontPx: Float): Float? =
+        faceMetrics(spec, fontPx)?.let { it.descent - it.ascent }
+
+    /**
+     * 旁注字体栈在 [fontPx] 下的**升部**（px，正数）——与 [fontBoxPx]、落墨基线
+     * **同一张面、同一份 `Font.getMetrics()`**（Skia 约定 ascent 为负，取 `-ascent`）。
+     *
+     * 基线对齐的锚（方案 §3.4）：批注首行基线 = 框顶 + 半行距 + ascent（落墨侧
+     * `LineAligner.boxBaselineOffset` 同式），布点按它取锚，批注基线才真落在正文行基线上。
+     * [fontPx] 非正才返 null（调用方回落常量近似，见 `NoteMetrics.baselineInset`）。
+     */
+    fun fontAscentPx(spec: NoteTextSpec, fontPx: Float): Float? =
+        faceMetrics(spec, fontPx)?.let { -it.ascent }
+
+    private fun faceMetrics(spec: NoteTextSpec, fontPx: Float): FontMetrics? {
         if (fontPx <= 0f) return null
         val font = measurer.faceForCp(
             'H'.code, null, spec.families, spec.weight, spec.italic, spec.monospace,
             fontPx.coerceAtLeast(1f),
         ) ?: Font()
-        val fm = font.metrics
-        return fm.descent - fm.ascent
+        return font.metrics
     }
 
     private val measurer = SkiaRunMeasurer()

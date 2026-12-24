@@ -285,7 +285,7 @@ internal fun expandedSlot(
     val top = when {
         anchorLine in lines.indices && (side == NoteSide.LEFT || side == NoteSide.RIGHT) -> {
             // 侧位：与单区同一把尺（锚定行基线），夹进扩展框。
-            val t = lines[anchorLine].baseline - (metrics.inkTopInset + metrics.inkH)
+            val t = lines[anchorLine].baseline - metrics.baselineInset
             t.coerceIn(frame.top, max(frame.top, frame.bottom - box.height))
         }
         anchorLine in lines.indices ->

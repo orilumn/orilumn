@@ -602,7 +602,7 @@ private fun addSideRegionSlots(
     }
     val box = fitWithFarGap(ink.text, metrics, maxW, area.height, sizer, farInset)
     if (box.complete) {
-        val top = clampTop(line.baseline - metrics.baselineInset, box.height, area)
+        val top = verticalTop(area, line.baseline, box.lines, box.height, false, metrics)
         val rect = if (side == NoteSide.LEFT) {
             Rect(edge - box.width, top, edge, top + box.height)
         } else {
@@ -639,6 +639,7 @@ private fun addSideRegionSlots(
         contentRight = contentRight,
         metrics = metrics,
         sizer = sizer,
+        anchorBaseline = line.baseline,
     ) ?: return
     // 候选框 = 扩展框内整句折行放下的实际矩形（留 1rem 通道、按锚定行基线）；
     // 竞争、引线与热区都按这个框算，不按串出来的空框。
@@ -855,11 +856,73 @@ private fun addVertical(
         }
     }
 
-    // 整句放不进任何单区：串连续空白区扩一个矩形框（§3.5；方向远离原文）。
-    // 框始终是**一个矩形**（各区并集里的最大矩形），文字在框内整体折行；
-    // 候选框收成整句的实际矩形（留 1rem 通道、按基线口径），竞争与引线都按它算。
+    // 整句放不进任何单区，或单区能放下但推算基线被区边夹掉：串连续空白区扩一个矩形框
+    // （§3.5；方向远离原文）。框始终是**一个矩形**（各区并集里的最大矩形），文字在框内
+    // 整体折行；候选框收成整句的实际矩形（留 1rem 通道、按基线口径），竞争与引线都按它算。
     // 扩展也放不下就不生成这个候选（§3.6）。
-    if (cornerSlots.isEmpty()) {
+    val singleSlots = ArrayList<VerticalSlot>(cornerSlots)
+    val singleSlotsReady = singleSlots.isNotEmpty()
+    fun awayBaselineClamped(v: VerticalSlot): Boolean {
+        val (lo, hi) = verticalTopBounds(area, v.lines, v.rect.height, metrics)
+        val raw = verticalDesiredTop(anchorBaseline, v.lines, isAbove, metrics)
+        return if (isAbove) raw < lo - NOTE_GEOM_EPS else raw > hi + NOTE_GEOM_EPS
+    }
+    fun alignedSlot(v: VerticalSlot): Boolean {
+        val raw = verticalDesiredTop(anchorBaseline, v.lines, isAbove, metrics)
+        return abs(v.rect.top - raw) <= NOTE_GEOM_EPS
+    }
+    fun expandedSlotsFor(frame: Rect): List<VerticalSlot> {
+        // 远侧墨迹空隙与单区同口径（2026-12-22 用户定口）：见 [expandedFarInsets]。
+        val (frameLeftInset, frameRightInset) = expandedFarInsets(frame, bounds, metrics)
+        val result = ArrayList<VerticalSlot>(if (slotClass == NoteSlotClass.ADJACENT) 2 else 1)
+        if (slotClass == NoteSlotClass.ADJACENT) {
+            // 有锚定行的区（行侧区）保留 2026-12-22 的空框判据：扩出的空框横跨选区且
+            // 两侧通道都够不到原文时，它其实是正上 / 正下，相邻档不生成（真机「真正」）。
+            // 无锚定行的区（段间距 / 空行 / 页边距带）按**实际放下的框**判侧：空框横跨
+            // 选区不等于实框罩住选区（实框按选区缘留 1rem 后落在选区一侧）。
+            val frameSide = if (anchorLineOf(region, lines) >= 0) {
+                cornerSideOf(frame, ax1, ax2, gap, isAbove)
+            } else {
+                null
+            }
+            val sides = if (frameSide != null) {
+                listOf(frameSide)
+            } else if (frameSide == null && anchorLineOf(region, lines) >= 0) {
+                emptyList()
+            } else if (isAbove) {
+                listOf(NoteSide.ABOVE_RIGHT, NoteSide.ABOVE_LEFT)
+            } else {
+                listOf(NoteSide.BELOW_RIGHT, NoteSide.BELOW_LEFT)
+            }
+            for (assumed in sides) {
+                val geo = expandedSlot(
+                    frame, ink, assumed, anchorBaseline = anchorBaseline, estimated = estimated,
+                    anchorLeft = ax1, anchorRight = ax2,
+                    metrics = metrics, sizer = sizer,
+                    leftInset = frameLeftInset, rightInset = frameRightInset,
+                ) ?: continue
+                // 实框仍罩住选区（两侧通道都不压原文）时是正上 / 正下，相邻档不用。
+                val side = cornerSideOf(geo.rect, ax1, ax2, gap, isAbove) ?: continue
+                if (side != assumed) continue
+                result += VerticalSlot(side, geo.rect, geo.lines, expanded = true)
+            }
+        } else {
+            val side = if (isAbove) NoteSide.ABOVE else NoteSide.BELOW
+            val geo = expandedSlot(
+                frame, ink, side, anchorBaseline = anchorBaseline, estimated = estimated,
+                anchorLeft = ax1,
+                metrics = metrics, sizer = sizer,
+                leftInset = frameLeftInset, rightInset = frameRightInset,
+            ) ?: return result
+            result += VerticalSlot(side, geo.rect, geo.lines, expanded = true)
+        }
+        return result
+    }
+
+    val awayClamped = singleSlots.any { awayBaselineClamped(it) }
+    if (singleSlotsReady && awayClamped) {
+        // 单区放得下整句、只是推算基线落点被夹到远离原文的区外：尝试扩框对齐；
+        // 扩得出对齐的框就替换被夹的单区候选，扩不出则保留单区兜底（候选不丢）。
         val frame = expandNoteRegionFrame(
             ink = ink,
             regions = regions,
@@ -872,31 +935,36 @@ private fun addVertical(
             contentRight = contentRight,
             metrics = metrics,
             sizer = sizer,
+            anchorBaseline = anchorBaseline,
+            isAbove = isAbove,
         )
         if (frame != null) {
-            val side = if (slotClass == NoteSlotClass.ADJACENT) {
-                // 扩出来的框把选区整个罩在横向里面时，它其实是正上 / 正下：引线只能竖直
-                // 出去、两侧都画不出 L。相邻档一律不用（规则第 13 条），这个候选不生成，
-                // 由链上隔行的正上 / 正下接手（2026-12-22 真机 ch=373「真正」）。
-                cornerSideOf(frame, ax1, ax2, gap, isAbove)
-            } else {
-                if (isAbove) NoteSide.ABOVE else NoteSide.BELOW
-            }
-            if (side != null) {
-                // 远侧墨迹空隙与单区同口径（2026-12-22 用户定口）：见 [expandedFarInsets]。
-                val (frameLeftInset, frameRightInset) = expandedFarInsets(frame, bounds, metrics)
-                val geo = expandedSlot(
-                    frame, ink, side, anchorBaseline = anchorBaseline, estimated = estimated,
-                    anchorLeft = if (slotClass == NoteSlotClass.ADJACENT) null else ax1,
-                    metrics = metrics, sizer = sizer,
-                    leftInset = frameLeftInset, rightInset = frameRightInset,
-                )
-                if (geo != null) {
-                    cornerSlots += VerticalSlot(side, geo.rect, geo.lines, expanded = true)
-                }
+            val aligned = expandedSlotsFor(frame).filter { alignedSlot(it) }
+            if (aligned.isNotEmpty()) {
+                singleSlots.removeAll { awayBaselineClamped(it) }
+                singleSlots += aligned
             }
         }
+    } else if (!singleSlotsReady) {
+        val frame = expandNoteRegionFrame(
+            ink = ink,
+            regions = regions,
+            lines = lines,
+            start = region,
+            down = !isAbove,
+            x1 = ink.rects.minOf { it.left },
+            x2 = ink.rects.maxOf { it.right },
+            contentLeft = contentLeft,
+            contentRight = contentRight,
+            metrics = metrics,
+            sizer = sizer,
+            anchorBaseline = anchorBaseline,
+            isAbove = isAbove,
+        )
+        if (frame != null) singleSlots += expandedSlotsFor(frame)
     }
+    cornerSlots.clear()
+    cornerSlots.addAll(singleSlots)
 
     for (v in cornerSlots) {
         // 横向距离（2026-12-17 用户定口）：框与锚行选中墨迹隔开的像素换算成整 em，取整比较；
@@ -936,11 +1004,58 @@ private fun addVertical(
 }
 
 /**
+ * 竖直基线对齐期望的框顶（未夹取）：上方用**末行**基线、下方用**首行**基线，
+ * 由 [anchorBaseline] 与批注自己的行距反推。
+ */
+internal fun verticalDesiredTop(
+    anchorBaseline: Float,
+    boxLines: Int,
+    isAbove: Boolean,
+    metrics: NoteMetrics,
+): Float {
+    val baselineOffset = metrics.baselineInset +
+        if (isAbove) (boxLines - 1) * metrics.lineH else 0f
+    return anchorBaseline - baselineOffset
+}
+
+/**
+ * 框顶在 [area] 里的可落位区间 `(lowest top, highest top)`：
+ * 带底色 / 边框按整框行盒，透明框按字墨迹（§2.4，上下透明行距允许探出区外）。
+ */
+internal fun verticalTopBounds(
+    area: Rect,
+    boxLines: Int,
+    boxHeight: Float,
+    metrics: NoteMetrics,
+): Pair<Float, Float> {
+    val inset = if (metrics.framed) 0f else metrics.inkTopInset
+    val solidHeight = if (metrics.framed) boxHeight else metrics.inkHeight(boxLines)
+    val lo = area.top - inset
+    val hi = area.bottom - inset - solidHeight
+    return lo to max(lo, hi)
+}
+
+/** 基线对齐后的实际框是否完整落在 [area] 的可落位区间内（透明框按字墨迹，§2.4）。 */
+internal fun verticalAlignmentFits(
+    area: Rect,
+    anchorBaseline: Float,
+    boxLines: Int,
+    boxHeight: Float,
+    isAbove: Boolean,
+    metrics: NoteMetrics,
+): Boolean {
+    val (lo, hi) = verticalTopBounds(area, boxLines, boxHeight, metrics)
+    val raw = verticalDesiredTop(anchorBaseline, boxLines, isAbove, metrics)
+    return raw >= lo - NOTE_GEOM_EPS && raw <= hi + NOTE_GEOM_EPS
+}
+
+/**
  * 竖直位置的基线对齐（§3.4，2026-12-25 用户定口扩展）：上方用**末行**基线、下方用**首行**基线。
  * [anchorBaseline] 由调用方给：有锚定行的区用它自己行的基线（[estimated] = false，越界就近夹取）；
  * 无锚定行的区（段间距 / 空行 / 页边距带 / 扩展框）用推算行——区靠选区一侧的邻行按正文
  * 行距向外推一个行盒高（[verticalBaselineOf]），批注不贴原文、也不越过空白去贴对侧。
  * 推算基线够不着且落在对侧区外（区矮于一个行距）时回退贴原文一侧的区边（旧口径）。
+ * 透明框的落位边界按字墨迹（§2.4），上下透明行距允许探出区外。
  *
  * @return 框顶 y（已夹进区里）。
  */
@@ -953,17 +1068,11 @@ internal fun verticalTop(
     metrics: NoteMetrics,
     estimated: Boolean = false,
 ): Float {
-    val baselineOffset = metrics.baselineInset +
-        if (isAbove) (boxLines - 1) * metrics.lineH else 0f
-    val raw = anchorBaseline - baselineOffset
-    val hi = max(area.top, area.bottom - boxHeight)
-    if (estimated && raw > hi && !isAbove) return area.top
-    return raw.coerceIn(area.top, hi)
+    val raw = verticalDesiredTop(anchorBaseline, boxLines, isAbove, metrics)
+    val (lo, hi) = verticalTopBounds(area, boxLines, boxHeight, metrics)
+    if (estimated && raw > hi && !isAbove) return lo
+    return raw.coerceIn(lo, hi)
 }
-
-/** 框顶夹进区里：区比框矮时按区顶放（放不下已经在 [noteBoxFit] 里淘汰）。 */
-private fun clampTop(top: Float, height: Float, area: Rect): Float =
-    top.coerceIn(area.top, max(area.top, area.bottom - height))
 
 /** 区的锚定行：空行区 / 段间距区 / 页边距带没有锚定行（§3.4）。 */
 internal fun anchorLineOf(region: NoteBlankRegion, lines: List<NoteTextLine>): Int {

@@ -6052,6 +6052,46 @@ internal fun routeNoteArrow(
         // withoutUndrawableTail 本来就不动，照旧竖着进。
         // 角位与正上 / 正下之外，只有「单行选区 + 单行批注」的左右侧才省末折；多行 / 跨行
         // 与角位照旧保末折（角位本来就保不住，这里 false 与 12-07 之前一致）。
+        // 末折短到画不下箭头时先试一折 L 收成弧（规则第 11 条）：弧画得干净就保留竖段；
+        // 弧压到字 / 框时才退回下面的省末折（省完剩横段）。先试再省，否则 13px 左右的
+        // 竖段会被无条件省掉、竖段本可收成弧的机会丢失。
+        run {
+            val aim0 = rectUnion(if (targetInk.isEmpty()) inkRects else targetInk)
+            val row0 = target?.box ?: lineBoxes.firstOrNull {
+                it.top <= aim0.center.y && it.bottom >= aim0.center.y
+            } ?: aim0
+            val between0 = if (row0.center.y >= bubble.center.y) {
+                val lo = bubble.bottom
+                val hi = row0.top
+                if (hi <= lo) 0 else lineBoxes.count {
+                    it.center.y > lo + NOTE_GEOM_EPS && it.center.y < hi - NOTE_GEOM_EPS
+                }
+            } else {
+                val lo = row0.bottom
+                val hi = bubble.top
+                if (hi <= lo) 0 else lineBoxes.count {
+                    it.center.y > lo + NOTE_GEOM_EPS && it.center.y < hi - NOTE_GEOM_EPS
+                }
+            }
+            val tailLen0 = if (chosen.points.size == 3) {
+                val p = chosen.points[chosen.points.size - 2]
+                val q = chosen.points[chosen.points.size - 1]
+                sqrt((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y))
+            } else {
+                0f
+            }
+            if (cornerFamily && chosen.clear && chosen.points.size == 3 && between0 == 0 &&
+                tailLen0 >= ARROW_TAIL_LEG_MIN_PX && bubble.height >= shortTail
+            ) {
+                arrowArcFromElbow(
+                    chosen.points,
+                    bubbleEm,
+                    target?.index ?: EMPTY_ARROW_OBSTACLE_INDEX,
+                    drawnIndex,
+                    allowShort = true,
+                )?.let { return it }
+            }
+        }
         val keepTail = verticalArrow || (isSideArrow && !pureSingleLineSide)
         val trimmed = if (keepTail) chosen else chosen.withoutUndrawableTail(lineH)
         val tailTrimmed = trimmed.points.size < chosen.points.size

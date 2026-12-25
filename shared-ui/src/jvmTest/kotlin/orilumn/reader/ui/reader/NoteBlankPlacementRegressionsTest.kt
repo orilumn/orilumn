@@ -584,9 +584,18 @@ class NoteBlankPlacementRegressionsTest {
         assertFalse("不能退回小图标：$bubble", bubble.compact)
         val inkTop = bubble.topPx + m.inkTopInset
         val inkBottom = inkTop + m.inkHeight(bubble.maxLines)
+        // §2.4 / §3.4：透明框按推算基线（下一行基线 − 行盒高）落位，字墨迹顶可探出
+        // 段间距区上缘（上一行行侧区在 1099.5），但墨迹底不压下一行墨迹顶 1213.3。
+        val inferred = lines[1].baseline - lines[1].rect.height
+        assertEquals(
+            "框顶按推算基线落位（不是贴上一行行侧区）：top=${bubble.topPx}",
+            inferred - m.baselineInset,
+            bubble.topPx,
+            0.5f,
+        )
         assertTrue(
-            "字墨迹要落进段间距区 1157.0–1213.3（上一行行侧区在 1099.5）：top=$inkTop bottom=$inkBottom",
-            inkTop >= 1157f - 0.5f && inkBottom <= 1213.3f + 0.5f,
+            "字墨迹底不压下一行墨迹顶 1213.3：top=$inkTop bottom=$inkBottom",
+            inkTop >= 1092f - 0.5f && inkBottom <= 1213.3f + 0.5f,
         )
     }
 
@@ -637,9 +646,12 @@ class NoteBlankPlacementRegressionsTest {
             "框要落在版心上方（上边距带 ${m.edge}–100）：top=${bubble.topPx}",
             bubble.topPx >= m.edge - 0.5f,
         )
+        // §2.4：透明框的上下透明行距可探出上边距带，整框底可伸进版心上缘；
+        // 判据是字墨迹底不压版心上缘（推算基线 = 首行基线 − 行盒高 = 94）。
+        val inkBottom = bubble.topPx + m.inkTopInset + m.inkHeight(bubble.maxLines)
         assertTrue(
-            "框底贴版心上缘、不伸进版心：bottom=${bubble.topPx + bubble.heightPx}",
-            bubble.topPx + bubble.heightPx <= 100f + 0.5f,
+            "字墨迹底贴版心上缘、不压首行墨迹：inkBottom=$inkBottom",
+            inkBottom <= 100f + 0.5f,
         )
         assertTrue("横向在版心宽内：left=${bubble.leftPx}", bubble.leftPx >= 50f - 0.5f)
         assertTrue(

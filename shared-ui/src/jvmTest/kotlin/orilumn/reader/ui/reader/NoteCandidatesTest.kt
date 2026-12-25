@@ -830,6 +830,116 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `透明框按字墨迹落位，上下透明行距可探出无锚定行区`() {
+        // 方案 §2.4：透明框的放不放得下与落位边界只看字墨迹（solidRect），
+        // 行盒上下多出来的透明行距允许探出空白区外。
+        val m = NoteMetrics(NoteStyle.forBody(16f), framed = false)
+        val gapTop = 40f
+        val lineHeight = 40f
+        // 上方候选：邻行基线 − 行盒高 = 推算基线；框顶 = 推算基线 − 基线内缩。
+        val desiredTop = gapTop - m.inkTopInset
+        val neighborBaseline = desiredTop + m.baselineInset + lineHeight
+        val lines = listOf(
+            line(0f, 40f, blockId = 0, baseline = 40f),
+            line(60f, 100f, blockId = 1, index = 1, baseline = neighborBaseline),
+        )
+        val note = ink(rect(100f, 60f, 140f, 100f), charStart = 5, charEnd = 10)
+        val list = noteSlotCandidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 60f), lineIndex = 0)),
+            m,
+            sizer,
+        )
+        val c = list.first { it.regionKind == NoteRegionKind.PARAGRAPH_GAP && it.side.isAboveSlot }
+        assertEquals("基线对齐应允许框顶吃进上透明行距", desiredTop, c.rect.top, 0.01f)
+        assertEquals(
+            "字墨迹顶贴区上缘",
+            gapTop,
+            m.solidRect(c.rect, c.lines).top,
+            0.01f,
+        )
+    }
+
+    @Test
+    fun `段间距的推算基线探出区外时向上扩框对齐，不被区边夹掉`() {
+        // 真机 ch=373 id=320「多小？」几何（透明框）：段间距区高 56.3，一行旁注行盒高 56.85。
+        // 按字墨迹高虽能放进单区，推算基线对齐却要求墨迹顶探出 gapTop；上一行右侧的行侧区
+        // 纵向与段间距连续，扩成一个矩形框后仍可按推算基线落位。
+        val m = NoteMetrics(NoteStyle.forBody(57.22f), framed = false)
+        val lines = listOf(
+            NoteTextLine(
+                rect = rect(125f, 1092f, 493f, 1157f),
+                blockId = 184,
+                index = 0,
+                charFirst = 0,
+                charLast = 8,
+                baseline = 1140.3f,
+                inkTop = 1092f,
+                inkBottom = 1157f,
+                inkLeft = 127f,
+                inkRight = 465f,
+            ),
+            NoteTextLine(
+                rect = rect(125f, 1203f, 1715f, 1268f),
+                blockId = 186,
+                index = 1,
+                charFirst = 0,
+                charLast = 40,
+                baseline = 1251.3f,
+                inkTop = 1213.3f,
+                inkBottom = 1260.3f,
+                inkLeft = 127f,
+                inkRight = 1713f,
+            ),
+        )
+        val regions = listOf(
+            NoteBlankRegion(
+                id = 0,
+                kind = NoteRegionKind.LINE_SIDE,
+                rect = rect(465f, 1092f, 1715f, 1213.3f),
+                lineIndex = 0,
+                blockId = 184,
+            ),
+            NoteBlankRegion(
+                id = 1,
+                kind = NoteRegionKind.PARAGRAPH_GAP,
+                rect = rect(125f, 1157f, 1715f, 1213.3f),
+                lineIndex = 0,
+                blockId = 184,
+            ),
+        )
+        val note = NoteInk(
+            annotationId = 320L,
+            text = "多小？",
+            argb = 0,
+            rects = listOf(rect(1435.1f, 1203f, 1574.6f, 1268f)),
+            charStart = 30,
+            charEnd = 33,
+        )
+        val list = noteSlotCandidates(
+            note, lines, regions, m, sizer,
+            contentLeft = 125f, contentRight = 1715f,
+        )
+        val expanded = list.filter { it.regionId == 1 && it.expanded }
+        assertTrue("段间距单区基线被夹时应向上扩框：$list", expanded.isNotEmpty())
+        assertTrue(
+            "扩框后不应再留被夹掉基线的段间距单区候选：$list",
+            list.none { it.regionId == 1 && !it.expanded },
+        )
+        val inferred = lines[1].baseline - lines[1].rect.height
+        val expectedTop = inferred - m.baselineInset
+        for (c in expanded) {
+            assertTrue("扩框方向应在原文上方", c.side.isAboveSlot)
+            assertEquals("扩展框按推算行基线落位", expectedTop, c.rect.top, 0.05f)
+            assertTrue(
+                "字墨迹允许探出段间距区上缘，但不压上一行墨迹",
+                m.solidRect(c.rect, c.lines).top >= 1092f - 0.01f,
+            )
+        }
+    }
+
+    @Test
     fun `无锚定行的区推算行够不着时回退贴原文一侧区边`() {
         // 区矮于一个行距：推算基线落在区外，回退旧口径（贴原文一侧），不跳到对侧。
         val lines = listOf(

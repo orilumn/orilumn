@@ -3949,6 +3949,47 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `corner note with bubble bottom sunk into the ink row still draws the corner L`() {
+        // 真机 id=320「多小？」：角位 2px 竖缝从行盒量，框底沉进墨迹行 1px。旧守卫只认
+        // 「框底严格在墨迹顶上方」，目标被跳过、角位 L 交兜底画成横戳 / 直穿（违第 2 / 9 条）。
+        // 现在：横 stub 从框侧边中点出、竖段停在线墨迹顶外 2px（规则第 2 / 9 条）。
+        val small = rect(1433f, 1964f, 1481f, 2005f)
+        val mid = rect(1481f, 1964f, 1529f, 2005f)
+        val big = rect(1529f, 1964f, 1577f, 2005f)
+        val band = rect(1433f, 2008f, 1576f, 2012f)
+        val rowGlyphs = listOf(
+            rect(1290f, 1964f, 1338f, 2005f),
+            rect(1338f, 1964f, 1386f, 2005f),
+            rect(1386f, 1964f, 1433f, 2005f),
+            small, mid, big,
+            rect(1577f, 1964f, 1625f, 2005f),
+            rect(1625f, 1964f, 1673f, 2005f),
+        )
+        val arrow = routeNoteArrow(
+            bubble = rect(1490f, 1906f, 1602f, 1965f),
+            inkRects = listOf(small, mid, big),
+            glyphs = rowGlyphs,
+            lineH = 57f,
+            side = NoteSide.ABOVE_RIGHT,
+            lineBoxes = listOf(rect(0f, 1962f, 1840f, 2013f)),
+            targetInk = listOf(small, mid, big),
+            rowBoxEntry = true,
+            underlineBands = listOf(band),
+            pageLines = listOf(band),
+            cornerInk = listOf(small, mid, big),
+            marginSide = 0,
+            bubbleSolid = false,
+            halfGap = 14f,
+            noteLines = 1,
+        )
+        assertTrue("应画得出箭头：$arrow", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("横 stub 从框侧边出：$pts", 1490f, pts[0].x, 0.01f)
+        assertEquals("竖段停在线墨迹顶外 2px：$pts", 1962f, pts.last().y, 0.01f)
+        assertTrue("落点在框横向范围外：$pts", pts.last().x < 1490f)
+    }
+
+    @Test
     fun `highlight note still stops at the line box edge even with underline geometry`() {
         // 高亮标注没有「进行盒」的许可：即使传进来划线几何，也必须停在行盒边框上。
         val bubble = rect(140f, 220f, 420f, 260f)

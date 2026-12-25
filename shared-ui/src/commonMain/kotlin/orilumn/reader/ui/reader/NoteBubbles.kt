@@ -5775,8 +5775,9 @@ internal fun routeNoteArrow(
 
         for (t in targets) {
             val below = bubble.top >= t.glyph.bottom - NOTE_GEOM_EPS
-            val above = bubble.bottom <= t.glyph.top + NOTE_GEOM_EPS
-            if (!below && !above) continue
+            // 框底沉进所注字的墨迹行（角位 2px 竖缝从行盒量、行盒顶与墨迹顶差那一点）不再跳过目标：
+            // 横 stub 取框中点、竖段仍停得在线墨迹顶外，角位 L 照旧画得出来（规则第 2 条硬规定）；
+            // 画不干净时下面的量测照旧拒，交兜底。
             val yEntry = verticalEntryEdge(t.box, above = !below, noTouch = t.noTouch)
             // 走廊离选区角 0.5em = 半个字。**取整行的高**（[cornerRowEm]）：一行里「l」和「使」
             // 高矮差一截，取目标字自己的高会让同样缩进的批注画出不同长度的横段（引线规则第 4 条）。

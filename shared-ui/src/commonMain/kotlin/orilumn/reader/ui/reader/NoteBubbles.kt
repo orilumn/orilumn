@@ -4946,6 +4946,8 @@ internal fun routeNoteArrow(
         breakout: Boolean,
         corner: Boolean = false,
         marginLeg: Boolean = false,
+        /** 省略末折的横箭头（①'）：收尾只把框角那一折收成圆角，横段保持水平。 */
+        keepCorner: Boolean = false,
     ) {
         val seq = order++
         // 兜底顺序里「进了自己的框」「横穿自己那一行」排在最前面，而这两项只看两个矩形
@@ -4977,7 +4979,11 @@ internal fun routeNoteArrow(
             shortTail = if (verticalArrow) 0f else shortTail, lineBand = target.headBand,
         )
         if (measured == null) return
-        val path = if (marginLeg) measured.copy(marginLeg = true) else measured
+        val path = when {
+            marginLeg -> measured.copy(marginLeg = true)
+            keepCorner -> measured.copy(shortGapCorner = true)
+            else -> measured
+        }
         if (path.clear) {
             // 「怼在边的两头」的突破点（见 [ArrowEdgePoint.corner]）只是**最后手段**：
             // 已经有一条不怼角的通畅引线时，哪怕它更长也不换——端点贴着行的角，比多绕几十像素
@@ -4998,12 +5004,11 @@ internal fun routeNoteArrow(
     // 正左 / 正右、且框与原文同一行（2026-12-12 用户定口）：标准画法是**竖横竖**
     // （从框的上 / 下边竖着出、行间走廊横穿、再竖着落进目标字上 / 下边，两直角改弧线），
     // 由 [sideDirect] 的快路径直接构造；画得干净就按它收尾。
-    // **2026-12-23 用户定口（真机 ch373「原样。」id=10）：竖横竖画不干净时不再硬收弧**。
-    // 旧口径在这一遍禁止横出 / 横进（「贴着字头横着出」不算可选形状，真机「变化呢？」：
-    // 横线停在字顶上方、箭头朝左），于是选区不贴行末、行距又紧得没有行间走廊的几何
-    // 只剩末折太短的竖横竖，被收成一条弧垂到行下方的空白里。现在快路径画不出干净结果时，
-    // 枚举放开横出 / 横进：横竖横 / 横线接棒，横段走障碍（上标标记等）下方的缝，
-    // 箭头横着停在原文朝框那一侧的边上；快路径干净时仍按竖横竖，与 12-12 一致。
+    // **2026-12-25 用户定口：左右侧批注（行首 / 行末除外）只允许竖横竖**——2026-12-23 的
+    // 「横竖横 / 横线是标准画法」（旧⑤）作废，横线直送只留给行首 / 行末（③）。
+    // 末折因高亮、行距小画不下时按统一规则省略末折：横线末端画水平箭头、直接指向选区
+    // 近侧竖边框或其延长线（见 [sideDirect] 的①'）；适用于所有行间横穿后转末折的情形，
+    // 上下两侧同一把尺子。快路径画不干净时枚举照旧放开横出 / 横进兜底（箭头必画）。
     var vhvOnly = arrowSide == NoteSide.RIGHT || arrowSide == NoteSide.LEFT
     // 重测时要恢复的侧边出线高度（[select] 里可能把它清掉，见那段注释）。
     val sideY0 = preferSideY
@@ -5076,11 +5081,13 @@ internal fun routeNoteArrow(
     }
 
     /**
-     * ①③ 快路径：纯左 / 纯右 + 同一行，确定画法只有两种形状——
+     * ①③④ 快路径：纯左 / 纯右 + 同一行，确定画法——
      * 选区到行末 / 行首字且框整体在那一侧时画**横线**（③，新定口优先于旧锁；护栏：
      * 落点在目标字墨迹竖带内，12-12「变化呢？」的「横线停在字顶上方」几何不会由此产生）；
-     * 否则唯一合法形状是**竖横竖**（①，12-12 上午的锁）：框上 / 下边竖着出、行间走廊
-     * 横穿、目标字上 / 下边竖着进。两者都直接构造、走现有 [consider] 链量一次。
+     * 折行框走④；否则唯一合法形状是**竖横竖**（①，12-12 上午的锁）：框上 / 下边竖着出、
+     * 行间走廊横穿、目标字上 / 下边竖着进；末折画不下时省略末折、横线末端画水平箭头
+     * 指向近侧竖边框（①'，2026-12-25 统一规则，上下同一把尺子）。
+     * 都直接构造、走现有 [consider] 链量一次。
      *
      * @return true = [best] 已是通畅、画得下、不交叉的确定形状，调用方可当场收尾。
      */
@@ -5162,43 +5169,17 @@ internal fun routeNoteArrow(
             ) {
                 return true // ④ 已拿到通畅直线，不必再试①
             }
-            // ⑤ 横竖横 / 横线（2026-12-23 用户定口：左右侧横竖横是标准画法）：横段从框朝
-            // 原文那一侧的边直接横到目标字朝框那一侧的边上，不再先绕竖横竖。取点走目标字竖边
-            // 的 [edgePoints]（0.5em 带 + 障碍边 ±2px）：真机 ch373「原样。」id=10 的横线就
-            // 走 [10] 上标标记下方的缝（带心 885 被标记挡住，障碍边 891 通畅）。
-            // 画不干净才落回①竖横竖——行间有阻挡块一类横不过去的几何仍靠它接手。
-            val entryX5 = if (right) {
-                max(t.glyph.right, cornerAnchor.right)
-            } else {
-                min(t.glyph.left, cornerAnchor.left)
-            }
-            val h5 = t.glyph.height
-            val bandA5 = max(t.glyph.top, anchor.top + h5 * 0.5f)
-            val bandB5 = min(t.glyph.bottom, anchor.bottom - h5 * 0.5f)
-            for (p in edgePoints(
-                t.glyph.top, t.glyph.bottom, bandA5, bandB5,
-                floatArrayOf(bubble.center.y), t.obstacleRects, vertical = false,
-                breakoutAllowed = true,
-            )) {
-                val y = p.at
-                if (y < bubble.top - NOTE_GEOM_EPS || y > bubble.bottom + NOTE_GEOM_EPS) continue
-                rawX[0] = if (right) bubble.left else bubble.right
-                rawY[0] = y
-                rawX[1] = entryX5
-                rawY[1] = y
-                if (endpointsOutward(rawX, rawY, 2, exitEdge, entryEdge)) {
-                    consider(rawX, rawY, 2, t, breakout = p.breakout)
-                }
-            }
-            val b5 = best
-            if (b5 != null && b5.clear && b5.drawable && b5.crosses == 0 && !b5.corner &&
-                b5.bends == 0
-            ) {
-                return true // ⑤ 已拿到通畅横线，不必再试①
-            }
+            // 2026-12-25 用户定口：左右侧批注（行首 / 行末除外）只画竖横竖——旧⑤的
+            // 「横竖横 / 横线是标准画法」（2026-12-23）作废；横线直送只留给行首 / 行末的③。
             // ① 竖横竖：走廊取现行折点池（[ArrowTarget.gapYs]，按现行口径排好序）里落在
-            // 框纵向跨度外、且落在入口边外侧的那些 y；出 / 入的 x 取现行沿边取点的第一候选
-            // （对齐另一端、离角 0.5em）。逐条构造、逐条量，择优交给 [consider]。
+            // 框纵向跨度外的那些 y；出 / 入的 x 取现行沿边取点的第一候选（对齐另一端、离角
+            // 0.5em）。逐条构造、逐条量，择优交给 [consider]。
+            //
+            // 2026-12-25 用户定口：上下两侧同一把尺子。末折画不下时按统一规则省略末折——
+            // 横线末端画水平箭头、直接指向选区近侧竖边框（或它的延长线），横段停在边框外
+            // 2px（与 [stopOutsideInk] 同尺）；走廊不再要求落在入口边外侧。旧口径只认入口边
+            // 外侧的走廊：高亮铺满整行盒时上方那条缝永远被拒、下方缝永远放行，上下两样
+            // （真机 id=324：上方缝在行盒里被「末段必须从入口边外侧进」一票否决）。
             val alongLo = max(t.glyph.left, anchor.left + t.glyph.height * 0.5f)
             val alongHi = min(t.glyph.right, anchor.right - t.glyph.height * 0.5f)
             // 0.5em 取点区间反向（这条边放不下 1em 内缩）时，枚举把整条边按突破候选处理
@@ -5210,32 +5191,68 @@ internal fun routeNoteArrow(
             if (exitHi < exitLo - 0.01f || alongHi < alongLo - 0.01f) continue
             val entryX = clampInset(alongLo, alongHi, bubble.center.x)
             val exitX = clampInset(exitLo, exitHi, entryX)
+            val endX = if (right) {
+                max(t.glyph.right, cornerAnchor.right) + ARROW_NO_TOUCH_GAP_PX
+            } else {
+                min(t.glyph.left, cornerAnchor.left) - ARROW_NO_TOUCH_GAP_PX
+            }
             for (y in t.gapYs) {
                 val above = y < bubble.top - NOTE_GEOM_EPS
                 val down = y > bubble.bottom + NOTE_GEOM_EPS
                 if (above == down) continue // 走廊落在框的纵向跨度里：竖着出够不到
                 val entryY = verticalEntryEdge(t.box, above = above, noTouch = t.noTouch)
-                val ok = if (above) y < entryY - NOTE_GEOM_EPS else y > entryY + NOTE_GEOM_EPS
-                if (!ok) continue // 末段必须从入口边的外侧进
-                rawX[0] = exitX
-                rawY[0] = if (above) bubble.top else bubble.bottom
-                rawX[1] = exitX
-                rawY[1] = y
-                rawX[2] = entryX
-                rawY[2] = y
-                rawX[3] = entryX
-                rawY[3] = entryY
-                val m = simplifyInto(rawX, rawY, 4, ptsX, ptsY)
-                if (m < 2) continue
                 val edge = if (above) ARROW_EDGE_TOP else ARROW_EDGE_BOTTOM
-                if (!orthogonalShaped(ptsX, ptsY, m, false, false)) continue
-                if (!endpointsOutward(ptsX, ptsY, m, edge, edge)) continue
-                consider(ptsX, ptsY, m, t, breakout = false)
+                if (abs(y - entryY) >= shortTail - NOTE_GEOM_EPS) {
+                    // 末折画得下：走廊须落在入口边外侧、竖着进（规则第 9 条，旧口径）。
+                    val ok = if (above) y < entryY - NOTE_GEOM_EPS else y > entryY + NOTE_GEOM_EPS
+                    if (!ok) continue
+                    rawX[0] = exitX
+                    rawY[0] = if (above) bubble.top else bubble.bottom
+                    rawX[1] = exitX
+                    rawY[1] = y
+                    rawX[2] = entryX
+                    rawY[2] = y
+                    rawX[3] = entryX
+                    rawY[3] = entryY
+                    val m = simplifyInto(rawX, rawY, 4, ptsX, ptsY)
+                    if (m < 2) continue
+                    if (!orthogonalShaped(ptsX, ptsY, m, false, false)) continue
+                    if (!endpointsOutward(ptsX, ptsY, m, edge, edge)) continue
+                    consider(ptsX, ptsY, m, t, breakout = false)
+                } else {
+                    // 走廊贴着出框的那条边（≤2px）就是「平行影子」（10-31 / 12-18 定口：
+                    // 横段沿框底 / 框顶平行抹过去像框下多一条影子）——①' 不走它，交回枚举
+                    // 另找出路（finish 的 legOffBubble 对完整竖横竖仍管用，这里只挡①'）。
+                    // 走廊必须离目标字的墨迹带至少 1px（进的那一侧）：退化走廊（估计中线
+                    // 正好落在字顶 / 字底上）会让横段贴着字头 / 字脚抹过去——量测只认「穿进去」，
+                    // 贴边算干净，这里自己挡一道。真缝里的走廊（id=324：离字头 7.5px）不受影响。
+                    val exitEdge = if (above) bubble.top else bubble.bottom
+                    if (abs(y - exitEdge) <= 2f) continue
+                    val clearOfGlyph = if (above) y <= t.glyph.top - 1f else y >= t.glyph.bottom + 1f
+                    if (!clearOfGlyph) continue
+                    // 末折画不下：省略末折，横线末端画水平箭头指向近侧竖边框。框角那一折
+                    // 收尾时保留成圆角（[ArrowPath.shortGapCorner]），横段保持水平。
+                    rawX[0] = exitX
+                    rawY[0] = if (above) bubble.top else bubble.bottom
+                    rawX[1] = exitX
+                    rawY[1] = y
+                    rawX[2] = endX
+                    rawY[2] = y
+                    val m = simplifyInto(rawX, rawY, 3, ptsX, ptsY)
+                    if (m < 2) continue
+                    if (!orthogonalShaped(ptsX, ptsY, m, false, true)) continue
+                    val entryEdge = if (right) ARROW_EDGE_RIGHT else ARROW_EDGE_LEFT
+                    if (!endpointsOutward(ptsX, ptsY, m, edge, entryEdge)) continue
+                    consider(ptsX, ptsY, m, t, breakout = false, keepCorner = true)
+                }
             }
         }
         val b = best
+        // 收尾认的形状：直线（③④）、完整竖横竖（①，rawBends=2）、省略末折的竖横
+        // （①'，rawBends=1 且横着收尾——2026-12-25 用户定口的统一末折规则）。
         return b != null && b.clear && b.drawable && b.crosses == 0 && !b.corner &&
-            (b.bends == 0 || b.rawBends == 2)
+            (b.bends == 0 || b.rawBends == 2 ||
+                (b.rawBends == 1 && abs(b.points.last().y - b.points[b.points.size - 2].y) < 0.01f))
     }
 
     /** 一组「出口 × 入口」：直线能走就直线，走不通再按折数由少到多试正交折线。 */

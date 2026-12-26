@@ -914,6 +914,25 @@ private fun addVertical(
             } else {
                 listOf(NoteSide.BELOW_RIGHT, NoteSide.BELOW_LEFT)
             }
+            // 单区放不下、串区框横向与锚行选中墨迹重叠：框已伸进隔行那条行带，
+            // 引线竖直出去，只生成正上 / 正下（角位只在相邻空白区生成，§3.1；
+            // 隔行只有上下）。正上 / 正下不留横向 1rem，框宽按整框宽折行
+            // （右边距并入计算）。单区已放得下、只为基线对齐扩框时仍走角位。
+            // 竖直放不下时退回角位（下面原逻辑）。
+            if (!singleSlotsReady && frame.left < ax2 && frame.right > ax1 &&
+                cornerSideOf(frame, ax1, ax2, gap, isAbove) != null
+            ) {
+                val vSide = if (isAbove) NoteSide.ABOVE else NoteSide.BELOW
+                val vGeo = expandedSlot(
+                    frame, ink, vSide, anchorBaseline = anchorBaseline, estimated = estimated,
+                    anchorLeft = ax1,
+                    metrics = metrics, sizer = sizer,
+                    leftInset = frameLeftInset, rightInset = frameRightInset,
+                )
+                if (vGeo != null) return listOf(
+                    VerticalSlot(vSide, vGeo.rect, vGeo.lines, expanded = true),
+                )
+            }
             for (assumed in sides) {
                 val geo = expandedSlot(
                     frame, ink, assumed, anchorBaseline = anchorBaseline, estimated = estimated,

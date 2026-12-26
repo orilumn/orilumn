@@ -436,9 +436,27 @@ private fun conflicts(
     val a = if (sameRegion) rect else metrics.solidRect(rect, candidate.lines)
     val b = if (sameRegion) other.rect else metrics.solidRect(other.rect, other.lines)
     if (noteRectsConflict(a, b, metrics.marginX, noteGapY(metrics))) return true
-    if (overlapsWithEps(a, other.corridor.at(other.rect))) return true
-    if (overlapsWithEps(candidate.corridor.at(rect), b)) return true
+    if (corridorBlocks(other.corridor.at(other.rect), a, other.side == NoteSide.ABOVE || other.side == NoteSide.BELOW)) return true
+    if (corridorBlocks(candidate.corridor.at(rect), b, candidate.side == NoteSide.ABOVE || candidate.side == NoteSide.BELOW)) return true
     return false
+}
+
+/**
+ * 通道被框挡住的判据：引线只走通道里的一条线（竖直通道取一个 x、横向通道取一个 y），
+ * 框只占通道的一部分宽度时，空余部分仍能走线，不算挡住；只有框把通道横贯方向
+ * 整个盖住（竖直通道盖满 x、横向通道盖满 y），才算挡住。
+ */
+private fun corridorBlocks(corridor: Rect, box: Rect, vertical: Boolean): Boolean {
+    if (vertical) {
+        return box.top < corridor.bottom - NOTE_GEOM_EPS &&
+            corridor.top < box.bottom - NOTE_GEOM_EPS &&
+            box.left <= corridor.left + NOTE_GEOM_EPS &&
+            box.right >= corridor.right - NOTE_GEOM_EPS
+    }
+    return box.left < corridor.right - NOTE_GEOM_EPS &&
+        corridor.left < box.right - NOTE_GEOM_EPS &&
+        box.top <= corridor.top + NOTE_GEOM_EPS &&
+        box.bottom >= corridor.bottom - NOTE_GEOM_EPS
 }
 
 /** 两个矩形是否真的交叠（只碰边不算）。 */

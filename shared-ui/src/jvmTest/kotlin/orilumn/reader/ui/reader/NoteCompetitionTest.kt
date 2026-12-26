@@ -354,6 +354,32 @@ class NoteCompetitionTest {
     }
 
     @Test
+    fun `竖直通道只被部分占住时仍能落位`() {
+        // 上方那条的竖直通道（704.5–932）只被下方已放框（右缘 763.7）占住左段，
+        // 空余部分（763.7–932）仍能竖直走线，不算挡住（真机 ch=373：上方隔两行
+        // 的空白左边是「这种弹性该如何理解呢？」那一行）。
+        val upper = region(id = 0, rect = Rect(704.5f, 690f, 1052f, 745.8f))
+        val lower = region(id = 1, rect = Rect(374.3f, 735f, 1052f, 788f))
+        val upperC = candidate(
+            1L, Rect(704.5f, 704.4f, 1003.9f, 737.5f), side = NoteSide.ABOVE, regionId = 0,
+            corridor = Rect(704.5f, 737.5f, 932f, 761.5f),
+        )
+        val lowerC = candidate(
+            2L, Rect(374.3f, 746.4f, 763.7f, 779.5f), side = NoteSide.ABOVE, regionId = 1,
+            corridor = Rect(374.3f, 779.5f, 763.7f, 803.5f),
+        )
+        val notes = listOf(
+            NoteInk(annotationId = 1L, text = "相邻批注左右留引线空间。", argb = 0, rects = listOf(Rect(651.6f, 822f, 932f, 864f))),
+            NoteInk(annotationId = 2L, text = "x轴要加权重，否则太容易隔行了。", argb = 0, rects = listOf(Rect(307.2f, 822f, 370.2f, 864f))),
+        )
+        val placed = assignNoteSlots(
+            notes, mapOf(1L to listOf(upperC), 2L to listOf(lowerC)), listOf(upper, lower), metrics,
+        )
+        assertEquals("两条都要放下", setOf(1L, 2L), placed.keys)
+        assertEquals("上方隔两行仍落位", upperC.rect, placed.getValue(1L).rect)
+    }
+
+    @Test
     fun `扩展框与已放批注冲突时按长优先裁决，挤掉的走自己的次优`() {
         // 区 0 窄，只放得下短批注的单区框；长批注只有跨区扩展框，框正压着短批注。
         // §4.1 长优先：扩展框占位，短批注被挤到区 1 的次优（2026-12-17 用户定口）。

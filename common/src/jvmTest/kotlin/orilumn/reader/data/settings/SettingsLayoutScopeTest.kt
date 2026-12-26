@@ -51,7 +51,8 @@ class SettingsLayoutScopeTest {
         "highlightDefaultSlot", "underlineDefaultSlot",
         // 浮动菜单记住的上次类别 / 划线线型：纯菜单偏好，不影响版面。
         "annotationLastKind", "annotationLastLineStyle",
-        // 旁注框的描边 / 底色 / 文字用色只改像素（横向内缩恒定，见方案 §8.4）。
+        // 旁注框的描边 / 底色 / 文字用色：不进整书版式判定。描边 / 底色跨有无边界时嵌入字的
+        // 横向内缩变（方案 §8.3），但那是章级版式（引擎按章作废，见方案 §8.4），整书判定仍须相等。
         "noteBorder", "noteBackground", "noteTextSameColor",
         // 开书探针的只读读数：只给面板显示，不参与渲染。
         "probeIndent", "probeLineSpacing", "probeParagraphSpacing", "probeLetterSpacing",

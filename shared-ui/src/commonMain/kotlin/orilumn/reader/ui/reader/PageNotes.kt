@@ -436,7 +436,7 @@ internal fun computePageNotes(
     // 表格整体暂时没有只读几何入口（D-29 前置），先不传。
     // 折叠所有批注时整页只有小图标：图标只认「这段原文的右下角」，四类障碍、逐字墨迹、
     // 行的块序号一概用不上 —— 全部跳过（这是本页最贵的一笔几何）。
-    // 本页逐字墨迹只量一次：布点障碍横向收到首末字墨迹、正右 / 正左从它量 1em，
+    // 本页逐字墨迹只量一次：布点障碍横向收到首末字墨迹、正右 / 正左从它量 1rem，
     // 箭头避让也用同一份（同一个字一个框）。
     val pageGlyphs = if (collapseAll) {
         emptyList()
@@ -484,8 +484,8 @@ internal fun computePageNotes(
             contentTop = contentTop,
         )
     }
-    // 本页**所有**划线标注的落墨带（不只是有批注的那几条）：引线不得压在上面，
-    // 行间中线也得按它们的下缘量——波浪线比字墨迹低一截，只按墨迹量，
+    // 本页**所有**划线标注的落墨带（不只是有批注的那几条）：引线可以穿过去，但行间中线
+    // 仍得按它们的下缘量——波浪线比字墨迹低一截，只按墨迹量，
     // 横穿的中线正好落在波峰上（2026-10-31 真机「函数体」）。
     val annotationLines = if (collapseAll) {
         emptyList()
@@ -608,7 +608,8 @@ internal fun computePageNotes(
                     rowBoxEntry = a.kind == AnnotationKind.Underline,
                     charStart = a.charStart,
                     charEnd = a.charEnd,
-                    // 划线自己的落墨带：引线要绕开它，折叠态下小图标还要**贴着它右端居中**
+                    // 划线自己的落墨带：行间中线按它量（引线可以穿），箭头指向它时停在外侧；
+                    // 折叠态下小图标还要**贴着它右端居中**
                     // （§1.6）——只有划线类才有这段几何，高亮直接返回空，代价可忽略。
                     underlineRects = pageAnnotationLineRects(
                         drawer = drawer,

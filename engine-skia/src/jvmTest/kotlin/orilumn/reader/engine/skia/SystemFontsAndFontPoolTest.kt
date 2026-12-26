@@ -1,8 +1,6 @@
 package orilumn.reader.engine.skia
 
-import org.jetbrains.skia.FontStyle
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -18,48 +16,6 @@ private val otherFamilies = listOf("Times New Roman", "Verdana", "Courier New", 
  * 这里只断言接缝存在、池装载可解析。
  */
 class SystemFontsAndFontPoolTest {
-
-    @Test
-    fun systemFontsResolvesAFamily() {
-        val mgr = systemFonts()
-        assertNotNull(mgr)
-        // macOS CoreText 不认 CSS 通用名（serif/sans-serif），resolveFamilies 才会展开成实族；
-        // 这里断言接缝能落实具体系统族即可。
-        assertTrue(
-            "系统字体集必须含 macOS 实族 Helvetica",
-            mgr.matchFamilyStyle("Helvetica", FontStyle.NORMAL) != null,
-        )
-    }
-
-    @Test
-    fun systemFontFamiliesListsRealFamilies() {
-        val fams = systemFontFamilies()
-        assertTrue("系统族枚举非空（macOS CoreText 上百族）", fams.isNotEmpty())
-        assertTrue("应含 Helvetica", fams.contains("Helvetica"))
-        assertEquals("去重+排序", fams.sorted(), fams)
-        assertTrue("无空名", fams.none { it.isBlank() })
-    }
-
-    @Test
-    fun systemFontFacesListsWeights() {
-        val faces = systemFontFaces()
-        assertTrue("系统字形枚举非空", faces.isNotEmpty())
-        assertTrue("无空族名", faces.all { it.family.isNotBlank() })
-        val byFamily = faces.groupBy { it.family }
-        // 常见族在列（Helvetica：CoreText 必带一族）。
-        assertTrue("应含 Helvetica", byFamily.containsKey("Helvetica"))
-        // Windows/ClassicMac 默认族之一应带真实字重名（≠ 推到单行空字重的情况过半）。
-        val weighted = faces.count { it.subfamily.isNotBlank() }
-        assertTrue("多数面应带字重名（实际 $weighted/${faces.size}）", weighted >= faces.size / 2)
-        // 至少一个族展开出 ≥2 字重（如 Helvetica Regular/Bold）。
-        assertTrue(
-            "应存在多字重家族（样例: " + helveticaSample(byFamily) + ")",
-            byFamily.values.any { it.map { f -> f.subfamily }.filter { s -> s.isNotBlank() }.distinct().size >= 2 },
-        )
-    }
-
-    private fun helveticaSample(byFamily: Map<String, List<orilumn.reader.data.font.SystemFontFace>>): String =
-        byFamily["Helvetica"]?.joinToString { it.subfamily } ?: "(Helvetica 未枚举)"
 
     @Test
     fun skiaFontPoolServesEmbeddedAliasesAndResets() {

@@ -14,8 +14,10 @@ import orilumn.reader.engine.text.TypographicProfile
  * 这些只有用户层知道（引擎不认主题纸色、也不该复制一份 `NOTE_BUBBLE_*`）。引擎只负责把这里
  * 算好的 [NoteEmbedStyle] 落成行内 `ComputedStyle` 交给字符流。
  *
- * 与覆盖层同一口派生（`PageOverlay` 的 `noteInkArgb` / `drawNoteBubbles`）：
- * 读者关掉底色 / 描边时只少那两个像素，横向内缩恒定（方案 §8.4）⇒ 开关不改版面。
+ * 颜色与覆盖层同一口派生（`PageOverlay` 的 `noteInkArgb` / `drawNoteBubbles`）；**横向内缩
+ * 不同**（2026-12-26 修订，方案 §8.3）：有底色或描边时才留内缩，两者都无时归零——跨这条
+ * 边界改断行 ⇒ 版式指纹变 ⇒ 章级重排（阅读面在开关跨边界时作废全部有批注的章，见
+ * `BookDocumentController.invalidateAllNoteChapters`）。
  */
 internal fun noteEmbedStyleOf(
     settings: ReaderSettings,
@@ -56,16 +58,20 @@ internal fun noteEmbedStyleOf(
         },
         borderWidthPx = if (settings.noteBorder) NOTE_EMBED_BORDER_DP * density else 0f,
         radiusPx = NOTE_EMBED_RADIUS_DP * density,
-        // 横向内缩恒定：有无底色 / 描边都一样，开关不改变断行（方案 §8.4）。
-        padPx = fontPx * NOTE_BUBBLE_PAD_RATIO,
+        // 横向内缩：有底色或描边才留（视觉缝靠盒撑出来）；两者都无时归零，批注字直接贴正文。
+        // 跨这条边界改断行 ⇒ 版式指纹变 ⇒ 章级重排（方案 §8.3，2026-12-26 修订）。
+        padPx = if (settings.noteBorder || settings.noteBackground) {
+            fontPx * NOTE_BUBBLE_PAD_RATIO
+        } else {
+            0f
+        },
     )
 }
 
 /**
  * 一章的批注 → 嵌入表（原书锚点 + 派生样式），**去掉空批注**（只有高亮 / 划线的标注不嵌入）。
  *
- * 文字先按正文同一套归一化折叠空白（方案 §4）：批注是读者敲的一段话，换行与连续空格在正文里
- * 没有意义，留着会变成断行机会与实际字位，跟旁边正文不是一个口径。
+ * 文字先按正文同一套归一化折叠普通空白；用户写入的硬换行（含首尾）保留，继续参与正文断行。
  */
 internal fun noteEmbedSpecsOf(
     annotations: List<Annotation>,
@@ -117,14 +123,20 @@ internal fun noteEmbedSpecsOf(
     return out
 }
 
-/** 批注文字归一：折叠全部空白为单个空格、去首尾；全空 → null（不嵌入）。 */
+/** 批注文字归一：折叠普通空白、保留硬换行（含内容首尾）；全空白 → null（不嵌入）。 */
 internal fun normalizeNoteText(note: String?): String? {
     if (note.isNullOrEmpty()) return null
     val sb = StringBuilder(note.length)
     var pendingSpace = false
     for (c in note) {
+        if (c == '\n') {
+            // 换行两侧的普通空白不再产生字位；连续换行仍保留，形成空行。
+            pendingSpace = false
+            sb.append('\n')
+            continue
+        }
         if (c.isWhitespace()) {
-            pendingSpace = sb.isNotEmpty()
+            pendingSpace = sb.isNotEmpty() && sb.last() != '\n'
             continue
         }
         if (pendingSpace) {
@@ -133,7 +145,15 @@ internal fun normalizeNoteText(note: String?): String? {
         }
         sb.append(c)
     }
-    return sb.toString().ifEmpty { null }
+    // 不使用 trim()：嵌入正文时，内容首尾的硬换行也是用户写入的版式。
+    // 循环已去掉首尾普通空白；纯空白（含仅换行）仍视为没有批注。
+    return sb.toString().ifBlank { null }
+}
+
+/** 保存批注：去首尾普通空白、保留硬换行；全空白 → null（不保存）。 */
+internal fun noteTextForSave(note: String?): String? {
+    if (note.isNullOrEmpty()) return null
+    return note.trim { it.isWhitespace() && it != '\n' }.ifBlank { null }
 }
 
 /** 描边色相对标注色的不透明度（与覆盖层 `drawNoteBubbles` 的 0.5 同式）。 */

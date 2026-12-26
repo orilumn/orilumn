@@ -39,7 +39,14 @@ internal fun noteBubblePlacements(
     if (noteInk.isEmpty()) return emptyList()
     val startMark = TimeSource.Monotonic.markNow()
     noteArrowRouteTries = 0
-    val metrics = NoteMetrics(noteStyle, framed = noteFramed)
+    val metrics = NoteMetrics(
+        noteStyle,
+        framed = noteFramed,
+        // 墨迹带按真实字体度量算（半行距居中），量画同源；尺子量不到才回落常量。
+        fontBoxPx = noteTextSizer.fontBoxPx(noteStyle.fontPx),
+        ascentPx = noteTextSizer.fontAscentPx(noteStyle.fontPx),
+        bodyPx = fontPx.coerceAtLeast(1f),
+    )
     val body = fontPx.coerceAtLeast(1f)
     val small = metrics.em
     val lineH = metrics.lineH
@@ -123,6 +130,9 @@ internal fun noteBubblePlacements(
         contentBottom = contentBottom,
         bodyEm = body,
         minHeight = regionMinH,
+        // 上下边距带（2026-12-23 用户定口）：横向取版心宽，两侧角条属左右边距。
+        contentLeft = contentLeft,
+        contentRight = contentRight,
     )
     val regionsMs = startMark.elapsedNow().inWholeMilliseconds
 
@@ -137,6 +147,7 @@ internal fun noteBubblePlacements(
                 note.annotationId to noteSlotCandidates(
                     note, lines, regions, metrics, sizer,
                     contentLeft = contentLeft, contentRight = contentRight,
+                    bounds = blankBounds,
                 )
             }
         }.awaitAll().toMap()
@@ -148,8 +159,7 @@ internal fun noteBubblePlacements(
     }
     val candMs = startMark.elapsedNow().inWholeMilliseconds - regionsMs
 
-    val evictedBy = HashMap<Long, Long>()
-    val placed = assignNoteSlots(ordered, candidatesByNote, regions, metrics, evictedBy)
+    val placed = assignNoteSlots(ordered, candidatesByNote, regions, metrics)
     val assignMs = startMark.elapsedNow().inWholeMilliseconds - regionsMs - candMs
 
     val routeMark = TimeSource.Monotonic.markNow()
@@ -180,7 +190,6 @@ internal fun noteBubblePlacements(
         lines = lines,
         metrics = metrics,
         compactById = baseOut.associate { it.annotationId to it.compact },
-        evictedById = evictedBy,
     )
 
     // 引线沿用《新版批注与引线规则》的 12 条：直线 / 折线 / 弧线与避障、行间中线、
@@ -258,6 +267,7 @@ internal fun noteBubblePlacements(
             cornerInk = cornerInk,
             marginSide = marginSide,
             bubbleSolid = noteFramed,
+            halfGap = interlineHalfGap(lines),
             trace = arrowTrace,
         )
         if (arrow != null) drawn += arrow
@@ -302,7 +312,6 @@ private fun logNotePlacementDebug(
     lines: List<NoteTextLine>,
     metrics: NoteMetrics,
     compactById: Map<Long, Boolean>,
-    evictedById: Map<Long, Long> = emptyMap(),
 ) {
     fun f(v: Float): String = ((v * 10f).roundToInt() / 10f).toString()
     fun r(rect: Rect): String = "(${f(rect.left)},${f(rect.top)},${f(rect.right)},${f(rect.bottom)})"
@@ -356,8 +365,7 @@ private fun logNotePlacementDebug(
             val rule = if (chain.isEmpty()) {
                 "整页没有整句放得下的合法候选（空白区不足 / 分类不匹配）→ 退小图标"
             } else {
-                "候选链 ${chain.size} 个都在单区竞争或扩展框裁决中失败 → 退小图标" +
-                    (evictedById[id]?.let { "；曾被 #$it 按 §4.1 竞争挤掉" } ?: "")
+                "候选链 ${chain.size} 个都在单区竞争中没放下 → 退小图标"
             }
             Logger.d(
                 "Orilumn.NOTE",
@@ -473,10 +481,7 @@ private fun logNotePlacementDebug(
 
         val reason = buildString {
             append("按排序规则命中第 ${if (index >= 0) index + 1 else 1} 个候选")
-            if (index > 0) append("（前 $index 个候选在竞争中未放下）")
-            evictedById[id]?.let {
-                append("；曾落位、被 #$it 按 §4.1 竞争（长→原文顺序→id）挤掉，沿候选链重找")
-            }
+            if (index > 0) append("（前 $index 个候选在竞争中没放下，已删掉、后面的依次顶上来）")
             if (movedByPack) {
                 append("；同区竞争：全放得下按原文位置（上→下、左→右）排位，" +
                     "放不下才按最多条数→长优先→id；避让后位置调整为 ${r(choice.rect)}")
@@ -487,23 +492,24 @@ private fun logNotePlacementDebug(
             choice.expanded ->
                 "单区候选放完/放不下 → 扩展框（逐个串连续空白区，最多串到整句放得下；" +
                     "顶满版心的行切断连续性、仅页边距可扩展时不串，§3.5）；" +
-                    "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id；占住别人的 1em 通道" +
+                    "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id；占住别人的 1rem 通道" +
                     "同样算冲突，§4.3），赢家占位、输家回自己的候选链找次优"
             choice.slotClass == NoteSlotClass.SIDE ->
                 (if (isDemotedRight(choice))
                     "右侧单区放不下整句、只剩扩展框 → 扩展框让位：排到相邻/隔行之后，" +
                         "没有更近位置才兜底；"
+                 else if (choice.sidePrefRank < NOTE_SIDE_NO_PREF_DEV_CHARS)
+                    "${if (choice.side == NoteSide.LEFT) "左" else "右"}侧位优先档 ${choice.sidePrefRank} 压过相邻/隔行，不论距离；"
                  else
-                    "${if (choice.side == NoteSide.LEFT) "左" else "右"}侧位优先于相邻/隔行；") +
-                    "距离按字数=${choice.charDistance}，侧位优先档=${choice.sidePrefRank}" +
-                    "（原文贴行首左侧优先 / 贴行末右侧优先，整行选区同档取右，其他情况看距离，不论距离排先；" +
-                    "右侧优先只在右侧单区放得下整句时成立，只能扩框时作废、由距离接手），" +
+                    "${if (choice.side == NoteSide.LEFT) "左" else "右"}侧位不获优先（偏离 ≥$NOTE_SIDE_NO_PREF_DEV_CHARS），与相邻/隔行同场比远近；") +
+                    "距离按字数=${choice.charDistance}；整行选区两侧同贴边同档取右；" +
+                    "右侧硬优先只在右侧单区放得下整句时成立，只能扩框时作废、由距离接手；" +
                     "同距右优先左；" +
-                    "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（1em 放不下整句的回退）" else "1em（透明框折算到可见字缘）"}"
+                    "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（不贴行首 / 行末，或 1rem 放不下整句的回退）" else "1rem（透明框折算到可见字缘）"}"
             choice.slotClass == NoteSlotClass.ADJACENT ->
                 "${if (choice.side.isAboveSlot) "上" else "下"}方相邻（首行基准行距=${choice.lineDistance}）压过隔行；" +
                     "同距上优先下、右优先左、与原文 x 轴重叠大优先；" +
-                    "角位横向近侧从空白区可见边界留 1em"
+                    "角位横向近侧从空白区可见边界留 1rem"
             else ->
                 "${if (choice.side.isAboveSlot) "上" else "下"}方隔行按首行基准行距=${choice.lineDistance}；" +
                     "同距上优先下；横向与原文重叠大优先；留白从空白区可见边界量"

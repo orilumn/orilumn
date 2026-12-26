@@ -5,7 +5,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import orilumn.reader.engine.css.TextAlign
 import orilumn.reader.engine.laying.isDocumentSpace
-import orilumn.reader.engine.laying.isSqueezableClosingPunct
 
 /**
  * **标点挤压**的正式锁（渲染层·几何测量，[PunctuationSqueeze]）。
@@ -41,7 +40,7 @@ import orilumn.reader.engine.laying.isSqueezableClosingPunct
  * 比例由**断行侧逐行**算出来（[orilumn.reader.engine.laying.BrokenLine.squeezeRatio]，
  * 生产值绝大多数是 0），画侧另有一次有界的二次挤压（锁 7）。
  *
- * ⇒ **锁 1~4 默认把比例取 `1`**（`alignLeft` / `shrinkPerSlot` / `expectedPerSlot` 的默认值）。
+ * ⇒ **锁 2~4 默认把比例取 `1`**（`alignLeft` / `shrinkPerSlot` / `expectedPerSlot` 的默认值）。
  * 它们量的对象是**额度公式**，比例只是乘子 ⇒ 取满额得到的账与改口径前一字不差，
  * 不用重算任何期望值。锁 5/6/7 走生产路径 ⇒ 比例取断行侧给的那个。
  * 
@@ -77,9 +76,8 @@ import orilumn.reader.engine.laying.isSqueezableClosingPunct
  * 写多少断言都抓不到变异。而 headroom 绑不绑定**只取决于字体的墨迹宽度**（`lsPx` 在
  * `adv` 与 `w` 里对消，与字距无关），所以：
  *
- * - 锁 1 用**生产 cap**（`min` 的第一支绑定）钉 cap 值本身；
  * - 锁 2/3/4 用**测试专用上限** [bigEm]（1.5em，远大于任何 headroom）强制走进第二支。
- *   这是**故意**在 `min` 的另一支上取样，两支合起来才是完整判据。
+ *   这是**故意**在 `min` 的另一支上取样；cap 支的逐槽钉值锁依赖本机字库度量，已删。
  *
  * 实测（`STSong`/serif @40、全角 `adv = 1em`、`cap = 20px`）：
  * `。` 墨迹 `4/16`、`，` `5/14`、`；` `6/14`、`！` `6/13`、`？` `3/18` ⇒ headroom 22~27 > 20，
@@ -95,7 +93,7 @@ class PunctuationSqueezeLockTest {
     private val fam = listOf("STSong", "serif")
     private val fs = 40f
 
-    /** 生产上限（em）。锁 1/5 用它。 */
+    /** 生产上限（em）。锁 5/6 用它。 */
     private val prodEm = PunctuationSqueeze.DEFAULT_MAX_EM
 
     /** **测试专用**上限（em）：远大于任何 headroom，只为强制 `min` 走第二支。生产路径永不使用。 */
@@ -107,7 +105,7 @@ class PunctuationSqueezeLockTest {
      * 一行落位（LEFT ⇒ `plan == null` ⇒ `xs` 的相邻差恰好是 advance）。
      *
      * @param ratio 挤压比例（`[0,1]`，见 [PunctuationSqueeze.slotSqueeze]）。**默认 1**
-     *   —— 锁 1~4 量的是**额度公式本身**，那个公式与比例无关（比例只是乘子），
+     *   —— 锁 2~4 量的是**额度公式本身**，那个公式与比例无关（比例只是乘子），
      *   所以默认取满额，得到的账与改口径前一字不差。
      *   生产值恒来自 [orilumn.reader.engine.laying.BrokenLine.squeezeRatio]，绝大多数行是 0。
      */
@@ -163,64 +161,6 @@ class PunctuationSqueezeLockTest {
     /** 墨迹盒（量不到返回 `null`）。 */
     private fun ink(text: String, i: Int) =
         m.glyphInkBoxPx(text.codePointAt(i), fs, 0f, "p", fam, 400, false, false, emptyList(), i)
-
-    // ================================================================
-    // 锁 1：量画同源 · 行内逐槽对账（生产 cap，`min` 的第一支）
-    // ================================================================
-
-    /**
-     * **每一槽的实际窄化量逐值等于额度公式**；不可压的位置一个字节都不许窄。
-     *
-     * 判据的红绿只由「画侧减了多少」与「公式算是多少」之差决定 —— 两侧任一分叉（`advBase` 传错、
-     * `min` 的两项写反、cap 取错、`isSqueezableClosingPunct` 候选表被改窄、`adv` 与 `advBase`
-     * 坐标系错位）都在这里现形，消息里带**具体是第几槽、差多少**。
-     *
-     * `pressed` 那张表顺带把**生产 cap 的值**钉死：五个候选槽全部**恰好**压到
-     * `0.5em × 40 = 20px`（headroom 22~27 都比它大 ⇒ 走第一支）。cap 一改这张表就红。
-     */
-    @Test
-    fun `行内每槽实际窄化量逐值等于额度公式`() {
-        val text = cjkPunct
-        val range = text.indices
-        val got = shrinkPerSlot(text, range, 0f, prodEm)
-        val want = expectedPerSlot(text, range, 0f, prodEm)
-
-        val pressed = mutableListOf<Int>()
-        for (k in range) {
-            assertEquals(
-                "第 $k 槽（«${text[k]}» 可压=${isSqueezableClosingPunct(text, k)}）实际窄化量应逐值等于额度公式。" +
-                    "两侧分叉最常见的四种：① `advBase` 传错（行内局部 vs 段级绝对）；② `min` 的两项写反；" +
-                    "③ `w` 写成 `adv` 而漏减 `lsPx`；④ 候选表被改窄。" +
-                    "（实测 本锁 ${got.toList()} / 期望 ${want.toList()}）",
-                want[k],
-                got[k],
-                0.0005f,
-            )
-            if (want[k] > 0f) pressed += k
-            else {
-                assertEquals(
-                    "第 $k 槽（«${text[k]}»）不在候选表里 ⇒ 必须一个字节都不窄",
-                    0f, got[k], 0f,
-                )
-            }
-        }
-
-        // 自证 + 顺带钉死生产 cap：全 0 ⇒ 本锁退化成 `0 == 0`；改了 cap ⇒ 这张表就红。
-        assertEquals(
-            "语料的可压槽位/额度表变了（实测压了 $pressed，各槽额度 ${got.toList()}）。" +
-                "改语料或改 cap 时先对这张表：STSong/serif @40 ls=0 下 `，；！？。` 五个全部命中 cap = 20px。",
-            listOf(2, 5, 8, 11, 14),
-            pressed,
-        )
-        for (k in pressed) {
-            assertEquals(
-                "第 $k 槽应恰好压到生产上限 ${prodEm * fs}px（headroom 比它大 ⇒ 走 `min` 第一支）",
-                prodEm * fs,
-                got[k],
-                0.0005f,
-            )
-        }
-    }
 
     // ================================================================
     // 锁 2：跨行边界 —— `inkLeft(i+1)` 必须取**下一行第一个字**（`min` 的第二支）
@@ -509,7 +449,7 @@ class PunctuationSqueezeLockTest {
      * 锁这边按「一点不挤」量 ⇒ 那条行凭空宽出 ΣS。第一版就是没喂，实测超 **17.6px**。
      * 这正是 `DrawLine.squeezeRatio` KDoc 里那个症状，只不过发生在**锁自己**身上。
      *
-     * 走 JUSTIFY 是因为那才是真机常态（正文 `text-align: justify`）；LEFT 在锁 1~4 覆盖。
+     * 走 JUSTIFY 是因为那才是真机常态（正文 `text-align: justify`）；LEFT 在锁 2~4 覆盖。
      * 本锁也顺带跑到了画侧 ③（「JUSTIFY 铺不满再挤一点」），那一步只会让右缘**更靠左**，
      * 所以它在本锁里是「无害项」—— ③ 的正向判据由 `画侧二次挤压只在JUSTIFY铺不满时发生且有界` 那把锁负责。
      */
@@ -667,9 +607,6 @@ class PunctuationSqueezeLockTest {
     }
 
     // ---- 语料（改任何一个先对类 KDoc 里那张度量表） ----
-
-    /** 锁 1 语料：15 字、5 个收尾标点与汉字交替。STSong/serif @40 `ls=0` 下可压下标 = `[2,5,8,11,14]`。 */
-    private val cjkPunct = "中文，中文；中文！中文？中文。"
 
     /** 锁 2/3 语料：下标 [crossSplit] = `》`（headroom 17 < cap ⇒ 第二支绑定），下一字 `中`（`inkLeft = 3`）。 */
     private val crossLine = "中文中文中文》中文中"

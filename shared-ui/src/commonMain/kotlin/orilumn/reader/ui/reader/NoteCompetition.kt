@@ -14,15 +14,16 @@ import kotlin.math.min
  *    优先按**原文位置关系**（原文上 → 下、左 → 右）分配空间，不按文字长短抢位（§4.1）；
  * 2. 全部放不下时，取能同时放下**最多条数**的安排；条数并列时按「批注内容长 →
  *    原文位置 → id」取舍（§4.1）；
- * 3. 框先落在自己的首选位置，撞上已放的框（按 `marginX` / `marginY`）或 1em 通道时，
+ * 3. 框先落在自己的首选位置，撞上已放的框（按 `marginX` / `marginY`）或 1rem 通道时，
  *    沿区的排列方向推开；推不出区就淘汰，由调用方推进到自己的下一个候选（§4.3）；
  * 4. 排列方向（§4.2）：行侧区竖排、空行区 / 段间距区横排，宽高比接近时按货架式
  *    先横后竖；所有落位都按实际矩形避让，不按区的整块占位。
- * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）与已放批注的冲突同按
- *    此规则裁决（§4.4，2026-12-17 用户定口：竞争条件按 §4.1 / §4.3，没有「扩展框不挤
- *    单区」的特例）：框撞或占住别人的 1em 通道、不算同时放下时，按「长 → 原文顺序 → id」
- *    取舍；赢家占位，**输家若已放好就被挤回自己的候选链找次优**（§4.1 第 6 条）。
- *    驱逐按静态属性的严格全序走，不会往返；「最多条数」只在区装箱里做安排比较。
+ * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）是一条独立的竞争条目，
+ *    只跟**已落位**的框查冲突（§4.3：框撞或占住别人的 1rem 通道都不算同时放下），
+ *    挡着就删掉自己的第一格、下一格顶上；**不挤掉谁**——先挑好的位置不会被后来者抢走
+ *    （2026-12-24 用户定口：旧的两阶段 + 驱逐会让「长批注拿备用格挤掉短批注的首选格、
+ *    自己转头走掉、短批注回不去」，真机 ch=373「这是排比句吧？」被顶到页边距）。
+ *    「最多条数」只在区装箱里做安排比较。
  */
 
 /** 一条批注想在某个区里落位的请求（单区竞争的输入）。 */
@@ -30,7 +31,7 @@ internal data class NoteRegionClaim(
     val annotationId: Long,
     /** 批注文字长度（去掉首尾空白），区内放不下全部时长的先取。 */
     val textLength: Int,
-    /** 这条批注在该区里的首选候选（含自己的 1em 通道）。 */
+    /** 这条批注在该区里的首选候选（含自己的 1rem 通道）。 */
     val candidate: NoteSlotCandidate,
     /** 原文选区上缘（页坐标）：全部放得下时按原文上 → 下、左 → 右分配。 */
     val sourceTop: Float = 0f,
@@ -252,7 +253,7 @@ private fun tryPackOrder(
                         right
                     } else {
                         // 这一行放不下了：换到下一行，从区左缘重新起排。
-                        // 上一行的 1em 通道可能探到本行来，所以新行的顶要越过所有已放框与通道的下缘，
+                        // 上一行的 1rem 通道可能探到本行来，所以新行的顶要越过所有已放框与通道的下缘，
                         // 否则每轮换行都落在同一高度、原地打转（通道横在行间时）。
                         val rowBottom = occupied.maxOfOrNull {
                             max(it.rect.bottom, it.corridor.at(it.rect).bottom)
@@ -279,17 +280,23 @@ private fun tryPackOrder(
 private const val NOTE_PACK_MAX_PERMUTE: Int = 5
 
 /**
- * 单区竞争接到候选链上：反复「每条的下一候选 → 按区竞争 → 赢的落位、输的推进候选」，
- * 直到每条的候选用完（方案 §4.1「输的那条按自己的候选链找次优位置」）。
+ * 单区竞争接到候选链上（方案 §4.1、§4.3）。
  *
- * 分两个阶段（§4.4）：先把**单区候选**放完，再放**跨区扩展框**（§3.5：逐个串连续
- * 空白区扩出的一个矩形框）。扩展框不参与单区装箱（它跨好几个区），但与已放批注
- * 冲突时按 §4.1 竞争裁决（长 → 原文顺序 → id；§4.3：框相撞或占住别人的 1em 通道
- * 都算「不算同时放下」），赢家占位，输家的已放批注被挤回自己的候选链找次优；
- * 有驱逐就回到第一阶段重竞，循环到不再有驱逐为止。
+ * **一轮一轮比，每条批注每轮只拿自己候选链的第一格去竞争**（第一格 = 名次最高的那一格）：
+ *
+ * 1. 单区的第一格按区归组，走区内装箱（§4.1：全放得下按原文位置排位、放不下才最多条数 →
+ *    长优先 → id；§4.2 的排列方向与就近让开都在这一步里）；
+ * 2. 跨区扩展框（§3.5）的第一格各自一条，只跟**已落位**的框查冲突（§4.3：框相撞或占住
+ *    别人的 1rem 通道都不算同时放下）；
+ * 3. 条目之间按落位优先级排（§4.1 第 4、5 条：长 → 原文顺序 → id），排定在先的先挑位置；
+ * 4. **输掉的把第一格从自己的链里删掉，后面的依次顶上来**，下一轮拿新的第一格再比。
+ *
+ * 删掉的位置不会再回来，所以「输的那条沿候选链找次优」是单向的：不存在旧做法里
+ * 「长批注拿第 3 格（单区备用）挤掉紧贴原文的短批注的第 1 格、自己转头升级到名次更高的
+ * 扩展框走掉、短批注却回不到原位被顶到页边距」（真机 ch=373「这是排比句吧？」）。
+ * 也没有「落位后被挤掉」这回事——先挑好的位置不会被后来者抢走。
  *
  * @param candidatesByNote 每条批注的候选链（各自已按 [noteSlotOrder] 由好到差排好）。
- * @param evictedBy 可选输出：被挤掉的批注 → 挤掉它的批注（§4.1 竞争），供调试日志用。
  * @return 放下的批注 → 最终落位；没放下的不在表里。
  */
 internal fun assignNoteSlots(
@@ -297,112 +304,80 @@ internal fun assignNoteSlots(
     candidatesByNote: Map<Long, List<NoteSlotCandidate>>,
     regions: List<NoteBlankRegion>,
     metrics: NoteMetrics,
-    evictedBy: MutableMap<Long, Long>? = null,
 ): Map<Long, NoteSlotCandidate> {
     if (notes.isEmpty() || regions.isEmpty()) return emptyMap()
     val byId = notes.associateBy { it.annotationId }
-    val cursor = HashMap<Long, Int>(notes.size)
+    // 每条批注一份工作候选链：竞争输掉就删掉第一格，后面的依次顶上来。
+    val chain = HashMap<Long, ArrayDeque<NoteSlotCandidate>>(notes.size)
+    for (note in notes) {
+        chain[note.annotationId] = ArrayDeque(candidatesByNote[note.annotationId].orEmpty())
+    }
+    // 落位优先级（§4.1 第 4、5 条）：批注长的先挑，长度相同按原文位置（上 → 下、左 → 右），
+    // 再按 id。id 互不相同，所以这个次序是全序、可复现。
+    val rank = HashMap<Long, Int>(notes.size)
+    notes.sortedWith(
+        compareByDescending<NoteInk> { it.text.trim().length }
+            .thenBy { it.rects.minOfOrNull { r -> r.top } ?: 0f }
+            .thenBy { it.rects.minOfOrNull { r -> r.left } ?: 0f }
+            .thenBy { it.annotationId },
+    ).forEachIndexed { i, note -> rank[note.annotationId] = i }
+
     val placed = LinkedHashMap<Long, NoteSlotCandidate>(notes.size)
     val pending = notes.mapTo(LinkedHashSet(notes.size)) { it.annotationId }
-    // 驱逐按静态属性的严格全序裁决（长 → 原文顺序 → id），不会往返；预算是防御性上限：
-    // 全部批注的候选总数（每次驱逐至少消耗输家候选链的一步）。
-    var budget = notes.sumOf { candidatesByNote[it.annotationId].orEmpty().size }
-    var evicted = true
-    while (evicted && budget > 0) {
-        evicted = false
-
-        // ── 第一阶段：单区候选之间按区竞争（扩展框先跳过）。
-        while (pending.isNotEmpty()) {
-            val groups = LinkedHashMap<Int, MutableList<Long>>()
-            for (id in pending.sorted()) {
-                val list = candidatesByNote[id].orEmpty()
-                var next = cursor[id] ?: 0
-                // 扩展框（跨区矩形）留给第二阶段：先在单区候选里竞争（§4.4）。
-                while (next < list.size && list[next].expanded) next++
-                cursor[id] = next
-                val candidate = list.getOrNull(next)
-                if (candidate == null) {
-                    // 单区候选走完：等第二阶段的扩展框。
-                    pending.remove(id)
-                    continue
-                }
-                groups.getOrPut(candidate.regionId) { ArrayList() }.add(id)
-            }
-            if (groups.isEmpty()) break
-            var progressed = false
-            for ((regionId, ids) in groups) {
-                val region = regions.getOrNull(regionId)
-                if (region == null) {
-                    // 候选指向了不存在的区（输入不一致）：这一格作废，继续往后走。
-                    for (id in ids) cursor[id] = (cursor[id] ?: 0) + 1
-                    progressed = true
-                    continue
-                }
-                val claims = ids.map { id ->
-                    claimOf(byId[id], candidatesByNote.getValue(id)[cursor[id] ?: 0])
-                }
-                val winners = packNoteRegion(region, claims, metrics, placed.values.toList())
-                val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
-                for (winner in winners) {
-                    placed[winner.annotationId] = winner
-                    pending.remove(winner.annotationId)
-                }
-                for (id in ids) {
-                    if (id in won) continue
-                    // 这一格输了：推进到自己的下一个候选（§4.1 第 5 条）。
-                    cursor[id] = (cursor[id] ?: 0) + 1
-                    progressed = true
-                }
-            }
-            if (!progressed) break
+    // 每一轮：没落位的批注要么落位、要么删掉自己链的第一格；链总长有限，循环必然结束。
+    while (pending.isNotEmpty()) {
+        val front = LinkedHashMap<Long, NoteSlotCandidate>(pending.size)
+        for (id in pending.toList()) {
+            val candidate = chain.getValue(id).firstOrNull()
+            if (candidate == null) pending.remove(id) else front[id] = candidate
         }
+        if (front.isEmpty()) break
 
-        // ── 第二阶段：扩展框按剩余空间落位；与已放批注冲突时按 §4.1 竞争裁决
-        //    （长 → 原文顺序 → id；§4.3：框相撞或占住别人的 1em 通道都算「不算同时放下」）。
-        //    赢家占位；输家若已放好，被挤回自己的候选链找次优（§4.1 第 6 条）。
-        val evictedThisPass = HashSet<Long>()
-        for (note in notes) {
-            val id = note.annotationId
-            // 本轮被挤掉的不再本轮抢位：先回第一阶段按单区候选重竞。
-            if (id in evictedThisPass) continue
-            val list = candidatesByNote[id].orEmpty()
-            val current = placed[id]
-            // 扩展框是候选链里名次更高的位置时（例如段间距区第一候选是扩展框、单区候选排在它后面），
-            // 第一阶段先把这条批注放到了较差的单区候选；第二阶段仍要回头试它更好的扩展框，
-            // 否则「扩展框」退成了「单区全失败才试」，名次更高的段间距会在第一阶段被跳过。
-            val currentIdx = if (current == null) list.size else list.indexOfFirst { it === current }
-            for ((idx, candidate) in list.withIndex()) {
-                if (!candidate.expanded) continue
-                // 已放批注只试名次比当前落位更靠前的扩展框；同一条链后面的扩展框不改已落好的位置。
-                if (current != null && idx >= currentIdx) break
-                // 扩展框就是一个矩形：按它自己避让（§3.5：框 = 各区并集里的最大矩形，
-                // 不压任何一行的墨迹）。
-                val clashes = placed.values.filter { other ->
-                    other.annotationId != id && conflicts(candidate.rect, candidate, other, metrics)
+        // 单区的按区归组，扩展框各自一条。
+        val groups = LinkedHashMap<Int, MutableList<Long>>()
+        val frames = ArrayList<Long>()
+        for ((id, candidate) in front) {
+            if (candidate.expanded) frames += id else groups.getOrPut(candidate.regionId) { ArrayList() }.add(id)
+        }
+        // 条目按各自最靠前的批注的落位优先级排；一条批注只在一个条目里，这个键互不相同。
+        val entries = ArrayList<List<Long>>(groups.size + frames.size)
+        entries += groups.values
+        for (id in frames) entries += listOf(id)
+        entries.sortBy { entry -> entry.minOf { rank.getValue(it) } }
+
+        for (ids in entries) {
+            val candidate = front.getValue(ids[0])
+            if (candidate.expanded) {
+                // 扩展框就是一个矩形：只跟已落位的框查冲突，不挤掉谁（§4.3）。
+                val id = ids[0]
+                val blocked = placed.values.any {
+                    it.annotationId != id && conflicts(candidate.rect, candidate, it, metrics)
                 }
-                // §4.1：冲突的已放批注**全部**输给它才落位；有更强的挡着就跳过这个候选。
-                val losers = clashes.filter { other ->
-                    claimPriority().compare(
-                        claimOf(note, candidate),
-                        claimOf(byId[other.annotationId], other),
-                    ) < 0
+                if (blocked) {
+                    chain.getValue(id).removeFirst()
+                } else {
+                    placed[id] = candidate
+                    pending.remove(id)
                 }
-                if (losers.size != clashes.size) continue
-                if (current != null) placed.remove(id)
-                for (other in losers) {
-                    val loserId = other.annotationId
-                    placed.remove(loserId)
-                    // 输家回自己的候选链：从让出的位置往后起算（§4.1 第 6 条），回第一阶段重竞。
-                    val loserIdx = candidatesByNote[loserId].orEmpty().indexOfFirst { it === other }
-                    if (loserIdx >= 0) cursor[loserId] = max(cursor[loserId] ?: 0, loserIdx + 1)
-                    pending.add(loserId)
-                    evictedThisPass += loserId
-                    evictedBy?.put(loserId, id)
-                    budget--
-                }
-                placed[id] = candidate
-                evicted = true
-                break
+                continue
+            }
+            val region = regions.getOrNull(candidate.regionId)
+            if (region == null) {
+                // 候选指向了不存在的区（输入不一致）：这一格作废。
+                for (id in ids) chain.getValue(id).removeFirst()
+                continue
+            }
+            val claims = ids.map { id -> claimOf(byId[id], front.getValue(id)) }
+            val winners = packNoteRegion(region, claims, metrics, placed.values.toList())
+            val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
+            for (winner in winners) {
+                placed[winner.annotationId] = winner
+                pending.remove(winner.annotationId)
+            }
+            for (id in ids) {
+                if (id in won) continue
+                // 这一格输了：删掉第一格，后面的依次顶上来（§4.1 第 6 条）。
+                chain.getValue(id).removeFirst()
             }
         }
     }
@@ -444,7 +419,7 @@ private const val NOTE_PACK_SHELF_RATIO: Float = 1.25f
 
 /**
  * 框与已放框会不会撞：矩形按 [NoteMetrics.marginX] / [NoteMetrics.marginY] 避让，
- * 另加两条 1em 通道——占住别人的通道、或自己的通道被别人压住，都不算「同时放下」（§4.3）。
+ * 另加两条 1rem 通道——占住别人的通道、或自己的通道被别人压住，都不算「同时放下」（§4.3）。
  */
 private fun conflicts(
     rect: Rect,
@@ -542,7 +517,7 @@ private fun pushLeft(
  *
  * 自己的通道存的是相对框的偏移；它跟着框一起挪，所以即使此刻还没压到对方框，
  * 推开后也可能压上。这里把框和通道一起当成移动的整体，按两者最靠外的边算需要让到哪
- * （真机「写动态仅需两三字」：框右移后左侧 1em 通道仍压着左边的批注，原地打转）。
+ * （真机「写动态仅需两三字」：框右移后左侧 1rem 通道仍压着左边的批注，原地打转）。
  */
 private fun conflictBottom(
     rect: Rect,
@@ -627,10 +602,10 @@ private fun conflictLeft(
 }
 
 /**
- * 横向可移动范围（方案 §3.3 的 1em 边界不许被推开破坏）：
+ * 横向可移动范围（方案 §3.3 的 1rem 边界不许被推开破坏）：
  *
- * - 左 / 左上 / 左下：框右缘已经贴住 `x − 1em` 上界，只能往左让，不能往右；
- * - 右 / 右上 / 右下：框左缘已经贴住 `x + 1em` 下界，只能往右让，不能往左；
+ * - 左 / 左上 / 左下：框右缘已经贴住 `x − 1rem` 上界，只能往左让，不能往右；
+ * - 右 / 右上 / 右下：框左缘已经贴住 `x + 1rem` 下界，只能往右让，不能往左；
  * - 正上 / 正下 / 隔行：区里任意位置。
  */
 private fun leftBounds(
@@ -675,7 +650,7 @@ private fun verticalInkFits(rect: Rect, lines: Int, area: Rect, metrics: NoteMet
         solid.bottom <= area.bottom + NOTE_GEOM_EPS
 }
 
-/** 把框夹回区里，并守住该方向的 1em 边界；夹不进去返回 null。 */
+/** 把框夹回区里，并守住该方向的 1rem 边界；夹不进去返回 null。 */
 private fun legalize(
     rect: Rect,
     candidate: NoteSlotCandidate,

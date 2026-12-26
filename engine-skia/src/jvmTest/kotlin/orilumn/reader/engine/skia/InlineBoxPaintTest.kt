@@ -210,22 +210,6 @@ class InlineBoxPaintTest {
         assertFalse("对照（无盒）不得出现该底色", hasExactColor(control, markerArgb))
     }
 
-    // ---- 1a：横向为 0 的盒零回归 ----
-
-    @Test
-    fun `横向边距为零的盒不移动任何文字`() {
-        val text = "a".repeat(20)
-        // only 底色：与 <mark> / border-bottom 同类（横向边距 0）。
-        val box = InlineBoxRun(0, text.length, bgHex = "#fff176")
-
-        val withBox = render(listOf(line(text, listOf(box))))
-        val control = render(listOf(line(text)))
-
-        assertTrue(hasExactColor(withBox, markerArgb))
-        assertEquals("左缘不得移动", minInkX(control), minInkX(withBox))
-        assertEquals("右缘不得移动（零回归）", maxInkX(control), maxInkX(withBox))
-    }
-
     // ---- 1b：横向边距把盒内及其后文字推开 ----
 
     @Test

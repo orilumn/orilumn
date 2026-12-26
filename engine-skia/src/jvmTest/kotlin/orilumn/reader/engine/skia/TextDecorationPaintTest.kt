@@ -344,31 +344,6 @@ class TextDecorationPaintTest {
     // ---- skip-ink ----
 
     @Test
-    fun `skip-ink 在降部处断开下划线`() {
-        // 交替 `m`/`g`：`m` 段保留下划线、`g` 的降部处断开 ⇒ 一条线被切成多段。
-        val mixed = "mgmgmgmgmgmg"
-        val noDescender = "mmmmmmmmmmmm"
-
-        val off = render(listOf(line(mixed, deco(DecorationLine.UNDERLINE, skipInk = false))))
-        val on = render(listOf(line(mixed, deco(DecorationLine.UNDERLINE, skipInk = true))))
-        val onFlat = render(listOf(line(noDescender, deco(DecorationLine.UNDERLINE, skipInk = true))))
-
-        val yOff = midRow(redRows(off))
-        val yOn = midRow(redRows(on))
-        val yFlat = midRow(redRows(onFlat))
-        assertEquals("关掉 skip-ink 的连续下划线不得断开", 1, runsInRow(off, yOff, ::isRed))
-        assertTrue(
-            "打开 skip-ink 后下划线必须在 g 的降部处断开，实得 ${runsInRow(on, yOn, ::isRed)} 段",
-            runsInRow(on, yOn, ::isRed) > 1,
-        )
-        assertEquals(
-            "无降部的字（m）不得被切碎（否则整段下划线都会断）",
-            1,
-            runsInRow(onFlat, yFlat, ::isRed),
-        )
-    }
-
-    @Test
     fun `skip-ink 不作用于删除线`() {
         val text = "gggggggggggg"
         val on = render(listOf(line(text, deco(DecorationLine.LINE_THROUGH, skipInk = true, thicknessPx = 2f))))

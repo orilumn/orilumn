@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
@@ -60,5 +61,51 @@ class NoteEmbedSpecsOriginalRangeTest {
         val specs = specsOf(annotation(10, 12)) { null }
         assertEquals(10, specs[0].charStart)
         assertEquals(12, specs[0].charEnd)
+    }
+
+    @Test
+    fun `嵌入批注保留用户写的硬换行`() {
+        val note = "首行\n第二行"
+        val specs = specsOf(annotation(10, 12).copy(note = note)) { null }
+        assertEquals(1, specs.size)
+        assertEquals(note, specs[0].text)
+    }
+
+    @Test
+    fun `嵌入批注仍折叠换行之外的普通空白`() {
+        val specs = specsOf(annotation(10, 12).copy(note = "  首行 \t \n  第二行  ")) { null }
+        assertEquals(1, specs.size)
+        assertEquals("首行\n第二行", specs[0].text)
+    }
+
+    @Test
+    fun `嵌入批注保留连续换行并忽略全空白`() {
+        val note = "首行\n\n第二行"
+        val specs = specsOf(annotation(10, 12).copy(note = note)) { null }
+        assertEquals(1, specs.size)
+        assertEquals(note, specs[0].text)
+        val blank = specsOf(annotation(10, 12).copy(note = " \t\n ")) { null }
+        assertEquals(0, blank.size)
+    }
+
+    @Test
+    fun `嵌入批注保留内容首尾换行`() {
+        val note = "\n首行\n第二行\n"
+        val specs = specsOf(annotation(10, 12).copy(note = note)) { null }
+        assertEquals(1, specs.size)
+        assertEquals(note, specs[0].text)
+    }
+
+    @Test
+    fun `保存批注保留首尾硬换行`() {
+        assertEquals(
+            "\n首行\n第二行\n",
+            noteTextForSave(" \n首行\n第二行\n "),
+        )
+    }
+
+    @Test
+    fun `保存纯换行批注仍视为无批注`() {
+        assertNull(noteTextForSave(" \n "))
     }
 }

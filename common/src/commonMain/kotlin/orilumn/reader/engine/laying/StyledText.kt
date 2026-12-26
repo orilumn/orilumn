@@ -71,7 +71,7 @@ class StyledSegment(
  *
  * @property localOffset 叶「已完成收尾」文本内的偏移（[StyledSegments.text] 坐标系）。
  *   同一偏移多条按列表顺序依次插入（调用方按稳定序排好）。
- * @property text 批注文字（已归一为单行，见方案 §8.3）。
+ * @property text 批注文字（普通空白已归一，硬换行保留，见方案 §8.3）。
  * @property style 批注合成样式（由锚点叶的计算样式派生，见方案 §8）。
  * @property key 批注 id（同一条批注跨段合并行内盒用；0 = 不合并）。
  */

@@ -17,10 +17,10 @@ import kotlin.math.roundToInt
  *    右上算「上」、右下算「下」）。
  * 3. 同距离的短行右侧位置**从右到左**归位：本行最右那条的原文离这段空白最近，距离自然先选它；
  *    后面的批注不会去抢（它自己更远）。
- * 4. 竖直相邻（正上 / 正下）时，与原文**没错开**（原文在两侧都没有凸出 1em）就**不许贴着放**：
- *    近侧要留够 1em，竖直引线才画得出来；错开了（原文凸出 ≥ 1em）或原文贴行首 / 行末
+ * 4. 竖直相邻（正上 / 正下）时，与原文**没错开**（原文在两侧都没有凸出 1rem）就**不许贴着放**：
+ *    近侧要留够 1rem，竖直引线才画得出来；错开了（原文凸出 ≥ 1rem）或原文贴行首 / 行末
  *    （引线走页边距那一侧）才允许贴着放。L 形引线先横后竖，竖段落在框外原文凸出的那一侧。
- *    「凸出 ≥ 1em」按**真空白**判（这块空白放得下「框宽 + 1em」才成立，成立时框让出那 1em），
+ *    「凸出 ≥ 1rem」按**真空白**判（这块空白放得下「框宽 + 1rem」才成立，成立时框让出那 1rem），
  *    见 `NoteBubbles` 的候选生成。这条只是候选能否成立的门槛，不参与同距决胜。
  * 5. 以上都相同 ⇒ **折行数越少越优先**。
  * 6/7. 同一块空白里的多条批注**联合布放**：先看这块空白能否一起放下（[shareBlankNotes]），
@@ -84,9 +84,9 @@ internal fun noteDistanceBucket(distancePx: Float): Int =
     (max(0f, distancePx) / 0.5f).roundToInt()
 
 /**
- * 候选的先后（规则 1 → 5）：距离 → 方向 → 1em 引线走廊 → 折行数 → 坐标。
+ * 候选的先后（规则 1 → 5）：距离 → 方向 → 1rem 引线走廊 → 折行数 → 坐标。
  *
- * **x 是否包含原文不参与决胜**：只要近侧空档够 1em，引线就能从中线垂直扎进原文，
+ * **x 是否包含原文不参与决胜**：只要近侧空档够 1rem，引线就能从中线垂直扎进原文，
  * 与「错开画 L 形」同样合法；真正画不出来的紧贴包含在候选生成时就已剔除
  * （见 `NoteCandidateScope.add`）。把它排在这里只会让「一行、正上方」输给
  * 「两行、斜上方」——正是用户 2026-12-07 指出的问题。
@@ -164,7 +164,7 @@ internal fun mostlyOverlapping(a: Rect, b: Rect): Boolean {
  *    真机「不足以引发质的形变。」就是这样：15 字那条与两字那条都够得着锚点脚下那块空白，
  *    长的先占，短的那条退一步；反过来短的两字批注会把它整块占掉，长的只能退到上一行。
  * 2. 不同的空白各自比：**距离桶小的先落位**（规则 1）；
- * 3. 其余按 [notePlacementOrder]：方向 → 1em 走廊 → 折行数 → 坐标；
+ * 3. 其余按 [notePlacementOrder]：方向 → 1rem 走廊 → 折行数 → 坐标；
  * 4. 不用滑动就能放下的优先（同一格能直接放，就别用滑出来的等价格）。
  */
 private fun betterPlacement(
@@ -276,10 +276,10 @@ internal fun placeNotesByDistance(
     candidatesByNote: Map<Long, List<NoteCandidate>>,
     marginX: Float,
     marginY: Float,
-    /** 旁注字号（px）：规则 4 的 1em 空档按它量。 */
+    /** 旁注字号（px）：规则 4 的通道空档在缺 [metrics] 时按它回落；有 [metrics] 按 [NoteMetrics.preferredMargin]（1rem）量。 */
     em: Float,
     /**
-     * 正上 / 正下竖直引线要留的空档（px，= 1em）：沿空白滑动时不许把框贴得比它更近；
+     * 正上 / 正下竖直引线要留的空档（px，= 1rem）：沿空白滑动时不许把框贴得比它更近；
      * 0 = 不量（纯几何测试）。
      */
     minVerticalGap: Float = 0f,
@@ -385,7 +385,7 @@ internal const val NOTE_UP_BIAS_EM: Float = 0.25f
  * 在候选自己的那块空白里把框滑到最近的空位（规则 6）。
  *
  * 只沿空白本身允许的方向平动：横带（上下相邻）左右滑，竖列（左右相邻）上下滑；
- * 两个轴都试，取离原文最近的合法位置。滑不动 / 滑出去 / 滑成「包含原文又没有 1em 空档」就放弃。
+ * 两个轴都试，取离原文最近的合法位置。滑不动 / 滑出去 / 滑成「包含原文又没有 1rem 空档」就放弃。
  */
 internal fun slideWithinBlank(
     c: NoteCandidate,
@@ -414,7 +414,7 @@ internal fun slideWithinBlank(
     if (w <= 0f || solidH <= 0f) return null
     if (w > f.width + NOTE_GEOM_EPS || solidH > f.height + NOTE_GEOM_EPS) return null
     // 横向走廊门槛量到**看得见的边**（与生成端 `noteCandidates` 的 `add` 同口径）：
-    // 透明框只让出 0.65em，批注的字离正文墨迹正好 1em；有底色 / 边框时框边就是那条边（1em）。
+    // 透明框只让出 0.65em，批注的字离正文墨迹正好 1rem；有底色 / 边框时框边就是那条边（1rem）。
     val corridorGap = metrics?.nearGapX ?: em
     val xs = LinkedHashSet<Float>(placed.size * 2 + 3)
     val ys = LinkedHashSet<Float>(placed.size * 2 + 3)
@@ -445,7 +445,7 @@ internal fun slideWithinBlank(
         for (x in xs) {
             if (!slideX && x != c.rect.left) continue
             if (x < f.left - NOTE_GEOM_EPS || x + w > f.right + NOTE_GEOM_EPS) continue
-            // 与基准行并排的框：近侧那 1em 是硬约束，就近滑动不许把它吃掉。
+            // 与基准行并排的框：近侧那 1rem 是硬约束，就近滑动不许把它吃掉。
             if (x < c.nearFloorX - NOTE_GEOM_EPS) continue
             if (x + w > c.nearCeilX + NOTE_GEOM_EPS) continue
             for (y in ys) {
@@ -458,9 +458,9 @@ internal fun slideWithinBlank(
                 val r = Rect(x, y, x + w, y + h)
                 val solid = metrics?.solidRect(r, c.lines) ?: r
                 if (placed.any { noteRectsConflict(solid, it.solid, marginX, marginY) }) continue
-                if (!noteRule4Ok(solid, union, em, c.snugMargin, srcUnion)) continue
-                if (!noteCorridorOk(solid, union, em, corridorGap, f, srcUnion)) continue
-                if (!noteVerticalGapOk(solid, union, minVerticalGap, c.snugMargin, c.anchor, em, srcUnion)) continue
+                if (!noteRule4Ok(solid, union, metrics?.preferredMargin ?: em, c.snugMargin, srcUnion)) continue
+                if (!noteCorridorOk(solid, union, metrics?.preferredMargin ?: em, corridorGap, f, srcUnion)) continue
+                if (!noteVerticalGapOk(solid, union, minVerticalGap, c.snugMargin, c.anchor, metrics?.preferredMargin ?: em, srcUnion)) continue
                 // 距离与名次和生成端（`noteCandidates` 的 `add`）**同一套公式**：按字墨迹量、
                 // 透明框横向把看不见的内缩补回来（[noteNearPad] / [visibleGap]）；名次再横向折半
                 // （[NOTE_RANK_X_WEIGHT]，2026-12-11 用户定口）、上方位置扣掉框底那段看不见的
@@ -486,7 +486,7 @@ internal fun slideWithinBlank(
                         solid = solid,
                         distance = d,
                         // 滑动之后的实际距离才是它的名次：
-                        // 不跟着改，滑到远处的那一格仍自称 1em，会把真正更近的候选挤掉。
+                        // 不跟着改，滑到远处的那一格仍自称 1rem，会把真正更近的候选挤掉。
                         rankDistance = ranked,
                     )
                 }
@@ -513,9 +513,9 @@ internal fun slideWithinBlank(
  *
  * 框横向整个落在原文里（包含关系）时，`rect.left - src.left` / `src.right - rect.right`
  * 量到的是框离原文两端的距离，不是原文字凸出框外的长度。旧实现取两者的最大值，
- * 于是一条窄框只要离原文某一端超过 1em，就被当成「横向错开」，贴着原文上下放进去——
+ * 于是一条窄框只要离原文某一端超过 1rem，就被当成「横向错开」，贴着原文上下放进去——
  * 真机「拉动弹簧」：高亮带 654px 宽、批注 312px 宽，批注整个坐在带子里，引线也跟着没了。
- * 包含关系一律不算错开；错不开就只能走「近侧留 1em」那条路。
+ * 包含关系一律不算错开；错不开就只能走「近侧留 1rem」那条路。
  */
 internal fun noteSourceProtrusion(rect: Rect, src: Rect): Float {
     val contained = rect.left >= src.left - NOTE_GEOM_EPS &&
@@ -531,7 +531,7 @@ internal fun noteSourceProtrusion(rect: Rect, src: Rect): Float {
  * 两处的 eps 与阈值来源靠调用方自觉对齐：一处改了另一处不会编译报错，只会变成
  * 「候选是照这个几何生成的，滑过去又被另一套判据判死」。
  *
- * 这里只回答**事实**，不决定推不推框：推出 1em 或淘汰这一格是生成端的落位动作。
+ * 这里只回答**事实**，不决定推不推框：推出 1rem 或淘汰这一格是生成端的落位动作。
  */
 internal class NoteRule4Probe private constructor(
     /** 框与原文上下相邻（规则 4 的前提）。 */
@@ -540,7 +540,7 @@ internal class NoteRule4Probe private constructor(
     val gap: Float,
     /** 原文在框左 / 右凸出多少（框整个落在原文里按 0，见 [noteSourceProtrusion]）。 */
     val protrusion: Float,
-    /** 原文凸出够 1em：算「横向错开」，L 的竖段有地方画。 */
+    /** 原文凸出够 1rem：算「横向错开」，L 的竖段有地方画。 */
     val staggered: Boolean,
     /** 框与原文**选区**横向有重叠（「贴着放」的走廊只管这一种，L 的竖段落进选区凸出的那一侧）。 */
     val xOverlap: Boolean,
@@ -555,10 +555,10 @@ internal class NoteRule4Probe private constructor(
     /** 原文从框左边 / 右边伸出去。 */
     val leftOut: Boolean,
     val rightOut: Boolean,
-    /** 判「贴着放」用的那个 1em（生成端与滑动端各传自己的字号）。 */
+    /** 判「贴着放」用的通道宽度（1rem；生成端传 [NoteMetrics.preferredMargin]，纯几何测试传字号）。 */
     private val em: Float,
 ) {
-    /** 贴着放的前提：上下相邻、近侧缝不足 1em。 */
+    /** 贴着放的前提：上下相邻、近侧缝不足 1rem。 */
     val covered: Boolean get() = vertical && gap + NOTE_GEOM_EPS < em
 
     companion object {
@@ -566,7 +566,7 @@ internal class NoteRule4Probe private constructor(
          * @param solid 框的落墨区（透明框已收掉看不见的行距）：竖直缝与横向凸出都按它量。
          * @param union 原文墨迹并集：竖直方向的基准。
          * @param srcUnion 原文**选区**矩形：横向凸出按它量（L 的竖段落在凸出的那一侧）。
-         * @param em 旁注字号。
+         * @param em 通道宽度门槛（1rem；纯几何测试传旁注字号）。
          */
         fun of(solid: Rect, union: Rect, srcUnion: Rect, em: Float): NoteRule4Probe {
             val vertical = solid.bottom <= union.top + NOTE_GEOM_EPS ||
@@ -599,8 +599,8 @@ internal class NoteRule4Probe private constructor(
  * 贴近那几像素的缝里画不下箭头。
  *
  * 三条出路：
- * 1. 近侧已经有 1em 以上 ⇒ 竖直引线本身就要这么长；
- * 2. 原文在任何一侧凸出框外 ≥ 1em ⇒ 算错开，L 的竖段落在框外那一侧的空白里；
+ * 1. 近侧已经有 1rem 以上 ⇒ 竖直引线本身就要这么长；
+ * 2. 原文在任何一侧凸出框外 ≥ 1rem ⇒ 算错开，L 的竖段落在框外那一侧的空白里；
  * 3. 原文贴行首 / 行末、框伸进了页边距走廊（[snugMargin]）⇒ 引线走那一侧。
  */
 internal fun noteRule4Ok(
@@ -615,8 +615,8 @@ internal fun noteRule4Ok(
 /**
  * 规则 4 的本体（探针版，生成端直接调它，见 `add`）。
  *
- * 只有「贴着放」那三条例外会放行：近侧缝已够 1em（[NoteRule4Probe.covered] 为假）、
- * 页边距例外（[snugMargin]）、原文凸出够 1em（[NoteRule4Probe.staggered]）。
+ * 只有「贴着放」那三条例外会放行：近侧缝已够 1rem（[NoteRule4Probe.covered] 为假）、
+ * 页边距例外（[snugMargin]）、原文凸出够 1rem（[NoteRule4Probe.staggered]）。
  */
 internal fun noteRule4OkOf(probe: NoteRule4Probe, snugMargin: Boolean): Boolean =
     !probe.covered || snugMargin || probe.staggered
@@ -669,11 +669,12 @@ internal fun noteCorridorRuns(
  * 滑动出来的格子同样要过这一关：滑动把框贴回空白边上以后，L 的竖段又没地方画了。
  *
  * 走廊门槛量到**看得见的边**（[corridor]，与生成端 [NoteMetrics.nearGapX] 同口径：透明框
- * 只让出 0.65em，批注的字离正文正好 1em）；竖直缝仍按字墨迹 1em（[em]）——两道门槛各管各的。
+ * 只让出 `1rem − 0.35em`，批注的字离正文正好 1rem）；竖直缝仍按字墨迹量 1rem——两道门槛各管各的。
  */
 private fun noteCorridorOk(
     rect: Rect,
     union: Rect,
+    /** 通道宽度门槛（1rem；缺 [metrics] 的纯几何测试传旁注字号）。 */
     em: Float,
     /** 横向走廊门槛（可见边口径）；缺省 = [em]（老调用与纯几何测试不带度量）。 */
     corridor: Float = em,
@@ -696,14 +697,14 @@ private fun noteCorridorOk(
  *
  * 框沿空白滑到最近的空格时，往往会一路贴到字边上（真机 313：框顶离字下沿只剩 7px）。
  * 那个缝里画出来的箭头只剩一个三角疙瘩，读者看不出它指向哪一段。这类格子直接淘汰，
- * 让这条批注去用候选表里那格「离字 1em」的位置。
+ * 让这条批注去用候选表里那格「离字 1rem」的位置。
  *
- * 2026-12-12 用户定口：门槛就是整条 1em（不再退到「刚好画得下箭头」的最小缝）——
- * 留不出 1em 的格子不成立，批注换别的候选，实在没有就收成小图标。
+ * 2026-12-12 用户定口：门槛就是整条 1rem（不再退到「刚好画得下箭头」的最小缝）——
+ * 留不出 1rem 的格子不成立，批注换别的候选，实在没有就收成小图标。
  *
- * 框**整个落在原文一侧**（横向不重叠）时不量 1em：它的引线横着接进原文侧边，
- * 或先横后竖走框外那条横向走廊，不需要近侧那道 1em。只有这种才算「错开」；
- * 框横着压在原文上时（哪怕选区比框宽、从框两侧伸出去一大截），底下没有走廊，仍要 1em。
+ * 框**整个落在原文一侧**（横向不重叠）时不量 1rem：它的引线横着接进原文侧边，
+ * 或先横后竖走框外那条横向走廊，不需要近侧那道 1rem。只有这种才算「错开」；
+ * 框横着压在原文上时（哪怕选区比框宽、从框两侧伸出去一大截），底下没有走廊，仍要 1rem。
  * 贴住原文（不足 2px）的错开框照样不成立——横段没地方走（见下面 [NoteRule4Probe]）。
  */
 internal fun noteVerticalGapOk(
@@ -721,9 +722,9 @@ internal fun noteVerticalGapOk(
     val probe = NoteRule4Probe.of(rect, union, srcUnion, em)
     if (!probe.vertical) return true
     // 错开的框（整条落在原文一侧、横向不重叠）画的是 L 形引线：先横出去、再在框外的
-    // 走廊里竖着落到字边，不需要近侧那段 1em 竖缝（2026-12-08 用户定口）。但框底压在字上时，
+    // 走廊里竖着落到字边，不需要近侧那段 1rem 竖缝（2026-12-08 用户定口）。但框底压在字上时，
     // 横段也没地方走，画出来只剩一个钩子（2026-12-12 真机「拉动弹簧」）。
-    // 框横着压住原文时（哪怕选区比框宽、从框两侧伸出去一大截），底下没有走廊，仍要 1em。
+    // 框横着压住原文时（哪怕选区比框宽、从框两侧伸出去一大截），底下没有走廊，仍要 1rem。
     val corridorless = probe.staggered && !probe.xOverlap
     // 竖直缝按**字墨迹**量（旧实现两侧都是这么写的）：选区块在行末宽出字墨迹的那一截
     // 不是读者眼里的「字」，不能因为它而判成「横向压着原文」。
@@ -762,9 +763,9 @@ internal fun shareBlankNotes(
     candidatesByNote: Map<Long, List<NoteCandidate>>,
     marginX: Float,
     marginY: Float,
-    /** 旁注字号（px）：共用空白时滑动仍要守规则 4 的 1em 空档。 */
+    /** 旁注字号（px）：共用空白时滑动守规则 4 的通道空档，缺 [metrics] 按它回落（有 [metrics] 按 1rem）。 */
     em: Float,
-    /** 正上 / 正下的竖直空档门槛（px，= 1em）：滑动同样不许把框贴回字上。 */
+    /** 正上 / 正下的竖直空档门槛（px，= 1rem）：滑动同样不许把框贴回字上。 */
     minVerticalGap: Float = 0f,
     /** 旁注度量：透明框按字墨迹量滑动后的框高与边界；缺省按整框。 */
     metrics: NoteMetrics? = null,
@@ -793,7 +794,7 @@ internal fun shareBlankNotes(
      * 框是不是就压在**自己原文**的正上 / 正下方：横向有交叠，竖直也只隔一点行距。
      *
      * 只按横向交叠会把隔着几行的框也认成「压着原文」（真机样例页 14：框在上一行上方 70px、
-     * 横向倒压着，被当成「正下方」抢了位置）；竖直距离超过 1em 说明它已落在别的行间空白里，
+     * 横向倒压着，被当成「正下方」抢了位置）；竖直距离超过 1rem 说明它已落在别的行间空白里，
      * 不算「压在原文上下」。
      */
     fun pressesOwnText(c: NoteCandidate): Boolean {
@@ -804,7 +805,7 @@ internal fun shareBlankNotes(
         } else {
             c.rect.top - a.baseInkBottom
         }
-        return gap <= em + NOTE_GEOM_EPS
+        return gap <= (metrics?.preferredMargin ?: em) + NOTE_GEOM_EPS
     }
 
     fun score(group: List<NoteChoice>): List<Int> {

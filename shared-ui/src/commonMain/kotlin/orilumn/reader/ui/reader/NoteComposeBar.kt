@@ -88,7 +88,7 @@ internal data class NoteBarTarget(
  * 底部输入卡当前是哪种模式（方案 §8.8）：批注 / 正文修改。
  *
  * 两种模式共用同一张卡、同一根操作栏、同一套键盘逐帧高度与升起度、同一个返回键取消机制；
- * 正文修改只是把输入区换成多行、把 `确定` 的含义换成提交修订（D-36）。
+ * 正文修改只是把 `确定` 的含义换成提交修订（D-36）；输入框能长多高两者同一套。
  */
 internal enum class NoteSheetMode { Annotation, TextEdit }
 
@@ -162,7 +162,7 @@ internal fun AnnotationSheet(
     modifier: Modifier = Modifier,
     /**
      * 批注 / 正文修改（方案 §8.8 / D-36）：两者**共用同一根操作栏**，只有输入区与落笔含义不同。
-     * 正文修改时输入框换成多行、`确定` 提交修订；取消仍是点卡片外 / 返回键。
+     * 正文修改时 `确定` 提交修订；取消仍是点卡片外 / 返回键。
      */
     mode: NoteSheetMode = NoteSheetMode.Annotation,
     /**
@@ -178,9 +178,9 @@ internal fun AnnotationSheet(
      */
     errorText: String? = null,
     /**
-     * 卡片最多能有多高（像素，= 窗口高 − 键盘高）。正文修改的输入框据此长高：
+     * 卡片最多能有多高（像素，= 窗口高 − 键盘高）。两种模式的输入框都据此长高：
      * 一直长到卡片上沿贴近屏幕顶，**上方留 [SHEET_CANCEL_RESERVE_LINES] 行**给读者点卡外取消
-     * （这张卡没有「取消」按钮）。0 = 不知道可用高度，按 [TEXT_EDIT_MAX_LINES] 行封顶。
+     * （这张卡没有「取消」按钮）。0 = 不知道可用高度，按 [SHEET_MAX_LINES] 行封顶。
      */
     maxCardHeightPx: Float = 0f,
 ) {
@@ -283,7 +283,7 @@ internal fun AnnotationSheet(
     //  - 系统光标在桌面只有 1dp（`DefaultCursorThickness` 的 desktop actual），细线抗锯齿后发虚；
     //  - 系统光标闪烁是 500ms 的透明度渐变，一半时间停在半透明上，看着更浅。
     // 这里把系统光标设成透明，按文本布局算出的光标位置画一条 2dp 竖线，只做硬开关闪烁。
-    // 内容超过 4 行时字段内部会滚动，滚动位移拿不到，这时退回系统光标（位置一定对，只是细）。
+    // 内容超过上限行数时字段内部会滚动，滚动位移拿不到，这时退回系统光标（位置一定对，只是细）。
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var fieldHeightPx by remember { mutableStateOf(0) }
     var focused by remember { mutableStateOf(false) }
@@ -391,21 +391,19 @@ internal fun AnnotationSheet(
                 .heightIn(min = 1.dp)
                 .background(p.cardBorder),
         )
-        // 输入框能长到几行：卡片可用高 − 操作栏 − 内边距 − 上方留给「点卡外取消」的三行。
+        // 输入框能长到几行（批注与修订同一套）：卡片可用高 − 操作栏 − 内边距 − 上方留给「点卡外取消」的三行。
         val density = LocalDensity.current
         val lineHeightPx = with(density) { NoteTextLineHeight.toPx() }
         val chromePx = with(density) { NoteFieldChrome.toPx() }
-        val fieldMaxLines = remember(mode, maxCardHeightPx, barHeightPx, lineHeightPx, chromePx, errorText) {
-            if (mode != NoteSheetMode.TextEdit) {
-                NOTE_MAX_LINES
-            } else if (maxCardHeightPx <= 0f || barHeightPx <= 0) {
-                TEXT_EDIT_MAX_LINES
+        val fieldMaxLines = remember(maxCardHeightPx, barHeightPx, lineHeightPx, chromePx, errorText) {
+            if (maxCardHeightPx <= 0f || barHeightPx <= 0) {
+                SHEET_MAX_LINES
             } else {
                 // 提示行也占高（有错时输入框让出一行，卡片上沿才不会顶出屏幕）。
                 val errorPx = if (errorText != null) lineHeightPx + with(density) { 4.dp.toPx() } else 0f
                 val room = maxCardHeightPx - barHeightPx - chromePx - errorPx -
                     lineHeightPx * SHEET_CANCEL_RESERVE_LINES
-                (room / lineHeightPx).toInt().coerceIn(NOTE_MAX_LINES, TEXT_EDIT_MAX_LINES)
+                (room / lineHeightPx).toInt().coerceIn(SHEET_MIN_LINES, SHEET_MAX_LINES)
             }
         }
         Row(
@@ -425,8 +423,8 @@ internal fun AnnotationSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // 与批注输入框同高：默认**一行**；正文修改有多行内容时才跟着长高
-                        // （最多 TEXT_EDIT_MAX_LINES 行，超出字段内部滚动）。
+                        // 默认**一行**；批注与修订都是内容多行时才跟着长高
+                        // （行数上限按卡片可用高度算，超出字段内部滚动）。
                         .heightIn(min = NOTE_FIELD_MIN_HEIGHT)
                         .background(LightFieldBg, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -484,7 +482,7 @@ internal fun AnnotationSheet(
                             // 拿它画光标压在卡片的浅底上几乎看不见。
                             cursorBrush = if (selfCaret) SolidColor(Color.Transparent) else SolidColor(p.text),
                             onTextLayout = { textLayout = it },
-                            maxLines = if (mode == NoteSheetMode.TextEdit) fieldMaxLines else NOTE_MAX_LINES,
+                            maxLines = fieldMaxLines,
                         )
                     }
                     // 自绘光标 / 选区手柄：只有「位置处在这一版里」时才画。
@@ -546,11 +544,11 @@ internal const val SHEET_SLIDE_MS = 200
 /** 输入框的最小高度（一行）：批注与正文修改同高，内容多行时才一起长高。 */
 private val NOTE_FIELD_MIN_HEIGHT = 34.dp
 
-/** 批注输入框最多显示几行（超出后字段内部滚动）。 */
-private const val NOTE_MAX_LINES = 4
+/** 输入框行数的下限：可用高度算出来更少时也按它给（批注与修订同一套）。 */
+private const val SHEET_MIN_LINES = 4
 
-/** 正文修改输入框最多显示几行：**只是兜底上界**，实际按可用高度算（见 [AnnotationSheet]）。 */
-private const val TEXT_EDIT_MAX_LINES = 60
+/** 输入框行数的兜底上界：算不出可用高度（`maxCardHeightPx = 0`）时按它封顶，能长多少实际按可用高度算。 */
+private const val SHEET_MAX_LINES = 60
 
 /** 卡片上方留给「点卡外取消」的行数：这张卡没有取消按钮，那一块必须点得到正文。 */
 private const val SHEET_CANCEL_RESERVE_LINES = 3

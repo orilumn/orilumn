@@ -6,6 +6,7 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -144,6 +145,86 @@ class WindowGeometryTest {
         assertEquals(
             true,
             mayPersistGeometry(DpSize(240.dp, 300.dp), stored240, restoreVerified = false),
+        )
+    }
+
+    // ---- 启动期重发存档尺寸：CMP 的 pack 路径 × WM inset 协商会把外框顶偏，见 shouldReassertRestoredSize ----
+
+    @Test
+    fun `尺寸被顶偏时重发存档尺寸`() {
+        // 实测（KDE XWayland）：存档 990×1428 映射后被顶成 980×1452（宽 −10、高 +24），
+        // 不钉回去就会每次启动漂一截。
+        assertTrue(
+            shouldReassertRestoredSize(
+                980, 1452, stored647,
+                visible = true, reasserts = 0, fullscreen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `尺寸已落在存档上时不重发`() {
+        assertEquals(
+            false,
+            shouldReassertRestoredSize(
+                647, 954, stored647,
+                visible = true, reasserts = 0, fullscreen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `窗口未映射时不重发`() {
+        // 映射前的「对不上」是中间态：CMP 还没把存档值写上去，或 WM 还没协商完。
+        assertEquals(
+            false,
+            shouldReassertRestoredSize(
+                980, 1452, stored647,
+                visible = false, reasserts = 0, fullscreen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `重发次数到顶后放弃`() {
+        // WM 钳尺寸（存档超屏）时重发无效：到顶放弃，照旧走 2 秒兜底落实际值。
+        assertEquals(
+            false,
+            shouldReassertRestoredSize(
+                980, 1452, stored647,
+                visible = true, reasserts = MAX_REASSERT, fullscreen = false,
+            ),
+        )
+        assertEquals(
+            true,
+            shouldReassertRestoredSize(
+                980, 1452, stored647,
+                visible = true, reasserts = MAX_REASSERT - 1, fullscreen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `全屏期间不重发`() {
+        assertEquals(
+            false,
+            shouldReassertRestoredSize(
+                980, 1452, stored647,
+                visible = true, reasserts = 0, fullscreen = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `最大化存档不重发`() {
+        // 最大化的尺寸归 WM 管（工作区），本来也不落盘。
+        val maximized = stored647.copy(placement = WindowPlacement.Maximized)
+        assertEquals(
+            false,
+            shouldReassertRestoredSize(
+                980, 1452, maximized,
+                visible = true, reasserts = 0, fullscreen = false,
+            ),
         )
     }
 }

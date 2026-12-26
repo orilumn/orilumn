@@ -124,6 +124,7 @@ class NoteTextLayoutTest {
         )
         assertEquals(2, broken.naturalLineCount)
         assertEquals(2, broken.lines.size)
+        assertEquals(text.split('\n'), broken.lines.map { broken.text.substring(it.range) })
         assertTrue(broken.complete)
         assertEquals(10, broken.totalChars)
         val w1 = NoteTextLayout.naturalWidth(spec, "短", 20f)

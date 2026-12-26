@@ -2,6 +2,7 @@ package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,6 +33,9 @@ class NoteBlankRegionsTest {
         bounds: Rect = rect(0f, 0f, 600f, 800f),
         contentTop: Float = 0f,
         contentBottom: Float = lines.last().rect.bottom,
+        contentLeft: Float? = null,
+        contentRight: Float? = null,
+        headerFooter: List<Rect> = emptyList(),
     ) = noteBlankRegions(
         lines = lines,
         textInk = textInk,
@@ -41,6 +45,9 @@ class NoteBlankRegionsTest {
         contentBottom = contentBottom,
         bodyEm = bodyEm,
         minHeight = noteLineH,
+        contentLeft = contentLeft,
+        contentRight = contentRight,
+        headerFooter = headerFooter,
     )
 
     @Test
@@ -209,6 +216,24 @@ class NoteBlankRegionsTest {
     }
 
     @Test
+    fun `区边与带边重合是开放边，墨迹缘不是`() {
+        // bounds 0..600，墨迹 50..200 把行带切成两块：
+        // 0..50 的左边与带边重合（页边距，开放）、右边被 50 处的墨迹切出（非开放）；
+        // 200..600 反之。开放边没有墨迹，远侧不留 0.5em（2026-12-22 用户定口）。
+        val list = regions(
+            lines = listOf(line(0f, 40f)),
+            textInk = listOf(rect(50f, 0f, 200f, 40f)),
+        )
+        assertEquals(2, list.size)
+        val left = list.first { it.rect.right == 50f }
+        assertTrue(left.openLeft)
+        assertFalse(left.openRight)
+        val right = list.first { it.rect.left == 200f }
+        assertFalse(right.openLeft)
+        assertTrue(right.openRight)
+    }
+
+    @Test
     fun `空行区也扣掉图形与高亮`() {
         val list = regions(
             lines = listOf(
@@ -223,5 +248,81 @@ class NoteBlankRegionsTest {
         assertEquals(2, empty.size)
         assertEquals(rect(0f, 40f, 200f, 80f), empty[0].rect)
         assertEquals(rect(300f, 40f, 600f, 80f), empty[1].rect)
+    }
+
+    @Test
+    fun `给出版心左右缘时上下边距各切一条带，宽只取版心`() {
+        // 2026-12-23 用户定口：上下边距也作为空白区，取与版心同宽的部分；
+        // 两侧角条属左右边距、不独立成区。
+        val list = regions(
+            lines = listOf(line(100f, 140f, index = 0), line(160f, 200f, index = 1)),
+            textInk = listOf(rect(0f, 100f, 600f, 140f), rect(0f, 160f, 600f, 200f)),
+            contentTop = 100f,
+            contentBottom = 700f,
+            contentLeft = 50f,
+            contentRight = 550f,
+        )
+        val margins = list.filter { it.kind == NoteRegionKind.PAGE_MARGIN }
+        assertEquals("上下各一条：$margins", 2, margins.size)
+        val top = margins.first { it.rect.top < 100f }
+        assertEquals(rect(50f, 0f, 550f, 100f), top.rect)
+        assertEquals("上带锚在首行之上", -1, top.lineIndex)
+        assertTrue("两侧都是开放边（界外只有左右边距）", top.openLeft && top.openRight)
+        val bottom = margins.first { it.rect.top >= 700f }
+        assertEquals(rect(50f, 700f, 550f, 800f), bottom.rect)
+        assertEquals("下带锚在末行", 1, bottom.lineIndex)
+        assertTrue(bottom.openLeft && bottom.openRight)
+    }
+
+    @Test
+    fun `边距矮于一行旁注高度或为零时不切区`() {
+        val thin = regions(
+            lines = listOf(line(100f, 140f)),
+            textInk = listOf(rect(0f, 100f, 600f, 140f)),
+            contentTop = 10f,
+            contentBottom = 790f,
+            contentLeft = 50f,
+            contentRight = 550f,
+        )
+        assertTrue(
+            "上带 10px、下带 10px 都矮于一行旁注（$noteLineH）：$thin",
+            thin.none { it.kind == NoteRegionKind.PAGE_MARGIN },
+        )
+        val zero = regions(
+            lines = listOf(line(100f, 140f)),
+            textInk = listOf(rect(0f, 100f, 600f, 140f)),
+            contentTop = 0f,
+            contentBottom = 800f,
+            contentLeft = 50f,
+            contentRight = 550f,
+        )
+        assertTrue(
+            "版心顶到页顶、版心底到页底，没有边距：$zero",
+            zero.none { it.kind == NoteRegionKind.PAGE_MARGIN },
+        )
+    }
+
+    @Test
+    fun `页眉页脚障碍从边距带扣除`() {
+        // 将来页眉 / 页脚接入时按这个口径扣：矩形并进障碍，边距带被切成剩下的空白。
+        val header = rect(200f, 0f, 400f, 60f)
+        val list = regions(
+            lines = listOf(line(100f, 140f)),
+            textInk = listOf(rect(0f, 100f, 600f, 140f)),
+            contentTop = 100f,
+            contentBottom = 700f,
+            contentLeft = 50f,
+            contentRight = 550f,
+            headerFooter = listOf(header),
+        )
+        val margins = list.filter { it.kind == NoteRegionKind.PAGE_MARGIN }
+        val topPieces = margins.filter { it.rect.bottom <= 100f }
+        assertEquals("上带被页眉切成三块：$margins", 3, topPieces.size)
+        assertTrue("没有一块压着页眉：$topPieces", topPieces.none { it.rect.overlaps(header) })
+        val area = topPieces.sumOf { (it.rect.width * it.rect.height).toDouble() }
+        // 带 500×100 减去页眉占的 200×60。
+        assertEquals("扣掉的正好是页眉那块", 500.0 * 100.0 - 200.0 * 60.0, area, 0.01)
+        val bottom = margins.first { it.rect.top >= 700f }
+        assertEquals("下带没有障碍，整条成区：$bottom", rect(50f, 700f, 550f, 800f), bottom.rect)
     }
 }

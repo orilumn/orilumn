@@ -134,16 +134,16 @@ class NoteShortLineLeaderSpaceTest {
         assertEquals("长批注也是整句一行", 1, long.maxLines)
         assertTrue("长批注仍要画得出引线：$long", long.arrow != null)
         // 2026-12-09 用户定口（真机「不足以引发质的形变。」）：这一行下面是**普通行距**
-        // （24px 的窄缝），不是段间距。把框推到 1em 会让它落到下一行旁边，引线反倒
+        // （24px 的窄缝），不是段间距。把框推到 1rem 会让它落到下一行旁边，引线反倒
         // 接到下一行的字上（「能」），读者看到的是批注离原文整整一行远。窄缝里仍贴着
-        // 本行放（L 形引线），只有段间距 / 宽行距那条宽缝才让位给 1em 那格。
+        // 本行放（L 形引线），只有段间距 / 宽行距那条宽缝才让位给 1rem 那格。
         val corridor = if (long.topPx >= 1320f) {
             long.topPx - 1320f
         } else {
             1279f - (long.topPx + long.heightPx)
         }
         assertTrue(
-            "长批注该贴着本行下沿（行距窄缝），不该被推到 1em 外（实际 ${corridor}px，top=${long.topPx}）",
+            "长批注该贴着本行下沿（行距窄缝），不该被推到 1rem 外（实际 ${corridor}px，top=${long.topPx}）",
             corridor >= 0f && corridor < long.fontPx,
         )
         // 2026-12-10 用户定口：**引线默认画最短**；「离正文最远半个字」只是默认出口，

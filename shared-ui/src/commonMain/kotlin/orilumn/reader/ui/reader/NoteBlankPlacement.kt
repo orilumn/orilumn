@@ -505,7 +505,7 @@ private fun logNotePlacementDebug(
                     "距离按字数=${choice.charDistance}；整行选区两侧同贴边同档取右；" +
                     "右侧硬优先只在右侧单区放得下整句时成立，只能扩框时作废、由距离接手；" +
                     "同距右优先左；" +
-                    "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（1rem 放不下整句的回退）" else "1rem（透明框折算到可见字缘）"}"
+                    "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（不贴行首 / 行末，或 1rem 放不下整句的回退）" else "1rem（透明框折算到可见字缘）"}"
             choice.slotClass == NoteSlotClass.ADJACENT ->
                 "${if (choice.side.isAboveSlot) "上" else "下"}方相邻（首行基准行距=${choice.lineDistance}）压过隔行；" +
                     "同距上优先下、右优先左、与原文 x 轴重叠大优先；" +

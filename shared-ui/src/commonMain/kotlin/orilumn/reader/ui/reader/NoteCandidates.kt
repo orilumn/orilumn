@@ -251,7 +251,9 @@ internal fun noteRankDistance(c: NoteSlotCandidate): Float {
  * 1rem 规则在这里落地（留白从空白区的可见边界量起，透明框按可见字缘折算）：
  *
  * - 侧位：`note.right ≤ 区右缘 − 1rem` / `note.left ≥ 区左缘 + 1rem`；1rem 放不下整句时
- *   退到最小留白 `NOTE_MIN_MARGIN_PX`，仍优先用本行同侧空白；
+ *   退到最小留白 `NOTE_MIN_MARGIN_PX`，仍优先用本行同侧空白。2026-12-26 用户定口：
+ *   单行选区的行左 / 行右批注，原文不贴这一侧行首 / 行末时不留 1rem 通道（那条通道是给
+ *   贴行首 / 行末的原文留的），直接用最小留白、也不记通道；
  * - 相邻：右上 / 右下 `note.left ≥ max(区左缘, 锚行选区左缘) + 1rem`，
  *   左上 / 左下 `note.right ≤ min(区右缘, 锚行选区右缘) − 1rem`；
  * - 正上 / 正下只在原文贴行首 / 行末、错不开 1rem 时生成；
@@ -341,12 +343,22 @@ internal fun noteSlotCandidates(
         val inkRight = rects.maxOf { it.right }
         val rank = if (designated.getValue(side) == lineIndex) 0 else 1
         val prefRank = if (side == NoteSide.LEFT) leftPrefRank else rightPrefRank
+        // 2026-12-26 用户定口：单行选区的行左 / 行右批注，原文不贴这一侧的行首 / 行末时，
+        // 不留 1rem 引线通道——那条通道是给贴行首 / 行末的原文留的。这类侧位改用最小留白，
+        // 通道也不记（竞争不再替它占走廊）。字数未知仍按贴行首 / 行末处理（旧退避）。
+        val deviation = if (side == NoteSide.LEFT) {
+            charDistanceToStart(ink.charStart, line)
+        } else {
+            charDistanceToEnd(ink.charEnd, line)
+        }
+        val reserveChannel = selLines.size != 1 || deviation == 0
+        val sideGap = if (reserveChannel) gap else NOTE_MIN_MARGIN_PX
         for (region in regions) {
             if (region.kind != NoteRegionKind.LINE_SIDE || region.lineIndex != lineIndex) continue
             val area = region.rect
             if (side == NoteSide.LEFT) {
                 if (area.right > inkLeft + NOTE_GEOM_EPS) continue
-                // 左侧：框右缘 = 区右缘 − 1rem（§3.3）。留白从区的可见边界量起：
+                // 左侧：框右缘 = 区右缘 − 留白（§3.3）。留白从区的可见边界量起：
                 // 区内边界就是字墨迹 / 高亮 / 其他障碍的边；不让框贴到区边，把引线走廊挤没。
                 fun tryLeft(gapPx: Float): List<NoteSlotCandidate> {
                     val edge = area.right - gapPx
@@ -356,16 +368,16 @@ internal fun noteSlotCandidates(
                         slots, region, ink, regions, lines, metrics, sizer,
                         lineIndex = lineIndex, line = line, side = NoteSide.LEFT,
                         edge = edge, maxW = edge - area.left, lineRank = rank,
-                        sidePrefRank = prefRank,
+                        sidePrefRank = prefRank, reserveChannel = reserveChannel,
                         contentLeft = contentLeft, contentRight = contentRight,
                         bounds = bounds,
                     )
                     return slots
                 }
-                // 首选 1rem 放不下整句时，才退到最小留白（沿用旧口径：空间不足先压近侧），
+                // 首选留白放不下整句时，才退到最小留白（沿用旧口径：空间不足先压近侧），
                 // 否则窄缩进旁边的同侧空白会被漏掉、批注反而跑到远处。
                 // 单区候选优先于扩展框（与旧口径同：真单区格先于跨区退路）。
-                val preferred = tryLeft(gap)
+                val preferred = tryLeft(sideGap)
                 val chosen = if (preferred.any { !it.expanded }) {
                     preferred
                 } else {
@@ -375,7 +387,7 @@ internal fun noteSlotCandidates(
                 out += chosen
             } else {
                 if (area.left < inkRight - NOTE_GEOM_EPS) continue
-                // 右侧：框左缘 = 区左缘 + 1rem（§3.3），同理从区的可见边界量起。
+                // 右侧：框左缘 = 区左缘 + 留白（§3.3），同理从区的可见边界量起。
                 fun tryRight(gapPx: Float): List<NoteSlotCandidate> {
                     val edge = area.left + gapPx
                     if (area.right - edge <= 1f) return emptyList()
@@ -384,13 +396,13 @@ internal fun noteSlotCandidates(
                         slots, region, ink, regions, lines, metrics, sizer,
                         lineIndex = lineIndex, line = line, side = NoteSide.RIGHT,
                         edge = edge, maxW = area.right - edge, lineRank = rank,
-                        sidePrefRank = prefRank,
+                        sidePrefRank = prefRank, reserveChannel = reserveChannel,
                         contentLeft = contentLeft, contentRight = contentRight,
                         bounds = bounds,
                     )
                     return slots
                 }
-                val preferred = tryRight(gap)
+                val preferred = tryRight(sideGap)
                 val chosen = if (preferred.any { !it.expanded }) {
                     preferred
                 } else {
@@ -564,6 +576,8 @@ internal fun expandedFarInsets(
  * @param edge 框贴住字的那条边：左侧是框右缘，右侧是框左缘。
  * @param maxW 这一侧框可用的最大宽度。
  * @param sidePrefRank 侧位优先档（0 = 这一侧获得优先，见 [NoteSlotCandidate.sidePrefRank]）。
+ * @param reserveChannel 单区候选要不要记 1rem 引线通道（2026-12-26 用户定口：单行选区、
+ *   原文不贴这一侧行首 / 行末时不留；扩展框不受这条影响）。
  */
 private fun addSideRegionSlots(
     out: MutableList<NoteSlotCandidate>,
@@ -580,6 +594,7 @@ private fun addSideRegionSlots(
     maxW: Float,
     lineRank: Int = 0,
     sidePrefRank: Int = 0,
+    reserveChannel: Boolean = true,
     contentLeft: Float = 0f,
     contentRight: Float = Float.POSITIVE_INFINITY,
     bounds: Rect? = null,
@@ -608,7 +623,11 @@ private fun addSideRegionSlots(
         } else {
             Rect(edge, top, edge + box.width, top + box.height)
         }
-        val corridor = if (side == NoteSide.LEFT) {
+        // 不贴行首 / 行末的单行选区不留通道（2026-12-26 用户定口）：框只让出最小留白，
+        // 竞争也不再替它占一条 1rem 走廊。
+        val corridor = if (!reserveChannel) {
+            Rect(0f, 0f, 0f, 0f)
+        } else if (side == NoteSide.LEFT) {
             Rect(edge, top, area.right, top + box.height)
         } else {
             Rect(area.left, top, edge, top + box.height)

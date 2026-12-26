@@ -1185,6 +1185,82 @@ class NoteCandidatesTest {
     }
 
     @Test
+    fun `单行选区不贴行首时行左不留 1rem 通道`() {
+        // 2026-12-26 用户定口：那条 1rem 通道是给贴行首 / 行末的原文留的；单行选区、
+        // 原文不在行首时，行左批注只让出最小留白，也不再记通道。
+        val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
+        val note = ink(rect(120f, 0f, 160f, 40f), charStart = 3, charEnd = 10)
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 100f, 40f), lineIndex = 0)),
+        )
+        val left = list.first { it.side == NoteSide.LEFT && it.slotClass == NoteSlotClass.SIDE }
+        assertEquals(
+            "行左框右缘 = 区右缘 − 最小留白",
+            100f - NOTE_MIN_MARGIN_PX,
+            left.rect.right,
+            0.01f,
+        )
+        assertEquals("不贴行首：通道不记", NoteCorridor(), left.corridor)
+    }
+
+    @Test
+    fun `单行选区不贴行末时行右不留 1rem 通道`() {
+        val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
+        val note = ink(rect(120f, 0f, 160f, 40f), charStart = 3, charEnd = 10)
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(200f, 0f, 600f, 40f), lineIndex = 0)),
+        )
+        val right = list.first { it.side == NoteSide.RIGHT && it.slotClass == NoteSlotClass.SIDE }
+        assertEquals(
+            "行右框左缘 = 区左缘 + 最小留白",
+            200f + NOTE_MIN_MARGIN_PX,
+            right.rect.left,
+            0.01f,
+        )
+        assertEquals("不贴行末：通道不记", NoteCorridor(), right.corridor)
+    }
+
+    @Test
+    fun `单行选区贴行首时行左仍留 1rem 通道`() {
+        val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
+        val note = ink(rect(120f, 0f, 160f, 40f), charStart = 0, charEnd = 5)
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(0f, 0f, 100f, 40f), lineIndex = 0)),
+        )
+        val left = list.first { it.side == NoteSide.LEFT && it.slotClass == NoteSlotClass.SIDE }
+        assertEquals(100f - metrics.nearGapX, left.rect.right, 0.01f)
+        assertEquals(
+            "贴行首：通道落在区右缘与框右缘之间",
+            Rect(100f - metrics.nearGapX, left.rect.top, 100f, left.rect.bottom),
+            left.corridor.at(left.rect),
+        )
+    }
+
+    @Test
+    fun `单行选区贴行末时行右仍留 1rem 通道`() {
+        val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
+        val note = ink(rect(120f, 0f, 160f, 40f), charStart = 3, charEnd = 31)
+        val list = candidates(
+            note,
+            lines,
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(200f, 0f, 600f, 40f), lineIndex = 0)),
+        )
+        val right = list.first { it.side == NoteSide.RIGHT && it.slotClass == NoteSlotClass.SIDE }
+        assertEquals(200f + metrics.nearGapX, right.rect.left, 0.01f)
+        assertEquals(
+            "贴行末：通道落在区左缘与框左缘之间",
+            Rect(200f, right.rect.top, 200f + metrics.nearGapX, right.rect.bottom),
+            right.corridor.at(right.rect),
+        )
+    }
+
+    @Test
     fun `侧位排除按字墨迹量：行首承与行末全角标点让 advance 盒宽出墨迹时不掐掉本行侧位`() {
         // 真机「力大出奇迹」（ch=373）：选区占满整行，「力」advance 盒左缘比字墨迹左
         // 1px、「！」advance 盒右缘比字墨迹右 31px。区按字墨迹切；侧位排除检查若按

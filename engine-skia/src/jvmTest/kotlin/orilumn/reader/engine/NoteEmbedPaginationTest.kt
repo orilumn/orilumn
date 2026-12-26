@@ -287,11 +287,11 @@ class NoteEmbedPaginationTest {
     }
 
     @Test
-    fun `嵌入批注的硬换行落成独立行`() = runBlocking {
+    fun `嵌入批注的首尾与内部硬换行都落成行界`() = runBlocking {
         val c = openBook(paragraphs = 8)
         c.ensureChapterLayout(0, 0) ?: error("no layout")
         c.setNoteEmbedEnabled(true)
-        val note = "首行\n第二行"
+        val note = "\n首行\n第二行\n"
         assertEquals(
             NotePush.RELAYOUT,
             c.setChapterNotes(
@@ -305,14 +305,23 @@ class NoteEmbedPaginationTest {
             ),
         )
         val landed = c.relayoutAfterNoteChange(0, 0) ?: error("no landing")
-        assertTrue("展示文本必须保留硬换行", c.chapterText(0)!!.contains(note))
+        assertTrue("展示文本必须保留首尾及内部硬换行", c.chapterText(0)!!.contains(note))
         val lines = c.pageLines(0, landed.second).orEmpty()
         val shown = lines.map { it.text.substring(it.range) }
-        val noteParts = note.split('\n')
-        assertTrue("两段批注文字都必须出现在页面行中", noteParts.all { part -> shown.any { it.contains(part) } })
-        val first = shown.indexOfFirst { it.contains(noteParts[0]) }
-        val second = shown.indexOfFirst { it.contains(noteParts[1]) }
-        assertTrue("硬换行后的文字不得与前一段同行", first >= 0 && second >= 0 && first != second)
+        val first = shown.indexOfFirst { it.contains("首行") }
+        val second = shown.indexOfFirst { it.contains("第二行") }
+        assertTrue("两段批注文字都必须出现在页面行中", first >= 0 && second >= 0)
+        assertTrue("硬换行后的文字不得与前一段同行", first != second)
+        assertTrue(
+            "首行前的硬换行必须让原文前缀单独成行，实际=[${shown.joinToString(" | ")}]",
+            first > 0 && shown[first - 1].contains("第") && !shown[first - 1].contains("首行"),
+        )
+        assertTrue(
+            "第二行后的硬换行必须让后续原文另起一行，实际=[${shown.joinToString(" | ")}]",
+            second + 1 < shown.size &&
+                shown[second + 1].contains("1 段") &&
+                !shown[second + 1].contains("第二行"),
+        )
     }
 
     private suspend fun openBook(paragraphs: Int): BookDocumentController {

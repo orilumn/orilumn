@@ -5424,6 +5424,43 @@ class NoteBubblesTest {
         assertTrue("30 个字 3 行应放得下，实际 ${size.shownChars}", size.complete)
     }
 
+    /** 非嵌入模式忽略首尾换行，内部硬换行必须参与排版，不能被单行强制截断。 */
+    @Test
+    fun `multiline note keeps hard lines without edge newlines`() {
+        val m = NoteMetrics.forBody(20f)
+        val size = noteBoxFit("\n首行\n第二行\n", m, maxWidth = 200f, maxHeight = m.lineH * 3f)
+        assertEquals(2, size.lines)
+        assertEquals(5, size.totalChars)
+        assertTrue("两行硬换行都应完整显示，实际 ${size.shownChars}/${size.totalChars}", size.complete)
+    }
+
+    @Test
+    fun `non-embedded multiline bubble is complete or collapses without ellipsis`() {
+        val anchor = rect(0f, 100f, 200f, 140f)
+        val bubble = place(
+            notes = listOf(noteInk(1, listOf(anchor), text = "\n首行\n第二行\n")),
+            textInk = listOf(anchor),
+        ).single()
+        assertFalse(bubble.compact)
+        assertEquals("首行\n第二行", bubble.text)
+        val textWidth = bubble.widthPx - bubble.fontPx * NOTE_BUBBLE_PAD_RATIO - bubble.padRightPx
+        assertTrue(
+            "完整多行必须能读完，不能靠省略号截断",
+            noteTextFit(bubble.text, textWidth, bubble.fontPx, bubble.maxLines).complete,
+        )
+
+        val crowded = rect(0f, 0f, 200f, 140f)
+        val collapsed = place(
+            notes = listOf(noteInk(2, listOf(crowded), text = "首行\n第二行")),
+            textInk = listOf(crowded),
+            contentRight = 200f,
+            pageRight = 200f,
+            contentBottom = 140f,
+            pageBottom = 140f,
+        ).single()
+        assertTrue("完整文本放不下时应退小图标，不加省略号", collapsed.compact)
+    }
+
     /** 放在文字右侧要让出 sideGap（画水平箭头），可用宽比普通空白窄。 */
     @Test
     fun `right side keeps room for a horizontal arrow`() {

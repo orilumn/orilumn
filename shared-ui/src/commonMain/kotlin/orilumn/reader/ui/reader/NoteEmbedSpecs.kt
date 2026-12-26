@@ -64,7 +64,7 @@ internal fun noteEmbedStyleOf(
 /**
  * 一章的批注 → 嵌入表（原书锚点 + 派生样式），**去掉空批注**（只有高亮 / 划线的标注不嵌入）。
  *
- * 文字先按正文同一套归一化折叠普通空白；用户写入的硬换行保留，继续参与正文断行。
+ * 文字先按正文同一套归一化折叠普通空白；用户写入的硬换行（含首尾）保留，继续参与正文断行。
  */
 internal fun noteEmbedSpecsOf(
     annotations: List<Annotation>,
@@ -116,7 +116,7 @@ internal fun noteEmbedSpecsOf(
     return out
 }
 
-/** 批注文字归一：折叠普通空白、保留硬换行、去首尾；全空 → null（不嵌入）。 */
+/** 批注文字归一：折叠普通空白、保留硬换行（含内容首尾）；全空白 → null（不嵌入）。 */
 internal fun normalizeNoteText(note: String?): String? {
     if (note.isNullOrEmpty()) return null
     val sb = StringBuilder(note.length)
@@ -138,7 +138,15 @@ internal fun normalizeNoteText(note: String?): String? {
         }
         sb.append(c)
     }
-    return sb.toString().trim().ifEmpty { null }
+    // 不使用 trim()：嵌入正文时，内容首尾的硬换行也是用户写入的版式。
+    // 循环已去掉首尾普通空白；纯空白（含仅换行）仍视为没有批注。
+    return sb.toString().ifBlank { null }
+}
+
+/** 保存批注：去首尾普通空白、保留硬换行；全空白 → null（不保存）。 */
+internal fun noteTextForSave(note: String?): String? {
+    if (note.isNullOrEmpty()) return null
+    return note.trim { it.isWhitespace() && it != '\n' }.ifBlank { null }
 }
 
 /** 描边色相对标注色的不透明度（与覆盖层 `drawNoteBubbles` 的 0.5 同式）。 */

@@ -2239,7 +2239,8 @@ fun ReaderScreen(
                     // 线型只属于划线：高亮记录不存线型，免得与划线菜单的偏好串味。
                     lineStyle = annotationLineStyleFor(kind, lineStyle),
                     // 批注是这条记录的附件（D-27）：与墨迹同一次写入，不分两步。
-                    note = note?.trim()?.ifBlank { null },
+                    // 首尾普通空白不进库，但硬换行保留；两种呈现各自决定怎么用。
+                    note = noteTextForSave(note),
                     quote = quote,
                 ),
             )
@@ -2266,7 +2267,7 @@ fun ReaderScreen(
     fun commitNote() {
         // 落笔即收卡：先让输入框失焦，键盘与卡片才能同一段时间里一起退（D-30）。
         focusManager.clearFocus()
-        val text = noteText.trim()
+        val text = noteTextForSave(noteText).orEmpty()
         val kind = noteKind
         // 只认**本类别**刚点的那一格：切类别后，上一类的颜色绝不能当这一类的墨色 / 底色落笔。
         val pickedByKind = notePickedColors.toMap()

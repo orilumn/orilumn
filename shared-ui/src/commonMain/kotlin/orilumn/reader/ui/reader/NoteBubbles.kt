@@ -63,7 +63,7 @@ import orilumn.reader.engine.skia.PageImage
  *   不跟批注框的描边 / 底色 / 同色字三个开关走。
  *
  * @property annotationId 这条批注属于哪条标注（点它 = 回去改这句话）。
- * @property text 批注正文（完整文本，超出可用行数由引擎截断并补省略号）。
+ * @property text 批注正文；文字框只由完整候选生成，放不下时退小图标，不加省略号截断。
  * @property leftPx/topPx 页面坐标（屏幕像素）；小图标形态下是图标左上角。
  * @property widthPx 文字框宽度（像素；整句放得下时是整句宽 + 两侧内缩，否则是可用宽）；小图标形态下是椭圆直径。
  * @property maxLines 文字框实际要用几行（1 起，已按「整句优先」与空白高度取小）；小图标形态恒为 1。
@@ -1191,7 +1191,10 @@ internal fun noteBoxFit(
     }
     // 整句一行放得下就不再让折行模拟复核：真实排版比「宽/字宽」更怕差一像素，
     // 实测尺子（[rememberNoteTextSizer]）已在整句宽里含了绘制侧的取整余量。
-    val oneLine = desired > 0f && desired <= innerW + NOTE_GEOM_EPS
+    // 硬换行不能走“整句一行”的快捷路径：naturalWidth 取各段最宽行，
+    // 若只看宽度就会把多行批注压成 maxLines=1，造成完整文本被裁掉。
+    // 非嵌入模式的 content 已先 trim()，首尾换行被忽略；内部换行仍须保留。
+    val oneLine = desired > 0f && desired <= innerW + NOTE_GEOM_EPS && !content.contains('\n')
     // 整句放得下时框宽按**整句宽**落地，不再夹到 innerW：两者可能只差零点几像素
     // （[NOTE_GEOM_EPS] 内），夹到 innerW 会让绘制侧的实测尺子少算一个字。
     val width = (if (oneLine) desired else min(desired, innerW)) + padTotal

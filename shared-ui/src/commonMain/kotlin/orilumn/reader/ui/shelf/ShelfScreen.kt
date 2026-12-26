@@ -105,6 +105,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitDialogSettings
 import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.filemanager.FileManagerCopy
 import orilumn.reader.data.opds.OpdsCoverStore
@@ -138,6 +139,9 @@ import orilumn.reader.ui.theme.selectionFrame
 
 /** 页码圆点当前页色：用户定的鲜橙，浅深主题同色（主题 accent 偏青铜、不够橙）。 */
 private val PageDotOrange = Color(0xFFFF9800)
+
+/** 桌面书架焦点夺回间隔：点中节点卸载后方向键失效的死窗要短于人的反应时间；根盒已持焦点时 requestFocus 是空操作，空转开销可忽略。 */
+private val ShelfFocusReclaimTickMs = 100L
 
 /** 「重复图书」弹窗数据：聚合的重复项 + 此前已完成的成功/失败计数。 */
 private data class DupPromptState(
@@ -662,11 +666,20 @@ fun ShelfScreen(
     // 处理器挂最外层盒：焦点落在底栏按钮、书目条目还是外盒自身，按键都冒泡到这里；
     // 弹窗是独立窗口、文本框先消费方向键，都轮不到这里。Android 不挂焦点也不接按键。
     val shelfFocusRequester = remember { FocusRequester() }
-    // 焦点夺回（与阅读面同款口径）：点按底栏/顶栏按钮、开关抽屉或文件管理器会把焦点带走，
-    // 被点节点卸载后焦点落空、方向键就静默失效；回到可切页状态时把焦点收回根盒，
-    // 启动首帧同样走这里（canSwitchPages 初值为真），不再单设启动 effect。
+    // 焦点夺回（与阅读面同款口径）：点按底栏/顶栏按钮、书目条目或开关抽屉、文件管理器会把焦点带走，
+    // 被点节点卸载后焦点落空、方向键就静默失效。只在「可切页状态变化」时夺回不够——远程书库浏览目录，
+    // 点中目录瓦片随列表换底被卸载，可切页状态却始终没变；换底又发生在页面内部，宿主的回报回调
+    // 常写回同值、书架屏根本不重组，任何状态键都兜不住。故改为周期夺回：只要允许切页，就每隔
+    // [ShelfFocusReclaimTickMs] 把焦点放回根盒；根盒已持焦点时 requestFocus 是空操作，启动首圈立即执行
+    //（启动首帧同样走这里）。抽屉/分类菜单/文件管理器/编辑态/远程选中态都经 canSwitchPages 排掉，
+    // 不抢焦点；不可切页时循环停下，按键留给抽屉与弹窗。
     LaunchedEffect(isDesktop, canSwitchPages) {
-        if (isDesktop && canSwitchPages) shelfFocusRequester.requestFocus()
+        if (isDesktop && canSwitchPages) {
+            while (true) {
+                shelfFocusRequester.requestFocus()
+                delay(ShelfFocusReclaimTickMs)
+            }
+        }
     }
 
     // 切页：目标页与当前页相同、或当下不可切（与顶栏按钮同一判据）都直接忽略。

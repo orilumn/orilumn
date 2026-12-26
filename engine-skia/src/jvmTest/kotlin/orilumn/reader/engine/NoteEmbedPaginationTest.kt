@@ -286,6 +286,35 @@ class NoteEmbedPaginationTest {
         assertTrue("退路落地后这一页仍要画得出来", c.pageLines(0, repainted.second).orEmpty().isNotEmpty())
     }
 
+    @Test
+    fun `嵌入批注的硬换行落成独立行`() = runBlocking {
+        val c = openBook(paragraphs = 8)
+        c.ensureChapterLayout(0, 0) ?: error("no layout")
+        c.setNoteEmbedEnabled(true)
+        val note = "首行\n第二行"
+        assertEquals(
+            NotePush.RELAYOUT,
+            c.setChapterNotes(
+                0,
+                listOf(
+                    NoteSpec(
+                        key = 1, text = note, charStart = 0, charEnd = 5,
+                        style = NoteEmbedStyle(fontPx = 12f),
+                    ),
+                ),
+            ),
+        )
+        val landed = c.relayoutAfterNoteChange(0, 0) ?: error("no landing")
+        assertTrue("展示文本必须保留硬换行", c.chapterText(0)!!.contains(note))
+        val lines = c.pageLines(0, landed.second).orEmpty()
+        val shown = lines.map { it.text.substring(it.range) }
+        val noteParts = note.split('\n')
+        assertTrue("两段批注文字都必须出现在页面行中", noteParts.all { part -> shown.any { it.contains(part) } })
+        val first = shown.indexOfFirst { it.contains(noteParts[0]) }
+        val second = shown.indexOfFirst { it.contains(noteParts[1]) }
+        assertTrue("硬换行后的文字不得与前一段同行", first >= 0 && second >= 0 && first != second)
+    }
+
     private suspend fun openBook(paragraphs: Int): BookDocumentController {
         val book = temp.newFile("note-embed-$paragraphs.epub")
         writeEpub(book, paragraphs)

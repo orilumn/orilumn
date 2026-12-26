@@ -64,8 +64,7 @@ internal fun noteEmbedStyleOf(
 /**
  * 一章的批注 → 嵌入表（原书锚点 + 派生样式），**去掉空批注**（只有高亮 / 划线的标注不嵌入）。
  *
- * 文字先按正文同一套归一化折叠空白（方案 §4）：批注是读者敲的一段话，换行与连续空格在正文里
- * 没有意义，留着会变成断行机会与实际字位，跟旁边正文不是一个口径。
+ * 文字先按正文同一套归一化折叠普通空白；用户写入的硬换行保留，继续参与正文断行。
  */
 internal fun noteEmbedSpecsOf(
     annotations: List<Annotation>,
@@ -117,14 +116,20 @@ internal fun noteEmbedSpecsOf(
     return out
 }
 
-/** 批注文字归一：折叠全部空白为单个空格、去首尾；全空 → null（不嵌入）。 */
+/** 批注文字归一：折叠普通空白、保留硬换行、去首尾；全空 → null（不嵌入）。 */
 internal fun normalizeNoteText(note: String?): String? {
     if (note.isNullOrEmpty()) return null
     val sb = StringBuilder(note.length)
     var pendingSpace = false
     for (c in note) {
+        if (c == '\n') {
+            // 换行两侧的普通空白不再产生字位；连续换行仍保留，形成空行。
+            pendingSpace = false
+            sb.append('\n')
+            continue
+        }
         if (c.isWhitespace()) {
-            pendingSpace = sb.isNotEmpty()
+            pendingSpace = sb.isNotEmpty() && sb.last() != '\n'
             continue
         }
         if (pendingSpace) {
@@ -133,7 +138,7 @@ internal fun normalizeNoteText(note: String?): String? {
         }
         sb.append(c)
     }
-    return sb.toString().ifEmpty { null }
+    return sb.toString().trim().ifEmpty { null }
 }
 
 /** 描边色相对标注色的不透明度（与覆盖层 `drawNoteBubbles` 的 0.5 同式）。 */

@@ -253,7 +253,7 @@ internal fun noteRankDistance(c: NoteSlotCandidate): Float {
  * - 侧位：`note.right ≤ 区右缘 − 1rem` / `note.left ≥ 区左缘 + 1rem`；1rem 放不下整句时
  *   退到最小留白 `NOTE_MIN_MARGIN_PX`，仍优先用本行同侧空白。2026-12-26 用户定口：
  *   单行选区的行左 / 行右批注，原文不贴这一侧行首 / 行末时不留 1rem 通道（那条通道是给
- *   贴行首 / 行末的原文留的），直接用最小留白、也不记通道；
+ *   贴行首 / 行末的原文留的），直接用最小留白、也不记通道；串区扩出的框同样照这条；
  * - 相邻：右上 / 右下 `note.left ≥ max(区左缘, 锚行选区左缘) + 1rem`，
  *   左上 / 左下 `note.right ≤ min(区右缘, 锚行选区右缘) − 1rem`；
  * - 正上 / 正下只在原文贴行首 / 行末、错不开 1rem 时生成；
@@ -576,8 +576,8 @@ internal fun expandedFarInsets(
  * @param edge 框贴住字的那条边：左侧是框右缘，右侧是框左缘。
  * @param maxW 这一侧框可用的最大宽度。
  * @param sidePrefRank 侧位优先档（0 = 这一侧获得优先，见 [NoteSlotCandidate.sidePrefRank]）。
- * @param reserveChannel 单区候选要不要记 1rem 引线通道（2026-12-26 用户定口：单行选区、
- *   原文不贴这一侧行首 / 行末时不留；扩展框不受这条影响）。
+ * @param reserveChannel 要不要记 1rem 引线通道（2026-12-26 用户定口：单行选区、原文不贴
+ *   这一侧行首 / 行末时不留；单区与串出的扩展框同走这条，角位与正上 / 正下不受影响）。
  */
 private fun addSideRegionSlots(
     out: MutableList<NoteSlotCandidate>,
@@ -660,7 +660,7 @@ private fun addSideRegionSlots(
         sizer = sizer,
         anchorBaseline = line.baseline,
     ) ?: return
-    // 候选框 = 扩展框内整句折行放下的实际矩形（留 1rem 通道、按锚定行基线）；
+    // 候选框 = 扩展框内整句折行放下的实际矩形（留白与通道按 [reserveChannel]、按锚定行基线）；
     // 竞争、引线与热区都按这个框算，不按串出来的空框。
     // 远侧墨迹空隙与单区同口径（2026-12-22 用户定口）：框边与行带边界不重合的一侧是
     // 墨迹缘，有底色 / 边框时留 0.5em，收窄折行放不下退回原宽、压向 0。
@@ -669,6 +669,7 @@ private fun addSideRegionSlots(
         frame, ink, side, anchorBaseline = line.baseline,
         anchorLeft = null, metrics = metrics, sizer = sizer,
         leftInset = frameLeftInset, rightInset = frameRightInset,
+        reserveChannel = reserveChannel,
     ) ?: return
     out += slot(
         region, ink.annotationId, side, NoteSlotClass.SIDE, geo.rect,

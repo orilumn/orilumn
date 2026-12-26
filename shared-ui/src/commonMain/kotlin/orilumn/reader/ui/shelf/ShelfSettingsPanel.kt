@@ -153,7 +153,8 @@ fun ShelfSettingsPanel(
     }
 
     val rowCount = when (page) {
-        SettingsPage.Main -> if (networkServiceHost != null) 4 else 3
+        // Main 页可导航行：外观模式、封面尺寸、两把导出开关，有网络服务宿主再加一行入口。
+        SettingsPage.Main -> if (networkServiceHost != null) 5 else 4
         SettingsPage.Theme -> themeOptions.size
         SettingsPage.Network -> 4
     }
@@ -428,8 +429,10 @@ fun ShelfSettingsPanel(
                         item {
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                 hints.forEachIndexed { index, line ->
-                                    if (index > 0) Spacer(Modifier.height(6.dp))
-                                    Text(line, color = p.muted2, fontSize = 12.sp)
+                                    if (index > 0) Spacer(Modifier.height(8.dp))
+                                    // 行高不吃中文字体自带的大行距（行段几乎一样宽、分不出段），显式定 16sp；
+                                    // 段距 8dp 宽出行距一截，三段区隔清楚又不挤。
+                                    Text(line, color = p.muted2, fontSize = 12.sp, lineHeight = 16.sp)
                                 }
                                 val host = networkServiceHost
                                 if (host != null && host.showsBackgroundSettings) {

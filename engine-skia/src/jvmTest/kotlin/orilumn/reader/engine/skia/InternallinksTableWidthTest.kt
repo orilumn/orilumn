@@ -14,7 +14,6 @@ import orilumn.reader.engine.laying.TableGridModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
 
 /**
  * internallinks.epub 表1･1 真书端到端：auto 分列「输入真测」后的收口回归。
@@ -26,14 +25,12 @@ import kotlin.math.abs
  * 级联→吸收→[NormalFlowLayout.tableColumnLayout]（三段式＋折行富余回收），零手搓。
  *
  * 断言的是**接线不变量**（吸收文本、th/td 样式、min≤max、重路径列宽 == 单源重算、和锁三段式
- * 目标），Chrome 参照（1589 → 306/313/253/282/434，同字号 scale）只做 ±15% 宽容比对：
- * 像素级 parity 依赖系统字库（Hiragino/Mincho 有无），算法 parity 不依赖。
+ * 目标）；Chrome 像素比对已删（依赖系统字库 Hiragino/Mincho，跨机不可靠）。
  */
 class InternallinksTableWidthTest {
 
     private val bodyPx = 46.251f
     private val contentW = 1589
-    private val chromeWidths = listOf(306, 313, 253, 282, 434)
 
     private val html = """
         <html><body>
@@ -177,18 +174,4 @@ class InternallinksTableWidthTest {
         println("BOOKTABLE widths=${ws.joinToString("/")} sum=${ws.sum()} minSum=${sumMin.toInt()} maxSum=${sumMax.toInt()}")
     }
 
-    @Test
-    fun `widths near Chrome reference within font tolerance`() {
-        val s = setup()
-        val ws = s.rows.first().table!!.columnWidths.toList()
-        // 容差 15%：本比对量的是**唯一断行/度量引擎**（自建）对真实书表的列宽，
-        // 参照值来自 Chrome + 系统字库（Hiragino/Mincho，本机多半没有）。
-        // 实测（2026-11-10，单源引擎）：280/280/279/256/494 vs 306/313/253/282/434
-        // ⇒ 逐列偏差 8.5% / 10.5% / 10.3% / 9.2% / **13.8%**（最后一列是唯一的
-        // 「拉丁 + 全角标点混排」列，缺真面族时回退面更宽，故上界取到 15%）。
-        for (i in ws.indices) {
-            val dev = abs(ws[i] - chromeWidths[i]) / chromeWidths[i].toFloat()
-            assertTrue("col$i ${ws[i]} vs Chrome ${chromeWidths[i]}（容差 15%，字库差异）", dev <= 0.15f)
-        }
-    }
 }

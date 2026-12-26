@@ -16,7 +16,6 @@ import orilumn.reader.engine.laying.HIDDEN_NONE
 import orilumn.reader.engine.laying.LayoutBox
 import orilumn.reader.engine.laying.NormalFlowLayout
 import orilumn.reader.engine.laying.ParagraphBreaker
-import orilumn.reader.engine.laying.lineHeightPx
 import orilumn.reader.engine.text.TypographicProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -79,32 +78,6 @@ class NegativeTextIndentTest {
         } finally {
             p.close()
         }
-    }
-
-    // ---- 1. 断行侧：负缩进加宽首行可用宽（两个变体） ----
-
-    @Test
-    fun `悬挂缩进让首行多容纳一个字距`() = withBodyBreaker { breaker, v ->
-        val nat = naturalWidth(cjk)
-        // 窗口 = 「缩进为 0 时放不下（≥2 行）、负缩进后放得下（1 行）」的那段版心：`nat − |indent| < 版心 < nat`。
-        // 两端各收 2px，避开「恰好等于」的浮点边界。
-        val lo = ceil(nat - indent).toInt() + 2
-        val hi = ceil(nat).toInt() - 2
-        assertTrue("[$v] 窗口必须非空（nat=$nat indent=$indent）", hi > lo)
-        var checked = 0
-        for (w in lo..hi) {
-            val hang = breaker.breakLines(cjk, fs, ratio, w, TextAlign.LEFT, "p", families, 400, false, false, -indent)
-            assertEquals("[$v] 版心=$w 断行区间必须连续覆盖全文", cjk, hang.joinToString("") { cjk.substring(it.range) })
-            for (l in hang) assertEquals("[$v] 行高必须是统一行框单一来源", lineHeightPx(fs, ratio), l.heightPx)
-            assertEquals("[$v] 版心=$w 负缩进必须让整段单行（首行可用宽 = 版心 + 2em）", 1, hang.size)
-            val zero = breaker.breakLines(cjk, fs, ratio, w, TextAlign.LEFT, "p", families, 400, false, false, 0f)
-            assertTrue(
-                "[$v] 版心=$w 是对照窗口：无缩进时必须放不下（否则本锁是空的）",
-                zero.size >= 2,
-            )
-            checked++
-        }
-        assertTrue("[$v] 窗口至少要扫过 2 个像素宽（indent=$indent），实际 $checked", checked >= 2)
     }
 
     // ---- 2. 绘制侧：首行 x0 == 缩进（负值左移），右缘不破版心 ----

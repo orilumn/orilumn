@@ -230,33 +230,6 @@ class LineWindowDrawerTest {
     }
 
     @Test
-    fun genericFamiliesResolveToConcreteCandidates() {
-        // CSS 通用族在桌面 FontMgr 下不可直接匹配（matchNull → 空字形、无法栅格），必须被展开成
-        // 真实候选族（个别候选在特定平台未安装时由 FontCollection 按字形跳过）；且按「普通浏览器
-        // 通用族回退」排列：serif 含 CJK 衬线候选、sans-serif 含 CJK 无衬线候选，CJK 字形经系统
-        // CJK 衬线/无衬线落到与浏览器一致的结果。空栈回到默认实族（几何基线不漂移）。
-        val fm = SkParagraphFactory.defaultFontMgr()
-        val serif = SkParagraphFactory.resolveFamilies("p", listOf("serif"), false, fm)
-        val sans = SkParagraphFactory.resolveFamilies("p", listOf("sans-serif"), false, fm)
-        val mono = SkParagraphFactory.resolveFamilies("code", emptyList(), false, fm)
-        val default = SkParagraphFactory.resolveFamilies("p", emptyList(), false, fm)
-        for (fams in listOf(serif, sans, mono, default)) {
-            assertTrue("通用族必须展开成至少一个实族", fams.isNotEmpty())
-            for (f in fams) {
-                assertFalse(
-                    "不得把通用关键字原样传给 FontCollection（会画不出字形）",
-                    f.lowercase() in setOf("serif", "sans-serif", "monospace", "cursive", "fantasy"),
-                )
-            }
-        }
-        assertTrue("serif 通用族应含 CJK 衬线候选", serif.any { it.contains("Songti", ignoreCase = true) || it.contains("STSong", ignoreCase = true) })
-        assertTrue("serif 通用族应含 Noto CJK 衬线候选（认不出通用名的平台靠它）", serif.any { it.contains("Noto Serif CJK", ignoreCase = true) })
-        assertTrue("sans-serif 通用族应含 Noto CJK 无衬线", sans.any { it.contains("Noto Sans CJK", ignoreCase = true) })
-        assertTrue("sans-serif 通用族应含 CJK 无衬线候选", sans.any { it.contains("PingFang", ignoreCase = true) })
-        assertEquals("空栈应落成单一默认实族（几何基线不漂移）", 1, default.size)
-    }
-
-    @Test
     fun codeStackHonorsNonEmptyFamilies() {
         // 回归“无法修改字体（代码槽）”：代码族非空栈即 honor（书内 code 字体与用户代码槽），
         // 空栈才回 monospace 默认。

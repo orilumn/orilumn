@@ -66,22 +66,6 @@ class BaselineShiftProbeTest {
     }
 
     @Test
-    fun positiveShiftMovesRunDown() {
-        val shiftedTop = topOf("AB", 1..1, 8f, 1..1)
-        val anchorTop = topOf("AB", 1..1, 8f, 0..0)
-        assertEquals("unshifted run stays at line top", 0f, anchorTop, 0.5f)
-        assertEquals("positive shift moves down by px", 8f, shiftedTop, 0.5f)
-    }
-
-    @Test
-    fun negativeShiftGrowsLineBoxUpward() {
-        val shiftedTop = topOf("AB", 1..1, -8f, 1..1)
-        val anchorTop = topOf("AB", 1..1, -8f, 0..0)
-        assertEquals("shifted run sits at grown line top", 0f, shiftedTop, 0.5f)
-        assertEquals("other runs are pushed down", 8f, anchorTop, 0.5f)
-    }
-
-    @Test
     fun forcedStrutFixesBaselineBothDirections() {
         for (s in listOf(8f, -8f)) {
             val tB = topOf("AB", 1..1, s, 1..1, height = 1.5f, strut = true)

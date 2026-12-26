@@ -6,6 +6,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -73,11 +75,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
@@ -239,6 +248,12 @@ fun ShelfScreen(
     // 分类列表第一次真正落盘到 Flow 之前是空列表，不能拿这个空值去定默认筛选。
     var tagsLoaded by remember { mutableStateOf(false) }
     var tagMenuExpanded by remember { mutableStateOf(false) }
+    // 桌面键鼠切页（书架 ↔ 远程书库）：桌面档才有——手机/平板靠滑动，不挂按键也不挂切页按钮。
+    // 可用条件与滑动（userScrollEnabled）同一套禁用口径（设置抽屉 / 编辑态 / 远程选中态），
+    // 再排掉文件管理器整屏覆盖与分类菜单展开：这两种状态页面正被别的事占着，不许在底下切页。
+    val isDesktop = screenClass == ShelfScreenClass.Desktop
+    val canSwitchPages = shelfInteractive && !editMode && !remoteSelecting &&
+        fileManagerRequest == null && !tagMenuExpanded
     // 导入中（逐本导入时驱动顶部进度提示；多选导入不再“首本无响应”）
     var importing by remember { mutableStateOf(false) }
     var importProgress by remember { mutableStateOf("") }
@@ -643,9 +658,47 @@ fun ShelfScreen(
         }
     }
 
+    // 桌面键鼠切页（与阅读面同款口径）：书架常驻焦点，←/→ 在书架与远程书库间切换。
+    // 处理器挂最外层盒：焦点落在底栏按钮、书目条目还是外盒自身，按键都冒泡到这里；
+    // 弹窗是独立窗口、文本框先消费方向键，都轮不到这里。Android 不挂焦点也不接按键。
+    val shelfFocusRequester = remember { FocusRequester() }
+    // 焦点夺回（与阅读面同款口径）：点按底栏/顶栏按钮、开关抽屉或文件管理器会把焦点带走，
+    // 被点节点卸载后焦点落空、方向键就静默失效；回到可切页状态时把焦点收回根盒，
+    // 启动首帧同样走这里（canSwitchPages 初值为真），不再单设启动 effect。
+    LaunchedEffect(isDesktop, canSwitchPages) {
+        if (isDesktop && canSwitchPages) shelfFocusRequester.requestFocus()
+    }
+
+    // 切页：目标页与当前页相同、或当下不可切（与顶栏按钮同一判据）都直接忽略。
+    fun switchToPage(target: Int) {
+        if (!canSwitchPages || target == pagerState.currentPage) return
+        scope.launch { pagerState.animateScrollToPage(target) }
+    }
+
     // 设置抽屉要盖住状态栏以下的应用顶栏和底栏，与阅读页的抽屉同一层级；
     // 因此 Scaffold 只画书架本体，遮罩与面板作为同级覆盖层最后绘制。
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (isDesktop) {
+                    Modifier
+                        .focusRequester(shelfFocusRequester)
+                        .focusTarget()
+                        .onKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                            when (event.key) {
+                                // 页序固定：0 = 书架（左）、1 = 远程书库（右），方向键按方位直达。
+                                Key.DirectionLeft -> { switchToPage(0); true }
+                                Key.DirectionRight -> { switchToPage(1); true }
+                                else -> false
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = p.barBg,
@@ -783,12 +836,22 @@ fun ShelfScreen(
                             }
                         }
                         // 页码圆点：左右滑动在书架/远程书库间切换，圆点示意「还有别的页」，当前页橙色；
-                        // 叠在顶栏同一行正中（不挡点击：纯展示、不接指针）。
+                        // 叠在顶栏同一行正中。桌面无滑动：圆点两侧钉住切页按钮（位置固定，不随
+                        // 标题长短移动）；手机端圆点仍纯展示、不接指针。
                         Row(
                             modifier = Modifier.fillMaxSize(),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (isDesktop) {
+                                PageSwitchButton(
+                                    icon = AppIcons.ChevronLeft,
+                                    label = "书架",
+                                    enabled = canSwitchPages && !onShelfPage,
+                                    onClick = { switchToPage(0) },
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
                             repeat(pagerState.pageCount) { page ->
                                 val current = pagerState.currentPage == page
                                 Box(
@@ -797,6 +860,15 @@ fun ShelfScreen(
                                         .size(6.dp)
                                         .clip(CircleShape)
                                         .background(if (current) PageDotOrange else p.panelMuted),
+                                )
+                            }
+                            if (isDesktop) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                PageSwitchButton(
+                                    icon = AppIcons.ChevronRight,
+                                    label = "远程书库",
+                                    enabled = canSwitchPages && onShelfPage,
+                                    onClick = { switchToPage(1) },
                                 )
                             }
                         }
@@ -1453,6 +1525,38 @@ fun ShelfScreen(
                 )
             }
         }
+    }
+}
+
+/**
+ * 桌面切页按钮（用户层）：竖长方形圆角 + 箭头，钉在顶栏页码圆点两侧。
+ * 不可用时置灰且点不动；箭头取顶栏前景色（与底栏按钮同口径），按下时淡高亮（与返回帽同款）。
+ */
+@Composable
+private fun PageSwitchButton(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = appPalette()
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        modifier = modifier
+            .size(width = 24.dp, height = 32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (pressed && enabled) p.pressed else Color.Transparent)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (enabled) p.barFg else p.placeholderFg,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 

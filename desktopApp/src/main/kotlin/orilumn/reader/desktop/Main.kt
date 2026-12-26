@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalComposeUiApi::class)
+@file:OptIn(ExperimentalComposeUiApi::class, ExperimentalTextApi::class)
 
 package orilumn.reader.desktop
 
@@ -38,6 +38,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import java.awt.Dimension
 import java.awt.event.ComponentAdapter
@@ -321,6 +323,10 @@ fun main(args: Array<String>) {
     val startupPath = args.firstOrNull {
         !it.startsWith("-") && runCatching { File(it).isFile }.getOrDefault(false)
     }
+    // 系统界面字体（平台层·桌面壳，仅 Linux）：跟随桌面环境的字体设置，取法与兜底见 [SystemUiFont]。
+    // 启动解析一次；null → 沿用 Compose 默认字体（mac / Windows 恒 null，本就用真系统字体）。
+    val uiFontName = SystemUiFont.resolve()
+    val uiFontFamily = uiFontName?.let { FontFamily(it) }
     application {
         // 运行时口径先落一行日志：读者报渲染 / 字体差异时，先看清跑的是什么 JDK 发行版
         // （不同发行版带的字体与渲染补丁不同）。
@@ -328,6 +334,8 @@ fun main(args: Array<String>) {
             "Orilumn.Desktop",
             "jvm vendor=${System.getProperty("java.vendor")} version=${System.getProperty("java.runtime.version")}",
         )
+        // 界面字体解析结果落一行：读者反馈字体差异时，先看清系统设置读到了什么（default = 沿用 Compose 默认）。
+        orilumn.reader.io.Logger.i("Orilumn.Desktop", "system ui font=${uiFontName ?: "default"}")
         // 三端同一 JVM 壳：窗口尺寸 + 位置 + 放置态（浮动/最大化）经 prefs 持久化，
         // 下次启动原地恢复（Win/macOS/Linux 同口径；显示器变更致越界时回居中，不开到屏外）。
         //
@@ -554,7 +562,7 @@ fun main(args: Array<String>) {
                     w.removeComponentListener(listener)
                 }
             }
-            OrilumnAppTheme(colorTheme) {
+            OrilumnAppTheme(colorTheme, uiFontFamily) {
                 // 新露出来的那条区域交给 X11 立刻填成窗口底色（而不是默认的黑）：窗口被拉大
                 // 的那一瞬间，这一条还没被任何一帧画到，读者看到的就是「先拉出一条黑线」。
                 // 给窗口和它的绘制面都设上同一个不透明底色，X11 在 expose 时按它填充 —— 于是

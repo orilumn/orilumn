@@ -75,6 +75,10 @@ private const val PanelAnimMs = 280
 fun PanelDrawer(
     visible: Boolean,
     onDismiss: () -> Unit,
+    /** 抽屉已挂载且可见时调用（打开生效的那一帧）。打开面板取键盘焦点放这里：
+     *  承载焦点目标的抽屉列（[drawerModifier] 挂的那根）要等挂载后才组合，
+     *  早于挂载的 requestFocus 是静默空操作——焦点落空，面板按键全部无人接收。 */
+    onShown: () -> Unit = {},
     backgroundColor: Color,
     dividerColor: Color,
     /** 被遮背景是不是暗的：true 得浅色遮罩，false 得深色遮罩。 */
@@ -107,8 +111,10 @@ fun PanelDrawer(
     }
     // 滑入必须等内容挂载、且在屏幕外排完一帧后再起：目录这类首帧较重的列表若和动画同帧合成，
     // 会吃掉大半时长，弹出速度就和设置面板不一样。两者统一等这一帧过去再同拍起滑入和遮罩。
+    // 取焦点（onShown）在这一帧同步先给：焦点目标此时已随挂载组合完毕，不必等滑入动画。
     LaunchedEffect(mounted, visible) {
         if (mounted && visible) {
+            onShown()
             withFrameNanos { }
             maskOn = true
             slide.animateTo(0f, tween(PanelAnimMs, easing = FastOutSlowInEasing))

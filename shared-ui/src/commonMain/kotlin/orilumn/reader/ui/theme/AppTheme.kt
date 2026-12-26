@@ -2,6 +2,7 @@ package orilumn.reader.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -9,6 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 
 /** 界面配色偏好：跟随系统 / 固定浅色 / 固定深色。只管界面外壳，阅读页正文背景仍由阅读主题控制。 */
 enum class ColorThemeMode {
@@ -101,9 +103,16 @@ fun paletteForAppTheme(dark: Boolean): AppPalette = if (dark) AppPaletteDark els
  * 桌面端 `isSystemInDarkTheme()` 的 CMP actual 从 `LocalSystemTheme` 取系统外观，macOS / Windows /
  * Linux 都由 Compose Desktop 探测操作系统设置；Android actual 取系统夜间模式。因此 [ColorThemeMode.System]
  * 两端都是真跟随系统，不需要各端另写探测代码。
+ *
+ * [uiFontFamily] 是可选的界面字体覆盖：目前只有桌面 Linux 传入（跟随系统字体设置，解析见 desktopApp
+ * 的 SystemUiFont）；Android 与 macOS / Windows 不传，保持 Material3 默认字体不变。
  */
 @Composable
-fun OrilumnAppTheme(mode: ColorThemeMode, content: @Composable () -> Unit) {
+fun OrilumnAppTheme(
+    mode: ColorThemeMode,
+    uiFontFamily: FontFamily? = null,
+    content: @Composable () -> Unit,
+) {
     val dark = mode.resolved(isSystemInDarkTheme())
     val palette = paletteForAppTheme(dark)
     val scheme = if (dark) {
@@ -132,6 +141,36 @@ fun OrilumnAppTheme(mode: ColorThemeMode, content: @Composable () -> Unit) {
         )
     }
     CompositionLocalProvider(LocalAppPalette provides palette) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        if (uiFontFamily == null) {
+            MaterialTheme(colorScheme = scheme, content = content)
+        } else {
+            MaterialTheme(colorScheme = scheme, typography = uiFontTypography(uiFontFamily), content = content)
+        }
     }
+}
+
+/**
+ * 把 Material3 全部标准文字样式的字体族替换为 [family]；字号、字重、行高、字距等其余属性逐一保留
+ * （copy 只动 fontFamily）。Emphasized 一族样式是 material3 内部属性，外部取不到、无法替换，保持默认
+ * （与改动前一致）。仅当调用方显式传入界面字体时走到这里（当前只有桌面 Linux）。
+ */
+private fun uiFontTypography(family: FontFamily): Typography {
+    val base = Typography()
+    return Typography(
+        displayLarge = base.displayLarge.copy(fontFamily = family),
+        displayMedium = base.displayMedium.copy(fontFamily = family),
+        displaySmall = base.displaySmall.copy(fontFamily = family),
+        headlineLarge = base.headlineLarge.copy(fontFamily = family),
+        headlineMedium = base.headlineMedium.copy(fontFamily = family),
+        headlineSmall = base.headlineSmall.copy(fontFamily = family),
+        titleLarge = base.titleLarge.copy(fontFamily = family),
+        titleMedium = base.titleMedium.copy(fontFamily = family),
+        titleSmall = base.titleSmall.copy(fontFamily = family),
+        bodyLarge = base.bodyLarge.copy(fontFamily = family),
+        bodyMedium = base.bodyMedium.copy(fontFamily = family),
+        bodySmall = base.bodySmall.copy(fontFamily = family),
+        labelLarge = base.labelLarge.copy(fontFamily = family),
+        labelMedium = base.labelMedium.copy(fontFamily = family),
+        labelSmall = base.labelSmall.copy(fontFamily = family),
+    )
 }

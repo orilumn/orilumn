@@ -214,6 +214,9 @@ fun ShelfSettingsPanel(
     PanelDrawer(
         visible = visible,
         onDismiss = onDismiss,
+        // 打开即取焦由这里给：焦点目标要等 visible 翻面后一帧才组合挂载，
+        // 在那之前 requestFocus 会落空（见 PanelDrawer.onShown）。
+        onShown = { drawerFr.requestFocus() },
         backgroundColor = p.bg,
         dividerColor = p.borderSoft,
         // 书架遮罩仍按界面配色取反色（深色界面用浅色遮罩），与阅读面各管各的。

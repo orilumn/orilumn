@@ -805,6 +805,9 @@ fun ReaderSettingsPanel(
         PanelDrawer(
             visible = visible,
             onDismiss = onDismiss,
+            // 打开即取焦由这里给：焦点目标要等 visible 翻面后一帧才组合挂载，
+            // 在那之前 requestFocus 会落空（见 PanelDrawer.onShown）。
+            onShown = { drawerFr.requestFocus() },
             backgroundColor = p.bg,
             dividerColor = p.borderSoft,
             // 阅读面遮罩跟夜间模式：夜间（暗底）用浅色遮罩，日间用深色遮罩。

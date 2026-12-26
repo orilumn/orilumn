@@ -28,7 +28,8 @@ import orilumn.reader.engine.text.TypographicProfile
  * 引擎不重复一套派生，只负责把它落成 [ComputedStyle] 交给字符流与行内盒（方案 §8.1）。
  *
  * 这些字段**都进版式**：嵌入态改批注字体/字号必然改断行（`withoutNonLayout` 已把它们当版式
- * 字段，见方案 §6.2）；开关底色/描边只有颜色变，几何恒定（横向内缩与开关无关，方案 §8.4）。
+ * 字段，见方案 §6.2）；开关底色/描边只改颜色时几何不变，但跨「有无底色与描边」边界时横向
+ * 内缩随之有无（方案 §8.3，2026-12-26 修订）⇒ 断行变 ⇒ 版式指纹变 ⇒ 重排。
  */
 data class NoteEmbedStyle(
     /** 批注字号（px，宿主算好：正文主字号 × 比例 × 读者倍率）。 */
@@ -47,7 +48,7 @@ data class NoteEmbedStyle(
     val borderWidthPx: Float = 0f,
     /** 圆角（px）。 */
     val radiusPx: Float = 0f,
-    /** 每侧横向内缩（px，恒定存在：有无底色/描边都一样，方案 §8.3）。 */
+    /** 每侧横向内缩（px）：有底色或描边时为正值，两者都无时为 0（方案 §8.3，2026-12-26 修订）。 */
     val padPx: Float = 0f,
 ) {
     /** 版式指纹分量：只混**会改变断行**的字段（颜色类不进页面表，见方案 §5.1）。 */
@@ -87,8 +88,10 @@ data class NoteSpec(
 /**
  * 推送一章批注表的后果（[BookDocumentController.setChapterNotes] 的返回值）。
  *
- * 之所以要分三级：文字 / 锚点 / 字号改了才动分页表（[RELAYOUT]）；底色 / 描边 / 字色只换像素
- * （[REPAINT]：页界不变，只需重新塑形本章内存版式）；内容没变则什么也不做（[NONE]）。
+ * 之所以要分三级：文字 / 锚点 / 字号 / **横向内缩**变了（[noteEmbedFingerprint] 变）才动分页表
+ * （[RELAYOUT]）；字色、以及同侧的底色 / 描边开关只换像素（[REPAINT]：页界不变，只需重新塑形
+ * 本章内存版式）；内容没变则什么也不做（[NONE]）。底色 / 描边跨有无边界时内缩变（方案 §8.3），
+ * 走 [RELAYOUT]。
  */
 enum class NotePush {
     NONE,

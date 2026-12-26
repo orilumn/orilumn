@@ -243,6 +243,14 @@ interface ReaderHost {
      */
     fun setNoteEmbedEnabled(on: Boolean): Boolean = false
 
+    /**
+     * 批注「边框 / 底色」跨有无边界（横向内缩随之有无，断行变）后，作废**全部已推批注的章**：
+     * 内缩全书同式派生，一章的几何变了，其余有批注的章也旧了（与嵌入开关同口径，方案 §8.3）。
+     *
+     * 调用方只在嵌入激活时调。默认空实现 = 宿主不支持（有批注的章等下次访问按自己的重排处理）。
+     */
+    fun invalidateAllNoteChapters() {}
+
     /** 本章**已嵌入正文**的批注 id（覆盖层据此不再画文字框 / 图标，见方案 §7）。 */
     fun embeddedNoteIds(chapter: Int): Set<Long> = emptySet()
 

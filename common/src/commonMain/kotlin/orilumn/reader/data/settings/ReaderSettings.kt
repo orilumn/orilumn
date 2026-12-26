@@ -303,13 +303,17 @@ data class ReaderSettings(
      */
     val noteCollapseAll: Boolean = false,
     /**
-     * 旁注框的**描边**开关（默认开）。只作用于旁注覆盖层，与 [noteFont] 同口径：
-     * 纯全局、不进版式比较、面板走无重排提交。
+     * 旁注框的**描边**开关（默认开）。覆盖层口径与 [noteFont] 同：纯全局、不进版式比较、
+     * 面板走无重排提交。
+     *
+     * 嵌入批注态下它与 [noteBackground] 共同决定嵌入字的横向内缩（任一开才留内缩、都无归零，
+     * 见 `NoteEmbedSpecs.kt`）：跨这条边界改断行，但那是**章级**版式——引擎按章作废、阅读面
+     * 重排本章，不进整书版式比较。
      */
     val noteBorder: Boolean = true,
     /**
      * 旁注框的**底色**开关（默认开 = 标注色 16% 铺底）。关掉后只有文字与引线，直接压在正文上。
-     * 落盘口径同 [noteBorder]。
+     * 落盘口径同 [noteBorder]；嵌入态的内缩口径也同 [noteBorder]（都无时嵌入字不留左右内缩）。
      */
     val noteBackground: Boolean = true,
     /**
@@ -502,7 +506,9 @@ data class ReaderSettings(
         noteFont = if (noteEmbed && !noteCollapseAll) noteFont else "",
         noteFontWeight = if (noteEmbed && !noteCollapseAll) noteFontWeight else 0,
         noteFontScale = if (noteEmbed && !noteCollapseAll) noteFontScale else 1f,
-        // 旁注框的描边 / 底色 / 文字用色：横向内缩恒定，只有颜色变 ⇒ 始终不进版式（方案 §8.4）。
+        // 旁注框的描边 / 底色 / 文字用色：不进整书版式判定。描边 / 底色跨有无边界时嵌入字的
+        // 横向内缩变（方案 §8.3），但那是**章级**版式：引擎按章作废（`invalidateAllNoteChapters`）、
+        // 阅读面 effect 重排，整书判定必须相等才不白排七百章。文字用色纯像素。
         noteBorder = true,
         noteBackground = true,
         noteTextSameColor = false,

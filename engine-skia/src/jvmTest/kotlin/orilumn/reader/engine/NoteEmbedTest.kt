@@ -22,7 +22,8 @@ import org.junit.Test
  * 2. **锚点落位**：原书锚点经结构缓存的**渲染**叶起点二分到叶 + 叶内偏移，越界钳到叶尾；
  *    锚点正好压在叶首时挂到前一叶叶尾（原文后面），不跑到下一段开头；前一叶是表格行 / 无字时例外；
  * 3. **合成样式**：批注不从锚点叶继承痕迹（下划线/缩进/外边距/可见性），字号/内缩/底色/描边
- *    由宿主给的派生输入决定；无底色无描边时几何仍留横向内缩（方案 §8.4）。
+ *    由宿主给的派生输入决定；横向内缩由宿主按有无底色/描边派生（都无时为 0），引擎照单落地
+ *    （方案 §8.3，2026-12-26 修订）。
  */
 class NoteEmbedTest {
 
@@ -172,14 +173,19 @@ class NoteEmbedTest {
     }
 
     @Test
-    fun `关掉底色与描边时几何不抖`() {
-        val plain = NoteEmbedStyle(fontPx = 7f, padPx = 2.5f)
+    fun `内缩只由 padPx 决定，引擎不与底色描边挂钩`() {
+        // 宿主在「无底色无描边」时派生 padPx=0（方案 §8.3）：引擎照单落地，不再垫内缩。
+        val plain = NoteEmbedStyle(fontPx = 7f, padPx = 0f)
         val st = noteComputedStyle(null, plain, profile)
         assertNull(st.backgroundColorHex)
         assertNull(st.borderColors)
         assertEquals(0f, st.border.left, 0.001f)
-        assertEquals("内缩恒定，与底色/描边开关无关", 2.5f, st.padding.left, 0.001f)
-        assertEquals(2.5f, st.padding.right, 0.001f)
+        assertEquals("无底色无描边：宿主派生零内缩，引擎照单落地", 0f, st.padding.left, 0.001f)
+        assertEquals(0f, st.padding.right, 0.001f)
+        // 宿主派生了内缩（有底色 / 描边）就照数落地——引擎不自己把内缩与开关挂钩。
+        val padded = noteComputedStyle(null, NoteEmbedStyle(fontPx = 7f, padPx = 2.5f), profile)
+        assertEquals("内缩照宿主派生落地", 2.5f, padded.padding.left, 0.001f)
+        assertEquals(2.5f, padded.padding.right, 0.001f)
     }
 
     @Test
@@ -267,5 +273,7 @@ class NoteEmbedTest {
         assertEquals("底色不进版式指纹", a, b)
         val c = noteEmbedFingerprint(true, listOf(NoteSpec(1, "a", 0, 1, style(fontPx = 8f))))
         assertTrue("字号变 ⇒ 版面变", a != c)
+        val d = noteEmbedFingerprint(true, listOf(NoteSpec(1, "a", 0, 1, style().copy(padPx = 0f))))
+        assertTrue("内缩变 ⇒ 版面变（边框 / 底色跨有无边界）", a != d)
     }
 }

@@ -238,21 +238,33 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         if (noteEmbedOn == on) return false
         noteEmbedOn = on
         noteDisplayMaps.clear()
-        // 开关会让正文文字整体变（批注字进出），本章版式必须重排；但读者眼前那一页先留着画，
-        // 等新页绑定再换（见 [invalidateChapterContent] 的 holdFrame）。
-        for (ch in noteSpecs.keys) invalidateChapterContent(ch, holdFrame = true)
-        bookContentRev = computeBookContentRev()
+        invalidateAllNoteChapters()
         Logger.w(logTag, "note embed -> $on chapters=${noteSpecs.size}")
         return true
+    }
+
+    /**
+     * 作废**全部已推批注的章**：横向内缩 / 批注文字全书同式派生，一章的几何变了，其余有批注
+     * 的章也旧了。嵌入开关翻面（[setNoteEmbedEnabled]）与批注「边框 / 底色」跨有无边界
+     * （内缩随之有无，断行变）都走这里。读者眼前那一章先留旧帧画着，等新页绑定再换
+     * （见 [invalidateChapterContent] 的 holdFrame）。
+     *
+     * 调用方只在嵌入激活时调：嵌入关着没有嵌入版面，作废只会白丢旧表。
+     */
+    fun invalidateAllNoteChapters() {
+        for (ch in noteSpecs.keys) invalidateChapterContent(ch, holdFrame = true)
+        bookContentRev = computeBookContentRev()
     }
 
     /**
      * 推送/替换一章的批注嵌入表（方案 §5.2）。批注增删改、颜色/字体设置变化、切换审阅视图后
      * 由宿主重推；内容与上次相同则**零失效**。
      *
-     * 分成两级失效：文字 / 锚点 / 字号字族变了（[noteEmbedFingerprint] 变）才作废本章内容与
-     * 磁盘表（要重新分页）；只换底色 / 描边 / 字色时页界不动（方案 §8.4），只丢内存版式，
-     * 下一帧按同一张分页表重新塑形即可。
+     * 分成两级失效：文字 / 锚点 / 字号字族 / 横向内缩变了（[noteEmbedFingerprint] 变）才作废
+     * 本章内容与磁盘表（要重新分页）；字色、以及同侧的底色 / 描边开关只换像素时页界不动
+     * （方案 §8.4），只丢内存版式，下一帧按同一张分页表重新塑形即可。底色 / 描边跨有无边界
+     * 时内缩变（方案 §8.3）⇒ 指纹变 ⇒ 走上一级；其余有批注的章由调用方按
+     * [invalidateAllNoteChapters] 一并作废。
      *
      * @return 推送的后果（[NotePush]）：[NotePush.RELAYOUT] = 版式真变了（调用方要按原书锚点
      *   重排本章）；[NotePush.REPAINT] = 只有颜色变（调用方要按同一张表重塑本章当前页，见
@@ -274,11 +286,11 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             bookContentRev = computeBookContentRev()
             return NotePush.RELAYOUT
         }
-        // 纯颜色变化：页界与字符偏移一个字节都没变（横向内缩恒定），磁盘分页表照旧可用
-        //（内容版本不含颜色，见方案 §5.1）。读者眼前那一章的版式**不在这里作废**：让它继续
-        // 按旧色画，等 [repaintAfterNoteChange] 一次换成新色，中间不空一帧（真机 2026-12-14：
-        // 在这里作废、又没有谁重塑，页面就停在空白页）。别的章没人看，而颜色只存在版式里，
-        // 留着翻过去就是旧色，照旧作废。
+        // 纯颜色变化（字色、同侧的底色 / 描边开关）：页界与字符偏移一个字节都没变（横向内缩
+        // 没变），磁盘分页表照旧可用（内容版本不含颜色，见方案 §5.1）。读者眼前那一章的版式
+        // **不在这里作废**：让它继续按旧色画，等 [repaintAfterNoteChange] 一次换成新色，中间
+        // 不空一帧（真机 2026-12-14：在这里作废、又没有谁重塑，页面就停在空白页）。别的章没人看，
+        // 而颜色只存在版式里，留着翻过去就是旧色，照旧作废。
         val unit = unitAt(chapter)
         if (unit != null && chapter != displayedChapter) unit.invalidateLayout()
         return NotePush.REPAINT

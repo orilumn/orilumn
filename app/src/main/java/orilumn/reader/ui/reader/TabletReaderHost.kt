@@ -541,6 +541,8 @@ class TabletReaderHost(
 
     override fun setNoteEmbedEnabled(on: Boolean): Boolean = controller.setNoteEmbedEnabled(on)
 
+    override fun invalidateAllNoteChapters() = controller.invalidateAllNoteChapters()
+
     override fun embeddedNoteIds(chapter: Int): Set<Long> = controller.embeddedNoteIds(chapter)
 
     override fun noteEmbedOffsets(chapter: Int): IntArray = controller.noteEmbedOffsets(chapter)

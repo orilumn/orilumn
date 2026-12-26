@@ -566,6 +566,11 @@ fun ReaderScreen(
     // 引擎侧上一次拿到的开关值：宿主可能在别处（如排版预览的 liveApply）先把它翻过去，
     // 只看 `setNoteEmbedEnabled` 的返回值会漏掉「关闭嵌入」那一次重排。
     var noteEmbedApplied by remember(currentHost) { mutableStateOf(false) }
+    // 上一次拿到的「有没有批注边框 / 底色」：跨这条边界横向内缩随之有无（方案 §8.3），
+    // 全部已推批注的章几何都旧了，要一并作废（见下面嵌入 effect）。
+    var noteChromeApplied by remember(currentHost) {
+        mutableStateOf(settings.noteBorder || settings.noteBackground)
+    }
     // 批注嵌入后的版式请求（见 [NoteRelayoutRequest]）。
     //
     // 必须放在独立 effect 里串行执行：上面这个 effect 的键含批注表与预读快照，进章后邻章
@@ -592,7 +597,9 @@ fun ReaderScreen(
             }
         }
     }
-    LaunchedEffect(currentHost, noteEmbedActive, noteSpecsByChapter, noteSpecsStale) {
+    // 键里另带两个开关：批注表可能因「推的章都没有批注」而与开关变化前相等（remember 按值
+    // 比较），只靠表变化会漏掉这一次跨边界检测。
+    LaunchedEffect(currentHost, noteEmbedActive, noteSpecsByChapter, noteSpecsStale, settings.noteBorder, settings.noteBackground) {
         val from = openPos
         // 先按**旧**映射取原书锚点：批注表一换，展示偏移就整体平移，按数字平移会把读者带偏。
         val anchor = from?.let {
@@ -602,6 +609,13 @@ fun ReaderScreen(
         currentHost.setNoteEmbedEnabled(noteEmbedActive)
         val toggled = noteEmbedApplied != noteEmbedActive
         noteEmbedApplied = noteEmbedActive
+        // 边框 / 底色跨「有无」边界：横向内缩随之有无（方案 §8.3），全书同式 ⇒ 已推批注的章
+        // 几何全都旧了，一并作废重排（本章 / 邻章自己的重排仍由下面指纹判定；嵌入关着没有
+        // 嵌入版面，不作废）。
+        val chrome = settings.noteBorder || settings.noteBackground
+        val chromeToggled = noteEmbedActive && noteChromeApplied != chrome
+        noteChromeApplied = chrome
+        if (chromeToggled) currentHost.invalidateAllNoteChapters()
         var push = NotePush.NONE
         // 本章/邻章各推了什么：插入表变了（RELAYOUT）的章，内存里的展示坐标全部作废。
         val relayoutChapters = HashSet<Int>()
@@ -645,7 +659,7 @@ fun ReaderScreen(
         val geometryChanged = toggled || push == NotePush.RELAYOUT
         Logger.w(
             "Orilumn.NOTE-TMP",
-            "effect active=$noteEmbedActive toggled=$toggled push=$push ch=$chapter anchor=$anchor " +
+            "effect active=$noteEmbedActive toggled=$toggled chrome=$chromeToggled push=$push ch=$chapter anchor=$anchor " +
                 "specs=${noteSpecsByChapter.mapValues { it.value.size }} loaded=${annotationState.loaded} " +
                 "annCh=${annotationState.chapter} annN=${annotationState.annotationsFor(annotationState.chapter)?.size}",
         )

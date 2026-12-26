@@ -14,8 +14,10 @@ import orilumn.reader.engine.text.TypographicProfile
  * 这些只有用户层知道（引擎不认主题纸色、也不该复制一份 `NOTE_BUBBLE_*`）。引擎只负责把这里
  * 算好的 [NoteEmbedStyle] 落成行内 `ComputedStyle` 交给字符流。
  *
- * 与覆盖层同一口派生（`PageOverlay` 的 `noteInkArgb` / `drawNoteBubbles`）：
- * 读者关掉底色 / 描边时只少那两个像素，横向内缩恒定（方案 §8.4）⇒ 开关不改版面。
+ * 颜色与覆盖层同一口派生（`PageOverlay` 的 `noteInkArgb` / `drawNoteBubbles`）；**横向内缩
+ * 不同**（2026-12-26 修订，方案 §8.3）：有底色或描边时才留内缩，两者都无时归零——跨这条
+ * 边界改断行 ⇒ 版式指纹变 ⇒ 章级重排（阅读面在开关跨边界时作废全部有批注的章，见
+ * `BookDocumentController.invalidateAllNoteChapters`）。
  */
 internal fun noteEmbedStyleOf(
     settings: ReaderSettings,
@@ -56,8 +58,13 @@ internal fun noteEmbedStyleOf(
         },
         borderWidthPx = if (settings.noteBorder) NOTE_EMBED_BORDER_DP * density else 0f,
         radiusPx = NOTE_EMBED_RADIUS_DP * density,
-        // 横向内缩恒定：有无底色 / 描边都一样，开关不改变断行（方案 §8.4）。
-        padPx = fontPx * NOTE_BUBBLE_PAD_RATIO,
+        // 横向内缩：有底色或描边才留（视觉缝靠盒撑出来）；两者都无时归零，批注字直接贴正文。
+        // 跨这条边界改断行 ⇒ 版式指纹变 ⇒ 章级重排（方案 §8.3，2026-12-26 修订）。
+        padPx = if (settings.noteBorder || settings.noteBackground) {
+            fontPx * NOTE_BUBBLE_PAD_RATIO
+        } else {
+            0f
+        },
     )
 }
 

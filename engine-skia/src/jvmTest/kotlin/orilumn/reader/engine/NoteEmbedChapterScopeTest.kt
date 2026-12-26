@@ -28,6 +28,9 @@ import java.util.zip.ZipOutputStream
  * 宿主侧据此跳过整书 B2（见 `ReaderSettings.withoutNoteEmbedLayout` 与
  * `SettingsLayoutScopeTest`）。这条坏了，症状就是「切一下嵌入批注，七百章表头全重读一遍」，
  * 且无批注章节的页数也会被误判成未知。
+ *
+ * 批注「边框 / 底色」跨有无边界同理（横向内缩全书同式变，方案 §8.3）：
+ * [BookDocumentController.invalidateAllNoteChapters] 作废全部已推批注的章，无批注章不动。
  */
 class NoteEmbedChapterScopeTest {
 
@@ -60,6 +63,32 @@ class NoteEmbedChapterScopeTest {
         // 没有批注的章：版式与表实例都不许动（`invalidateLayout()` 会把两者一起清掉）。
         assertSame("ch1 没有批注，分页表必须还是同一份", plainTable, plainUnit.paginationTable)
         assertNotNull("ch1 没有批注，版式不该被作废", plainUnit.layout)
+    }
+
+    /**
+     * 批注「边框 / 底色」跨有无边界：横向内缩全书同式变（方案 §8.3），已推批注的章**全部**
+     * 作废重排；没有批注的章一个字都没变，表照旧留着。
+     */
+    @Test
+    fun `边框底色跨边界作废全部有批注的章，无批注章不动`() = runBlocking {
+        val c = openBook(chapters = 3)
+        for (ch in 0..2) assertNotNull("ch$ch 应有版式", c.ensureChapterLayout(ch, 0))
+
+        assertTrue("开嵌入本身不该动任何章", c.setNoteEmbedEnabled(true))
+        c.setChapterNotes(0, listOf(noteAt(0)))
+        c.setChapterNotes(2, listOf(noteAt(0)))
+        // 两章按新表重排回去（模拟阅读面重排落地），表重新就绪，才验得出作废真发生。
+        assertNotNull(c.ensureChapterLayout(0, 0))
+        assertNotNull(c.ensureChapterLayout(2, 0))
+
+        val plainUnit = c.unitAt(1) ?: error("no unit 1")
+        val plainTable = plainUnit.paginationTable ?: error("ch1 应有分页表")
+
+        c.invalidateAllNoteChapters()
+
+        assertNull("ch0 有批注，跨边界后应作废", c.unitAt(0)?.paginationTable)
+        assertNull("ch2 有批注，跨边界后应作废", c.unitAt(2)?.paginationTable)
+        assertSame("ch1 没有批注，分页表必须还是同一份", plainTable, plainUnit.paginationTable)
     }
 
     private fun noteAt(charStart: Int) = NoteSpec(

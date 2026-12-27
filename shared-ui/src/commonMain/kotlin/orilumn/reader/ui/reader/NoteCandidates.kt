@@ -887,6 +887,13 @@ private fun addVertical(
         val raw = verticalDesiredTop(anchorBaseline, v.lines, isAbove, metrics)
         return if (isAbove) raw < lo - NOTE_GEOM_EPS else raw > hi + NOTE_GEOM_EPS
     }
+    // 近边夹取：期望框顶落在原文一侧的区边外（如页边距带顶晚于推算落点）。
+    // 向原文方向串连续区（段间距 / 页边距带）扩框才能对齐；行带区不跨。
+    fun nearBaselineClamped(v: VerticalSlot): Boolean {
+        val (lo, hi) = verticalTopBounds(area, v.lines, v.rect.height, metrics)
+        val raw = verticalDesiredTop(anchorBaseline, v.lines, isAbove, metrics)
+        return if (isAbove) raw > hi + NOTE_GEOM_EPS else raw < lo - NOTE_GEOM_EPS
+    }
     fun alignedSlot(v: VerticalSlot): Boolean {
         val raw = verticalDesiredTop(anchorBaseline, v.lines, isAbove, metrics)
         return abs(v.rect.top - raw) <= NOTE_GEOM_EPS
@@ -958,16 +965,15 @@ private fun addVertical(
         return result
     }
 
-    val awayClamped = singleSlots.any { awayBaselineClamped(it) }
-    if (singleSlotsReady && awayClamped) {
-        // 单区放得下整句、只是推算基线落点被夹到远离原文的区外：尝试扩框对齐；
+    fun tryBaselineExpansion(down: Boolean, clamped: (VerticalSlot) -> Boolean) {
+        // 单区放得下整句、只是基线落点被区边夹掉：向落点方向串连续区扩框对齐；
         // 扩得出对齐的框就替换被夹的单区候选，扩不出则保留单区兜底（候选不丢）。
         val frame = expandNoteRegionFrame(
             ink = ink,
             regions = regions,
             lines = lines,
             start = region,
-            down = !isAbove,
+            down = down,
             x1 = ink.rects.minOf { it.left },
             x2 = ink.rects.maxOf { it.right },
             contentLeft = contentLeft,
@@ -980,11 +986,24 @@ private fun addVertical(
         if (frame != null) {
             val aligned = expandedSlotsFor(frame).filter { alignedSlot(it) }
             if (aligned.isNotEmpty()) {
-                singleSlots.removeAll { awayBaselineClamped(it) }
+                singleSlots.removeAll(clamped)
                 singleSlots += aligned
             }
         }
-    } else if (!singleSlotsReady) {
+    }
+    val awayClamped = singleSlots.any { awayBaselineClamped(it) }
+    val nearClamped = singleSlots.any { nearBaselineClamped(it) }
+    if (singleSlotsReady && awayClamped) {
+        tryBaselineExpansion(down = !isAbove, clamped = ::awayBaselineClamped)
+    }
+    if (singleSlotsReady && nearClamped && slotClass == NoteSlotClass.SKIP_LINE &&
+        (region.kind == NoteRegionKind.PARAGRAPH_GAP || region.kind == NoteRegionKind.PAGE_MARGIN)
+    ) {
+        // 近边夹取向原文方向串区（下方向上、上方向下），只串段间距 / 页边距带。
+        // 角位（相邻）不向原文方向串：串入源行行带会把两角候选塌成一个。
+        tryBaselineExpansion(down = isAbove, clamped = ::nearBaselineClamped)
+    }
+    if (!singleSlotsReady) {
         val frame = expandNoteRegionFrame(
             ink = ink,
             regions = regions,

@@ -59,7 +59,11 @@ internal fun expandNoteRegionFrame(
     if (content.isEmpty()) return null
     val chainSide = chainSideOf(start, x1, x2)
     // 顶满版心的行（按链侧判）：链到它为止，不并它的行带、也不跳过它。
-    val limit = fullLineLimit(lines, start.lineIndex, down, chainSide, contentLeft, contentRight)
+    // 段间距 / 页边距带的 lineIndex 是**邻行**（向下时在区上方），链已经越过它，
+    // 它的满行不该挡住同行号的页边距带——向下从邻行的下一行起查。
+    val limitFrom = if (down && (start.kind == NoteRegionKind.PARAGRAPH_GAP ||
+        start.kind == NoteRegionKind.PAGE_MARGIN)) start.lineIndex + 1 else start.lineIndex
+    val limit = fullLineLimit(lines, limitFrom, down, chainSide, contentLeft, contentRight)
     var frame = start.rect
     val chained = HashSet<Int>(regions.size.coerceAtLeast(1))
     chained += start.id
@@ -72,10 +76,16 @@ internal fun expandNoteRegionFrame(
         for (region in regions) {
             if (region.id in chained) continue
             // 顶满版心的行切断连续性：链侧顶满的行及其之后的区都不串。
+            // 同行号的段间距 / 页边距带坐在满行**下方**（向下时）或**上方**的邻行之间，
+            // 链已越过那一行——只挡它自己的行带区，不挡同行号的段间距 / 页边距带。
             if (down) {
-                if (region.lineIndex >= limit) continue
+                if (region.lineIndex > limit ||
+                    (region.lineIndex == limit && region.kind == NoteRegionKind.LINE_SIDE)
+                ) continue
             } else {
-                if (region.lineIndex <= limit) continue
+                if (region.lineIndex < limit ||
+                    (region.lineIndex == limit && region.kind == NoteRegionKind.LINE_SIDE)
+                ) continue
             }
             // 上下连续：新区的上缘不越过当前框的下缘（向下时），且确实往下伸出框外。
             // 中间隔着一行没有区的行带时，那一行的墨迹横在中间——不串、也不跳过。

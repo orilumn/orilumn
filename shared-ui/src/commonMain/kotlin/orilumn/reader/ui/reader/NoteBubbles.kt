@@ -5276,11 +5276,21 @@ internal fun routeNoteArrow(
             val lo = max(exit.lo, entry.lo)
             val hi = min(exit.hi, entry.hi)
             val shared = when {
-                lo <= hi + 0.01f -> clampInset(
-                    min(lo, hi),
-                    max(lo, hi),
-                    if (exit.horizontal) bubble.center.y else bubble.center.x,
-                )
+                lo <= hi + 0.01f -> {
+                    // 优先用入口 / 出口本身的坐标：它们是按字缝 / 带中点生成的，
+                    // 按框心夹取会偏到带边（常落在字里），缝点反而被丢掉。
+                    val entryCoord = if (exit.horizontal) entry.point.y else entry.point.x
+                    val exitCoord = if (exit.horizontal) exit.point.y else exit.point.x
+                    when {
+                        entryCoord >= lo - 0.01f && entryCoord <= hi + 0.01f -> entryCoord
+                        exitCoord >= lo - 0.01f && exitCoord <= hi + 0.01f -> exitCoord
+                        else -> clampInset(
+                            min(lo, hi),
+                            max(lo, hi),
+                            if (exit.horizontal) bubble.center.y else bubble.center.x,
+                        )
+                    }
+                }
                 // 两段「离角 0.5em」的可用区间对不上（一行高的框只剩中点，字墨迹中心又差几像素）：
                 // 差得不多就按规则第 4 条后半句**取消内缩**，取两段之间正中的坐标。
                 // 放宽也有底线：坐标得同时落在两条边的**整段**范围内（[ArrowEnd.edgeLo] /
@@ -7367,8 +7377,8 @@ private fun arrowSideEntries(
  * 都会跨进隔壁字，那条缝就永远没有候选（真机「弹簧」：蝴蝶之间 1.5px，引线只好从 140px
  * 外的宽缝绕下来再横着回来）。
  *
- * 缝宽只要求中线两侧各留半个像素：引擎判「穿不穿字」用的就是这把尺子
- * （[ARROW_GLYPH_TOL_PX]，见 `measureArrowRoute`）。
+ * 相接的缝也取缝坐标：中线恰在两字墨迹边界上，引擎按容差判为贴边不穿字
+ * （[insideSpan] 的内缩），±2px 退开反而落进字里。
  */
 private fun verticalGapCentres(
     xLo: Float,
@@ -7379,7 +7389,6 @@ private fun verticalGapCentres(
 ): List<Float> {
     val lo = min(y0, y1)
     val hi = max(y0, y1)
-    val minGap = ARROW_GLYPH_TOL_PX * 2f
     val blocked = obstacles
         .filter { it.bottom > lo + 0.5f && it.top < hi - 0.5f }
         .sortedBy { it.left }
@@ -7387,13 +7396,17 @@ private fun verticalGapCentres(
     var cursor = xLo
     for (r in blocked) {
         if (r.right <= cursor) continue
-        if (r.left > cursor && r.left - cursor >= minGap) {
+        // 相接 / 窄缝也取缝坐标：中线恰在两字墨迹的边界上，量线时按容差
+        // 判为贴边不穿字（见 [insideSpan] 的内缩），±2px 退开反而落进字里。
+        // 只有已有障碍收尾于 cursor 时，相接才算两字之间的缝；cursor == xLo
+        // 的首字左缘不是缝。
+        if (r.left > cursor || (r.left >= cursor && cursor > xLo)) {
             val mid = (cursor + r.left) * 0.5f
             if (mid in xLo..xHi) out += mid
         }
         cursor = max(cursor, r.right)
     }
-    if (xHi - cursor >= minGap) out += (cursor + xHi) * 0.5f
+    if (xHi > cursor) out += (cursor + xHi) * 0.5f
     return out
 }
 

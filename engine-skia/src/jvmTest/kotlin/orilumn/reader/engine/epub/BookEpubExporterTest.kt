@@ -1,7 +1,6 @@
 package orilumn.reader.engine.epub
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -10,10 +9,16 @@ import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.annotation.AnnotationLineStyle
 import orilumn.reader.data.annotation.DeletedAnnotation
+import orilumn.reader.data.bookmark.Bookmark
+import orilumn.reader.data.bookmark.DeletedBookmark
 import orilumn.reader.data.epub.ANNOTATION_ATTACHMENT_ENTRY
 import orilumn.reader.data.epub.contentFingerprint
 import orilumn.reader.data.epub.ZipEpubResourceReader
+import orilumn.reader.data.revision.DeletedRevision
+import orilumn.reader.data.revision.RevisionStyle
+import orilumn.reader.data.revision.RevisionStyleSpan
 import orilumn.reader.data.revision.TextRevision
+import orilumn.reader.data.settings.BookSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -105,164 +110,19 @@ class BookEpubExporterTest {
         uuid = uuid,
     )
 
-    /** 导出并回读产物；返回 (章 XHTML, 附件 JSON 对象)。 */
-    private fun exportAndRead(
-        dir: File,
-        revisions: List<TextRevision>,
-        annotations: List<Annotation>,
-        removed: List<DeletedAnnotation> = emptyList(),
-        chapterXhtml: String = chapter,
-    ): Pair<String, JsonObject> {
-        val source = makeBook(dir, chapterXhtml)
-        val output = File(dir, "out.epub")
-        assertTrue(BookEpubExporter.export(source.absolutePath, output.absolutePath, revisions, annotations, removed))
-        ZipEpubResourceReader(output.absolutePath).use { reader ->
-            val html = reader.readText("OEBPS/ch1.xhtml")!!
-            val attachment = reader.readText(ANNOTATION_ATTACHMENT_ENTRY)!!
-            return html to Json.parseToJsonElement(attachment).jsonObject
-        }
-    }
-
-    // ---------------------------------------------------------------- 修订重放（原有场景）
-
-    /** 解析层会脱掉不认识的标签壳；导出必须靠原始标签 / 属性把它们写回去。 */
-    @Test
-    fun `unknown markup keeps its original tags and attributes`() {
-        val xhtml = """
-            <?xml version="1.0" encoding="utf-8"?>
-            <html xmlns="http://www.w3.org/1999/xhtml">
-              <head><title>t</title></head>
-              <body>
-                <p>Hello world</p>
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
-                  <path d="M0 0 L10 10" stroke="black" />
-                </svg>
-              </body>
-            </html>
-        """.trimIndent()
-        val dir = Files.createTempDirectory("revised-epub").toFile()
-        try {
-            val source = makeBook(dir, xhtml)
-            val output = File(dir, "out.epub")
-            assertTrue(BookEpubExporter.export(source.absolutePath, output.absolutePath, listOf(TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 5, text = "Hi"))))
-            ZipEpubResourceReader(output.absolutePath).use { reader ->
-                val html = reader.readText("OEBPS/ch1.xhtml")!!
-                assertTrue(html, html.contains("<p>Hi world</p>"))
-                assertTrue(html, html.contains("viewBox=\"0 0 10 10\""))
-                assertTrue(html, html.contains("d=\"M0 0 L10 10\""))
-                assertTrue(html, html.contains("stroke=\"black\""))
-            }
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    /** 跨叶修订走合并通道，导出的仍是替换后的整段文字。 */
-    @Test
-    fun `cross leaf revision merges into the paragraph`() {
-        val xhtml = """
-            <?xml version="1.0" encoding="utf-8"?>
-            <html xmlns="http://www.w3.org/1999/xhtml">
-              <head><title>t</title></head>
-              <body><p>Hello <em>brave</em> world</p></body>
-            </html>
-        """.trimIndent()
-        val dir = Files.createTempDirectory("revised-epub").toFile()
-        try {
-            val source = makeBook(dir, xhtml)
-            val output = File(dir, "out.epub")
-            assertTrue(BookEpubExporter.export(source.absolutePath, output.absolutePath, listOf(TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 11, text = "Hi bold"))))
-            ZipEpubResourceReader(output.absolutePath).use { reader ->
-                val html = reader.readText("OEBPS/ch1.xhtml")!!
-                val plain = html.replace(Regex("<[^>]+>"), "")
-                assertTrue(html, plain.contains("Hi bold world"))
-                assertFalse(html, plain.contains("Hello brave"))
-            }
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    /** 真实样书：改写一章后仍能被 EPUB 解析器读回，包里其余条目与原文逐字节一致。 */
-    @Test
-    fun `real sample book exports a readable package`() {
-        val source = generateSequence(File(".").absoluteFile) { it.parentFile }
-            .map { File(it, "books/acceptance-v1v8.epub") }
-            .firstOrNull { it.isFile }
-            ?: return
-        val dir = Files.createTempDirectory("revised-epub-real").toFile()
-        try {
-            val originalBytes = source.readBytes()
-            val output = File(dir, "out.epub")
-            val revision = TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 0, text = "★")
-            assertTrue(BookEpubExporter.export(source.absolutePath, output.absolutePath, listOf(revision)))
-            assertTrue("原书不得被改写", source.readBytes().contentEquals(originalBytes))
-
-            ZipEpubResourceReader(source.absolutePath).use { original ->
-                ZipEpubResourceReader(output.absolutePath).use { revised ->
-                    val originalBook = orilumn.reader.data.epub.EpubParser().parse(original)
-                    val revisedBook = orilumn.reader.data.epub.EpubParser().parse(revised)
-                    assertEquals(originalBook.spine.size, revisedBook.spine.size)
-                    assertEquals(original.entryNames().toList().size, revised.entryNames().toList().size)
-                    val chapter = originalBook.spine[0].href
-                    assertFalse(original.readText(chapter)!!.contentEquals(revised.readText(chapter)!!))
-                    assertTrue(revised.readText(chapter)!!.contains("★"))
-                    // 未修订的章节与样式表逐字节一致。
-                    val other = originalBook.spine[1].href
-                    assertTrue(original.readBytes(other)!!.contentEquals(revised.readBytes(other)!!))
-                    assertTrue(
-                        original.readBytes("OEBPS/styles.css")!!
-                            .contentEquals(revised.readBytes("OEBPS/styles.css")!!),
-                    )
-                }
-            }
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `revised text replaces only the changed leaf and keeps the package intact`() {
-        val dir = Files.createTempDirectory("revised-epub").toFile()
-        try {
-            val source = makeBook(dir)
-            val originalBytes = source.readBytes()
-            val output = File(dir, "out.epub")
-            val revision = TextRevision(
-                id = 1,
-                bookId = 1,
-                chapter = 0,
-                charStart = 0,
-                charEnd = 5,
-                text = "Hi",
-            )
-
-            assertTrue(BookEpubExporter.export(source.absolutePath, output.absolutePath, listOf(revision)))
-
-            assertTrue("原书不得被改写", source.readBytes().contentEquals(originalBytes))
-            ZipEpubResourceReader(output.absolutePath).use { reader ->
-                val html = reader.readText("OEBPS/ch1.xhtml")!!
-                assertTrue("修订后的正文", html.contains("<p>Hi world</p>"))
-                assertTrue("未改动的段落", html.contains("<p>Second paragraph.</p>"))
-                assertTrue("head 原样保留", html.contains("<style>p{color:#333}</style>"))
-                assertTrue("body 属性保留", html.contains("class=\"body-class\""))
-                assertTrue("epub:type 保留", html.contains("epub:type=\"bodymatter\""))
-                assertTrue("自定义属性保留", html.contains("data-custom=\"keep-me\""))
-                assertTrue("其余资源原样", reader.readBytes("OEBPS/pic.bin")!!.contentEquals(image))
-            }
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
     @Test
     fun `mimetype stays the first uncompressed entry`() {
-        val dir = Files.createTempDirectory("revised-epub").toFile()
+        val dir = Files.createTempDirectory("notes-epub").toFile()
         try {
             val source = makeBook(dir)
             val output = File(dir, "out.epub")
-            val revision = TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 5, text = "Hi")
-            assertTrue(BookEpubExporter.export(source.absolutePath, output.absolutePath, listOf(revision)))
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath,
+                    output.absolutePath,
+                    annotations = listOf(annotation(0, 5)),
+                ),
+            )
 
             val bytes = output.readBytes()
             assertEquals(0x50, bytes[0].toInt() and 0xFF)
@@ -278,7 +138,7 @@ class BookEpubExporterTest {
 
     @Test
     fun `nothing to export means no file`() {
-        val dir = Files.createTempDirectory("revised-epub").toFile()
+        val dir = Files.createTempDirectory("notes-epub").toFile()
         try {
             val source = makeBook(dir)
             val output = File(dir, "out.epub")
@@ -288,8 +148,6 @@ class BookEpubExporterTest {
             dir.deleteRecursively()
         }
     }
-
-    // ---------------------------------------------------------------- 笔记附件（本期新增）
 
     /** 只导笔记：附件写进包里，章与其余条目一个字节不动，附件不进 OPF manifest。 */
     @Test
@@ -343,7 +201,7 @@ class BookEpubExporterTest {
                 assertEquals("#80ff0000", entry["color"]!!.jsonPrimitive.content)
                 assertEquals("straight", entry["lineStyle"]!!.jsonPrimitive.content)
                 assertEquals("Hello", entry["quote"]!!.jsonPrimitive.content)
-                // 未重放修订 = 原书空间：偏移落在投影文本上，指纹按产物章文本算。
+                // 原书空间：偏移落在章投影文本上，指纹按章文本算。
                 assertEquals(contentFingerprint(projection), entry["chapterFingerprint"]!!.jsonPrimitive.content)
                 assertEquals(16, entry["fileFingerprint"]!!.jsonPrimitive.content.length)
                 assertEquals(1000L, entry["createdAt"]!!.jsonPrimitive.content.toLong())
@@ -358,59 +216,90 @@ class BookEpubExporterTest {
         }
     }
 
-    /** 重放修订的章：附件偏移经 toRenderedRange 确定性换算，落在产物（渲染空间）文本上。 */
+    /** 四类内容都写进同一份附件：正文与 OPF 一个字节不动，仅追加附件。 */
     @Test
-    fun `replayed chapter converts annotation offsets deterministically`() {
+    fun `four-category export writes attachment and keeps body untouched`() {
         val dir = Files.createTempDirectory("notes-epub").toFile()
         try {
-            val (html, attachment) = exportAndRead(
-                dir,
-                // delta 是提交时算好的换算缓存（库里的行都带着）；测试直构必须显式给，
-                // 默认 0 不是提交值。
-                revisions = listOf(
-                    TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 5, text = "Hi", delta = 2 - 5),
-                ),
-                annotations = listOf(annotation(0, 5, quote = "Hello")),
+            val source = makeBook(dir)
+            val originalChapterBytes = ZipEpubResourceReader(source.absolutePath).use { it.readBytes("OEBPS/ch1.xhtml") }
+            val originalOpfBytes = ZipEpubResourceReader(source.absolutePath).use { it.readBytes("OEBPS/content.opf") }
+            val output = File(dir, "out.epub")
+            val bookmark = Bookmark(
+                bookId = 1,
+                chapter = 0,
+                charStart = 6,
+                charEnd = 11,
+                quote = "world",
+                createdAt = 1100L,
+                uuid = "b-1",
+                updatedAt = 2100L,
             )
-            assertTrue(html, html.contains("<p>Hi world</p>"))
-            val entry = attachment["annotations"]!!.jsonArray[0].jsonObject
-            // 原书 [0,5)「Hello」被换成「Hi」：渲染区间 [0,2)。
-            assertEquals(0, entry["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(2, entry["charEnd"]!!.jsonPrimitive.content.toInt())
-            val productProjection = "Hi worldSecond paragraph."
-            assertEquals(contentFingerprint(productProjection), entry["chapterFingerprint"]!!.jsonPrimitive.content)
-            assertEquals("Hi", productProjection.substring(entry["charStart"]!!.jsonPrimitive.content.toInt(), entry["charEnd"]!!.jsonPrimitive.content.toInt()))
-            // quote 是原书空间的记录（重定位兜底用），不随换算改写。
-            assertEquals("Hello", entry["quote"]!!.jsonPrimitive.content)
-            assertEquals(" worldSecond paragraph.", entry["suffix"]!!.jsonPrimitive.content)
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    /** 批注整体落在被删区间（换算退化为空）：跳过不写；同章其他笔记照常。 */
-    @Test
-    fun `annotation inside fully deleted region is skipped`() {
-        val dir = Files.createTempDirectory("notes-epub").toFile()
-        try {
-            // 删掉第二段 "Second paragraph."（投影 [11,28)）；delta = 0 - 17。
-            val deletion = TextRevision(bookId = 1, chapter = 0, charStart = 11, charEnd = 28, text = "", delta = -17)
-            val (html, attachment) = exportAndRead(
-                dir,
-                revisions = listOf(deletion),
-                annotations = listOf(
-                    annotation(11, 28, uuid = "u-deleted", quote = "Second paragraph."),
-                    annotation(0, 5, uuid = "u-hello", quote = "Hello"),
+            val revision = TextRevision(
+                bookId = 1,
+                chapter = 0,
+                charStart = 0,
+                charEnd = 1,
+                text = "J",
+                originalText = "H",
+                editedText = "J",
+                styles = listOf(RevisionStyleSpan(0, 1, RevisionStyle("b"))),
+                delta = 0,
+                groupId = 9L,
+                createdAt = 1200L,
+                updatedAt = 2200L,
+                uuid = "r-1",
+            )
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath,
+                    output.absolutePath,
+                    annotations = listOf(annotation(0, 5)),
+                    bookmarks = listOf(bookmark),
+                    bookmarkRemoved = listOf(DeletedBookmark("b-gone", 1, 3000L)),
+                    settings = BookSettings(fontSize = 99, layoutTheme = "modern"),
+                    revisions = listOf(revision),
+                    revisionRemoved = listOf(DeletedRevision("r-gone", 1, 4000L)),
                 ),
             )
-            val plain = html.replace(Regex("<[^>]+>"), "")
-            assertTrue(html, !plain.contains("Second paragraph"))
-            val entries = attachment["annotations"]!!.jsonArray
-            assertEquals("被整段删除的笔记跳过", 1, entries.size)
-            val kept = entries[0].jsonObject
-            assertEquals("u-hello", kept["uuid"]!!.jsonPrimitive.content)
-            assertEquals(0, kept["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(5, kept["charEnd"]!!.jsonPrimitive.content.toInt())
+            ZipEpubResourceReader(output.absolutePath).use { reader ->
+                assertTrue(
+                    "章节正文未被修订烘焙",
+                    reader.readBytes("OEBPS/ch1.xhtml")!!.contentEquals(originalChapterBytes),
+                )
+                assertTrue(
+                    "OPF 未被改动",
+                    reader.readBytes("OEBPS/content.opf")!!.contentEquals(originalOpfBytes),
+                )
+                val attachment = Json.parseToJsonElement(
+                    reader.readText(ANNOTATION_ATTACHMENT_ENTRY)!!,
+                ).jsonObject
+                assertEquals(1, attachment["annotations"]!!.jsonArray.size)
+                val b = attachment["bookmarks"]!!.jsonArray[0].jsonObject
+                assertEquals("b-1", b["uuid"]!!.jsonPrimitive.content)
+                assertEquals(6, b["charStart"]!!.jsonPrimitive.content.toInt())
+                assertEquals(11, b["charEnd"]!!.jsonPrimitive.content.toInt())
+                assertEquals(2100L, b["updatedAt"]!!.jsonPrimitive.content.toLong())
+                val bt = attachment["bookmarkRemoved"]!!.jsonArray[0].jsonObject
+                assertEquals("b-gone", bt["uuid"]!!.jsonPrimitive.content)
+                assertEquals(3000L, bt["deletedAt"]!!.jsonPrimitive.content.toLong())
+                val settings = attachment["settings"]!!.jsonObject
+                assertEquals(99, settings["fontSize"]!!.jsonPrimitive.content.toInt())
+                assertEquals("modern", settings["layoutTheme"]!!.jsonPrimitive.content)
+                val r = attachment["revisions"]!!.jsonArray[0].jsonObject
+                assertEquals("r-1", r["uuid"]!!.jsonPrimitive.content)
+                assertEquals(0, r["charStart"]!!.jsonPrimitive.content.toInt())
+                assertEquals(1, r["charEnd"]!!.jsonPrimitive.content.toInt())
+                assertEquals("J", r["text"]!!.jsonPrimitive.content)
+                assertEquals("H", r["originalText"]!!.jsonPrimitive.content)
+                assertEquals("J", r["editedText"]!!.jsonPrimitive.content)
+                assertTrue(r["styles"]!!.jsonPrimitive.content.contains("\"b\""))
+                assertEquals(9L, r["groupId"]!!.jsonPrimitive.content.toLong())
+                assertEquals(2200L, r["updatedAt"]!!.jsonPrimitive.content.toLong())
+                val rt = attachment["revisionRemoved"]!!.jsonArray[0].jsonObject
+                assertEquals("r-gone", rt["uuid"]!!.jsonPrimitive.content)
+                assertEquals(4000L, rt["deletedAt"]!!.jsonPrimitive.content.toLong())
+            }
         } finally {
             dir.deleteRecursively()
         }
@@ -437,49 +326,6 @@ class BookEpubExporterTest {
                 assertEquals("gone", tomb["uuid"]!!.jsonPrimitive.content)
                 assertEquals(3000L, tomb["deletedAt"]!!.jsonPrimitive.content.toLong())
             }
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    /**
-     * 审查 §7.1-1 回归：原 XHTML 找不到 body 边界（片段式章）时修订重放的替换写不进盘，
-     * 产物章节仍是原文——笔记必须整体退回原书空间（偏移恒等、指纹按原投影），
-     * 绝不能「产物是原文、坐标是重放空间」。
-     */
-    @Test
-    fun `bodyless chapter falls annotations back to original space when body replacement fails`() {
-        val xhtml = """
-            <?xml version="1.0" encoding="utf-8"?>
-            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
-              <head><title>第一章</title><style>p{color:#333}</style></head>
-              <section id="s1">
-                <p>Hello world</p>
-                <p>Second paragraph.</p>
-              </section>
-            </html>
-        """.trimIndent()
-        val dir = Files.createTempDirectory("notes-epub").toFile()
-        try {
-            val (html, attachment) = exportAndRead(
-                dir,
-                revisions = listOf(
-                    TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 5, text = "Hi", delta = 2 - 5),
-                ),
-                annotations = listOf(annotation(0, 5, quote = "Hello")),
-                chapterXhtml = xhtml,
-            )
-            // 章没被替换：产物仍是原文（body 边界找不到，替换写不进盘）。
-            assertTrue(html, html.contains("Hello world"))
-            assertTrue(html, !html.contains("Hi world"))
-            val entries = attachment["annotations"]!!.jsonArray
-            assertEquals("笔记不能因替换失败而丢失", 1, entries.size)
-            val entry = entries[0].jsonObject
-            // 退回原书空间：偏移恒等、指纹按原投影。
-            assertEquals(0, entry["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(5, entry["charEnd"]!!.jsonPrimitive.content.toInt())
-            assertEquals(contentFingerprint(projection), entry["chapterFingerprint"]!!.jsonPrimitive.content)
-            assertEquals("Hello", entry["quote"]!!.jsonPrimitive.content)
         } finally {
             dir.deleteRecursively()
         }

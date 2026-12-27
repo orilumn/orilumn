@@ -734,13 +734,21 @@ private fun DesktopRoot(
                 onRemoteCoverSizeChange = { size ->
                     persistSettings(settings.copy(remoteCoverSize = size))
                 },
-                exportRevisedEpub = settings.exportRevisedEpub,
-                onExportRevisedEpubChange = { enabled ->
-                    persistSettings(settings.copy(exportRevisedEpub = enabled))
-                },
                 exportNotes = settings.exportNotes,
                 onExportNotesChange = { enabled ->
                     persistSettings(settings.copy(exportNotes = enabled))
+                },
+                exportBookSettings = settings.exportBookSettings,
+                onExportBookSettingsChange = { enabled ->
+                    persistSettings(settings.copy(exportBookSettings = enabled))
+                },
+                exportBookmarks = settings.exportBookmarks,
+                onExportBookmarksChange = { enabled ->
+                    persistSettings(settings.copy(exportBookmarks = enabled))
+                },
+                exportRevisions = settings.exportRevisions,
+                onExportRevisionsChange = { enabled ->
+                    persistSettings(settings.copy(exportRevisions = enabled))
                 },
                 fileManagerHost = fileManagerHost,
                 networkServiceHost = networkServiceHost,

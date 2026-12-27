@@ -142,8 +142,10 @@ class MainActivity : ComponentActivity() {
         }
         val initialShelfCoverSize = settingsStore.load().shelfCoverSize
         val initialRemoteCoverSize = settingsStore.load().remoteCoverSize
-        val initialExportRevisedEpub = settingsStore.load().exportRevisedEpub
         val initialExportNotes = settingsStore.load().exportNotes
+        val initialExportBookSettings = settingsStore.load().exportBookSettings
+        val initialExportBookmarks = settingsStore.load().exportBookmarks
+        val initialExportRevisions = settingsStore.load().exportRevisions
 
         setContent {
             var colorTheme by remember { mutableStateOf(ColorThemeMode.fromName(settingsStore.load().colorTheme)) }
@@ -179,13 +181,21 @@ class MainActivity : ComponentActivity() {
                     onRemoteCoverSizeChange = { size ->
                         settingsStore.save(settingsStore.load().copy(remoteCoverSize = size))
                     },
-                    exportRevisedEpub = initialExportRevisedEpub,
-                    onExportRevisedEpubChange = { enabled ->
-                        settingsStore.save(settingsStore.load().copy(exportRevisedEpub = enabled))
-                    },
                     exportNotes = initialExportNotes,
                     onExportNotesChange = { enabled ->
                         settingsStore.save(settingsStore.load().copy(exportNotes = enabled))
+                    },
+                    exportBookSettings = initialExportBookSettings,
+                    onExportBookSettingsChange = { enabled ->
+                        settingsStore.save(settingsStore.load().copy(exportBookSettings = enabled))
+                    },
+                    exportBookmarks = initialExportBookmarks,
+                    onExportBookmarksChange = { enabled ->
+                        settingsStore.save(settingsStore.load().copy(exportBookmarks = enabled))
+                    },
+                    exportRevisions = initialExportRevisions,
+                    onExportRevisionsChange = { enabled ->
+                        settingsStore.save(settingsStore.load().copy(exportRevisions = enabled))
                     },
                     fileManagerHost = fileManagerHost,
                     networkServiceHost = networkService,

@@ -293,8 +293,10 @@ class SettingsPersistenceScopeTest {
         "noteTextSameColor" -> s.copy(noteTextSameColor = !s.noteTextSameColor)
         "shelfCoverSize" -> s.copy(shelfCoverSize = if (s.shelfCoverSize == 50) 80 else 50)
         "remoteCoverSize" -> s.copy(remoteCoverSize = if (s.remoteCoverSize == 0) 80 else 0)
-        "exportRevisedEpub" -> s.copy(exportRevisedEpub = !s.exportRevisedEpub)
         "exportNotes" -> s.copy(exportNotes = !s.exportNotes)
+        "exportBookSettings" -> s.copy(exportBookSettings = !s.exportBookSettings)
+        "exportBookmarks" -> s.copy(exportBookmarks = !s.exportBookmarks)
+        "exportRevisions" -> s.copy(exportRevisions = !s.exportRevisions)
         // 字体：代码槽与衬线/无衬线通用族（2026-11 起纯全局）。
         "fontCode" -> s.copy(fontCode = "ProbeCode")
         "fontSerif" -> s.copy(fontSerif = "ProbeSerif")

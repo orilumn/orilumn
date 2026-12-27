@@ -29,6 +29,7 @@ CREATE TABLE text_revisions(
   groupId INTEGER NOT NULL,        -- 同一次提交的多条修订共用
   createdAt INTEGER NOT NULL,
   updatedAt INTEGER NOT NULL,
+  uuid TEXT,                       -- 跨端身份（schema v27；读回合并按 uuid 对账）
   CHECK (charStart >= 0),
   CHECK (charEnd >= charStart)
 );
@@ -36,8 +37,22 @@ CREATE TABLE text_revisions(
 CREATE INDEX text_revisions_by_book_chapter ON text_revisions(bookId, chapter, charStart);
 
 insertTextRevision:
-INSERT INTO text_revisions(bookId, chapter, charStart, charEnd, text, originalText, editedText, styles, delta, groupId, createdAt, updatedAt)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO text_revisions(bookId, chapter, charStart, charEnd, text, originalText, editedText, styles, delta, groupId, createdAt, updatedAt, uuid)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+textRevisionById:
+SELECT * FROM text_revisions WHERE id = ?;
+
+textRevisionsMissingUuid:
+SELECT * FROM text_revisions WHERE uuid IS NULL;
+
+updateTextRevisionUuid:
+UPDATE text_revisions SET uuid = ? WHERE id = ?;
+
+applyImportedRevision:
+UPDATE text_revisions
+SET chapter = ?, charStart = ?, charEnd = ?, text = ?, originalText = ?, editedText = ?, styles = ?, delta = ?, groupId = ?, createdAt = ?, updatedAt = ?, uuid = ?
+WHERE id = ?;
 
 -- 新增行的 id：与 books.lastInsertId 同因（Jdbc 驱动按语句取连接，last_insert_rowid 不可靠）。
 lastInsertTextRevisionId:

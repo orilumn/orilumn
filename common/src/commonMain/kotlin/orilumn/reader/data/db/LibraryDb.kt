@@ -15,8 +15,12 @@ import orilumn.reader.data.book.Book
 import orilumn.reader.data.book.BookReadingState
 import orilumn.reader.data.book.BookTag
 import orilumn.reader.data.book.BookTagLink
+import orilumn.reader.data.annotation.BookmarkMergePlan
+import orilumn.reader.data.annotation.RevisionMergePlan
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.bookmark.BookmarkStore
+import orilumn.reader.data.bookmark.DeletedBookmark
+import orilumn.reader.data.revision.DeletedRevision
 import orilumn.reader.data.correction.CorrectionDictionaryEntry
 import orilumn.reader.data.correction.CorrectionDictionarySeed
 import orilumn.reader.data.correction.CorrectionRules
@@ -86,6 +90,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val bookSources = db.bookSourcesQueries
     private val sourceLinks = db.bookSourceLinksQueries
     private val deletedAnnotations = db.deletedAnnotationsQueries
+    private val deletedBookmarks = db.deletedBookmarksQueries
+    private val deletedRevisions = db.deletedRevisionsQueries
     private val importedAnnotations = db.importedAnnotationsQueries
 
     init {
@@ -168,6 +174,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             annotations.deleteAnnotationsForBook(id)
             // 删书不留墓碑（书本身不跨端流转），只清理残留，防表膨胀。
             deletedAnnotations.deleteDeletedAnnotationsForBook(id)
+            deletedBookmarks.deleteDeletedBookmarksForBook(id)
+            deletedRevisions.deleteDeletedRevisionsForBook(id)
             // 附件读回标记同理：书没了，对账记录无意义。
             importedAnnotations.deleteImportedAnnotation(id)
             bookmarks.deleteBookmarksForBook(id)
@@ -623,6 +631,48 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                 }
             }
         }
+        backfillMissingBookmarkUuids()
+        backfillMissingRevisionUuids()
+        Unit
+    }
+
+    /** 存量书签回填 uuid（与批注同规则：逐行确定性派生，幂等、尽力而为）。 */
+    suspend fun backfillMissingBookmarkUuids() = withContext(Dispatchers.IO) {
+        runCatching {
+            val missing = bookmarks.bookmarksMissingUuid().executeAsList()
+            if (missing.isEmpty()) return@runCatching
+            db.transaction {
+                for (row in missing) {
+                    bookmarks.updateBookmarkUuid(
+                        deriveAnnotationUuid(
+                            row.id, row.bookId, row.chapter.toInt(),
+                            row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                        ),
+                        row.id,
+                    )
+                }
+            }
+        }
+        Unit
+    }
+
+    /** 存量正文修订回填 uuid（与批注同规则：逐行确定性派生，幂等、尽力而为）。 */
+    suspend fun backfillMissingRevisionUuids() = withContext(Dispatchers.IO) {
+        runCatching {
+            val missing = revisions.textRevisionsMissingUuid().executeAsList()
+            if (missing.isEmpty()) return@runCatching
+            db.transaction {
+                for (row in missing) {
+                    revisions.updateTextRevisionUuid(
+                        deriveAnnotationUuid(
+                            row.id, row.bookId, row.chapter.toInt(),
+                            row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                        ),
+                        row.id,
+                    )
+                }
+            }
+        }
         Unit
     }
 
@@ -647,8 +697,20 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         inserted: List<TextRevision>,
     ): List<TextRevision> = withContext(Dispatchers.IO) {
         db.transactionWithResult {
-            deletedIds.forEach { revisions.deleteTextRevision(it) }
+            deletedIds.forEach { id ->
+                val row = revisions.textRevisionById(id).executeAsOneOrNull()
+                if (row != null) {
+                    val uuid = row.uuid
+                        ?: deriveAnnotationUuid(
+                            row.id, row.bookId, row.chapter.toInt(),
+                            row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                        )
+                    deletedRevisions.insertDeletedRevision(uuid, row.bookId, platformNowMs())
+                }
+                revisions.deleteTextRevision(id)
+            }
             inserted.map { revision ->
+                val uuid = revision.uuid ?: newAnnotationUuid()
                 revisions.insertTextRevision(
                     bookId = revision.bookId,
                     chapter = revision.chapter.toLong(),
@@ -669,10 +731,11 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                     groupId = revision.groupId,
                     createdAt = revision.createdAt,
                     updatedAt = revision.updatedAt,
+                    uuid = uuid,
                 )
                 val id = revisions.lastInsertTextRevisionId().executeAsOneOrNull()?.max
                     ?: error("insertTextRevision 未返回新行 id")
-                revision.copy(id = id)
+                revision.copy(id = id, uuid = uuid)
             }
         }
     }
@@ -684,12 +747,26 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         }
 
     override suspend fun deleteTextRevision(id: Long) = withContext(Dispatchers.IO) {
-        revisions.deleteTextRevision(id)
+        db.transaction {
+            val row = revisions.textRevisionById(id).executeAsOneOrNull()
+            if (row != null) {
+                val uuid = row.uuid
+                    ?: deriveAnnotationUuid(
+                        row.id, row.bookId, row.chapter.toInt(),
+                        row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                    )
+                deletedRevisions.insertDeletedRevision(uuid, row.bookId, platformNowMs())
+            }
+            revisions.deleteTextRevision(id)
+        }
         Unit
     }
 
     override suspend fun deleteTextRevisionsForBook(bookId: Long) = withContext(Dispatchers.IO) {
-        revisions.deleteTextRevisionsForBook(bookId)
+        db.transaction {
+            revisions.deleteTextRevisionsForBook(bookId)
+            deletedRevisions.deleteDeletedRevisionsForBook(bookId)
+        }
         Unit
     }
 
@@ -722,6 +799,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
                 bookmark.charEnd.toLong(),
             ).executeAsOneOrNull()?.let { return@withContext it.toBookmark() }
         }
+        val uuid = bookmark.uuid ?: newAnnotationUuid()
+        val updatedAt = bookmark.updatedAt.takeIf { it > 0 } ?: bookmark.createdAt
         bookmarks.insertBookmark(
             bookId = bookmark.bookId,
             chapter = bookmark.chapter.toLong(),
@@ -729,21 +808,149 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             charEnd = bookmark.charEnd.toLong(),
             quote = bookmark.quote,
             createdAt = bookmark.createdAt,
+            uuid = uuid,
+            updatedAt = updatedAt,
         )
         val id = bookmarks.lastInsertBookmarkId().executeAsOneOrNull()?.max
             ?: error("insertBookmark 未返回新行 id")
-        bookmark.copy(id = id)
+        bookmark.copy(id = id, uuid = uuid, updatedAt = updatedAt)
     }
 
     override suspend fun deleteBookmark(id: Long) = withContext(Dispatchers.IO) {
-        bookmarks.deleteBookmark(id)
+        db.transaction {
+            val row = bookmarks.bookmarkById(id).executeAsOneOrNull()
+            if (row != null) {
+                val uuid = row.uuid
+                    ?: deriveAnnotationUuid(
+                        row.id, row.bookId, row.chapter.toInt(),
+                        row.charStart.toInt(), row.charEnd.toInt(), row.createdAt,
+                    )
+                deletedBookmarks.insertDeletedBookmark(uuid, row.bookId, platformNowMs())
+            }
+            bookmarks.deleteBookmark(id)
+        }
         Unit
     }
 
     override suspend fun deleteBookmarksForBook(bookId: Long) = withContext(Dispatchers.IO) {
-        bookmarks.deleteBookmarksForBook(bookId)
+        db.transaction {
+            bookmarks.deleteBookmarksForBook(bookId)
+            deletedBookmarks.deleteDeletedBookmarksForBook(bookId)
+        }
         Unit
     }
+
+    suspend fun deletedBookmarksForBook(bookId: Long): List<DeletedBookmark> =
+        withContext(Dispatchers.IO) {
+            deletedBookmarks.deletedBookmarksForBook(bookId)
+                .executeAsList()
+                .map { DeletedBookmark(uuid = it.uuid, bookId = it.bookId, deletedAt = it.deletedAt) }
+        }
+
+    suspend fun deletedRevisionsForBook(bookId: Long): List<DeletedRevision> =
+        withContext(Dispatchers.IO) {
+            deletedRevisions.deletedRevisionsForBook(bookId)
+                .executeAsList()
+                .map { DeletedRevision(uuid = it.uuid, bookId = it.bookId, deletedAt = it.deletedAt) }
+        }
+
+    suspend fun recordImportedAttachment(bookId: Long, fingerprint: String) =
+        withContext(Dispatchers.IO) {
+            val now = platformNowMs()
+            if (importedAnnotations.importedAnnotationFingerprint(bookId).executeAsOneOrNull() == null) {
+                importedAnnotations.insertImportedAnnotation(bookId, fingerprint, now)
+            } else {
+                importedAnnotations.updateImportedAnnotation(fingerprint, now, bookId)
+            }
+        }
+
+    suspend fun applyBookmarkImport(bookId: Long, plan: BookmarkMergePlan) =
+        withContext(Dispatchers.IO) {
+            db.transaction {
+                for (b in plan.inserts) {
+                    val uuid = b.uuid ?: newAnnotationUuid()
+                    val updatedAt = b.updatedAt.takeIf { it > 0 } ?: b.createdAt
+                    bookmarks.insertBookmark(
+                        bookId = bookId,
+                        chapter = b.chapter.toLong(),
+                        charStart = b.charStart.toLong(),
+                        charEnd = b.charEnd.toLong(),
+                        quote = b.quote,
+                        createdAt = b.createdAt,
+                        uuid = uuid,
+                        updatedAt = updatedAt,
+                    )
+                }
+                for (b in plan.updates) {
+                    bookmarks.applyImportedBookmark(
+                        chapter = b.chapter.toLong(),
+                        charStart = b.charStart.toLong(),
+                        charEnd = b.charEnd.toLong(),
+                        quote = b.quote,
+                        createdAt = b.createdAt,
+                        updatedAt = b.updatedAt,
+                        uuid = b.uuid,
+                        id = b.id,
+                    )
+                }
+                for (d in plan.deletes) {
+                    bookmarks.deleteBookmark(d.id)
+                    deletedBookmarks.insertDeletedBookmark(d.uuid, bookId, d.deletedAt)
+                }
+            }
+            Unit
+        }
+
+    suspend fun applyRevisionImport(bookId: Long, plan: RevisionMergePlan) =
+        withContext(Dispatchers.IO) {
+            db.transaction {
+                for (r in plan.inserts) {
+                    val uuid = r.uuid ?: newAnnotationUuid()
+                    revisions.insertTextRevision(
+                        bookId = bookId,
+                        chapter = r.chapter.toLong(),
+                        charStart = r.charStart.toLong(),
+                        charEnd = r.charEnd.toLong(),
+                        text = r.text,
+                        originalText = r.originalText,
+                        editedText = r.editedText,
+                        styles = RevisionStyles.encode(
+                            r.styles, r.editedStyles, r.blockKinds, r.editedBlocks, r.rowSources, r.editRange,
+                        ),
+                        delta = r.delta.toLong(),
+                        groupId = r.groupId,
+                        createdAt = r.createdAt,
+                        updatedAt = r.updatedAt,
+                        uuid = uuid,
+                    )
+                }
+                for (r in plan.updates) {
+                    val styles = RevisionStyles.encode(
+                        r.styles, r.editedStyles, r.blockKinds, r.editedBlocks, r.rowSources, r.editRange,
+                    )
+                    revisions.applyImportedRevision(
+                        chapter = r.chapter.toLong(),
+                        charStart = r.charStart.toLong(),
+                        charEnd = r.charEnd.toLong(),
+                        text = r.text,
+                        originalText = r.originalText,
+                        editedText = r.editedText,
+                        styles = styles,
+                        delta = r.delta.toLong(),
+                        groupId = r.groupId,
+                        createdAt = r.createdAt,
+                        updatedAt = r.updatedAt,
+                        uuid = r.uuid,
+                        id = r.id,
+                    )
+                }
+                for (d in plan.deletes) {
+                    revisions.deleteTextRevision(d.id)
+                    deletedRevisions.insertDeletedRevision(d.uuid, bookId, d.deletedAt)
+                }
+            }
+            Unit
+        }
 
     // ---- 纠错词典（schema v16；随包表 + 网络常见错别字表） ----
 
@@ -993,6 +1200,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         groupId = groupId,
         createdAt = createdAt,
         updatedAt = updatedAt,
+        uuid = uuid,
     )
 
     private fun orilumn.reader.db.Bookmarks.toBookmark(): Bookmark = Bookmark(
@@ -1003,6 +1211,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         charEnd = charEnd.toInt(),
         quote = quote,
         createdAt = createdAt,
+        uuid = uuid,
+        updatedAt = updatedAt,
     )
 
     private fun orilumn.reader.db.Font_faces.toFace(): FontFace = FontFace(

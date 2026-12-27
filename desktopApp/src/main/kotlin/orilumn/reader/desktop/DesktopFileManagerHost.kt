@@ -4,9 +4,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.first
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.DeletedAnnotation
+import orilumn.reader.data.bookmark.Bookmark
+import orilumn.reader.data.bookmark.DeletedBookmark
+import orilumn.reader.data.revision.DeletedRevision
+import orilumn.reader.data.revision.TextRevision
+import orilumn.reader.data.settings.BookSettings
+import orilumn.reader.data.settings.BookSettingsStore
 import orilumn.reader.data.epub.EpubFingerprint
 import orilumn.reader.data.epub.readEpubFingerprint
-import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.epub.BookEpubExporter
 import orilumn.reader.ui.filemanager.ImportLibraryBook
 import orilumn.reader.ui.filemanager.inspectBookImports
@@ -387,7 +392,7 @@ class DesktopFileManagerHost(
         }
 
     /**
-     * 书副本导出（修订重放 + 笔记附件）：源路径仍是书库原件本身（无修订无笔记时
+     * 书副本导出（笔记附件）：源路径仍是书库原件本身（无笔记时
      * 无需产物）；导出失败也退回原件路径——调用方按「已在目标位置/原件」处理。
      */
     private suspend fun exportBookCopy(
@@ -395,37 +400,56 @@ class DesktopFileManagerHost(
         id: Long,
         original: String,
     ): String? = withContext(Dispatchers.IO) {
-        val revisions: List<TextRevision> = if (request.applyTextRevisions) {
-            runCatching { store.textRevisionsForBook(id) }
-                .getOrElse {
-                    Logger.w("Orilumn.Export", "读取修订失败 book=$id ${it::class.simpleName}")
-                    return@withContext original
-                }
-        } else {
-            emptyList()
-        }
         val annotations: List<Annotation>
         val removed: List<DeletedAnnotation>
-        if (request.includeNotes) {
-            annotations = runCatching { store.annotationsForBook(id) }
-                .getOrElse {
-                    Logger.w("Orilumn.Export", "读取笔记失败 book=$id ${it::class.simpleName}")
-                    return@withContext original
-                }
-            removed = runCatching { store.deletedAnnotationsForBook(id) }
-                .getOrElse {
-                    Logger.w("Orilumn.Export", "读取墓碑失败 book=$id ${it::class.simpleName}")
-                    return@withContext original
-                }
-        } else {
-            annotations = emptyList()
-            removed = emptyList()
+        val bookmarks: List<Bookmark>
+        val bookmarkRemoved: List<DeletedBookmark>
+        val revisions: List<TextRevision>
+        val revisionRemoved: List<DeletedRevision>
+        val settings: BookSettings?
+        try {
+            annotations = if (request.includeNotes) store.annotationsForBook(id) else emptyList()
+            removed = if (request.includeNotes) store.deletedAnnotationsForBook(id) else emptyList()
+            bookmarks = if (request.includeBookmarks) store.bookmarksForBook(id) else emptyList()
+            bookmarkRemoved = if (request.includeBookmarks) {
+                store.deletedBookmarksForBook(id)
+            } else {
+                emptyList()
+            }
+            revisions = if (request.includeRevisions) store.textRevisionsForBook(id) else emptyList()
+            revisionRemoved = if (request.includeRevisions) {
+                store.deletedRevisionsForBook(id)
+            } else {
+                emptyList()
+            }
+            settings = if (request.includeBookSettings) {
+                BookSettingsStore(DesktopPaths.settingsDir.absolutePath).load(id)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Logger.w("Orilumn.Export", "读取导出内容失败 book=$id ${e::class.simpleName}")
+            return@withContext original
         }
-        if (revisions.isEmpty() && annotations.isEmpty() && removed.isEmpty()) {
+        if (annotations.isEmpty() && removed.isEmpty() && bookmarks.isEmpty() &&
+            bookmarkRemoved.isEmpty() && revisions.isEmpty() && revisionRemoved.isEmpty() &&
+            (settings == null || settings.isEmpty)
+        ) {
             return@withContext original
         }
         val output = exportTempPath(id)
-        if (BookEpubExporter.export(original, output, revisions, annotations, removed)) {
+        if (BookEpubExporter.export(
+                original,
+                output,
+                annotations,
+                removed,
+                bookmarks,
+                bookmarkRemoved,
+                settings,
+                revisions,
+                revisionRemoved,
+            )
+        ) {
             output
         } else {
             runCatching { File(output).delete() }
@@ -484,9 +508,11 @@ class DesktopFileManagerHost(
         }
 
         val sourcePaths = items.associate { it.id to sourcePath(request, it.id) }
-        // 导出副本（修订重放或笔记附件）的源是临时文件：若目标恰好是书库原件
+        // 导出副本（笔记附件）的源是临时文件：若目标恰好是书库原件
         // （读者把导出目录选成了库目录），仍按「已在目标位置」处理，绝不让副本盖掉原件。
-        val originalPaths = if (request.applyTextRevisions || request.includeNotes) {
+        val originalPaths = if (request.includeNotes || request.includeBookSettings ||
+            request.includeBookmarks || request.includeRevisions
+        ) {
             items.mapNotNull { src ->
                 src.id.toLongOrNull()?.let { id -> store.allBooks().firstOrNull { it.id == id }?.filePath }
                     ?.let { src.id to it }
@@ -516,9 +542,8 @@ class DesktopFileManagerHost(
             }
         }
         // 清理本次导出的临时文件（审查 §7.1-2）：书副本（export-）、批注集合（annotations-）
-        // 与旧前缀（revised-）产物都是本次请求现造的临时文件，复制完即删——
-        // 不按 applyTextRevisions 门控（仅导笔记 / 仅导集合同样产生临时文件），
-        // 也不依赖过期清理（只在下一次创建时触发、还受 1 小时 TTL）。
+        // 与旧前缀（revised-）产物都是本次请求现造的临时文件，复制完即删，
+        // 不依赖过期清理（只在下一次创建时触发、还受 1 小时 TTL）。
         // 前缀 + 临时目录双守卫：书库原件绝不在此列。
         val tempDir = File(transferTempDir()).canonicalPath
         sourcePaths.values.filterNotNull().forEach { path ->

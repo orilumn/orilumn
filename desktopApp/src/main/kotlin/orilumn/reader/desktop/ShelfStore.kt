@@ -84,6 +84,13 @@ private val AddedColumns = listOf(
         "positionUnverified",
         "ALTER TABLE annotations ADD COLUMN positionUnverified INTEGER NOT NULL DEFAULT 0;",
     ),
+    AddedColumn("bookmarks", "uuid", "ALTER TABLE bookmarks ADD COLUMN uuid TEXT;"),
+    AddedColumn(
+        "bookmarks",
+        "updatedAt",
+        "ALTER TABLE bookmarks ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0;",
+    ),
+    AddedColumn("text_revisions", "uuid", "ALTER TABLE text_revisions ADD COLUMN uuid TEXT;"),
     // v26 的绑定补齐列（批注同步用）：漏登记时旧库盖章过头会撞「no column named libraryId」。
     AddedColumn("book_source_links", "libraryId", "ALTER TABLE book_source_links ADD COLUMN libraryId TEXT;"),
     AddedColumn("book_source_links", "remoteBookId", "ALTER TABLE book_source_links ADD COLUMN remoteBookId TEXT;"),
@@ -457,9 +464,16 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         requireDb().deletedAnnotationsForBook(bookId)
 
-    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
-    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): ParsedAnnotationAttachment? =
-        orilumn.reader.data.annotation.importAnnotationsFromAttachment(requireDb(), bookId, reader)
+    /** 书内附件读回（P2）：开书查附件、合并笔记/书签/修订/设置写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
+    suspend fun importAnnotationsFromAttachment(
+        bookId: Long,
+        reader: EpubResourceReader,
+        chapterFingerprint: (Int) -> String? = { null },
+        bookSettingsStore: orilumn.reader.data.settings.BookSettingsStore? = null,
+    ): ParsedAnnotationAttachment? =
+        orilumn.reader.data.annotation.importAnnotationsFromAttachment(
+            requireDb(), bookId, reader, chapterFingerprint, bookSettingsStore,
+        )
 
     /** Calibre 批注导入（P4-4）：只读互通、绝不回写；source 供引擎侧定位（原书空间）。回落库条数，失败/无附件回 0。 */
     suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
@@ -519,6 +533,25 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         requireDb().addBookmark(bookmark)
 
     suspend fun deleteBookmark(id: Long) = requireDb().deleteBookmark(id)
+
+    // ---- 书签 / 修订读回（schema v27） ----
+
+    suspend fun deletedBookmarksForBook(bookId: Long) = requireDb().deletedBookmarksForBook(bookId)
+
+    suspend fun deletedRevisionsForBook(bookId: Long) = requireDb().deletedRevisionsForBook(bookId)
+
+    suspend fun recordImportedAttachment(bookId: Long, fingerprint: String) =
+        requireDb().recordImportedAttachment(bookId, fingerprint)
+
+    suspend fun applyBookmarkImport(
+        bookId: Long,
+        plan: orilumn.reader.data.annotation.BookmarkMergePlan,
+    ) = requireDb().applyBookmarkImport(bookId, plan)
+
+    suspend fun applyRevisionImport(
+        bookId: Long,
+        plan: orilumn.reader.data.annotation.RevisionMergePlan,
+    ) = requireDb().applyRevisionImport(bookId, plan)
 
     /** S32 `progress/{id}.json` 一次性导入，随后逐个删除旧文件。 */
     private suspend fun importLegacyProgressIfNeeded(library: LibraryDb) {

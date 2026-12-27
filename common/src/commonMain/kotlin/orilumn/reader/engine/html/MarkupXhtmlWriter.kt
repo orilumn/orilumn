@@ -1,11 +1,11 @@
 package orilumn.reader.engine.html
 
 /**
- * [MarkupElement] → XHTML 片段（导出修订版 EPUB 用）。
+ * [MarkupElement] → XHTML 片段（保真序列化，结构与原文标签往返用）。
  *
- * 解析层会把不认识的标签脱壳、只留白名单属性；渲染只认 `tag` / `attrs`，但导出必须把读者
+ * 解析层会把不认识的标签脱壳、只留白名单属性；渲染只认 `tag` / `attrs`，但保真输出需要把
  * 没改到的结构原样写回去。所以本序列化器优先用解析时记下的 [MarkupElement.sourceTag] /
- * [MarkupElement.sourceAttrs]；重放新建 / 换过标签的节点没有这两项，退回语义 `tag` / `attrs`。
+ * [MarkupElement.sourceAttrs]；新建 / 换过标签的节点没有这两项，退回语义 `tag` / `attrs`。
  *
  * 属于排版层（下）：纯字符串拼装，不碰文件系统，可 JVM 单测。
  */

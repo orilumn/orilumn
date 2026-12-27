@@ -214,6 +214,9 @@ fun ReaderView(
                 // C1-3：桌面分页表写穿 `cache/`（与平板同一共享 Store/参数键/失效语义）。
                 cacheRoot = DesktopPaths.cacheDir,
                 fontLibrary = fontLibrary,
+                bookSettingsStore = orilumn.reader.data.settings.BookSettingsStore(
+                    DesktopPaths.settingsDir.absolutePath,
+                ),
             )
             // 用户真的换了位置才松开改参锚点（翻页/跳章/进度条/开书）：重排落位与保存不算。
             SnapshotReaderHost(delegate, { currentPos = it }, { relayoutAnchor.release() })

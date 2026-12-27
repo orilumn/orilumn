@@ -22,10 +22,14 @@ data class FileManagerRequest(
     val mode: FileManagerMode,
     val kind: FileManagerKind,
     val sourceIds: List<String> = emptyList(),
-    /** 导出书籍时把读者已保存的正文修订写进产物（只影响导出的临时副本，不改书库原件）。 */
-    val applyTextRevisions: Boolean = false,
     /** 导出书籍时把全部笔记写进产物的书内附件（只影响导出的临时副本，不改书库原件）。 */
     val includeNotes: Boolean = false,
+    /** 导出书籍时把本书私有设置写进附件。 */
+    val includeBookSettings: Boolean = false,
+    /** 导出书籍时把全部书签写进附件。 */
+    val includeBookmarks: Boolean = false,
+    /** 导出书籍时把全部正文修订写进附件（只写附件，不改章节正文）。 */
+    val includeRevisions: Boolean = false,
 ) {
     /** 顶栏标题，例如「导入书籍」「导出字体」。 */
     val title: String get() = when {

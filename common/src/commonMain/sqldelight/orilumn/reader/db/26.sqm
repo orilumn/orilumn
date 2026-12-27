@@ -1,0 +1,20 @@
+-- 书签 / 修订跨端身份与墓碑（26→27）：与批注同款的 uuid + 更新时间 + 删除墓碑，
+-- 供 EPUB 书内附件导出与读回合并使用。
+ALTER TABLE bookmarks ADD COLUMN uuid TEXT;
+ALTER TABLE bookmarks ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0;
+UPDATE bookmarks SET updatedAt = createdAt WHERE updatedAt = 0;
+ALTER TABLE text_revisions ADD COLUMN uuid TEXT;
+
+CREATE TABLE deleted_bookmarks(
+  uuid TEXT NOT NULL,
+  bookId INTEGER NOT NULL,
+  deletedAt INTEGER NOT NULL
+);
+CREATE INDEX deleted_bookmarks_by_book ON deleted_bookmarks(bookId);
+
+CREATE TABLE deleted_revisions(
+  uuid TEXT NOT NULL,
+  bookId INTEGER NOT NULL,
+  deletedAt INTEGER NOT NULL
+);
+CREATE INDEX deleted_revisions_by_book ON deleted_revisions(bookId);

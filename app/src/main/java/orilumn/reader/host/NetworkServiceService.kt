@@ -89,12 +89,16 @@ class NetworkServiceService : Service() {
         val settings = runCatching {
             ReaderSettingsStore(File(context.filesDir, "settings").absolutePath).load()
         }.getOrNull()
-        val applyRevisions = settings?.exportRevisedEpub ?: true
         val includeNotes = settings?.exportNotes ?: true
+        val includeBookSettings = settings?.exportBookSettings ?: true
+        val includeBookmarks = settings?.exportBookmarks ?: true
+        val includeRevisions = settings?.exportRevisions ?: true
         val srv = host.createTransferServer(
             kinds = listOf(FileManagerKind.Book, FileManagerKind.Font),
-            applyTextRevisions = applyRevisions,
             includeNotes = includeNotes,
+            includeBookSettings = includeBookSettings,
+            includeBookmarks = includeBookmarks,
+            includeRevisions = includeRevisions,
         )
         when (val result = srv.startOn(port)) {
             is FileTransferServer.StartResult.Ok -> {

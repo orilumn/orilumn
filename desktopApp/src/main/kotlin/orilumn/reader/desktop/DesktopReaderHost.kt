@@ -9,6 +9,7 @@ import orilumn.reader.data.epub.TocItem
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.settings.BookSettings
+import orilumn.reader.data.settings.BookSettingsStore
 import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.engine.BookDocumentController
 import orilumn.reader.engine.revision.InlineMarkup
@@ -81,6 +82,8 @@ class DesktopReaderHost(
     private val diskCacheVersion: Int = DISK_CACHE_VERSION,
     /** F4b 共享字体库（用户字库 + 隐藏；`onDemandFonts` 追装与平板同式）。 */
     private val fontLibrary: orilumn.reader.data.font.FontLibrary,
+    /** 本书私有设置存储（附件 settings 导入合并用）；null = 不导入设置。 */
+    private val bookSettingsStore: BookSettingsStore? = null,
 ) : ReaderHost {
 
     private var profile: TypographicProfile = TypographicProfile.build(settings, density)
@@ -202,8 +205,10 @@ class DesktopReaderHost(
         if (!opened) {
             // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
             // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
-            runCatching { store.importAnnotationsFromAttachment(bookId, reader) }
-                .getOrNull()?.let { attachmentEntries = it.entries }
+            val chapterFingerprint = orilumn.reader.engine.epub.chapterFingerprintProvider(reader)
+            runCatching {
+                store.importAnnotationsFromAttachment(bookId, reader, chapterFingerprint, bookSettingsStore)
+            }.getOrNull()?.let { attachmentEntries = it.entries }
             val savedLoc = store.loadProgress(bookId)
             val saved = savedLoc?.let { loc ->
                 BookReadingState(

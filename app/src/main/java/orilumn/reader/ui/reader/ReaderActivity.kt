@@ -380,6 +380,7 @@ class ReaderActivity : ComponentActivity() {
                     repository,
                     initialReviewMode = reviewActive,
                     attachmentReader = reader,
+                    bookSettingsStore = bookSettingsStore,
                 )
                 c
             }.getOrNull()

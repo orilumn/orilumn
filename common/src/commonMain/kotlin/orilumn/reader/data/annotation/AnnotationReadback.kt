@@ -1,13 +1,15 @@
 package orilumn.reader.data.annotation
 
 import orilumn.reader.data.db.LibraryDb
-import orilumn.reader.data.epub.ANNOTATION_ATTACHMENT_ENTRY
 import orilumn.reader.data.epub.EpubResourceReader
 import orilumn.reader.data.epub.ParsedAnnotationAttachment
 import orilumn.reader.data.epub.ParsedAnnotationEntry
 import orilumn.reader.data.epub.attachmentIdentity
 import orilumn.reader.data.epub.contentFingerprint
 import orilumn.reader.data.epub.parseAnnotationAttachment
+import orilumn.reader.data.epub.readAnnotationAttachmentBytes
+import orilumn.reader.data.settings.BookSettingsStore
+import orilumn.reader.data.settings.mergeImportedBookSettings
 
 /**
  * 笔记读回编排（可行性分析 §5 P2）：开书时查书内附件 → 指纹校验（没变就跳过）→
@@ -31,20 +33,52 @@ suspend fun importAnnotationsFromAttachment(
     db: LibraryDb,
     bookId: Long,
     reader: EpubResourceReader,
+    /** 当前章投影文本指纹（书签合并校验用）；null/缺省 = 整章跳过，不误合并。 */
+    chapterFingerprint: (Int) -> String? = { null },
+    /** 本书私有设置存储；null = 不导入设置。 */
+    bookSettingsStore: BookSettingsStore? = null,
 ): ParsedAnnotationAttachment? {
-    val bytes = reader.readBytes(ANNOTATION_ATTACHMENT_ENTRY) ?: return null
+    val bytes = readAnnotationAttachmentBytes(reader) ?: return null
     val attachment = parseAnnotationAttachment(bytes) ?: return null
     val identity = attachmentIdentity(bytes)
     // 同一份附件不重复比对（§3.4：首次导入后在书里记一笔）。
     if (db.importedAnnotationFingerprint(bookId) != identity) {
-        val plan = mergeAnnotationAttachment(
+        val annotationPlan = mergeAnnotationAttachment(
             db.annotationsForBook(bookId),
             attachment,
             bookId,
             // 本地墓碑防复活：附件条目更新才插回（用户删过的不被旧条目原样插回）。
             db.deletedAnnotationsForBook(bookId),
         )
-        db.applyAnnotationImport(bookId, plan, identity)
+        db.applyAnnotationImport(bookId, annotationPlan, attachmentFingerprint = null)
+
+        val bookmarkPlan = mergeBookmarkAttachment(
+            db.bookmarksForBook(bookId),
+            attachment.bookmarks,
+            bookId,
+            db.deletedBookmarksForBook(bookId),
+            attachment.bookmarkTombstones,
+            chapterFingerprint,
+        )
+        db.applyBookmarkImport(bookId, bookmarkPlan)
+
+        val revisionPlan = mergeRevisionAttachment(
+            db.textRevisionsForBook(bookId),
+            attachment.revisions,
+            bookId,
+            db.deletedRevisionsForBook(bookId),
+            attachment.revisionTombstones,
+        )
+        db.applyRevisionImport(bookId, revisionPlan)
+
+        val incomingSettings = attachment.settings
+        if (incomingSettings != null && !incomingSettings.isEmpty && bookSettingsStore != null) {
+            val local = bookSettingsStore.load(bookId)
+            bookSettingsStore.save(bookId, mergeImportedBookSettings(local, incomingSettings))
+        }
+
+        // 四类全部应用成功后才记指纹：中途失败不记，下次开书重试（合并按时间幂等）。
+        db.recordImportedAttachment(bookId, identity)
     }
     return attachment
 }

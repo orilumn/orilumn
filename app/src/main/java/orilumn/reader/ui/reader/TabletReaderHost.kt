@@ -57,8 +57,10 @@ class TabletReaderHost(
     private val repository: BookRepository,
     /** 开书即进审阅视图（底栏「审阅」与设置首页「审阅模式」同一状态，默认打开）。 */
     private val initialReviewMode: Boolean = false,
-    /** 书内附件读取器（P2 读回：开书对账笔记）；null = 不做读回（旧调用方语义不变）。 */
+    /** 书内附件读取器（P2 读回：开书对账笔记/书签/修订/设置）；null = 不做读回（旧调用方语义不变）。 */
     private val attachmentReader: orilumn.reader.data.epub.EpubResourceReader? = null,
+    /** 本书私有设置存储（附件 settings 导入合并用）；null = 不导入设置。 */
+    private val bookSettingsStore: orilumn.reader.data.settings.BookSettingsStore? = null,
 ) : ReaderHost {
 
     private val scopeJob = SupervisorJob()
@@ -176,8 +178,10 @@ class TabletReaderHost(
             // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
             val reader = attachmentReader
             reader?.let {
-                runCatching { repository.importAnnotationsFromAttachment(bookId, it) }
-                    .getOrNull()?.let { attachmentEntries = it.entries }
+                val chapterFingerprint = orilumn.reader.engine.epub.chapterFingerprintProvider(it)
+                runCatching {
+                    repository.importAnnotationsFromAttachment(bookId, it, chapterFingerprint, bookSettingsStore)
+                }.getOrNull()?.let { attachmentEntries = it.entries }
             }
             val state = repository.readingState(bookId)
             if (!controller.open(bookId, state, reviewMode = initialReviewMode)) return@withContext null

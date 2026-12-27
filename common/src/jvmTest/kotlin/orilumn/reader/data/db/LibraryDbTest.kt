@@ -97,6 +97,35 @@ class LibraryDbTest {
         }
     }
 
+    /**
+     * 26.sqm（v27）给 bookmarks / text_revisions 加身份/更新时间列并建书签/修订墓碑表：
+     * 用最新 schema 建库伪装旧库时这些新对象必须一并退掉，否则一路迁到最新会撞
+     * "duplicate column / already exists"。表本身已被退掉的用例（如模拟 v6）无需动作——
+     * 对应迁移会重建旧形态，26.sqm 再补上。
+     */
+    private fun dropV27Objects(driver: JdbcSqliteDriver) {
+        driver.execute(null, "DROP TABLE IF EXISTS deleted_bookmarks;", 0)
+        driver.execute(null, "DROP TABLE IF EXISTS deleted_revisions;", 0)
+        fun columnsOf(table: String): Set<String> = driver.executeQuery(
+            null,
+            "PRAGMA table_info($table);",
+            { cursor ->
+                QueryResult.Value(buildSet { while (cursor.next().value) add(cursor.getString(1) ?: "") })
+            },
+            0,
+        ) { }.value
+        val bookmarkCols = columnsOf("bookmarks")
+        if ("updatedAt" in bookmarkCols) {
+            driver.execute(null, "ALTER TABLE bookmarks DROP COLUMN updatedAt;", 0)
+        }
+        if ("uuid" in bookmarkCols) {
+            driver.execute(null, "ALTER TABLE bookmarks DROP COLUMN uuid;", 0)
+        }
+        if ("uuid" in columnsOf("text_revisions")) {
+            driver.execute(null, "ALTER TABLE text_revisions DROP COLUMN uuid;", 0)
+        }
+    }
+
     @Test
     fun crudRoundTrip() = runBlocking {
         val db = freshDb()
@@ -622,6 +651,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver, annotationsTablePresent = false)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 6;", 0)
 
         dropBookTagTables(driver)
@@ -663,6 +693,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 7;", 0)
 
         dropBookTagTables(driver)
@@ -714,6 +745,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 8;", 0)
 
         dropBookTagTables(driver)
@@ -984,6 +1016,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 10;", 0)
 
         dropBookTagTables(driver)
@@ -1048,6 +1081,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 12;", 0)
 
         dropBookTagTables(driver)
@@ -1263,6 +1297,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 14;", 0)
 
         dropBookTagTables(driver)
@@ -1289,6 +1324,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 15;", 0)
 
         dropBookTagTables(driver)
@@ -1307,6 +1343,7 @@ class LibraryDbTest {
         driver.execute(null, "ALTER TABLE font_faces DROP COLUMN widthClass;", 0)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 17;", 0)
 
         dropBookTagTables(driver)
@@ -1336,6 +1373,7 @@ class LibraryDbTest {
         OrilumnDb.Schema.create(driver)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 18;", 0)
 
         dropBookTagTables(driver)
@@ -1357,6 +1395,7 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE book_source_links;", 0)
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 19;", 0)
 
         OrilumnDb.Schema.migrate(driver, 19, OrilumnDb.Schema.version)
@@ -1410,6 +1449,7 @@ class LibraryDbTest {
         )
         dropV23Objects(driver)
         dropV24Objects(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 20;", 0)
 
         OrilumnDb.Schema.migrate(driver, 20, OrilumnDb.Schema.version)
@@ -1466,6 +1506,7 @@ class LibraryDbTest {
         dropV23Objects(driver)
         dropV24Objects(driver)
         dropV26IdentityColumns(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 21;", 0)
 
         OrilumnDb.Schema.migrate(driver, 21, OrilumnDb.Schema.version)
@@ -1519,6 +1560,7 @@ class LibraryDbTest {
         driver.execute(null, "DROP TABLE deleted_annotations;", 0)
         dropV24Objects(driver)
         dropV26IdentityColumns(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 22;", 0)
         OrilumnDb.Schema.migrate(driver, 22, OrilumnDb.Schema.version)
 
@@ -1629,6 +1671,7 @@ class LibraryDbTest {
         OrilumnDb.Schema.create(driver)
         dropV24Objects(driver)
         dropV26IdentityColumns(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 23;", 0)
         OrilumnDb.Schema.migrate(driver, 23, OrilumnDb.Schema.version)
 
@@ -1655,6 +1698,7 @@ class LibraryDbTest {
             0,
         )
         dropV26IdentityColumns(driver)
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 24;", 0)
         OrilumnDb.Schema.migrate(driver, 24, OrilumnDb.Schema.version)
 
@@ -1730,6 +1774,7 @@ class LibraryDbTest {
                 "VALUES (1, 1, 'urn:uuid:old', 'epub', 1);",
             0,
         )
+        dropV27Objects(driver)
         driver.execute(null, "PRAGMA user_version = 25;", 0)
         OrilumnDb.Schema.migrate(driver, 25, OrilumnDb.Schema.version)
 

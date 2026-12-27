@@ -22,7 +22,7 @@ data class RemoteDownloadProgress(val written: Long, val total: Long?)
  * 平台绑定全部注入：[fetchToTemp] 负责 HTTP 与落盘（生产接 `OpdsDownloadStore`，
  * 失败回 path=null+原因、不抛），[discardTemp] 清理临时文件；扫描/导入走 [ShelfHost]，
  * 书目与绑定走 [ShelfRepository]。查重口径与 [ShelfImporter] 一致：书名+作者；
- * 覆盖导入先删旧书再进（宿主语义）。无论成败、失败或取消，临时文件都清理。
+ * 覆盖导入沿用旧书记录、替换书文件并合并新书内附件（宿主语义）。无论成败、失败或取消，临时文件都清理。
  */
 class RemoteBookDownloader(
     private val repository: ShelfRepository,

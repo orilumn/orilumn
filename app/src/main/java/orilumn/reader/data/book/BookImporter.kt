@@ -84,10 +84,10 @@ class BookImporter(
     }
 
     /** 应用内文件管理器的按路径导入（与 [importBytes] 同一落库/封面/结构预建流程）。 */
-    suspend fun importPath(path: String): Result<Long> = withContext(Dispatchers.IO) {
+    suspend fun importPath(path: String, replaceBookId: Long? = null): Result<Long> = withContext(Dispatchers.IO) {
         val bytes = runCatching { File(path).readBytes() }.getOrNull()
             ?: return@withContext Result.failure(IllegalStateException("无法读取所选文件"))
-        importBytes(bytes)
+        importBytes(bytes, replaceBookId)
     }
 
     /**
@@ -108,15 +108,51 @@ class BookImporter(
     /**
      * Import from raw bytes (byte version for shared-ui [ShelfHost]).
      * Semantics identical to [import]: temp copy → parse gate → private copy → Room row → cover.
+     *
+     * [replaceBookId] 非空且书仍存在时按「同一本书」处理：沿用原记录 id，替换图书文件与封面、
+     * 清理旧缓存，保留原有笔记 / 书签 / 修订 / 设置 / 进度等记录，再把新文件的书内附件并入。
      */
-    suspend fun importBytes(bytes: ByteArray): Result<Long> = withContext(Dispatchers.IO) {
+    suspend fun importBytes(bytes: ByteArray, replaceBookId: Long? = null): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             val parsed = parseEpubBytes(bytes, context.cacheDir.absolutePath)
                 ?: throw EpubFormatException("书中没有可读正文章节")
             val name = "book_${System.currentTimeMillis()}.epub"
             val target = copyToPrivate(name, bytes)
                 ?: throw IllegalStateException("无法写入书库目录")
-            val id = repository.addBook(parsed.title, parsed.author, target)
+            val replacing = replaceBookId?.let { repository.getBook(it) }
+            val id = if (replacing != null) {
+                repository.updateBook(
+                    replacing.copy(
+                        title = parsed.title,
+                        author = parsed.author,
+                        filePath = target,
+                        coverPath = null,
+                    ),
+                )
+                clearBookCaches(replacing.id)
+                if (replacing.filePath != target) runCatching { File(replacing.filePath).delete() }
+                deleteCover(replacing.coverPath)
+                replacing.id
+            } else {
+                repository.addBook(parsed.title, parsed.author, target)
+            }
+            // 导入成功即合并书内附件；失败只记日志，不回收已导入的书，开书读回仍会重试兜底。
+            runCatching {
+                repository.importAnnotationsFromAttachmentAfterImport(
+                    id,
+                    target,
+                    File(context.filesDir, "settings").absolutePath,
+                )
+            }.onSuccess { attachment ->
+                if (attachment != null) {
+                    Logger.w(
+                        "Orilumn.Import",
+                        "attachment merged book=$id entries=${attachment.entries.size} " +
+                            "bookmarks=${attachment.bookmarks.size} revisions=${attachment.revisions.size} " +
+                            "settings=${attachment.settings != null}",
+                    )
+                }
+            }.onFailure { Logger.w("Orilumn.Import", "attachment merge FAIL book=$id ${it.message}") }
             val coverPath = parsed.cover?.let { href ->
                 val coverBytes = readEpubEntry(bytes, context.cacheDir.absolutePath, href)
                     ?: return@let null
@@ -144,6 +180,13 @@ class BookImporter(
             id
         }
     }
+    /** 替换同一本书后旧正文对应的结构 / 分页 / 单页快照缓存全部作废（按书 id 存储）。 */
+    private fun clearBookCaches(bookId: Long) {
+        for (relative in listOf("structure/book_$bookId", "pagination/book_$bookId", "page/book_$bookId")) {
+            runCatching { File(context.cacheDir, relative).deleteRecursively() }
+        }
+    }
+
     /** Write the book bytes into the private `filesDir/books/`, returning the absolute path; null when the write fails. */
     private fun copyToPrivate(name: String, bytes: ByteArray): String? {
         return runCatching {

@@ -25,7 +25,7 @@ interface ShelfHost {
     suspend fun scan(file: PlatformFile): ScannedShelfBook?
 
     /**
-     * 导入一本书。`overwrite=true` 时宿主先删去同名旧书再导入（覆盖语义）。
+     * 导入一本书。`overwrite=true` 时宿主沿用同名旧书记录，替换书文件并合并新文件的书内附件。
      * 返回是否成功。
      */
     suspend fun import(file: PlatformFile, overwrite: Boolean): Boolean

@@ -40,6 +40,10 @@ import kotlin.math.roundToInt
  */
 class DesktopShelfHost(
     private val store: DesktopShelfStore,
+    private val booksDir: File = DesktopPaths.booksDir,
+    private val coversDir: File = DesktopPaths.coversDir,
+    private val cacheDir: File = DesktopPaths.cacheDir,
+    private val settingsDir: File = DesktopPaths.settingsDir,
 ) : ShelfHost {
 
     /** 导入后结构预建 scope（fire-and-forget，与平板 BookImporter 同式）。 */
@@ -59,7 +63,12 @@ class DesktopShelfHost(
     override suspend fun import(file: PlatformFile, overwrite: Boolean): Boolean = withContext(Dispatchers.IO) {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext false
         val scanned = parseInTmp(bytes) ?: return@withContext false
-        importParsed(bytes, scanned, overwrite)
+        val replaceBookId = if (overwrite) {
+            store.allBooks().firstOrNull { it.sameBookAs(scanned.title, scanned.author) }?.id
+        } else {
+            null
+        }
+        importParsed(bytes, scanned, replaceBookId)
     }
 
     /** 应用内文件管理器：按路径预检（与 [scan] 同一解析门控，不落库）。 */
@@ -69,18 +78,18 @@ class DesktopShelfHost(
     }
 
     /** 应用内文件管理器：按路径导入（查重由调用方先做，这里只负责落库）。 */
-    suspend fun importPath(path: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun importPath(path: String, replaceBookId: Long? = null): Boolean = withContext(Dispatchers.IO) {
         val bytes = runCatching { File(path).readBytes() }.getOrNull() ?: return@withContext false
         val scanned = parseInTmp(bytes) ?: return@withContext false
-        importParsed(bytes, scanned, overwrite = false)
+        importParsed(bytes, scanned, replaceBookId)
     }
 
     /**
      * 启动参数开书（平台层·桌面壳）：路径解析出书名/作者后与书架比对决定开哪份——
      * - 已在架且书架副本与源文件**内容一致**（[epubContentMatches]）⇒ 直接回该条目
      *   （不重复导入，保住阅读进度）；
-     * - 已在架但内容不同 ⇒ 覆盖导入（删旧条目换新 id）：书内结构与分页磁盘缓存的键都
-     *   **不含正文字节**，原地换文件会让旧缓存配新内容（打开还是旧文本），必须换 id 走全新缓存；
+     * - 已在架但内容不同 ⇒ 覆盖导入：沿用旧书记录与进度，替换文件并清掉旧缓存，
+     *   再把新文件的书内附件按合并规则并入；
      * - 不在架 ⇒ 普通导入。
      *
      * 路径无效 / 解析失败 / 导入失败回 null（调用方留在书架），不抛。
@@ -91,29 +100,59 @@ class DesktopShelfHost(
         val scanned = parseInTmp(bytes) ?: return@withContext null
         val existing = store.allBooks().firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
         if (existing != null && epubContentMatches(File(existing.filePath), file)) return@withContext existing
-        if (!importParsed(bytes, scanned, overwrite = existing != null)) return@withContext null
+        if (!importParsed(bytes, scanned, existing?.id)) return@withContext null
         store.allBooks().firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
     }
 
-
-
     /** [import] 与 [openFromPath] 的共同导入体（解析已在调用方完成，两者均处于 IO 上下文）。 */
-    private suspend fun importParsed(bytes: ByteArray, scanned: Scanned, overwrite: Boolean): Boolean {
-        if (overwrite) {
-            store.allBooks()
-                .firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
-                ?.let { store.delete(it.id) }
-        }
-        val target = File(DesktopPaths.booksDir, "book_${System.currentTimeMillis()}.epub")
+    private suspend fun importParsed(bytes: ByteArray, scanned: Scanned, replaceBookId: Long?): Boolean {
+        val replacing = replaceBookId?.let { store.getEntry(it) }
+        val target = File(booksDir, "book_${System.currentTimeMillis()}.epub")
             .also { it.parentFile.mkdirs() }
         runCatching { target.writeBytes(bytes) }.getOrNull() ?: return false
-        val entry = store.addBook(scanned.title, scanned.author, target.absolutePath, coverPath = null)
+        val entry = if (replacing != null) {
+            val updated = replacing.copy(
+                title = scanned.title,
+                author = scanned.author,
+                filePath = target.absolutePath,
+                coverPath = null,
+            )
+            store.updateBook(updated)
+            clearBookCaches(replacing.id)
+            if (replacing.filePath != target.absolutePath) runCatching { File(replacing.filePath).delete() }
+            replacing.coverPath?.let { cover ->
+                runCatching { File(cover).delete() }
+                DesktopPaths.coverThumb(cover)?.let { runCatching { it.delete() } }
+            }
+            updated
+        } else {
+            store.addBook(scanned.title, scanned.author, target.absolutePath, coverPath = null)
+        }
+        // 导入成功即合并书内附件；失败只记日志，不回收已导入的书，开书读回仍会重试兜底。
+        runCatching {
+            store.importAnnotationsFromAttachmentAfterImport(
+                entry.id,
+                target.absolutePath,
+                settingsDir.absolutePath,
+            )
+        }.onSuccess { attachment ->
+            if (attachment != null) {
+                orilumn.reader.io.Logger.w(
+                    "Orilumn.Import",
+                    "attachment merged book=${entry.id} entries=${attachment.entries.size} " +
+                        "bookmarks=${attachment.bookmarks.size} revisions=${attachment.revisions.size} " +
+                        "settings=${attachment.settings != null}",
+                )
+            }
+        }.onFailure {
+            orilumn.reader.io.Logger.w("Orilumn.Import", "attachment merge FAIL book=${entry.id} ${it.message}")
+        }
         // 导入即建结构（与平板同式）：media-free 章节块级联一次算出持久化，open/翻页不再逐章级联。
         buildScope.launch {
             runCatching {
                 ZipEpubResourceReader(target.absolutePath).use { reader ->
                     val s = ChapterStructureStore(
-                        okio.FileSystem.SYSTEM, DesktopPaths.cacheDir.absolutePath.toPath(),
+                        okio.FileSystem.SYSTEM, cacheDir.absolutePath.toPath(),
                     )
                     val stats = ImportStructures.buildAllChapterStructures(
                         reader, scanned.spineHrefs, s, "book_${entry.id}",
@@ -130,7 +169,7 @@ class DesktopShelfHost(
             if (coverBytes != null && canDecode(coverBytes)) {
                 val ext = href.substringAfterLast('.', "png").take(8).lowercase()
                     .filter { it.isLetterOrDigit() }.ifEmpty { "png" }
-                val coverFile = File(DesktopPaths.coversDir, "cover_${entry.id}.$ext")
+                val coverFile = File(coversDir, "cover_${entry.id}.$ext")
                     .also { it.parentFile.mkdirs() }
                 if (runCatching { coverFile.writeBytes(coverBytes) }.isSuccess) {
                     store.updateCover(entry.id, coverFile.absolutePath)
@@ -210,15 +249,22 @@ class DesktopShelfHost(
         return thumb.absolutePath
     }
 
+    /** 替换同一本书后旧正文对应的结构 / 分页 / 单页快照缓存全部作废（按书 id 存储）。 */
+    private fun clearBookCaches(bookId: Long) {
+        for (relative in listOf("structure/book_$bookId", "pagination/book_$bookId", "page/book_$bookId")) {
+            runCatching { File(cacheDir, relative).deleteRecursively() }
+        }
+    }
+
     private data class Scanned(val title: String, val author: String?, val coverHref: String?, val spineHrefs: List<String>)
 
     private fun parseInTmp(bytes: ByteArray): Scanned? {
-        val parsed = parseEpubBytes(bytes, DesktopPaths.cacheDir.absolutePath) ?: return null
+        val parsed = parseEpubBytes(bytes, cacheDir.absolutePath) ?: return null
         return Scanned(parsed.title, parsed.author, parsed.cover, parsed.spine.map { it.href })
     }
 
     private fun readInTmp(epubBytes: ByteArray, href: String): ByteArray? =
-        readEpubEntry(epubBytes, DesktopPaths.cacheDir.absolutePath, href)
+        readEpubEntry(epubBytes, cacheDir.absolutePath, href)
 
     private fun canDecode(bytes: ByteArray): Boolean =
         runCatching { Image.makeFromEncoded(bytes).close(); true }.getOrDefault(false)

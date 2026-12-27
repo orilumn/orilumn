@@ -191,16 +191,18 @@ class AndroidFileManagerHost(
                     if (matches.isNotEmpty() && !replace) {
                         duplicates++
                     } else {
-                        // 先导入新副本，成功后再删旧记录 + 书文件 + 封面：新文件损坏时书库版本还在。
-                        val result = importer.importPath(path)
+                        // 同一本书更新：沿用被替换旧书的记录与附件合并；只有成功后才清理多余的重复旧记录。
+                        val target = if (replace) matches.firstOrNull() else null
+                        val result = importer.importPath(path, replaceBookId = target?.id)
                         if (result.isSuccess) {
                             if (replace) {
-                                matches.forEach { old ->
+                                matches.filter { it.id != target?.id }.forEach { old ->
                                     runCatching { File(old.filePath).delete() }
                                     BookImporter.deleteCover(old.coverPath)
                                     repository.removeBook(old)
                                     existing.remove(old)
                                 }
+                                target?.let { existing.remove(it) }
                             }
                             imported++
                             result.getOrNull()?.let { id ->

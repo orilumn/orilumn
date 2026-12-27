@@ -184,26 +184,33 @@ class DesktopFileManagerHost(
                     val replace = path in replacePaths && matches.isNotEmpty()
                     if (matches.isNotEmpty() && !replace) {
                         duplicates++
-                    } else if (shelfHost.importPath(path)) {
-                        val oldIds = if (replace) matches.map { it.id }.toSet() else emptySet()
-                        if (replace) {
-                            // 桌面删书同时清掉书文件、封面和按书缓存目录，不需要再手动删文件。
-                            // 先导入后删：新文件打不开时书库旧版本仍在。
-                            matches.forEach { old ->
-                                store.delete(old.id)
-                                existing.remove(old)
-                            }
-                        }
-                        imported++
-                        // 同批里再出现同一本时按重复处理：把刚导入的记录也加入清单。
-                        scanned?.let { book ->
-                            store.allBooks()
-                                .filter { it.id !in oldIds && it.sameBookAs(book.title, book.author) }
-                                .maxByOrNull { it.id }
-                                ?.let(existing::add)
-                        }
                     } else {
-                        failed++
+                        // 同一本书更新：沿用被替换旧书的记录与附件合并；只有成功后才清理多余的重复旧记录。
+                        val target = if (replace) matches.firstOrNull() else null
+                        if (shelfHost.importPath(path, replaceBookId = target?.id)) {
+                            val removedIds = if (replace) {
+                                matches.filter { it.id != target?.id }.map { it.id }.toSet()
+                            } else {
+                                emptySet()
+                            }
+                            if (replace) {
+                                matches.filter { it.id != target?.id }.forEach { old ->
+                                    store.delete(old.id)
+                                    existing.remove(old)
+                                }
+                                target?.let(existing::remove)
+                            }
+                            imported++
+                            // 同批里再出现同一本时按重复处理：把刚导入的记录也加入清单。
+                            scanned?.let { book ->
+                                store.allBooks()
+                                    .filter { it.id !in removedIds && it.sameBookAs(book.title, book.author) }
+                                    .maxByOrNull { it.id }
+                                    ?.let(existing::add)
+                            }
+                        } else {
+                            failed++
+                        }
                     }
                     deleteTemp(path)
                 }

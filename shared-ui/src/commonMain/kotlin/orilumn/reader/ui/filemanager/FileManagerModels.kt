@@ -172,7 +172,7 @@ interface FileManagerHost {
 
     /** 按路径导入一批文件（所选目录由调用方递归展开后再传进来）。
      *
-     * [replacePaths] 中的文件明确要求更新书库：书库里同一本会先删旧记录/文件再导入。
+     * [replacePaths] 中的文件明确要求更新书库：书库里同一本沿用旧记录、替换书文件，并把新文件的书内附件并入。
      * 不在其中的重复书仍然只计 [FileImportOutcome.duplicates]，不自动覆盖。
      */
     suspend fun importPaths(

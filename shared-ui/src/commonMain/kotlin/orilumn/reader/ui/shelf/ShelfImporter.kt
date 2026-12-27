@@ -35,7 +35,7 @@ class ShelfImporter(
         return ImportOutcome(imported, failed, dups)
     }
 
-    /** 「覆盖」确认：对每个重复项先删旧书再导入，返回（成功、失败）计数。[onProgress] 逐本上报进度，默认无操作。 */
+    /** 「覆盖」确认：对每个重复项替换书文件并合并书内附件（保留旧书记录），返回（成功、失败）计数。[onProgress] 逐本上报进度，默认无操作。 */
     suspend fun overwrite(
         items: List<Pair<PlatformFile, String>>,
         onProgress: (index: Int, total: Int) -> Unit = { _, _ -> },

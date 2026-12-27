@@ -144,6 +144,14 @@ class BookRepository(
     ): ParsedAnnotationAttachment? =
         importAnnotationsFromAttachment(db, bookId, reader, chapterFingerprint, bookSettingsStore)
 
+    /** 导入成功后立即合并书内附件；失败抛给调用方（导入照常保留，开书读回兜底重试）。 */
+    suspend fun importAnnotationsFromAttachmentAfterImport(
+        bookId: Long,
+        filePath: String,
+        settingsDir: String,
+    ): ParsedAnnotationAttachment? =
+        orilumn.reader.engine.epub.BookAttachmentImporter.importIntoBook(db, bookId, filePath, settingsDir)
+
     /** Calibre 批注导入（P4-4）：只读互通、绝不回写；source 供引擎侧定位（原书空间）。回落库条数，失败/无附件回 0。 */
     suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
         importCalibreAnnotations(db, bookId, reader, source)

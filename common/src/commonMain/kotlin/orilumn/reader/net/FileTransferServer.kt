@@ -850,7 +850,7 @@ class FileTransferServer(
               const dups=inspect.filter(i=>i.freshness!=='fresh'); const fresh=inspect.filter(i=>i.freshness==='fresh');
               const unit=itemUnit(confirmKind);
               const summaryText='已选中'+inspect.length+unit+'，其中'+dups.length+unit+'与库中现有内容重复；';
-              const warnText='重复导入会丢失已有的笔记、书签和修订。';
+              const warnText='重复导入会保留已有的笔记、书签和修订，并合并书内附件。';
               summary.innerHTML=esc(summaryText)+'<b>'+esc(warnText)+'</b>';
               confirmList.innerHTML=inspect.map(i=>{
                 const tag=i.freshness==='fresh'?'<span class="ok">全新</span>':(i.freshness==='newer'?'<span class="warn">比库中新</span>':'<span class="warn">已在库中</span>');

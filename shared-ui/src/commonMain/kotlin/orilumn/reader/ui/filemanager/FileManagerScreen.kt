@@ -56,6 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -428,15 +430,6 @@ fun FileManagerScreen(
             p = p,
             panel = panel,
             onCancel = { importPrompt = null },
-            onImportNewBooks = {
-                importPrompt = null
-                val current = stack.lastOrNull().orEmpty()
-                scope.launch {
-                    busy = true
-                    message = null
-                    importNow(prompt.inspection.fresh.map { it.path }, emptySet(), current)
-                }
-            },
             onImportAll = {
                 importPrompt = null
                 val current = stack.lastOrNull().orEmpty()
@@ -937,7 +930,7 @@ private fun parentDirectoryPath(path: String): String? {
     return if (parent == path) null else parent
 }
 
-/** 导入前对照书库的确认框：提示重复数量与覆盖风险，重复书可全部导入或增量导入。 */
+/** 导入前对照书库的确认框：提示重复数量与合并/覆盖提醒，确认后全部导入。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportConfirmDialog(
@@ -945,13 +938,13 @@ private fun ImportConfirmDialog(
     p: AppPalette,
     panel: Palette,
     onCancel: () -> Unit,
-    onImportNewBooks: () -> Unit,
     onImportAll: () -> Unit,
 ) {
     val inspection = prompt.inspection
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     val duplicates = inspection.newer + inspection.older
-    val freshCount = inspection.fresh.size
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
     AlertDialog(
         onDismissRequest = onCancel,
     ) {
@@ -976,7 +969,7 @@ private fun ImportConfirmDialog(
                         .verticalScroll(rememberScrollState()),
                 ) {
                     val summary = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size)
-                    val semi = summary.indexOf('；')
+                    val semi = summary.lastIndexOf('；')
                     Text(
                         text = if (semi >= 0) buildAnnotatedString {
                             append(summary.substring(0, semi + 1))
@@ -1012,7 +1005,7 @@ private fun ImportConfirmDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onCancel) {
+                    TextButton(onClick = onCancel, modifier = Modifier.focusRequester(cancelFocus)) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1021,32 +1014,13 @@ private fun ImportConfirmDialog(
                             Text(FileManagerCopy.CANCEL, color = p.panelFg)
                         }
                     }
-                    Row {
-                        TextButton(onClick = onImportAll) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(AppIcons.LibraryBooks, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
-                                Text(FileManagerCopy.IMPORT_ALL, color = p.panelFg)
-                            }
-                        }
-                        TextButton(onClick = onImportNewBooks, enabled = freshCount > 0) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(
-                                    AppIcons.LibraryAdd,
-                                    contentDescription = null,
-                                    tint = if (freshCount > 0) p.panelFg else p.panelMuted,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    FileManagerCopy.IMPORT_NEW_BOOKS,
-                                    color = if (freshCount > 0) p.panelFg else p.panelMuted,
-                                )
-                            }
+                    TextButton(onClick = onImportAll) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(AppIcons.CheckCircle, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
+                            Text(FileManagerCopy.IMPORT_CONFIRM, color = p.panelFg)
                         }
                     }
                 }

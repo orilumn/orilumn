@@ -489,9 +489,8 @@ class FileTransferServer(
               <div id="summary" class="muted"></div>
               <div id="confirmList"></div>
               <div class="actions">
-                <button id="cancelImport">取消</button>
-                <button id="allImport">全部导入</button>
-                <button class="primary" id="newImport">增量导入</button>
+                <button class="primary" id="cancelImport">取消</button>
+                <button id="allImport">确定</button>
               </div>
             </div></div>
             <div class="panel" id="confirmPanel"><div class="dialog" style="max-width:420px">
@@ -847,17 +846,18 @@ class FileTransferServer(
               };
             }
             function showConfirm(confirmKind){
-              const dups=inspect.filter(i=>i.freshness!=='fresh'); const fresh=inspect.filter(i=>i.freshness==='fresh');
+              const dups=inspect.filter(i=>i.freshness!=='fresh');
               const unit=itemUnit(confirmKind);
               const summaryText='已选中'+inspect.length+unit+'，其中'+dups.length+unit+'与库中现有内容重复；';
-              const warnText='重复导入会保留已有的笔记、书签和修订，并合并书内附件。';
-              summary.innerHTML=esc(summaryText)+'<b>'+esc(warnText)+'</b>';
+              const mergeText='导入已有书籍会自动合并用户设置、笔记、书签和修订；';
+              const warnText='注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。';
+              summary.innerHTML=esc(summaryText)+esc(mergeText)+'<b>'+esc(warnText)+'</b>';
               confirmList.innerHTML=inspect.map(i=>{
                 const tag=i.freshness==='fresh'?'<span class="ok">全新</span>':(i.freshness==='newer'?'<span class="warn">比库中新</span>':'<span class="warn">已在库中</span>');
                 return '<div class="row"><div><div>'+esc(bookName(i.name))+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';
               }).join('');
-              document.getElementById('newImport').disabled=fresh.length===0;
               panel.style.display='flex';
+              document.getElementById('cancelImport').focus();
             }
             async function doImport(importKind, paths, replacePaths){
               panel.style.display='none'; setMsg('正在导入…');
@@ -880,7 +880,6 @@ class FileTransferServer(
               staged=[]; inspect=[]; setMsg('已取消导入');
             };
             document.getElementById('allImport').onclick=()=>doImport(pendingKind, staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
-            document.getElementById('newImport').onclick=()=>doImport(pendingKind, inspect.filter(i=>i.freshness==='fresh').map(i=>i.path), []);
             """ else ""}
             </script></body></html>
         """.trimIndent()

@@ -108,9 +108,6 @@ data class ImportInspection(
     val fresh: List<ImportCandidate> = emptyList(),
 ) {
     val hasExisting: Boolean get() = newer.isNotEmpty() || older.isNotEmpty()
-
-    /** 仅导入书库里没有的书：不覆盖任何已存在条目。 */
-    val freshOnly: List<ImportCandidate> get() = fresh
 }
 
 /** 本地导出汇总；[conflicts] 非空表示存在同名目标、未写盘，等用户确认覆盖后重试。 */

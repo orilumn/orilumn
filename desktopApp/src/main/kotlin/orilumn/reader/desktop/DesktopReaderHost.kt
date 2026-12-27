@@ -20,7 +20,6 @@ import orilumn.reader.engine.revision.TextEditPlan
 import orilumn.reader.engine.BoxChapterLayouter
 import orilumn.reader.engine.ImageLoader
 import orilumn.reader.engine.LinkTarget
-import orilumn.reader.engine.NotePopup
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -142,13 +141,11 @@ class DesktopReaderHost(
     suspend fun annotationSyncAvailable(): Boolean = store.annotationSyncTarget(bookId) != null
 
     /**
-     * 批注同步（P5-3）：先拉后推的双向编排。定位与开书导入同一章源（书已开、controller 就绪）；
-     * 记录生成与离线集合导出同一把尺（引擎侧导出器）。结果文案直接给 UI。
+     * 批注同步（P5-3）：从内容服务器拉取批注并并入本地库（只读导入，不回写服务器）。
+     * 定位与开书导入同一章源（书已开、controller 就绪）。结果文案直接给 UI。
      */
     suspend fun syncCalibreAnnotations(): orilumn.reader.data.annotation.CalibreSyncOutcome =
-        store.syncCalibreAnnotations(bookId, calibreSource) { sourcePath, annotations ->
-            orilumn.reader.engine.epub.CalibreCollectionExporter.exportRecords(sourcePath, annotations)
-        }
+        store.syncCalibreAnnotations(bookId, calibreSource)
 
     /** 开屏预装的书内字体全集（与用户面同池；`onBookFonts` 合并后比较，无变化即 false）。 */
     private var bookFontEntries: List<orilumn.reader.engine.skia.SkiaFontPool.EmbeddedFont> = emptyList()
@@ -480,10 +477,6 @@ class DesktopReaderHost(
     /** P4-c2u: 点按命中的链接查表（控制器轻路径样式化区间，同步廉价）。 */
     override fun linkTargetAt(chapter: Int, charOffset: Int): LinkTarget? =
         controller.linkTargetAt(chapter, charOffset)
-
-    /** P3-3u: 点自家弹注标记 → 弹窗内容；不是自家标记回 null（走普通链接）。 */
-    override fun notePopupAt(chapter: Int, charOffset: Int): NotePopup? =
-        controller.notePopupAt(chapter, charOffset)
 
     /** P4-c2u: 跟随链接（离开当前章先 finalizeOnLeave，与目录跳转同口径）。 */
     override suspend fun openLink(target: LinkTarget): ReaderPos? = withContext(Dispatchers.Default) {

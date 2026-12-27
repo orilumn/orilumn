@@ -65,7 +65,6 @@ import orilumn.reader.data.correction.CorrectionCandidate
 import orilumn.reader.data.correction.CorrectionRules
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.settings.ReaderSettings
-import orilumn.reader.engine.NotePopup
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -388,8 +387,6 @@ fun ReaderScreen(
     var magnifierFinger by remember { mutableStateOf<Offset?>(null) }
     // 长按已有标注 / 单击旁注时打开的那一条（D-14 / D-28）；卡片不再需要锚点。
     var editingAnnotation by remember { mutableStateOf<Annotation?>(null) }
-    // P3-3：书内弹注弹窗内容（非 null = 弹窗开着）；点自家 noteref 打开，点弹窗外关闭。
-    var notePopup by remember { mutableStateOf<NotePopup?>(null) }
     // 批注输入条的内容（D-27）：它与浮动菜单**同开同关**，所以不需要自己的「打开」状态。
     // 文字提到这里（而不是留在输入框里），是因为点色槽落笔时要把它一起写进新记录。
     var noteText by remember { mutableStateOf("") }
@@ -1658,12 +1655,6 @@ fun ReaderScreen(
     fun tryOpenLinkAt(xPx: Float, yPx: Float): Boolean {
         val p = openPos ?: return false
         val offset = charOffsetAt(p, xPx, yPx) ?: return false
-        // P3-3：自家弹注标记 → 弹窗（不导航）；其余走普通链接流。
-        val popup = currentHost.notePopupAt(p.chapter, offset)
-        if (popup != null) {
-            notePopup = popup
-            return true
-        }
         val target = currentHost.linkTargetAt(p.chapter, offset) ?: return false
         scope.launch {
             anchorFunnel.navigate(
@@ -4424,78 +4415,9 @@ fun ReaderScreen(
             val embeddedNoteIdsFor = remember(currentHost) {
                 { ch: Int -> currentHost.embeddedNoteIds(ch) }
             }
-            // 落定后预热前后邻页的旁注：车道是异步的，不预热的话冷页要等算完才出现
-            //（真机 600~1600ms 的「页面先空着，旁注后冒出来」）。预热后翻过去是缓存命中，
-            // 旁注跟着目标页一起滑进来。
-            WarmAdjacentPageNotes(
-                host = currentHost,
-                pos = openPos,
-                // 按页所属章取标注：邻页在别的章时用那一章的预读快照（没有就跳过，不拿空表算）。
-                annotationsFor = annotationState::annotationsFor,
-                dataVersion = annotationState.dataVersion,
-                contentLeft = contentLeft,
-                contentTop = contentTop,
-                contentRight = contentRight,
-                contentBottom = contentBottom,
-                pageWidth = pxWidth,
-                pageHeight = pxHeight,
-                bodyFontPx = profile.bodyPx,
-                fontScale = settings.noteFontScale,
-                collapseAll = settings.noteCollapseAll,
-                noteFramed = noteFramed,
-                embeddedIdsFor = embeddedNoteIdsFor,
-                lane = noteLane,
-                memo = noteMemo,
-                directionProvider = { ctl.session.direction },
-            )
-            val noteBubbles: List<NoteBubble> = rememberPageNotes(
-                content = pageContent,
-                chapter = fromPos.chapter,
-                charStart = fromPos.slice.charStart,
-                charEnd = fromPos.slice.charEnd,
-                annotations = annotationState.annotationsFor(fromPos.chapter).orEmpty(),
-                contentLeft = contentLeft,
-                contentTop = contentTop,
-                contentRight = contentRight,
-                contentBottom = contentBottom,
-                pageWidth = pxWidth,
-                pageHeight = pxHeight,
-                bodyFontPx = profile.bodyPx,
-                fontScale = settings.noteFontScale,
-                collapseAll = settings.noteCollapseAll,
-                noteFramed = noteFramed,
-                embeddedIdsFor = embeddedNoteIdsFor,
-                lane = noteLane,
-                memo = noteMemo,
-                decorRevision = annotationState.revision,
-                notesReady = annotationState.isReady(fromPos.chapter),
-            )
             // 目标页的旁注：翻页时跟着目标页一起滑进来，落地那一刻才不会「凭空冒出来」。
             // 没有目标页时就是空表——不用 `if` 包起来，remember 的位置才稳定。
             val targetPosNow = ctl.targetPos.value
-            val targetNoteBubbles: List<NoteBubble> = rememberPageNotes(
-                content = targetContent,
-                chapter = targetPosNow?.chapter ?: fromPos.chapter,
-                charStart = targetPosNow?.slice?.charStart ?: 0,
-                charEnd = targetPosNow?.slice?.charEnd ?: 0,
-                annotations = annotationState.annotationsFor(targetPosNow?.chapter ?: fromPos.chapter)
-                    .orEmpty(),
-                contentLeft = contentLeft,
-                contentTop = contentTop,
-                contentRight = contentRight,
-                contentBottom = contentBottom,
-                pageWidth = pxWidth,
-                pageHeight = pxHeight,
-                bodyFontPx = profile.bodyPx,
-                fontScale = settings.noteFontScale,
-                collapseAll = settings.noteCollapseAll,
-                noteFramed = noteFramed,
-                embeddedIdsFor = embeddedNoteIdsFor,
-                lane = noteLane,
-                memo = noteMemo,
-                decorRevision = annotationState.revision,
-                notesReady = annotationState.isReady(targetPosNow?.chapter ?: fromPos.chapter),
-            )
             // 全书页码（用户层「显示页码」）：引擎在章分页未就绪时给 null → 页脚留白。
             // 代际 `pageNumberRevision()` 是宿主里的 Compose 快照状态：后台把各章页数补齐、
             // 或本章正典表刚落时它一变，读者静置不翻页也能让页码自己出现（不读就订阅不到）。
@@ -4536,6 +4458,94 @@ fun ReaderScreen(
                 bodyFontPx = profile.bodyPx,
                 inkArgb = profile.fgColor,
                 endInsetPx = pageNumEndInset,
+            )
+            // 页码障碍矩形与绘制同源（同一个实测器、同一套左上角口径），布点扣除它。
+            val overlayMeasurer = rememberTextMeasurer()
+            val overlayDensity = LocalDensity.current
+            val fromHeaderFooter = listOfNotNull(
+                fromPageNumberSpec?.let {
+                    pageNumberObstacleRect(it, pxWidth, pxHeight, overlayMeasurer, overlayDensity)
+                },
+            )
+            val targetHeaderFooter = listOfNotNull(
+                targetPageNumberSpec?.let {
+                    pageNumberObstacleRect(it, pxWidth, pxHeight, overlayMeasurer, overlayDensity)
+                },
+            )
+            // 落定后预热前后邻页的旁注：车道是异步的，不预热的话冷页要等算完才出现
+            //（真机 600~1600ms 的「页面先空着，旁注后冒出来」）。预热后翻过去是缓存命中，
+            // 旁注跟着目标页一起滑进来。
+            WarmAdjacentPageNotes(
+                host = currentHost,
+                pos = openPos,
+                // 按页所属章取标注：邻页在别的章时用那一章的预读快照（没有就跳过，不拿空表算）。
+                annotationsFor = annotationState::annotationsFor,
+                dataVersion = annotationState.dataVersion,
+                contentLeft = contentLeft,
+                contentTop = contentTop,
+                contentRight = contentRight,
+                contentBottom = contentBottom,
+                pageWidth = pxWidth,
+                pageHeight = pxHeight,
+                bodyFontPx = profile.bodyPx,
+                fontScale = settings.noteFontScale,
+                collapseAll = settings.noteCollapseAll,
+                noteFramed = noteFramed,
+                showPageNumber = settings.pageNum,
+                pageNumberInkArgb = profile.fgColor,
+                pageNumberRevision = pageNoRev,
+                textMeasurer = overlayMeasurer,
+                embeddedIdsFor = embeddedNoteIdsFor,
+                lane = noteLane,
+                memo = noteMemo,
+                directionProvider = { ctl.session.direction },
+            )
+            val noteBubbles: List<NoteBubble> = rememberPageNotes(
+                content = pageContent,
+                chapter = fromPos.chapter,
+                charStart = fromPos.slice.charStart,
+                charEnd = fromPos.slice.charEnd,
+                annotations = annotationState.annotationsFor(fromPos.chapter).orEmpty(),
+                contentLeft = contentLeft,
+                contentTop = contentTop,
+                contentRight = contentRight,
+                contentBottom = contentBottom,
+                pageWidth = pxWidth,
+                pageHeight = pxHeight,
+                headerFooter = fromHeaderFooter,
+                bodyFontPx = profile.bodyPx,
+                fontScale = settings.noteFontScale,
+                collapseAll = settings.noteCollapseAll,
+                noteFramed = noteFramed,
+                embeddedIdsFor = embeddedNoteIdsFor,
+                lane = noteLane,
+                memo = noteMemo,
+                decorRevision = annotationState.revision,
+                notesReady = annotationState.isReady(fromPos.chapter),
+            )
+            val targetNoteBubbles: List<NoteBubble> = rememberPageNotes(
+                content = targetContent,
+                chapter = targetPosNow?.chapter ?: fromPos.chapter,
+                charStart = targetPosNow?.slice?.charStart ?: 0,
+                charEnd = targetPosNow?.slice?.charEnd ?: 0,
+                annotations = annotationState.annotationsFor(targetPosNow?.chapter ?: fromPos.chapter)
+                    .orEmpty(),
+                contentLeft = contentLeft,
+                contentTop = contentTop,
+                contentRight = contentRight,
+                contentBottom = contentBottom,
+                pageWidth = pxWidth,
+                pageHeight = pxHeight,
+                headerFooter = targetHeaderFooter,
+                bodyFontPx = profile.bodyPx,
+                fontScale = settings.noteFontScale,
+                collapseAll = settings.noteCollapseAll,
+                noteFramed = noteFramed,
+                embeddedIdsFor = embeddedNoteIdsFor,
+                lane = noteLane,
+                memo = noteMemo,
+                decorRevision = annotationState.revision,
+                notesReady = annotationState.isReady(targetPosNow?.chapter ?: fromPos.chapter),
             )
             // 覆盖层样式：墨色/底色/批注引擎参数/三个开关。批注文字与布点用**同一个**
             // `noteTextSpec`（同一个断行器与字距），画字必须同源，否则折行/省略号会漂。
@@ -4596,7 +4606,6 @@ fun ReaderScreen(
                     from != null && to != null
                 }
             }
-            val overlayMeasurer = rememberTextMeasurer()
             // 画布本体（当前页 / 目标页同形，只是位移不同）：页栅格 + 覆盖层一次画完，
             // 顺手把两张图发布给卷曲层当纹理（屏幕上的像素与卷曲纹理是同一份）。
             val PageCanvasFun: @Composable (
@@ -5129,11 +5138,6 @@ fun ReaderScreen(
         }
 
         } // 键盘入口内层盒
-    }
-
-    // P3-3：书内弹注弹窗（模态浮层，点弹窗外关闭）。
-    notePopup?.let {
-        NotePopupDialog(popup = it, palette = paletteFor(light.scheme), onDismiss = { notePopup = null })
     }
 }
 

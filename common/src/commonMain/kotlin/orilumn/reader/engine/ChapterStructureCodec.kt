@@ -48,10 +48,8 @@ object ChapterStructureCodec {
      * 5: 只含 `<br>` 的匿名段也算叶（段落之间单独写的换行不再被丢掉）——叶序多出这一类块，
      *    旧结构（没有它们）与按新叶序落盘的分页表块号整体错位，末页窗口越界即整页空白。
      *    （那次改动落地时版本号仍是 4，漏了 bump：旧结构 9 叶 vs 新表 13 块，真书整理说明末页空白。）
-     * 6: 自家弹注注释容器（`aside.orilumn-note`，EPUB 导出附件）判隐藏——叶表/投影不再含它；
-     *    旧结构里有这些叶，读回指纹与分页块号都会错位（P3-3）。
      */
-    const val STRUCTURE_VERSION = 6
+    const val STRUCTURE_VERSION = 5
 
     /** Filename convention: `<chapterIndex>.bin` (keys live inside the content, not the name). */
     fun filename(chapterIndex: Int): String = "$chapterIndex.bin"

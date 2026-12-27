@@ -8,7 +8,7 @@ import orilumn.reader.engine.revision.LeafTextEditor
 import orilumn.reader.io.Logger
 
 /**
- * 投影偏移 → DOM 插入点反查（可行性分析 §3.2 导出侧；弹注标记插入与 P4 生成 CFI 共用）。
+ * 投影偏移 → DOM 插入点反查（可行性分析 §3.2 导出侧；Calibre CFI 生成等按章反查共用）。
  *
  * 与整章投影**同源同尺**：叶集、叶起点、样式、块判定、隐藏判定、生成内容全部取自同一份
  * [LightPrepare]（`ChapterText.kt` 的投影循环用的就是它们）；每个叶的归属走

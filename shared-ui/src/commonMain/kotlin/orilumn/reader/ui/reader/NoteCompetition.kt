@@ -6,7 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4.1～§4.3）。
+ * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4.1～§4.2）。
  *
  * 同一个空白区里有多条批注要放时：
  *
@@ -14,12 +14,12 @@ import kotlin.math.min
  *    优先按**原文位置关系**（原文上 → 下、左 → 右）分配空间，不按文字长短抢位（§4.1）；
  * 2. 全部放不下时，取能同时放下**最多条数**的安排；条数并列时按「批注内容长 →
  *    原文位置 → id」取舍（§4.1）；
- * 3. 框先落在自己的首选位置，撞上已放的框（按 `marginX` / `marginY`）或 1rem 通道时，
- *    沿区的排列方向推开；推不出区就淘汰，由调用方推进到自己的下一个候选（§4.3）；
+ * 3. 框先落在自己的首选位置，撞上已放的框（按 `marginX` / `marginY`）时，
+ *    沿区的排列方向推开；推不出区就淘汰，由调用方推进到自己的下一个候选（§4.2）；
  * 4. 排列方向（§4.2）：行侧区竖排、空行区 / 段间距区横排，宽高比接近时按货架式
  *    先横后竖；所有落位都按实际矩形避让，不按区的整块占位。
  * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）是一条独立的竞争条目，
- *    只跟**已落位**的框查冲突（§4.3：框撞或占住别人的 1rem 通道都不算同时放下），
+ *    只跟**已落位**的框按矩形相撞 / 最小间距查冲突，不另行预留独占走廊；
  *    挡着就删掉自己的第一格、下一格顶上；**不挤掉谁**——先挑好的位置不会被后来者抢走
  *    （2026-12-24 用户定口：旧的两阶段 + 驱逐会让「长批注拿备用格挤掉短批注的首选格、
  *    自己转头走掉、短批注回不去」，真机 ch=373「这是排比句吧？」被顶到页边距）。
@@ -31,7 +31,7 @@ internal data class NoteRegionClaim(
     val annotationId: Long,
     /** 批注文字长度（去掉首尾空白），区内放不下全部时长的先取。 */
     val textLength: Int,
-    /** 这条批注在该区里的首选候选（含自己的 1rem 通道）。 */
+    /** 这条批注在该区里的首选候选。 */
     val candidate: NoteSlotCandidate,
     /** 原文选区上缘（页坐标）：全部放得下时按原文上 → 下、左 → 右分配。 */
     val sourceTop: Float = 0f,
@@ -253,11 +253,8 @@ private fun tryPackOrder(
                         right
                     } else {
                         // 这一行放不下了：换到下一行，从区左缘重新起排。
-                        // 上一行的 1rem 通道可能探到本行来，所以新行的顶要越过所有已放框与通道的下缘，
-                        // 否则每轮换行都落在同一高度、原地打转（通道横在行间时）。
-                        val rowBottom = occupied.maxOfOrNull {
-                            max(it.rect.bottom, it.corridor.at(it.rect).bottom)
-                        } ?: area.top
+                        // 新行的顶要越过所有已放框的下缘，否则每轮换行都落在同一高度、原地打转。
+                        val rowBottom = occupied.maxOfOrNull { it.rect.bottom } ?: area.top
                         val top = max(rect.top, rowBottom + noteGapY(metrics))
                         val next = Rect(area.left, top, area.left + rect.width, top + rect.height)
                         if (verticalInkFits(next, claim.candidate.lines, area, metrics)) next else null
@@ -280,14 +277,13 @@ private fun tryPackOrder(
 private const val NOTE_PACK_MAX_PERMUTE: Int = 5
 
 /**
- * 单区竞争接到候选链上（方案 §4.1、§4.3）。
+ * 单区竞争接到候选链上（方案 §4.1、§4.2）。
  *
  * **一轮一轮比，每条批注每轮只拿自己候选链的第一格去竞争**（第一格 = 名次最高的那一格）：
  *
  * 1. 单区的第一格按区归组，走区内装箱（§4.1：全放得下按原文位置排位、放不下才最多条数 →
  *    长优先 → id；§4.2 的排列方向与就近让开都在这一步里）；
- * 2. 跨区扩展框（§3.5）的第一格各自一条，只跟**已落位**的框查冲突（§4.3：框相撞或占住
- *    别人的 1rem 通道都不算同时放下）；
+ * 2. 跨区扩展框（§3.5）的第一格各自一条，只跟**已落位**的框按矩形相撞 / 最小间距查冲突；
  * 3. 条目之间按落位优先级排（§4.1 第 4、5 条：长 → 原文顺序 → id），排定在先的先挑位置；
  * 4. **输掉的把第一格从自己的链里删掉，后面的依次顶上来**，下一轮拿新的第一格再比。
  *
@@ -348,7 +344,7 @@ internal fun assignNoteSlots(
         for (ids in entries) {
             val candidate = front.getValue(ids[0])
             if (candidate.expanded) {
-                // 扩展框就是一个矩形：只跟已落位的框查冲突，不挤掉谁（§4.3）。
+                // 扩展框就是一个矩形：只跟已落位的框按矩形相撞 / 最小间距查冲突，不挤掉谁。
                 val id = ids[0]
                 val blocked = placed.values.any {
                     it.annotationId != id && conflicts(candidate.rect, candidate, it, metrics)
@@ -418,8 +414,7 @@ private fun packAxis(region: NoteBlankRegion): NotePackAxis {
 private const val NOTE_PACK_SHELF_RATIO: Float = 1.25f
 
 /**
- * 框与已放框会不会撞：矩形按 [NoteMetrics.marginX] / [NoteMetrics.marginY] 避让，
- * 另加两条 1rem 通道——占住别人的通道、或自己的通道被别人压住，都不算「同时放下」（§4.3）。
+ * 框与已放框会不会撞：矩形按 [NoteMetrics.marginX] / [NoteMetrics.marginY] 避让，只看框本身。
  */
 private fun conflicts(
     rect: Rect,
@@ -435,18 +430,8 @@ private fun conflicts(
         !candidate.expanded && !other.expanded
     val a = if (sameRegion) rect else metrics.solidRect(rect, candidate.lines)
     val b = if (sameRegion) other.rect else metrics.solidRect(other.rect, other.lines)
-    if (noteRectsConflict(a, b, metrics.marginX, noteGapY(metrics))) return true
-    if (overlapsWithEps(a, other.corridor.at(other.rect))) return true
-    if (overlapsWithEps(candidate.corridor.at(rect), b)) return true
-    return false
+    return noteRectsConflict(a, b, metrics.marginX, noteGapY(metrics))
 }
-
-/** 两个矩形是否真的交叠（只碰边不算）。 */
-private fun overlapsWithEps(a: Rect, b: Rect): Boolean =
-    a.left < b.right - NOTE_GEOM_EPS &&
-        b.left < a.right - NOTE_GEOM_EPS &&
-        a.top < b.bottom - NOTE_GEOM_EPS &&
-        b.top < a.bottom - NOTE_GEOM_EPS
 
 /** 竖向推开：框顶挪到冲突块下缘 + 最小间距；出区就返回 null。 */
 private fun pushDown(
@@ -456,8 +441,7 @@ private fun pushDown(
     area: Rect,
     metrics: NoteMetrics,
 ): Rect? {
-    val bottom = conflictBottom(rect, candidate, hit, metrics)
-    val top = max(rect.top, bottom + noteGapY(metrics))
+    val top = max(rect.top, hit.rect.bottom + noteGapY(metrics))
     if (top <= rect.top + NOTE_GEOM_EPS) return null
     val next = Rect(rect.left, top, rect.right, top + rect.height)
     if (!verticalInkFits(next, candidate.lines, area, metrics)) return null
@@ -472,8 +456,7 @@ private fun pushUp(
     area: Rect,
     metrics: NoteMetrics,
 ): Rect? {
-    val top = conflictTop(rect, candidate, hit, metrics)
-    val newTop = min(rect.top, top - noteGapY(metrics) - rect.height)
+    val newTop = min(rect.top, hit.rect.top - noteGapY(metrics) - rect.height)
     if (newTop >= rect.top - NOTE_GEOM_EPS) return null
     val next = Rect(rect.left, newTop, rect.right, newTop + rect.height)
     if (!verticalInkFits(next, candidate.lines, area, metrics)) return null
@@ -488,8 +471,7 @@ private fun pushRight(
     area: Rect,
     metrics: NoteMetrics,
 ): Rect? {
-    val right = conflictRight(rect, candidate, hit, metrics)
-    val left = max(rect.left, right + metrics.marginX)
+    val left = max(rect.left, hit.rect.right + metrics.marginX)
     if (left <= rect.left + NOTE_GEOM_EPS) return null
     val bounds = leftBounds(candidate, rect.width, area) ?: return null
     if (left > bounds.second + NOTE_GEOM_EPS) return null
@@ -504,101 +486,11 @@ private fun pushLeft(
     area: Rect,
     metrics: NoteMetrics,
 ): Rect? {
-    val left = conflictLeft(rect, candidate, hit, metrics)
-    val newLeft = min(rect.left, left - metrics.marginX - rect.width)
+    val newLeft = min(rect.left, hit.rect.left - metrics.marginX - rect.width)
     if (newLeft >= rect.left - NOTE_GEOM_EPS) return null
     val bounds = leftBounds(candidate, rect.width, area) ?: return null
     if (newLeft < bounds.first - NOTE_GEOM_EPS) return null
     return Rect(newLeft, rect.top, newLeft + rect.width, rect.bottom)
-}
-
-/**
- * 冲突块的下缘（矩形冲突 / 对方通道 / 自己的通道，推开时至少要越过它）。
- *
- * 自己的通道存的是相对框的偏移；它跟着框一起挪，所以即使此刻还没压到对方框，
- * 推开后也可能压上。这里把框和通道一起当成移动的整体，按两者最靠外的边算需要让到哪
- * （真机「写动态仅需两三字」：框右移后左侧 1rem 通道仍压着左边的批注，原地打转）。
- */
-private fun conflictBottom(
-    rect: Rect,
-    candidate: NoteSlotCandidate,
-    hit: NoteSlotCandidate,
-    metrics: NoteMetrics,
-): Float {
-    var bottom = Float.NEGATIVE_INFINITY
-    val ownCorridor = candidate.corridor.at(rect)
-    if (noteRectsConflict(rect, hit.rect, metrics.marginX, noteGapY(metrics)) ||
-        overlapsWithEps(ownCorridor, hit.rect)
-    ) {
-        val ownTopOffset = min(0f, ownCorridor.top - rect.top)
-        bottom = max(bottom, hit.rect.bottom - ownTopOffset)
-    }
-    val otherCorridor = hit.corridor.at(hit.rect)
-    if (overlapsWithEps(rect, otherCorridor)) bottom = max(bottom, otherCorridor.bottom)
-    return bottom
-}
-
-/** 冲突块的右缘（同上；自己的通道若在框左侧，推开时要把它一起让出去）。 */
-private fun conflictRight(
-    rect: Rect,
-    candidate: NoteSlotCandidate,
-    hit: NoteSlotCandidate,
-    metrics: NoteMetrics,
-): Float {
-    var right = Float.NEGATIVE_INFINITY
-    val ownCorridor = candidate.corridor.at(rect)
-    if (noteRectsConflict(rect, hit.rect, metrics.marginX, noteGapY(metrics)) ||
-        overlapsWithEps(ownCorridor, hit.rect)
-    ) {
-        val ownLeftOffset = min(0f, ownCorridor.left - rect.left)
-        right = max(right, hit.rect.right - ownLeftOffset)
-    }
-    val otherCorridor = hit.corridor.at(hit.rect)
-    if (overlapsWithEps(rect, otherCorridor)) right = max(right, otherCorridor.right)
-    return right
-}
-
-/** 冲突块的上缘（同上；`pushUp` 用 `top − 框高` 当新框底，这里先折算成它的口径）。 */
-private fun conflictTop(
-    rect: Rect,
-    candidate: NoteSlotCandidate,
-    hit: NoteSlotCandidate,
-    metrics: NoteMetrics,
-): Float {
-    var top = Float.POSITIVE_INFINITY
-    val ownCorridor = candidate.corridor.at(rect)
-    if (noteRectsConflict(rect, hit.rect, metrics.marginX, noteGapY(metrics)) ||
-        overlapsWithEps(ownCorridor, hit.rect)
-    ) {
-        val h = rect.height
-        // 框与通道作为一个整体往上让：最靠下的边决定新框顶能到哪。
-        val ownBottomExtent = max(h, ownCorridor.bottom - rect.top)
-        top = min(top, hit.rect.top + h - ownBottomExtent)
-    }
-    val otherCorridor = hit.corridor.at(hit.rect)
-    if (overlapsWithEps(rect, otherCorridor)) top = min(top, otherCorridor.top)
-    return top
-}
-
-/** 冲突块的左缘（同上；自己的通道若在框右侧，推开时要把它一起让出去）。 */
-private fun conflictLeft(
-    rect: Rect,
-    candidate: NoteSlotCandidate,
-    hit: NoteSlotCandidate,
-    metrics: NoteMetrics,
-): Float {
-    var left = Float.POSITIVE_INFINITY
-    val ownCorridor = candidate.corridor.at(rect)
-    if (noteRectsConflict(rect, hit.rect, metrics.marginX, noteGapY(metrics)) ||
-        overlapsWithEps(ownCorridor, hit.rect)
-    ) {
-        val w = rect.width
-        val ownRightExtent = max(w, ownCorridor.right - rect.left)
-        left = min(left, hit.rect.left - ownRightExtent + w)
-    }
-    val otherCorridor = hit.corridor.at(hit.rect)
-    if (overlapsWithEps(rect, otherCorridor)) left = min(left, otherCorridor.left)
-    return left
 }
 
 /**

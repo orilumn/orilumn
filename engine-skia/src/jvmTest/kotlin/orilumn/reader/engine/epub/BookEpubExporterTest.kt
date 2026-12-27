@@ -1,7 +1,6 @@
 package orilumn.reader.engine.epub
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -92,7 +91,6 @@ class BookEpubExporterTest {
         end: Int,
         uuid: String = "u-${start}",
         quote: String? = null,
-        note: String? = null,
     ) = Annotation(
         bookId = 1,
         chapter = 0,
@@ -102,7 +100,6 @@ class BookEpubExporterTest {
         color = 0x80FF0000.toInt(),
         lineStyle = AnnotationLineStyle.Straight,
         quote = quote,
-        note = note,
         createdAt = 1000L,
         updatedAt = 2000L,
         uuid = uuid,
@@ -440,203 +437,6 @@ class BookEpubExporterTest {
                 assertEquals("gone", tomb["uuid"]!!.jsonPrimitive.content)
                 assertEquals(3000L, tomb["deletedAt"]!!.jsonPrimitive.content.toLong())
             }
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    // ---------------------------------------------------------------- 弹注标记（§3.5）
-
-    private fun entryByUuid(entries: JsonArray, uuid: String): JsonObject =
-        entries.first { it.jsonObject["uuid"]!!.jsonPrimitive.content == uuid }.jsonObject
-
-    @Test
-    fun `note annotation inserts noteref marker and chapter-end aside`() {
-        val dir = Files.createTempDirectory("notes-epub").toFile()
-        try {
-            val (html, attachment) = exportAndRead(
-                dir,
-                revisions = emptyList(),
-                annotations = listOf(annotation(0, 5, quote = "Hello", note = "批注文字")),
-            )
-            // 引用锚点：§3.5 文法逐字（属性序 = 声明序），插在段内 "Hello" 之后。
-            assertTrue(
-                html,
-                html.contains(
-                    "<p>Hello<a class=\"orilumn-note-ref\" id=\"orilumn-ref-u-0\" epub:type=\"noteref\"" +
-                        " role=\"doc-noteref\" href=\"#orilumn-note-u-0\"><sup>[1]</sup></a> world</p>",
-                ),
-            )
-            // 注释容器：章末（`</section>` 之后），回链 + 摘录 + 批注文字原样。
-            assertTrue(
-                html,
-                html.contains(
-                    "<aside class=\"orilumn-note\" id=\"orilumn-note-u-0\" epub:type=\"footnote\"" +
-                        " role=\"doc-footnote\"><p><a class=\"orilumn-note-back\" href=\"#orilumn-ref-u-0\"" +
-                        " role=\"doc-backlink\">↩</a> <q>Hello</q> 批注文字</p></aside>",
-                ),
-            )
-            assertTrue(html, html.indexOf("<aside") > html.indexOf("</section>"))
-            // 生成样式追加在 `<head>` 末尾（书本层装饰，不进 OPF）。
-            assertTrue(html, html.contains("<style id=\"orilumn-note-style\">"))
-            assertTrue(html, html.indexOf("orilumn-note-style") < html.indexOf("</head>"))
-            // 附件：偏移恒等（此前无标记）；指纹 = 插完标记、不含章末 aside 的投影（Option 2）。
-            val entry = attachment["annotations"]!!.jsonArray[0].jsonObject
-            assertEquals(0, entry["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(5, entry["charEnd"]!!.jsonPrimitive.content.toInt())
-            val marked = "Hello[1] worldSecond paragraph."
-            assertEquals(contentFingerprint(marked), entry["chapterFingerprint"]!!.jsonPrimitive.content)
-            assertEquals("Hello", marked.substring(0, 5))
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `highlight without note text gets no marker`() {
-        val dir = Files.createTempDirectory("notes-epub").toFile()
-        try {
-            val (html, attachment) = exportAndRead(
-                dir,
-                revisions = emptyList(),
-                annotations = listOf(
-                    annotation(0, 5, quote = "Hello"),
-                    annotation(11, 28, quote = "Second paragraph.", note = "有批注"),
-                ),
-            )
-            assertEquals(
-                "纯高亮不插标记，只有带批注文字的插",
-                1,
-                Regex("class=\"orilumn-note-ref\"").findAll(html).count(),
-            )
-            assertTrue(html, html.contains("<sup>[1]</sup>"))
-            val entries = attachment["annotations"]!!.jsonArray
-            val plain = entryByUuid(entries, "u-0")
-            assertEquals(0, plain["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(5, plain["charEnd"]!!.jsonPrimitive.content.toInt())
-            val noted = entryByUuid(entries, "u-11")
-            // [11,28) 终点 = 章尾：标记落在终点之后，偏移不变。
-            assertEquals(11, noted["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(28, noted["charEnd"]!!.jsonPrimitive.content.toInt())
-            val marked = "Hello worldSecond paragraph.[1]"
-            assertEquals(contentFingerprint(marked), noted["chapterFingerprint"]!!.jsonPrimitive.content)
-            assertEquals("Second paragraph.", marked.substring(11, 28))
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `two notes in one chapter number by document order and offsets remap`() {
-        val dir = Files.createTempDirectory("notes-epub").toFile()
-        try {
-            val (html, attachment) = exportAndRead(
-                dir,
-                revisions = emptyList(),
-                // 输入序故意颠倒：编号与 aside 序按章内文档序，不按输入序。
-                annotations = listOf(
-                    annotation(6, 11, uuid = "u-world", quote = "world", note = "二"),
-                    annotation(0, 5, uuid = "u-hello", quote = "Hello", note = "一"),
-                ),
-            )
-            assertTrue(html, html.indexOf("orilumn-ref-u-hello") < html.indexOf("orilumn-ref-u-world"))
-            assertTrue(html, html.contains("<sup>[1]</sup>"))
-            assertTrue(html, html.contains("<sup>[2]</sup>"))
-            assertTrue(html, html.indexOf("orilumn-note-u-hello") < html.indexOf("orilumn-note-u-world"))
-            val marked = "Hello[1] world[2]Second paragraph."
-            val entries = attachment["annotations"]!!.jsonArray
-            val hello = entryByUuid(entries, "u-hello")
-            // [0,5)：起点前无标记 → 恒等。
-            assertEquals(0, hello["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(5, hello["charEnd"]!!.jsonPrimitive.content.toInt())
-            val world = entryByUuid(entries, "u-world")
-            // [6,11)：标记 [1]（e=5）在起点前 → +3；标记 [2]（e=11）不在终点前 → [9,14)。
-            assertEquals(9, world["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(14, world["charEnd"]!!.jsonPrimitive.content.toInt())
-            assertEquals("world", marked.substring(9, 14))
-            assertEquals(contentFingerprint(marked), world["chapterFingerprint"]!!.jsonPrimitive.content)
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `unresolvable note leaves the chapter untouched`() {
-        val dir = Files.createTempDirectory("notes-epub").toFile()
-        try {
-            // "stray" 与块级 <p> 混排：合成匿名 run，终点 3 落在其中 → 定位不出。
-            val custom = """
-                <?xml version="1.0" encoding="utf-8"?>
-                <html xmlns="http://www.w3.org/1999/xhtml">
-                  <head><title>t</title></head>
-                  <body><div>stray<p>block</p></div></body>
-                </html>
-            """.trimIndent()
-            val (html, attachment) = exportAndRead(
-                dir,
-                revisions = emptyList(),
-                annotations = listOf(annotation(0, 3, quote = "str", note = "x")),
-                chapterXhtml = custom,
-            )
-            assertEquals("无标记可插 → 章一字节不动", custom, html)
-            val entry = attachment["annotations"]!!.jsonArray[0].jsonObject
-            assertEquals("附件照写", "x", entry["note"]!!.jsonPrimitive.content)
-            assertEquals(0, entry["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(3, entry["charEnd"]!!.jsonPrimitive.content.toInt())
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `marked chapter is not marked again but attachment is rewritten`() {
-        val dir = Files.createTempDirectory("notes-epub").toFile()
-        val dir2 = Files.createTempDirectory("notes-epub").toFile()
-        try {
-            // 第一次导出产出带标记的章；拿它当源书再导出一次。
-            val (markedHtml, _) = exportAndRead(
-                dir,
-                revisions = emptyList(),
-                annotations = listOf(annotation(0, 5, quote = "Hello", note = "批注文字")),
-            )
-            assertTrue(markedHtml, markedHtml.contains("orilumn-note-ref"))
-            val (html, attachment) = exportAndRead(
-                dir2,
-                revisions = emptyList(),
-                annotations = listOf(annotation(0, 5, quote = "Hello", note = "批注文字")),
-                chapterXhtml = markedHtml,
-            )
-            assertEquals("幂等守卫：章原样，不重复插标记", markedHtml, html)
-            assertEquals(1, Regex("class=\"orilumn-note-ref\"").findAll(html).count())
-            val entry = attachment["annotations"]!!.jsonArray[0].jsonObject
-            // 守卫场景不重映射：偏移就是该笔记在这本书投影里的原坐标。
-            assertEquals(0, entry["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(5, entry["charEnd"]!!.jsonPrimitive.content.toInt())
-        } finally {
-            dir.deleteRecursively()
-            dir2.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `note marker lands on the replayed tree`() {
-        val dir = Files.createTempDirectory("notes-epub").toFile()
-        try {
-            val (html, attachment) = exportAndRead(
-                dir,
-                revisions = listOf(
-                    TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 5, text = "Hi", delta = 2 - 5),
-                ),
-                annotations = listOf(annotation(0, 5, quote = "Hello", note = "批注")),
-            )
-            assertTrue(html, html.contains("<p>Hi<a class=\"orilumn-note-ref\" id=\"orilumn-ref-u-0\""))
-            val entry = attachment["annotations"]!!.jsonArray[0].jsonObject
-            // 产物空间 [0,2)「Hi」；标记终点 2 → 标记文本 "Hi[1] world…"，[0,2) 恒等。
-            assertEquals(0, entry["charStart"]!!.jsonPrimitive.content.toInt())
-            assertEquals(2, entry["charEnd"]!!.jsonPrimitive.content.toInt())
-            val marked = "Hi[1] worldSecond paragraph."
-            assertEquals(contentFingerprint(marked), entry["chapterFingerprint"]!!.jsonPrimitive.content)
-            assertEquals("Hi", marked.substring(0, 2))
         } finally {
             dir.deleteRecursively()
         }

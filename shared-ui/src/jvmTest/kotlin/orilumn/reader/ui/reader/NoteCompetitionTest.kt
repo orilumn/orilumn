@@ -9,8 +9,8 @@ import org.junit.Test
  * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4）的单元测试。
  *
  * 覆盖：全部放得下时按原文位置分配（不按长短抢位）、放不下时先取最多条数再长优先、
- * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠、1rem 通道被占时少放一条；
- * 以及跨区扩展框按落位优先级直接占位、不挤掉已落位的批注（§4.3 冲突口径），
+ * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠；
+ * 以及跨区扩展框按落位优先级直接占位、不挤掉已落位的批注，
  * 竞争输掉的那条删掉第一格、后面的候选依次顶上来。
  */
 class NoteCompetitionTest {
@@ -29,33 +29,14 @@ class NoteCompetitionTest {
         rect: Rect,
         side: NoteSide = NoteSide.RIGHT,
         regionId: Int = 0,
-        corridor: Rect? = null,
-    ): NoteSlotCandidate {
-        // 缺省通道：框朝原文那一侧留 1rem（右侧 = 框左边那段）。
-        val c = corridor ?: when (side) {
-            NoteSide.LEFT, NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT ->
-                Rect(rect.right, rect.top, rect.right + metrics.em, rect.bottom)
-            NoteSide.ABOVE ->
-                Rect(rect.left, rect.bottom, rect.right, rect.bottom + metrics.em)
-            NoteSide.BELOW ->
-                Rect(rect.left, rect.top - metrics.em, rect.right, rect.top)
-            else ->
-                Rect(rect.left - metrics.em, rect.top, rect.left, rect.bottom)
-        }
-        return NoteSlotCandidate(
+    ): NoteSlotCandidate =
+        NoteSlotCandidate(
             annotationId = id,
             regionId = regionId,
             rect = rect,
             side = side,
             slotClass = if (rect.top < 0f) NoteSlotClass.ADJACENT else NoteSlotClass.SIDE,
-            corridor = NoteCorridor(
-                left = c.left - rect.left,
-                top = c.top - rect.top,
-                right = c.right - rect.left,
-                bottom = c.bottom - rect.top,
-            ),
         )
-    }
 
     private fun claim(
         id: Long,
@@ -86,7 +67,6 @@ class NoteCompetitionTest {
             1L,
             Rect(100f, 1213.3f - unframed.lineH, 700f, 1213.3f),
             side = NoteSide.ABOVE,
-            corridor = Rect(100f, 1213.3f, 700f, 1213.3f + unframed.em),
         )
         val placed = packNoteRegion(area, listOf(claim(1L, 10, c)), unframed)
         assertEquals("透明框应按字墨迹高放下", 1, placed.size)
@@ -116,7 +96,6 @@ class NoteCompetitionTest {
             Rect(100f, gapTop, 400f, gapTop + unframed.lineH),
             side = NoteSide.ABOVE,
             regionId = 0,
-            corridor = Rect(100f, gapTop + unframed.lineH, 400f, gapTop + unframed.lineH + unframed.em),
         )
         // 字墨迹之间还留出 marginY + 2px，但整框已咬进默认间距（整框判会相撞）。
         val blockerRect = Rect(
@@ -130,16 +109,40 @@ class NoteCompetitionTest {
             blockerRect,
             side = NoteSide.RIGHT,
             regionId = 1,
-            corridor = Rect(
-                blockerRect.left - unframed.em,
-                blockerRect.top,
-                blockerRect.left,
-                blockerRect.bottom,
-            ),
         )
         val placed = packNoteRegion(gap, listOf(claim(313L, 12, note)), unframed, listOf(blocker))
         assertEquals("透明框不该被别的区透明框的行距挡住：$placed", 1, placed.size)
         assertEquals(note.rect, placed[0].rect)
+    }
+
+    @Test
+    fun `隔1行候选与上一行已放框不重叠时仍落隔1行（多小？）`() {
+        // 真机 2026-12-27 ch=373「多小？」：行 30 已放长批注框 (730.3,1204.9,1029.7,1238.0)，
+        // 「多小？」的隔 1 行候选框 (932.4,1169.9,1015.8,1203.0) 底边离上一行框顶还差 1.9px。
+        // 旧规则按「占住别人的 1rem 纵向通道」拦下隔 1 行候选，把它推到隔 2 行；
+        // 删掉通道独占规则后只按实际矩形判冲突，应落隔 1 行。
+        val m = NoteMetrics.forBody(57.22f)
+        val blockerRect = Rect(730.3f, 1204.9f, 1029.7f, 1238.0f)
+        val adjacentRect = Rect(932.4f, 1169.9f, 1015.8f, 1203.0f)
+        val skipRect = Rect(932.4f, 1134.9f, 1015.8f, 1168.0f)
+        val blockerRegion = region(id = 0, rect = Rect(700f, 1200f, 1100f, 1245f), lineIndex = 30)
+        val adjacentRegion = region(id = 1, rect = Rect(900f, 1160f, 1050f, 1210f), lineIndex = 32)
+        val skipRegion = region(id = 2, rect = Rect(900f, 1125f, 1050f, 1175f), lineIndex = 33)
+        val blocker = candidate(1L, blockerRect, side = NoteSide.RIGHT, regionId = 0)
+        val adjacent = candidate(2L, adjacentRect, side = NoteSide.BELOW, regionId = 1)
+        val skip = candidate(2L, skipRect, side = NoteSide.BELOW, regionId = 2)
+        val notes = listOf(
+            NoteInk(annotationId = 1L, text = "相邻批注左右留引线空间。", argb = 0, rects = listOf(Rect(730f, 1180f, 1030f, 1200f))),
+            NoteInk(annotationId = 2L, text = "多小？", argb = 0, rects = listOf(Rect(1030f, 1180f, 1080f, 1200f))),
+        )
+        val placed = assignNoteSlots(
+            notes = notes,
+            candidatesByNote = mapOf(1L to listOf(blocker), 2L to listOf(adjacent, skip)),
+            regions = listOf(blockerRegion, adjacentRegion, skipRegion),
+            metrics = m,
+        )
+        assertEquals("「多小？」应落隔 1 行候选", adjacentRect, placed.getValue(2L).rect)
+        assertEquals("区域是隔 1 行那个", 1, placed.getValue(2L).regionId)
     }
 
     @Test
@@ -229,27 +232,9 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `占住别人的 1rem 通道不算同时放下`() {
-        // 右侧那条的框伸进左侧那条的 1rem 通道；左侧那条只能往左让，让不出去就淘汰。
-        // 区左缘就卡在「再往左让就出区」的位置上（§4.2：避让只能挪到区里）。
-        val area = region(rect = Rect(248f, 0f, 310f, 20f))
-        val rightNote = candidate(2L, Rect(280f, 0f, 310f, 20f), side = NoteSide.RIGHT)
-        val leftNote = candidate(
-            1L,
-            Rect(250f, 0f, 270f, 20f),
-            side = NoteSide.LEFT,
-            corridor = Rect(270f, 0f, 282f, 20f),
-        )
-        val placed = pack(area, claim(1L, 2, leftNote), claim(2L, 30, rightNote))
-        assertEquals(1, placed.size)
-        assertEquals("通道被占的那条要淘汰", 2L, placed[0].annotationId)
-    }
-
-    @Test
-    fun `方形区按货架式排列，一行放不下换下一行且越过行间通道`() {
+    fun `方形区按货架式排列，一行放不下换下一行`() {
         // 宽高比 100:80 接近方形 → 货架式：先横排，排不下再换行。
         val area = region(kind = NoteRegionKind.PARAGRAPH_GAP, rect = Rect(0f, 0f, 100f, 80f))
-        // 正上位：1rem 通道在框下方，会探进下一行，换行时必须越过它。
         val first = candidate(2L, Rect(0f, 0f, 40f, 20f), side = NoteSide.ABOVE)
         val second = candidate(3L, Rect(0f, 0f, 40f, 20f), side = NoteSide.ABOVE)
         val third = candidate(1L, Rect(0f, 0f, 40f, 20f), side = NoteSide.ABOVE)
@@ -264,8 +249,9 @@ class NoteCompetitionTest {
         // 前两条同一行，一左一右。
         assertEquals(placed[0].rect.top, placed[1].rect.top, 0.01f)
         assertTrue(placed[1].rect.left >= placed[0].rect.right - 0.01f)
-        // 第三条换行：顶要越过上一行的框与 1rem 通道（20 + 11.52 = 31.52）。
-        assertTrue("换行要越过上一行的通道", placed[2].rect.top >= 31.52f - NOTE_GEOM_EPS)
+        // 第三条换行：顶要越过上一行的框下缘（20），只让开框本身。
+        assertTrue("换行要越过上一行的框", placed[2].rect.top >= 20f - NOTE_GEOM_EPS)
+        assertTrue("换行只让开框", placed[2].rect.top < 31.52f)
         for (i in placed.indices) {
             assertTrue("不许出区", placed[i].rect.right <= area.rect.right + 0.01f)
             assertTrue("不许出区", placed[i].rect.bottom <= area.rect.bottom + 0.01f)
@@ -323,35 +309,22 @@ class NoteCompetitionTest {
     // ── §4.4（2026-12-17 用户定口：竞争条件按 §4.1 / §4.3）：跨区扩展框与已放批注冲突时
     //    按「长 → 原文顺序 → id」裁决，输家（含已放好的）回自己的候选链找次优。
 
-    /** 手工造一个跨区扩展框候选（§3.5：**一个矩形框**）；通道默认在框上方 1rem（正下族）。 */
+    /** 手工造一个跨区扩展框候选（§3.5：**一个矩形框**）。 */
     private fun expandedCandidate(
         id: Long,
         rect: Rect,
         regionId: Int,
         side: NoteSide = NoteSide.BELOW,
-        corridorLeft: Boolean = false,
-    ): NoteSlotCandidate {
-        val c = if (corridorLeft) {
-            Rect(rect.left - metrics.em, rect.top, rect.left, rect.bottom)
-        } else {
-            Rect(rect.left, rect.top - metrics.em, rect.right, rect.top)
-        }
-        return NoteSlotCandidate(
+    ): NoteSlotCandidate =
+        NoteSlotCandidate(
             annotationId = id,
             regionId = regionId,
             rect = rect,
             side = side,
             slotClass = NoteSlotClass.SKIP_LINE,
             lines = 2,
-            corridor = NoteCorridor(
-                left = c.left - rect.left,
-                top = c.top - rect.top,
-                right = c.right - rect.left,
-                bottom = c.bottom - rect.top,
-            ),
             expanded = true,
         )
-    }
 
     @Test
     fun `扩展框与已放批注冲突时按长优先裁决，挤掉的走自己的次优`() {
@@ -407,9 +380,9 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `占住已放批注的 1rem 通道同样算冲突，按长优先挤掉`() {
-        // 扩展框与已放框隔着 10px（远大于 marginX），但自己的 1rem 通道压上去了：
-        // §4.3「占住别人的通道不算同时放下」→ 进 §4.1 竞争，长的赢。
+    fun `扩展框与已放框相隔不重叠时不算冲突，各自留首选`() {
+        // 扩展框与单区框只隔 10px、矩形不重叠：冲突只按实际矩形判，
+        // 两条都留在自己的首选位置。
         val zero = region(id = 0, rect = Rect(200f, 0f, 360f, 40f))
         val one = region(id = 1, rect = Rect(360f, 0f, 500f, 40f))
         val roomy = region(id = 2, rect = Rect(200f, 60f, 500f, 100f))
@@ -420,7 +393,6 @@ class NoteCompetitionTest {
             Rect(310f, 5f, 430f, 25f),
             regionId = 0,
             side = NoteSide.RIGHT,
-            corridorLeft = true,
         )
         val notes = listOf(
             NoteInk(annotationId = 1L, text = "很长的一条批注文字", argb = 0, rects = listOf(Rect(100f, 0f, 196f, 20f))),
@@ -434,8 +406,8 @@ class NoteCompetitionTest {
             metrics,
         )
         assertEquals(setOf(1L, 2L), placed.keys)
-        assertEquals("通道冲突也要按长优先裁决", expanded.rect, placed.getValue(1L).rect)
-        assertEquals("挤掉的走次优", shortNext.rect, placed.getValue(2L).rect)
+        assertEquals("扩展框留在首选位", expanded.rect, placed.getValue(1L).rect)
+        assertEquals("单区框也留在首选位", shortC.rect, placed.getValue(2L).rect)
     }
 
     @Test

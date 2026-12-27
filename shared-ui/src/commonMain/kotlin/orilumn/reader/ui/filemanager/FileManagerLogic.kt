@@ -247,10 +247,6 @@ fun sanitizeExportFileName(raw: String, kind: FileManagerKind): String {
     return if (ext in kind.extensions) cleaned else "$cleaned.${kind.extensions.first()}"
 }
 
-/** Calibre 集合导出文件名：清洗书名 + 固定 `-annotations.json` 后缀（与书副本的 `.epub` 区分，每书一份）。 */
-fun collectionExportFileName(raw: String): String =
-    "${cleanFileNamePart(raw).ifBlank { "book" }}-annotations.json"
-
 /**
  * 同一批导出里重复的目标文件名（统一小写返回，便于不区分大小写判重）。
  * 这类重名也要先走覆盖确认，由读者决定是否让后一个源覆盖前一个，不自动改名。
@@ -269,12 +265,12 @@ fun importSummary(outcome: FileImportOutcome, kind: FileManagerKind = FileManage
 }
 
 /** 导出结果一句话（Snackbar 用）。 */
-fun exportSummary(outcome: FileExportOutcome, kind: FileManagerKind = FileManagerKind.Book, collection: Boolean = false): String {
+fun exportSummary(outcome: FileExportOutcome, kind: FileManagerKind = FileManagerKind.Book): String {
     val parts = mutableListOf<String>()
     if (outcome.written + outcome.overwritten > 0) {
-        parts += FileManagerCopy.exported(outcome.written + outcome.overwritten, kind, collection)
+        parts += FileManagerCopy.exported(outcome.written + outcome.overwritten, kind)
     }
-    if (outcome.failed > 0) parts += FileManagerCopy.exportFailed(outcome.failed, kind, collection)
+    if (outcome.failed > 0) parts += FileManagerCopy.exportFailed(outcome.failed, kind)
     val base = parts.joinToString("，").ifEmpty { FileManagerCopy.NOTHING_EXPORTED }
     return outcome.note?.takeIf { it.isNotBlank() }?.let { "$base（$it）" } ?: base
 }
@@ -282,8 +278,7 @@ fun exportSummary(outcome: FileExportOutcome, kind: FileManagerKind = FileManage
 /** 界面里给动作按钮的文案。 */
 fun actionLabel(request: FileManagerRequest): String = when (request.mode) {
     FileManagerMode.Import -> FileManagerCopy.IMPORT
-    FileManagerMode.Export ->
-        if (request.calibreCollection) FileManagerCopy.EXPORT_ANNOTATIONS else FileManagerCopy.EXPORT
+    FileManagerMode.Export -> FileManagerCopy.EXPORT
 }
 
 /**

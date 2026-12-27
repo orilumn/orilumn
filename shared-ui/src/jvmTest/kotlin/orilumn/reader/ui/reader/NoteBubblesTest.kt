@@ -1196,6 +1196,92 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `line end margin route detours around a neighbour box and still enters sideways`() {
+        // 2026-12-27 用户定口，真机 ch=373「多小？」id=14：行末选区上方隔行的批注原本要
+        // 走右边距 L（竖下再横着停在小字行盒右缘 989），但右边距里横着另一条批注框
+        // (730.3,1204.9,1029.7,1238.0)，直竖段全撞在框里，兜底只好先绕到原文上方再竖下。
+        // 新口径：页边距通道被挡时从框的侧边横出去，在障碍外侧（右边距更深处）竖下来，
+        // 末段仍横着指向行末原文，绝不从原文上方竖着扎下来。
+        val duo = rect(932.3619f, 1240.4987f, 959.3619f, 1267.4987f)
+        val xiao = rect(961.99976f, 1240.4987f, 988.99976f, 1267.4987f)
+        val question = rect(75f, 1270f, 103f, 1305f)
+        val line = rect(130.5f, 1235f, 989f, 1270f)
+        val bubble = rect(932.4f, 1169.9f, 1015.8f, 1203f)
+        val blocker = rect(730.3f, 1204.9f, 1029.7f, 1238f)
+        val trace = mutableListOf<String>()
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(duo, xiao, question),
+            glyphs = listOf(duo, xiao, question),
+            otherBubbles = listOf(blocker),
+            lineH = 24f,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(line),
+            targetInk = listOf(duo, xiao),
+            marginSide = 1,
+            noteLines = 1,
+            trace = trace,
+        )
+        assertTrue("行末页边距通道要画出引线，实际=$arrow trace=${trace.joinToString("; ")}", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertTrue(
+            "末段必须横着从右边距指向小字行盒右缘，实际=$pts trace=${trace.joinToString("; ")}",
+            abs(endDir(arrow).y) < 0.5f && endDir(arrow).x < -1f,
+        )
+        assertEquals("箭头停在行盒朝右边距那一侧的边框上", line.right, pts.last().x, 0.5f)
+        assertEquals(
+            "横段的高度落在小字墨迹里（不绕到字上方）",
+            (xiao.top + xiao.bottom) * 0.5f,
+            pts.last().y,
+            0.5f,
+        )
+        assertEquals("从框朝页边距的右边横出去", bubble.right, pts.first().x, 0.5f)
+        assertEquals("首段先横着走向页边距", 0f, startDir(arrow).y, 0.5f)
+        assertTrue("竖段要绕到邻框外侧（右边距更深处），实际=$pts", pts.drop(1).dropLast(1).all { it.x >= blocker.right - 0.5f })
+    }
+
+    @Test
+    fun `line start margin route detours around a neighbour box and still enters sideways`() {
+        // 与「多小？」左右镜像：行首选区、框上方，左边距里横着另一条批注框。
+        // 新口径同样从框左侧横出去、在障碍外侧竖下、末段横着指向行首原文。
+        val first = rect(300f, 1240.4987f, 327f, 1267.4987f)
+        val second = rect(330f, 1240.4987f, 357f, 1267.4987f)
+        val line = rect(300f, 1235f, 850f, 1270f)
+        val bubble = rect(273.2f, 1169.9f, 356.6f, 1203f)
+        val blocker = rect(259.3f, 1204.9f, 558.7f, 1238f)
+        val trace = mutableListOf<String>()
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = listOf(first, second),
+            glyphs = listOf(first, second),
+            otherBubbles = listOf(blocker),
+            lineH = 24f,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(line),
+            targetInk = listOf(first, second),
+            marginSide = -1,
+            noteLines = 1,
+            trace = trace,
+        )
+        assertTrue("行首页边距通道要画出引线，实际=$arrow trace=${trace.joinToString("; ")}", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertTrue(
+            "末段必须横着从左边距指向首字行盒左缘，实际=$pts trace=${trace.joinToString("; ")}",
+            abs(endDir(arrow).y) < 0.5f && endDir(arrow).x > 1f,
+        )
+        assertEquals("箭头停在行盒朝左边距那一侧的边框上", line.left, pts.last().x, 0.5f)
+        assertEquals(
+            "横段的高度落在首字墨迹里（不绕到字上方）",
+            (first.top + first.bottom) * 0.5f,
+            pts.last().y,
+            0.5f,
+        )
+        assertEquals("从框朝页边距的左边横出去", bubble.left, pts.first().x, 0.5f)
+        assertEquals("首段先横着走向页边距", 0f, startDir(arrow).y, 0.5f)
+        assertTrue("竖段要绕到邻框外侧（左边距更深处），实际=$pts", pts.drop(1).dropLast(1).all { it.x <= blocker.left + 0.5f })
+    }
+
+    @Test
     fun `top left note leaves its box on the right side`() {
         // 真机「使用 val」（2026-11-24 用户定口）：框摆在左上角，近端那一头（选区行首）
         // 缩在框背后。旧画法从框的**左边**横出去、再竖下来，读者看到的是「引线从最左边拉过来」。
@@ -2711,9 +2797,10 @@ class NoteBubblesTest {
         val m = NoteMetrics(NoteStyle.forBody(61.4f), framed = false)
         val inkTop = b.topPx + m.inkTopInset
         val inkBottom = inkTop + m.inkHeight(b.maxLines)
+        val inkRect = rect(b.leftPx, inkTop, b.leftPx + b.widthPx, inkBottom)
         assertTrue(
-            "批注的字墨迹压在底色里：${inkTop}..${inkBottom}，高亮带 $band",
-            inkBottom <= band.top + 0.5f || inkTop >= band.bottom - 0.5f,
+            "批注的字墨迹压在底色里：$inkRect，高亮带 $band，气泡=$b",
+            !inkRect.overlaps(band),
         )
     }
 

@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Rect
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,8 +72,8 @@ class NoteExpandTest {
         val (lines, regions) = columnPage()
         // 60 字：单区（两行高，约 46 字）放不下整句，串两个区（约 115 字）放得下。
         val text = "批".repeat(60)
-        // charEnd 取 15（选区盖到行末那个字）：原文贴行末时扩展框照留 1rem 通道。
-        // 不贴行首 / 行末时删通道另有用例（见文件末两条）。
+        // charEnd 取 15（选区盖到行末那个字）：原文贴行末时扩展框照留 1rem 留白。
+        // 不贴行首 / 行末时只留最小留白另有用例（见文件末两条）。
         val list = noteSlotCandidates(
             ink(text, charEnd = 15), lines, regions, metrics, sizer,
             contentLeft = 0f, contentRight = 600f,
@@ -100,10 +101,6 @@ class NoteExpandTest {
                 assertTrue("扩展框不许压正文墨迹", l.inkRight <= c.rect.left + 0.01f)
             }
         }
-        // 通道 = 框朝原文那一侧的 1rem 带（存相对偏移，取回绝对坐标）。
-        val corridor = c.corridor.at(c.rect)
-        assertEquals(400f, corridor.left, 0.01f)
-        assertEquals(400f + metrics.nearGapX, corridor.right, 0.01f)
     }
 
     @Test
@@ -213,9 +210,9 @@ class NoteExpandTest {
     }
 
     @Test
-    fun `单行选区不贴行首行末时，侧位扩展框也不留 1rem 通道`() {
+    fun `单行选区不贴行首行末时，侧位扩展框也不留 1rem 留白`() {
         // 2026-12-26 用户定口：串区扩出的框与单区同走这条——原文不贴这一侧行首 / 行末时
-        // 只让出最小留白，通道也不记（竞争不再替它占走廊）。
+        // 只让出最小留白。
         val (lines, regions) = columnPage()
         val text = "批".repeat(60)
         // 选区只在第 1 行（ink 中心 y=20）；首字距行首 3 字、末字距行末 5 字，两侧都不贴。
@@ -232,12 +229,11 @@ class NoteExpandTest {
             c.rect.left,
             0.01f,
         )
-        assertEquals("不贴行首 / 行末：通道不记", NoteCorridor(), c.corridor)
     }
 
     @Test
-    fun `多行选区的侧位扩展框仍留 1rem 通道`() {
-        // 同一条定口的另一头：只有单行选区删通道，选区跨两行时扩展框照留 1rem。
+    fun `多行选区的侧位扩展框仍留 1rem 留白`() {
+        // 同一条定口的另一头：只有单行选区不贴行首 / 行末时改用最小留白，选区跨两行时扩展框照留 1rem。
         val (lines, regions) = columnPage()
         val text = "批".repeat(60)
         // ink 中心 y=40 落在第 1、2 行交界上：两行都算选区行。
@@ -247,6 +243,9 @@ class NoteExpandTest {
         )
         val side = list.filter { it.slotClass == NoteSlotClass.SIDE && it.expanded }
         assertTrue("侧位应有扩展框候选：$side", side.isNotEmpty())
-        assertTrue("多行选区的扩展框仍记 1rem 通道", side.all { it.corridor != NoteCorridor() })
+        assertTrue(
+            "多行选区的扩展框仍留 1rem 留白",
+            side.all { abs(it.rect.left - (400f + metrics.nearGapX)) < 0.01f },
+        )
     }
 }

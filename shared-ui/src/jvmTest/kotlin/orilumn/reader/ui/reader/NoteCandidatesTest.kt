@@ -697,9 +697,9 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `两侧通道都压住原文的角位按右上算`() {
-        // 2026-12-17 用户定口（取代 12-16「两侧都能错开按左上算」）：批注左侧加 1rem 引线
-        // 通道后能与原文在 x 轴上交叠就叫右上，走廊在框左侧；两侧通道都压住原文时按右上记。
+    fun `两侧留白带都压住原文的角位按右上算`() {
+        // 2026-12-17 用户定口（取代 12-16「两侧都能错开按左上算」）：批注左侧加 1rem 留白带
+        // 后能与原文在 x 轴上交叠就叫右上；两侧留白带都压住原文时按右上记。
         // 长选区正上方的窄框两侧都错得开，按新口径叫右上。
         val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
         val note = ink(rect(100f, 80f, 300f, 120f), charStart = 5, charEnd = 20)
@@ -709,22 +709,15 @@ class NoteCandidatesTest {
             listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 80f), lineIndex = 0)),
         )
         assertTrue("应生成角位候选：$list", list.isNotEmpty())
-        assertTrue("两侧通道都交叠时叫右上：${list.map { it.side }}", list.all { it.side == NoteSide.ABOVE_RIGHT })
-        for (c in list) {
-            assertEquals(
-                "右上走廊在框左侧",
-                Rect(c.rect.left - metrics.nearGapX, c.rect.top, c.rect.left, c.rect.bottom),
-                c.corridor.at(c.rect),
-            )
-        }
+        assertTrue("两侧留白带都交叠时叫右上：${list.map { it.side }}", list.all { it.side == NoteSide.ABOVE_RIGHT })
     }
 
     @Test
-    fun `下方窄框左侧通道压住原文按右下算`() {
+    fun `下方窄框左侧留白带压住原文按右下算`() {
         // 2026-12-17 真机「拉动弹簧、扭动弹簧、破坏弹簧」（ch=373 id=328）：短框（约 288px）
         // 在长选区（约 655px）下方，旧判据「原文右缘比框右缘突出 ≥1em 才叫左」要求框宽
         // ≥ 选区宽 − 2em 才出得了右下，永远够不着，相邻下方只剩左下候选、批注被挤成正下隔行。
-        // 新口径：右偏槽框左侧的 1rem 通道压在原文上 → 右下，引线从框左边横出去扎进原文。
+        // 新口径：右偏槽框左侧的 1rem 留白带压在原文上 → 右下，引线从框左边横出去扎进原文。
         val lines = listOf(
             line(0f, 40f, blockId = 0),
             line(80f, 120f, blockId = 1, index = 1),
@@ -737,14 +730,7 @@ class NoteCandidatesTest {
             listOf(region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 120f, 600f, 160f), lineIndex = 1)),
         )
         assertTrue("应生成角位候选：$list", list.isNotEmpty())
-        assertTrue("左侧通道压住原文叫右下：${list.map { it.side }}", list.all { it.side == NoteSide.BELOW_RIGHT })
-        for (c in list) {
-            assertEquals(
-                "右下走廊在框左侧",
-                Rect(c.rect.left - metrics.nearGapX, c.rect.top, c.rect.left, c.rect.bottom),
-                c.corridor.at(c.rect),
-            )
-        }
+        assertTrue("左侧留白带压住原文叫右下：${list.map { it.side }}", list.all { it.side == NoteSide.BELOW_RIGHT })
     }
 
     @Test
@@ -1078,60 +1064,6 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `隔行正下的竖直通道只留框与锚字的横向交集带`() {
-        // 真机 2026-12-17 ch=373：长批注的隔行向下扩展框远宽于锚字，旧口径的竖直通道按
-        // 框全宽留，一路压进框上方那条行带，把锚行正右的单区候选挤了出去（短批注被赶到
-        // 22em 外的页边距）。竖直通道只留框与锚字的横向交集带——引线的竖直落点必在锚字上。
-        val lines = listOf(
-            line(0f, 40f, blockId = 0, charLast = 20),
-            line(80f, 120f, blockId = 1, index = 1, charLast = 20),
-            line(160f, 200f, blockId = 2, index = 2, charLast = 20),
-            line(240f, 280f, blockId = 3, index = 3, charLast = 20),
-        )
-        // 锚字在行 2（100→140）；正下隔行的区在行 4，框一行放得下 10 个字、远宽于锚字。
-        val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 8, text = "一二三四五六七八九十")
-        val list = candidates(
-            note,
-            lines,
-            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(0f, 240f, 600f, 280f), lineIndex = 3)),
-        )
-        val c = list.single()
-        assertEquals(NoteSlotClass.SKIP_LINE, c.slotClass)
-        assertTrue("框必须宽于锚字，否则本用例测不到收窄：${c.rect}", c.rect.right > 140.5f)
-        assertEquals(
-            "竖直通道 = 框与锚字的交集带（100→140），不是框全宽",
-            rect(100f, c.rect.top - metrics.em, 140f, c.rect.top),
-            c.corridor.at(c.rect),
-        )
-    }
-
-    @Test
-    fun `框与锚字横向不相交时竖直通道退回框全宽`() {
-        // 例外支：区整体在锚字右侧，框与锚字横向无交集（引线只能从侧面绕），
-        // 通道退回按框全宽留（保守，与旧口径一致）。
-        val lines = listOf(
-            line(0f, 40f, blockId = 0, charLast = 20),
-            line(80f, 120f, blockId = 1, index = 1, charLast = 20),
-            line(160f, 200f, blockId = 2, index = 2, charLast = 20),
-            line(240f, 280f, blockId = 3, index = 3, charLast = 20),
-        )
-        val note = ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 8, text = "一二三四五六七八九十")
-        val list = candidates(
-            note,
-            lines,
-            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(300f, 240f, 600f, 280f), lineIndex = 3)),
-        )
-        val c = list.single()
-        // 框左缘 = 锚字左缘 100 夹进区 [300, 600−框宽] → 300。
-        assertEquals(300f, c.rect.left, 0.01f)
-        assertEquals(
-            "无交集 → 通道退回框全宽",
-            rect(c.rect.left, c.rect.top - metrics.em, c.rect.right, c.rect.top),
-            c.corridor.at(c.rect),
-        )
-    }
-
-    @Test
     fun `透明框的侧位留白从空白区的可见边界量起`() {
         // 真机「了」：高亮带边 170 比末字墨迹 140 宽，旧逻辑按墨迹量再夹到区边，
         // 结果框边直接贴住高亮带。现在 1rem 从区的可见边界量起，可见字缘离区边正好 1rem。
@@ -1155,11 +1087,6 @@ class NoteCandidatesTest {
         val right = list.first { it.side == NoteSide.RIGHT }
         assertEquals(170f + m.nearGapX, right.rect.left, 0.01f)
         assertEquals("可见字缘离区边界正好 1rem", 170f + m.sideGap, right.rect.left + m.padX, 0.01f)
-        assertEquals(
-            "通道落在区边界与框左缘之间",
-            Rect(170f, right.rect.top, right.rect.left, right.rect.bottom),
-            right.corridor.at(right.rect),
-        )
     }
 
     @Test
@@ -1185,9 +1112,9 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `单行选区不贴行首时行左不留 1rem 通道`() {
-        // 2026-12-26 用户定口：那条 1rem 通道是给贴行首 / 行末的原文留的；单行选区、
-        // 原文不在行首时，行左批注只让出最小留白，也不再记通道。
+    fun `单行选区不贴行首时行左不留 1rem 留白`() {
+        // 2026-12-26 用户定口：那 1rem 留白是给贴行首 / 行末的原文留的；单行选区、
+        // 原文不在行首时，行左批注只让出最小留白。
         val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
         val note = ink(rect(120f, 0f, 160f, 40f), charStart = 3, charEnd = 10)
         val list = candidates(
@@ -1202,11 +1129,10 @@ class NoteCandidatesTest {
             left.rect.right,
             0.01f,
         )
-        assertEquals("不贴行首：通道不记", NoteCorridor(), left.corridor)
     }
 
     @Test
-    fun `单行选区不贴行末时行右不留 1rem 通道`() {
+    fun `单行选区不贴行末时行右不留 1rem 留白`() {
         val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
         val note = ink(rect(120f, 0f, 160f, 40f), charStart = 3, charEnd = 10)
         val list = candidates(
@@ -1221,11 +1147,10 @@ class NoteCandidatesTest {
             right.rect.left,
             0.01f,
         )
-        assertEquals("不贴行末：通道不记", NoteCorridor(), right.corridor)
     }
 
     @Test
-    fun `单行选区贴行首时行左仍留 1rem 通道`() {
+    fun `单行选区贴行首时行左仍留 1rem 留白`() {
         val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
         val note = ink(rect(120f, 0f, 160f, 40f), charStart = 0, charEnd = 5)
         val list = candidates(
@@ -1235,15 +1160,10 @@ class NoteCandidatesTest {
         )
         val left = list.first { it.side == NoteSide.LEFT && it.slotClass == NoteSlotClass.SIDE }
         assertEquals(100f - metrics.nearGapX, left.rect.right, 0.01f)
-        assertEquals(
-            "贴行首：通道落在区右缘与框右缘之间",
-            Rect(100f - metrics.nearGapX, left.rect.top, 100f, left.rect.bottom),
-            left.corridor.at(left.rect),
-        )
     }
 
     @Test
-    fun `单行选区贴行末时行右仍留 1rem 通道`() {
+    fun `单行选区贴行末时行右仍留 1rem 留白`() {
         val lines = listOf(line(0f, 40f, charFirst = 0, charLast = 30))
         val note = ink(rect(120f, 0f, 160f, 40f), charStart = 3, charEnd = 31)
         val list = candidates(
@@ -1253,11 +1173,6 @@ class NoteCandidatesTest {
         )
         val right = list.first { it.side == NoteSide.RIGHT && it.slotClass == NoteSlotClass.SIDE }
         assertEquals(200f + metrics.nearGapX, right.rect.left, 0.01f)
-        assertEquals(
-            "贴行末：通道落在区左缘与框左缘之间",
-            Rect(200f, right.rect.top, 200f + metrics.nearGapX, right.rect.bottom),
-            right.corridor.at(right.rect),
-        )
     }
 
     @Test

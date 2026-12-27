@@ -8,7 +8,6 @@ import orilumn.reader.data.epub.EpubFingerprint
 import orilumn.reader.data.epub.readEpubFingerprint
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.epub.BookEpubExporter
-import orilumn.reader.engine.epub.CalibreCollectionExporter
 import orilumn.reader.ui.filemanager.ImportLibraryBook
 import orilumn.reader.ui.filemanager.inspectBookImports
 import java.util.concurrent.ConcurrentHashMap
@@ -29,7 +28,6 @@ import orilumn.reader.ui.filemanager.ImportFreshness
 import orilumn.reader.ui.filemanager.ImportInspection
 import orilumn.reader.ui.filemanager.TransferSource
 import orilumn.reader.ui.filemanager.classifyImportVersion
-import orilumn.reader.ui.filemanager.collectionExportFileName
 import orilumn.reader.ui.filemanager.duplicateExportNames
 import orilumn.reader.ui.filemanager.leafName
 import orilumn.reader.ui.filemanager.sanitizeExportFileName
@@ -261,11 +259,8 @@ class DesktopFileManagerHost(
                     store.allBooks().firstOrNull { it.id == id }?.let { book ->
                         TransferSource(
                             id = raw,
-                            fileName = if (request.calibreCollection) collectionExportFileName(book.title)
-                            else sanitizeExportFileName(book.title, FileManagerKind.Book),
-                            // 集合文件是导出时现算的 JSON，大小未知（书副本才有现成文件长度）。
-                            sizeBytes = if (request.calibreCollection) null
-                            else File(book.filePath).takeIf { it.isFile }?.length(),
+                            fileName = sanitizeExportFileName(book.title, FileManagerKind.Book),
+                            sizeBytes = File(book.filePath).takeIf { it.isFile }?.length(),
                             detail = book.author?.takeIf { it.isNotBlank() },
                             hasCover = !book.coverRef.isNullOrBlank(),
                         )
@@ -379,27 +374,7 @@ class DesktopFileManagerHost(
                     val id = sourceId.toLongOrNull() ?: return@withContext null
                     val book = store.allBooks().firstOrNull { it.id == id } ?: return@withContext null
                     val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext null
-                    if (request.calibreCollection) {
-                        // 导出批注集合：笔记 → JSON 字节。不重放修订（落库偏移恒原书空间）、
-                        // 不写墓碑（Calibre 导入见 removed:true 整份拒绝；删除传播走自有附件）。
-                        val annotations = runCatching { store.annotationsForBook(id) }.getOrElse {
-                            Logger.w("Orilumn.Export", "读取笔记失败 book=$id ${it::class.simpleName}")
-                            return@withContext null
-                        }
-                        val bytes = CalibreCollectionExporter.exportCollection(original, id, annotations)
-                            ?: run {
-                                Logger.w("Orilumn.Export", "批注集合导出失败（无笔记或包读不出）book=$id")
-                                return@withContext null
-                            }
-                        val output = collectionTempPath(id)
-                        runCatching { File(output).writeBytes(bytes) }.getOrElse {
-                            Logger.w("Orilumn.Export", "批注集合落盘失败 book=$id ${it::class.simpleName}")
-                            return@withContext null
-                        }
-                        output
-                    } else {
-                        exportBookCopy(request, id, original)
-                    }
+                    exportBookCopy(request, id, original)
                 }
                 FileManagerKind.Font -> {
                     val id = sourceId.toLongOrNull() ?: return@withContext null
@@ -458,15 +433,14 @@ class DesktopFileManagerHost(
         }
     }
 
-    /** 清掉过期的历史导出临时产物（书副本与批注集合共用同一暂存目录）。 */
+    /** 清掉过期的历史导出临时产物。 */
     private fun cleanExpiredTempArtifacts() {
         val dir = File(transferTempDir()).apply { mkdirs() }
         val now = System.currentTimeMillis()
         dir.listFiles()
             ?.filter {
                 // "revised-" 是书副本临时文件的改名前旧前缀，一并清理，不留孤儿文件。
-                (it.name.startsWith("export-") || it.name.startsWith("revised-") ||
-                    it.name.startsWith("annotations-")) &&
+                (it.name.startsWith("export-") || it.name.startsWith("revised-")) &&
                     now - it.lastModified() > REVISED_TTL_MS
             }
             ?.forEach { runCatching { it.delete() } }
@@ -476,12 +450,6 @@ class DesktopFileManagerHost(
     private fun exportTempPath(bookId: Long): String {
         cleanExpiredTempArtifacts()
         return File.createTempFile("export-$bookId-", ".epub", File(transferTempDir())).absolutePath
-    }
-
-    /** 批注集合临时 JSON：与书副本临时文件同一套唯一文件名与过期清理。 */
-    private fun collectionTempPath(bookId: Long): String {
-        cleanExpiredTempArtifacts()
-        return File.createTempFile("annotations-$bookId-", ".json", File(transferTempDir())).absolutePath
     }
 
     override suspend fun exportSources(

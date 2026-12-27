@@ -18,7 +18,6 @@ import orilumn.reader.engine.css.StyleSheet
 import orilumn.reader.engine.css.themeSheetFromProfile
 import orilumn.reader.engine.css.uaSheetFromProfile
 import orilumn.reader.engine.epub.CalibrePositionResolver
-import orilumn.reader.engine.epub.NoteMarkup
 import orilumn.reader.engine.html.HEADING_TAGS
 import orilumn.reader.engine.html.HtmlTreeConverter
 import orilumn.reader.engine.html.MarkupElement
@@ -8691,35 +8690,7 @@ private fun finishCanonicalBackground(
         return LinkTargets.resolveLinkTarget(href, chapter, spineHref, indexByHref)
     }
 
-    /**
-     * P3-3: 自家弹注标记（noteref）点按 → 弹窗内容；不是自家标记回 null（走普通链接流）。
-     *
-     * 识别口径：命中的 `<a href>` 是同章片段（`#orilumn-note-<uuid>`），且章树里确有这个
-     * id 的自家注释容器（[NoteMarkup.isOwnNoteAside]）。aside 被排版判隐藏、不进正文流，
-     * 内容直接从章树抽（[NoteMarkup.extractNoteContent]）；书自带脚注没有自家类名，
-     * 仍走 [linkTargetAt] 的跳转（跨章尾注弹窗是 TODO 独立条目）。
-     */
-    fun notePopupAt(chapter: Int, charOffset: Int): NotePopup? {
-        val href = linkHrefAt(chapter, charOffset) ?: return null
-        if (!href.startsWith("#")) return null
-        val id = href.substring(1)
-        if (id.isBlank()) return null
-        val markup = unitAt(chapter)?.markup ?: return null
-        val aside = findOwnNoteAside(markup, id) ?: return null
-        return NoteMarkup.extractNoteContent(aside)
-    }
-
-    /** 章树里按 id 找自家注释容器（aside 且 class 自家）；没有回 null。 */
-    private fun findOwnNoteAside(root: MarkupElement, id: String): MarkupElement? {
-        fun walk(n: MarkupElement): MarkupElement? {
-            if (n.attrs["id"] == id && NoteMarkup.isOwnNoteAside(n)) return n
-            for (c in n.children) walk(c)?.let { return it }
-            return null
-        }
-        return walk(root)
-    }
-
-    /** 章-wide [charOffset] 处的 `<a href>`（点按命中），无链接回 null。[linkTargetAt] 与 [notePopupAt] 共用。 */
+    /** 章-wide [charOffset] 处的 `<a href>`（点按命中），无链接回 null。 */
     private fun linkHrefAt(chapter: Int, charOffset: Int): String? {
         val unit = unitAt(chapter) ?: return null
         bindChapterFor(unit)

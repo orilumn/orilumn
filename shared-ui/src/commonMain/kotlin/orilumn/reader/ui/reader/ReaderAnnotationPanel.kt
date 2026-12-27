@@ -88,7 +88,7 @@ fun ReaderAnnotationPanel(
     initial: List<Annotation>? = null,
     /**
      * 内容服务器批注同步（可行性分析 §3.7、承接方案 §5 第 5 条）：非 null 时面板出现
-     * 「同步批注」入口（仅身份齐备的书由调用方给非 null）；回调做先拉后推，
+     * 「同步批注」入口（仅身份齐备的书由调用方给非 null）；回调从服务器拉取批注并并入本地，
      * 结果经面板底部浮层反馈，成功后清单自动重读（拉进来的笔记立即可见）。
      */
     onSync: (suspend () -> CalibreSyncOutcome)? = null,
@@ -189,7 +189,7 @@ fun ReaderAnnotationPanel(
         }
     }
 
-    /** 同步（P5-3）：先拉后推一把梭；成功后清单重读（拉进来的笔记立即可见），失败文案进浮层。 */
+    /** 同步（P5-3）：从服务器拉取批注并入本地；成功后清单重读（拉进来的笔记立即可见），失败文案进浮层。 */
     fun runSync() {
         val sync = onSync ?: return
         if (syncRunning) return

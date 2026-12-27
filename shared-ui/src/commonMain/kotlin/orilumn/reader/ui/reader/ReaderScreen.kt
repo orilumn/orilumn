@@ -65,7 +65,6 @@ import orilumn.reader.data.correction.CorrectionCandidate
 import orilumn.reader.data.correction.CorrectionRules
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.settings.ReaderSettings
-import orilumn.reader.engine.NotePopup
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -388,8 +387,6 @@ fun ReaderScreen(
     var magnifierFinger by remember { mutableStateOf<Offset?>(null) }
     // 长按已有标注 / 单击旁注时打开的那一条（D-14 / D-28）；卡片不再需要锚点。
     var editingAnnotation by remember { mutableStateOf<Annotation?>(null) }
-    // P3-3：书内弹注弹窗内容（非 null = 弹窗开着）；点自家 noteref 打开，点弹窗外关闭。
-    var notePopup by remember { mutableStateOf<NotePopup?>(null) }
     // 批注输入条的内容（D-27）：它与浮动菜单**同开同关**，所以不需要自己的「打开」状态。
     // 文字提到这里（而不是留在输入框里），是因为点色槽落笔时要把它一起写进新记录。
     var noteText by remember { mutableStateOf("") }
@@ -1658,12 +1655,6 @@ fun ReaderScreen(
     fun tryOpenLinkAt(xPx: Float, yPx: Float): Boolean {
         val p = openPos ?: return false
         val offset = charOffsetAt(p, xPx, yPx) ?: return false
-        // P3-3：自家弹注标记 → 弹窗（不导航）；其余走普通链接流。
-        val popup = currentHost.notePopupAt(p.chapter, offset)
-        if (popup != null) {
-            notePopup = popup
-            return true
-        }
         val target = currentHost.linkTargetAt(p.chapter, offset) ?: return false
         scope.launch {
             anchorFunnel.navigate(
@@ -5147,11 +5138,6 @@ fun ReaderScreen(
         }
 
         } // 键盘入口内层盒
-    }
-
-    // P3-3：书内弹注弹窗（模态浮层，点弹窗外关闭）。
-    notePopup?.let {
-        NotePopupDialog(popup = it, palette = paletteFor(light.scheme), onDismiss = { notePopup = null })
     }
 }
 

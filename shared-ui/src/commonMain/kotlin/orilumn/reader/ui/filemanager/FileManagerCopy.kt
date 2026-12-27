@@ -62,8 +62,8 @@ object FileManagerCopy {
 
     fun exporting(done: Int, total: Int) = "正在导出（$done/$total）"
 
-    fun exportingSources(count: Int, kind: FileManagerKind = FileManagerKind.Book, collection: Boolean = false) =
-        "将导出 ${countWithUnit(count, kind, collection)}"
+    fun exportingSources(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        "将导出 ${countWithUnit(count, kind)}"
 
     fun imported(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
         "${countWithUnit(count, kind)}导入成功"
@@ -74,22 +74,20 @@ object FileManagerCopy {
     fun importFailed(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
         "${countWithUnit(count, kind)}导入失败"
 
-    fun exported(count: Int, kind: FileManagerKind = FileManagerKind.Book, collection: Boolean = false) =
-        "${countWithUnit(count, kind, collection)}导出成功"
+    fun exported(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        "${countWithUnit(count, kind)}导出成功"
 
-    fun exportFailed(count: Int, kind: FileManagerKind = FileManagerKind.Book, collection: Boolean = false) =
-        "${countWithUnit(count, kind, collection)}导出失败"
+    fun exportFailed(count: Int, kind: FileManagerKind = FileManagerKind.Book) =
+        "${countWithUnit(count, kind)}导出失败"
 
-    /** 数量统一带单位：书论「本」，字体论「个字体文件」，批注集合论「份」。 */
-    private fun countWithUnit(count: Int, kind: FileManagerKind, collection: Boolean = false): String =
-        when {
-            collection -> "$count 份批注"
-            kind == FileManagerKind.Book -> "$count 本书"
+    /** 数量统一带单位：书论「本」，字体论「个字体文件」。 */
+    private fun countWithUnit(count: Int, kind: FileManagerKind): String =
+        when (kind) {
+            FileManagerKind.Book -> "$count 本书"
             else -> "$count 个字体文件"
         }
 
     // ---- 动作按钮 ----
     const val IMPORT = "导入"
     const val EXPORT = "导出"
-    const val EXPORT_ANNOTATIONS = "导出批注"
 }

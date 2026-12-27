@@ -26,17 +26,10 @@ data class FileManagerRequest(
     val applyTextRevisions: Boolean = false,
     /** 导出书籍时把全部笔记写进产物的书内附件（只影响导出的临时副本，不改书库原件）。 */
     val includeNotes: Boolean = false,
-    /**
-     * 导出书籍时把全部笔记写成 Calibre 离线集合文件（JSON，每书一份，供
-     * `calibredb annotations import` 手工导入），而不是书副本。此变体下
-     * [applyTextRevisions]/[includeNotes] 不参与（落库偏移恒原书空间，修订与集合无关）。
-     */
-    val calibreCollection: Boolean = false,
 ) {
-    /** 顶栏标题，例如「导入书籍」「导出字体」「导出批注」。 */
+    /** 顶栏标题，例如「导入书籍」「导出字体」。 */
     val title: String get() = when {
         mode == FileManagerMode.Import -> "导入" + kind.label
-        calibreCollection -> "导出批注"
         else -> "导出" + kind.label
     }
 

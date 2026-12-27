@@ -5448,9 +5448,38 @@ internal fun routeNoteArrow(
             trace?.add("marginLeg: 没试（框宽放不下竖段带）")
             return null
         }
+        fun measureLeg(count: Int, t: ArrowTarget, label: String): ArrowPath? {
+            val g = t.glyph
+            val m = simplifyInto(rawX, rawY, count, ptsX, ptsY)
+            if (m < 3) {
+                trace?.add("$label: 目标(${g.left},${g.top},${g.right},${g.bottom}) 三点收成直线，拒")
+                return null
+            }
+            val route = measureArrowRoute(
+                ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, scan, hugDistance,
+                side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.headBand,
+            )
+            if (route == null) {
+                trace?.add("$label: 目标(${g.left},${g.top},${g.right},${g.bottom}) 量路失败（被挡 / 画不下箭头），拒")
+                return null
+            }
+            if (!route.clear || route.crosses > 0) {
+                trace?.add(
+                    "$label: 目标(${g.left},${g.top},${g.right},${g.bottom}) 不通" +
+                        "(clear=${route.clear} crosses=${route.crosses})，拒",
+                )
+                return null
+            }
+            return route.copy(marginLeg = true)
+        }
         var out: ArrowPath? = null
+        // 至少有一个目标几何上够得着页边距 L（在框正上 / 正下、竖段外向画得下箭头），
+        // 只是直竖段被障碍挡住。只有这种情况下才走下面的绕行，不能把「框根本不贴页边」
+        // 的目标也硬用页边距侧出兜走。
+        var blockedLeg = false
         // 端字（行末 / 行首字）不在共享 targets 里，这里补上：页边距 L 从它的行盒边框横着停进去。
-        for (t in targets + listOfNotNull(marginEndTarget)) {
+        val allTargets = targets + listOfNotNull(marginEndTarget)
+        for (t in allTargets) {
             val g = t.glyph
             val above = bubble.bottom <= g.top + NOTE_GEOM_EPS
             val below = bubble.top >= g.bottom - NOTE_GEOM_EPS
@@ -5484,31 +5513,115 @@ internal fun routeNoteArrow(
             rawY[1] = yEntry
             rawX[2] = xEntry
             rawY[2] = yEntry
-            val m = simplifyInto(rawX, rawY, 3, ptsX, ptsY)
-            if (m < 3) {
-                trace?.add("marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 三点收成直线，拒")
+            val leg = measureLeg(3, t, "marginLeg")
+            if (leg == null) {
+                blockedLeg = true
                 continue
             }
-            val route = measureArrowRoute(
-                ptsX, ptsY, m, order++, t.index, bubble, drawnIndex, scan, hugDistance,
-                side = arrowSide, own = t.own, shortTail = shortTail, lineBand = t.headBand,
-            )
-            if (route == null) {
-                trace?.add("marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 量路失败（被挡 / 画不下箭头），拒")
-                continue
-            }
-            if (!route.clear || route.crosses > 0) {
-                trace?.add(
-                    "marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 不通" +
-                        "(clear=${route.clear} crosses=${route.crosses})，拒",
-                )
-                continue
-            }
-            val leg = route.copy(marginLeg = true)
             if (leg.betterThan(out)) out = leg
         }
+        if (out != null) {
+            trace?.add("marginLeg: 命中页边距 L")
+            return out
+        }
+        if (!blockedLeg) {
+            trace?.add("marginLeg: 没有可用路径")
+            return null
+        }
+        // 直竖段被别的旁注框堵住时，改从框朝页边那一侧的竖边横着出去、沿页边空白里
+        // 绕到障碍外侧竖直下行，再横着停在端字行盒朝页边那一侧的边框上（2026-12-27 用户定口：
+        // 走页边距通道的引线必须从侧面横向指向行首 / 行末原文，不能先绕到原文上方再竖下来）。
+        val sideRight = marginSide > 0
+        val sideEdge = if (sideRight) bubble.right else bubble.left
+        val bandYA = bubble.top + pad
+        val bandYB = bubble.bottom - pad
+        val yLo = min(bandYA, bandYB)
+        val yHi = max(bandYA, bandYB)
+        val yMid = clampInset(yLo, yHi, bubble.center.y)
+        val sideYs = floatArrayOf(
+            yMid,
+            clampInset(yLo, yHi, bubble.top + (bubble.bottom - bubble.top) * 0.25f),
+            clampInset(yLo, yHi, bubble.top + (bubble.bottom - bubble.top) * 0.75f),
+        )
+        val clearSolid = gripDistance
+        for (t in allTargets) {
+            val g = t.glyph
+            val above = bubble.bottom <= g.top + NOTE_GEOM_EPS
+            val below = bubble.top >= g.bottom - NOTE_GEOM_EPS
+            if (!above && !below) continue
+            val xEntry = if (marginSide < 0) t.box.left else t.box.right
+            val yEntry = clampInset(g.top, g.bottom, g.center.y)
+            // 竖段既要在行盒朝页边距的一侧之外（横段画得下箭头），也要在框的横向范围之外
+            // （首段才真是从框的侧边横着出去）。
+            val minChannel = if (sideRight) {
+                max(sideEdge + NOTE_GEOM_EPS, xEntry + shortTail)
+            } else {
+                min(sideEdge - NOTE_GEOM_EPS, xEntry - shortTail)
+            }
+            val loY = min(yEntry, yMid)
+            val hiY = max(yEntry, yMid)
+            val xs = ArrayList<Float>()
+            xs += minChannel
+            for (o in obstacles) {
+                if (o.band) continue
+                val r = o.rect
+                if (r.bottom <= loY - NOTE_GEOM_EPS || r.top >= hiY + NOTE_GEOM_EPS) continue
+                if (sideRight) {
+                    if (r.right + clearSolid > minChannel) xs += r.right + clearSolid
+                } else {
+                    if (r.left - clearSolid < minChannel) xs += r.left - clearSolid
+                }
+            }
+            xs.sort()
+            if (!sideRight) xs.reverse()
+            var prev = Float.NaN
+            for (channel in xs) {
+                if (!prev.isNaN() && abs(channel - prev) < 0.5f) continue
+                prev = channel
+                // 通道必须仍在页边距那一侧：右侧只增、左侧只减。
+                if (sideRight && channel < minChannel - 0.01f) continue
+                if (!sideRight && channel > minChannel + 0.01f) continue
+                for (y0 in sideYs) {
+                    val spanLo = min(yEntry, y0)
+                    val spanHi = max(yEntry, y0)
+                    // 竖段换一个无障碍的 x：从当前 x 起逐次推到挡住它的那个障碍外侧。
+                    var channelX = channel
+                    var guard = 0
+                    while (guard++ < 8) {
+                        var pushed = false
+                        for (o in obstacles) {
+                            if (o.band) continue
+                            val r = o.rect
+                            if (r.bottom <= spanLo - NOTE_GEOM_EPS || r.top >= spanHi + NOTE_GEOM_EPS) continue
+                            val inside = if (sideRight) {
+                                channelX > r.left - clearSolid && channelX < r.right + clearSolid
+                            } else {
+                                channelX > r.left - clearSolid && channelX < r.right + clearSolid
+                            }
+                            if (!inside) continue
+                            val next = if (sideRight) r.right + clearSolid else r.left - clearSolid
+                            if ((next - channelX) * marginSide > 0f) {
+                                channelX = next
+                                pushed = true
+                            }
+                        }
+                        if (!pushed) break
+                    }
+                    rawX[0] = sideEdge
+                    rawY[0] = y0
+                    rawX[1] = channelX
+                    rawY[1] = y0
+                    rawX[2] = channelX
+                    rawY[2] = yEntry
+                    rawX[3] = xEntry
+                    rawY[3] = yEntry
+                    val leg = measureLeg(4, t, "marginLeg侧出") ?: continue
+                    if (leg.betterThan(out)) out = leg
+                }
+            }
+        }
         trace?.add(
-            if (out == null) "marginLeg: 没有可用路径" else "marginLeg: 命中页边距 L",
+            if (out == null) "marginLeg: 没有可用路径" else "marginLeg: 命中页边距侧出 L",
         )
         return out
     }

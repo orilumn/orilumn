@@ -495,8 +495,8 @@ private fun logNotePlacementDebug(
             choice.expanded ->
                 "单区候选放完/放不下 → 扩展框（逐个串连续空白区，最多串到整句放得下；" +
                     "顶满版心的行切断连续性、仅页边距可扩展时不串，§3.5）；" +
-                    "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id；占住别人的 1rem 通道" +
-                    "同样算冲突，§4.3），赢家占位、输家回自己的候选链找次优"
+                    "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id），" +
+                    "赢家占位、输家回自己的候选链找次优"
             choice.slotClass == NoteSlotClass.SIDE ->
                 (if (isDemotedRight(choice))
                     "右侧单区放不下整句、只剩扩展框 → 扩展框让位：排到相邻/隔行之后，" +
@@ -508,7 +508,8 @@ private fun logNotePlacementDebug(
                     "距离按字数=${choice.charDistance}；整行选区两侧同贴边同档取右；" +
                     "右侧硬优先只在右侧单区放得下整句时成立，只能扩框时作废、由距离接手；" +
                     "同距右优先左；" +
-                    "框从空白区可见边界留 ${if (choice.corridor.at(choice.rect).width + 0.5f < metrics.nearGapX) "最小留白（不贴行首 / 行末，或 1rem 放不下整句的回退）" else "1rem（透明框折算到可见字缘）"}"
+                    "框从空白区可见边界留 1rem（透明框折算到可见字缘；" +
+                    "单行选区不贴行首 / 行末或 1rem 放不下整句时退最小留白）"
             choice.slotClass == NoteSlotClass.ADJACENT ->
                 "${if (choice.side.isAboveSlot) "上" else "下"}方相邻（首行基准行距=${choice.lineDistance}）压过隔行；" +
                     "同距上优先下、右优先左、与原文 x 轴重叠大优先；" +
@@ -521,7 +522,7 @@ private fun logNotePlacementDebug(
             "Orilumn.NOTE",
             "NOTE-DBG-NOTE id=$id text=\"${text(note.text)}\" inks=[$inks]" +
                 " chosen=${choice.side}/${choice.slotClass}" +
-                " rect=${r(choice.rect)} corridor=${r(choice.corridor.at(choice.rect))}" +
+                " rect=${r(choice.rect)}" +
                 " region=${regionText(chosenRegion)}" +
                 " charDist=${choice.charDistance} lineDist=${choice.lineDistance}" +
                 " horizontalEm=${choice.horizontalEm} lines=${choice.lines} anchorLine=${choice.anchorLine}" +
@@ -566,5 +567,5 @@ private fun dbgCandidate(c: NoteSlotCandidate, regions: List<NoteBlankRegion>): 
     val kind = region?.let { "${it.kind}/line=${it.lineIndex}" } ?: "?"
     return "${c.side}/${c.slotClass} d=${c.charDistance}/${c.lineDistance}" +
         " region=${c.regionId}:$kind${if (region != null) "(${r(region.rect)})" else ""}" +
-        " rect=${r(c.rect)} cor=${r(c.corridor.at(c.rect))}"
+        " rect=${r(c.rect)}"
 }

@@ -235,10 +235,9 @@ private fun expandChainEligible(
     ChainSide.FULL -> true
 }
 
-/** 扩展候选的实际框：[rect] = 整句在扩展框内折行放下的那**一个矩形**，[corridor] = 朝原文那一侧的 1rem 通道。 */
+/** 扩展候选的实际框：[rect] = 整句在扩展框内折行放下的那**一个矩形**。 */
 internal data class ExpandedSlot(
     val rect: Rect,
-    val corridor: Rect,
     val lines: Int,
 )
 
@@ -246,21 +245,19 @@ internal data class ExpandedSlot(
  * 把扩展框（[expandNoteRegionFrame] 串出来的并集最大矩形）收成整句的**实际框**
  * （2026-12-17 用户定口：整条批注用一个矩形框放置，文字在框内折行）：
  *
- * - **留白**：侧位 / 角位在朝原文的横向侧里留 [NoteMetrics.nearGapX] 的引线通道；
- *   正上 / 正下不留横向（它们的 1rem 通道是框朝原文那一侧的竖带）。侧位原文不贴这一侧
- *   行首 / 行末时（[reserveChannel] = false）只让出 [NOTE_MIN_MARGIN_PX]，不留 1rem；
+ * - **留白**：侧位 / 角位在朝原文的横向侧里留 [NoteMetrics.nearGapX] 的空白；
+ *   正上 / 正下不留横向（它们只按基线纵向对齐）。侧位原文不贴这一侧
+ *   行首 / 行末时（[reserveGap] = false）只让出 [NOTE_MIN_MARGIN_PX]，不留 1rem；
  * - **远侧墨迹空隙**（2026-12-22 用户定口，与单区同口径）：[leftInset] / [rightInset] > 0
  *   （有底色 / 边框，且框的那条竖直边是墨迹缘）时，整句按「框宽 − 留白 − 空隙」折行；
  *   收窄后仍放不下退回原宽（空隙压向 0）。开放边（页边距）传 0，不留；
  * - **放得下**：整句按「框宽 − 留白 × 框高」折行复核（[noteBoxFit] completeOnly），放不下返回 `null`；
- * - **横向**：右侧族贴框左缘（留出通道）、左侧族贴框右缘；框横跨选区时以选区缘
+ * - **横向**：右侧族贴框左缘（留出 1rem 留白）、左侧族贴框右缘；框横跨选区时以选区缘
  *   `anchorLeft` / `anchorRight` 为界（与单区角位同一把尺，§3.3）；
  *   正上 / 正下对齐锚行选区左缘（`anchorLeft`），整句在那儿放不下时贴**框左界**；
  * - **纵向**：侧位按锚定行基线、正上 / 正下与角位按 [verticalTop]（上对齐末行、下对齐首行），
  *   都夹进框；没有锚定行（空行区 / 段间距区 / 页边距带）时 [anchorBaseline] 是推算行基线
- *   （2026-12-25 用户定口，见 [verticalBaselineOf]），一样夹进框；
- * - **通道**：框朝原文那一侧的 1rem 带（侧位 / 角位横向、正上 / 正下纵向），
- *   竞争与引线都按它判「有没有占住别人的走廊」；侧位不留通道时归零（同上）。
+ *   （2026-12-25 用户定口，见 [verticalBaselineOf]），一样夹进框。
  */
 internal fun expandedSlot(
     frame: Rect,
@@ -274,15 +271,15 @@ internal fun expandedSlot(
     sizer: NoteTextSizer,
     leftInset: Float = 0f,
     rightInset: Float = 0f,
-    reserveChannel: Boolean = true,
+    reserveGap: Boolean = true,
 ): ExpandedSlot? {
     val rightFamily =
         side == NoteSide.RIGHT || side == NoteSide.ABOVE_RIGHT || side == NoteSide.BELOW_RIGHT
     val leftFamily =
         side == NoteSide.LEFT || side == NoteSide.ABOVE_LEFT || side == NoteSide.BELOW_LEFT
-    // 2026-12-26 用户定口：侧位原文不贴这一侧行首 / 行末时不留 1rem 通道，只让出最小留白。
+    // 2026-12-26 用户定口：侧位原文不贴这一侧行首 / 行末时不留 1rem，只让出最小留白。
     // 角位与正上 / 正下不受这条影响（缺省 true）。
-    val gapX = if (reserveChannel) metrics.nearGapX else NOTE_MIN_MARGIN_PX
+    val gapX = if (reserveGap) metrics.nearGapX else NOTE_MIN_MARGIN_PX
     val reservX = if (rightFamily || leftFamily) gapX else 0f
     val left: Float
     val right: Float
@@ -333,17 +330,5 @@ internal fun expandedSlot(
         else -> verticalTop(frame, anchorBaseline, box.lines, box.height, side.isAboveSlot, metrics, estimated)
     }
     val rect = Rect(left, top, right, top + box.height)
-    val em = metrics.em
-    // 侧位 / 角位的横向通道由 addSideRegionSlots 消费；**正上 / 正下的竖直通道当前没有
-    // 消费方**——竖直候选的通道一律由 addVertical 按「框与锚字的横向交集带」重算
-    // （§4.3，2026-12-17 用户定口，见 noteVerticalCorridor）。以后要消费这个分支，
-    // 先对齐同一口径，别退回框全宽。
-    val corridor = when {
-        !reserveChannel && (rightFamily || leftFamily) -> Rect(0f, 0f, 0f, 0f)
-        rightFamily -> Rect(rect.left - reservX, rect.top, rect.left, rect.bottom)
-        leftFamily -> Rect(rect.right, rect.top, rect.right + reservX, rect.bottom)
-        side == NoteSide.ABOVE -> Rect(rect.left, rect.bottom, rect.right, rect.bottom + em)
-        else -> Rect(rect.left, rect.top - em, rect.right, rect.top)
-    }
-    return ExpandedSlot(rect, corridor, box.lines)
+    return ExpandedSlot(rect, box.lines)
 }

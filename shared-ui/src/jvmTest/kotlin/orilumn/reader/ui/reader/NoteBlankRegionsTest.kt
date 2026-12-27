@@ -251,9 +251,9 @@ class NoteBlankRegionsTest {
     }
 
     @Test
-    fun `给出版心左右缘时上下边距各切一条带，宽只取版心`() {
-        // 2026-12-23 用户定口：上下边距也作为空白区，取与版心同宽的部分；
-        // 两侧角条属左右边距、不独立成区。
+    fun `给出版心左右缘时页面顶到首行墨迹上缘、末行墨迹下缘到页面底各切一条全宽带`() {
+        // 2026-12-27 用户定口：页首 / 页尾不是段间距，是页面边距带；横向取满可放批注页宽
+        // （bounds，含左右页边距），纵向从页面边到首行墨迹上缘 / 末行墨迹下缘到页面边。
         val list = regions(
             lines = listOf(line(100f, 140f, index = 0), line(160f, 200f, index = 1)),
             textInk = listOf(rect(0f, 100f, 600f, 140f), rect(0f, 160f, 600f, 200f)),
@@ -265,20 +265,21 @@ class NoteBlankRegionsTest {
         val margins = list.filter { it.kind == NoteRegionKind.PAGE_MARGIN }
         assertEquals("上下各一条：$margins", 2, margins.size)
         val top = margins.first { it.rect.top < 100f }
-        assertEquals(rect(50f, 0f, 550f, 100f), top.rect)
+        assertEquals(rect(0f, 0f, 600f, 100f), top.rect)
         assertEquals("上带锚在首行之上", -1, top.lineIndex)
-        assertTrue("两侧都是开放边（界外只有左右边距）", top.openLeft && top.openRight)
-        val bottom = margins.first { it.rect.top >= 700f }
-        assertEquals(rect(50f, 700f, 550f, 800f), bottom.rect)
+        assertTrue("两侧都是开放边（界外只有页面边）", top.openLeft && top.openRight)
+        val bottom = margins.first { it.rect.top >= 200f }
+        assertEquals(rect(0f, 200f, 600f, 800f), bottom.rect)
         assertEquals("下带锚在末行", 1, bottom.lineIndex)
         assertTrue(bottom.openLeft && bottom.openRight)
+        assertTrue("页首 / 页尾不再生成段间距区", list.none { it.kind == NoteRegionKind.PARAGRAPH_GAP })
     }
 
     @Test
     fun `边距矮于一行旁注高度或为零时不切区`() {
         val thin = regions(
-            lines = listOf(line(100f, 140f)),
-            textInk = listOf(rect(0f, 100f, 600f, 140f)),
+            lines = listOf(line(10f, 790f)),
+            textInk = listOf(rect(0f, 10f, 600f, 790f)),
             contentTop = 10f,
             contentBottom = 790f,
             contentLeft = 50f,
@@ -289,23 +290,25 @@ class NoteBlankRegionsTest {
             thin.none { it.kind == NoteRegionKind.PAGE_MARGIN },
         )
         val zero = regions(
-            lines = listOf(line(100f, 140f)),
-            textInk = listOf(rect(0f, 100f, 600f, 140f)),
+            lines = listOf(line(0f, 800f)),
+            textInk = listOf(rect(0f, 0f, 600f, 800f)),
             contentTop = 0f,
             contentBottom = 800f,
             contentLeft = 50f,
             contentRight = 550f,
         )
         assertTrue(
-            "版心顶到页顶、版心底到页底，没有边距：$zero",
+            "首行墨迹顶到页顶、末行墨迹底到页底，没有边距：$zero",
             zero.none { it.kind == NoteRegionKind.PAGE_MARGIN },
         )
     }
 
     @Test
-    fun `页眉页脚障碍从边距带扣除`() {
-        // 将来页眉 / 页脚接入时按这个口径扣：矩形并进障碍，边距带被切成剩下的空白。
+    fun `页眉页脚障碍从边距带扣除，被切出的薄片保留`() {
+        // 2026-12-27 用户定口：页码等页眉页脚占位按障碍从边距带扣除；切出的薄片
+        // 只要过宽度门槛且高度为正就保留（扩框链可能只借它接一截）。
         val header = rect(200f, 0f, 400f, 60f)
+        val number = rect(520f, 730f, 600f, 750f)
         val list = regions(
             lines = listOf(line(100f, 140f)),
             textInk = listOf(rect(0f, 100f, 600f, 140f)),
@@ -313,16 +316,27 @@ class NoteBlankRegionsTest {
             contentBottom = 700f,
             contentLeft = 50f,
             contentRight = 550f,
-            headerFooter = listOf(header),
+            headerFooter = listOf(header, number),
         )
         val margins = list.filter { it.kind == NoteRegionKind.PAGE_MARGIN }
         val topPieces = margins.filter { it.rect.bottom <= 100f }
         assertEquals("上带被页眉切成三块：$margins", 3, topPieces.size)
         assertTrue("没有一块压着页眉：$topPieces", topPieces.none { it.rect.overlaps(header) })
         val area = topPieces.sumOf { (it.rect.width * it.rect.height).toDouble() }
-        // 带 500×100 减去页眉占的 200×60。
-        assertEquals("扣掉的正好是页眉那块", 500.0 * 100.0 - 200.0 * 60.0, area, 0.01)
-        val bottom = margins.first { it.rect.top >= 700f }
-        assertEquals("下带没有障碍，整条成区：$bottom", rect(50f, 700f, 550f, 800f), bottom.rect)
+        // 带 600×100 减去页眉占的 200×60。
+        assertEquals("扣掉的正好是页眉那块", 600.0 * 100.0 - 200.0 * 60.0, area, 0.01)
+        val bottomPieces = margins.filter { it.rect.top >= 140f }
+        assertEquals("下带被贴右边页边的页码切成三块：$margins", 3, bottomPieces.size)
+        assertTrue("没有一块压着页码：$bottomPieces", bottomPieces.none { it.rect.overlaps(number) })
+        val bottomArea = bottomPieces.sumOf { (it.rect.width * it.rect.height).toDouble() }
+        assertEquals(
+            "扣掉的正好是页码那块",
+            600.0 * 660.0 - 80.0 * 20.0, bottomArea, 0.01,
+        )
+        // 页码上方的整宽条仍然可用（id=11 批注就落在这条上）。
+        assertTrue(
+            "页码上方应有一条整宽可用区：$bottomPieces",
+            bottomPieces.any { it.rect == rect(0f, 140f, 600f, 730f) },
+        )
     }
 }

@@ -7,7 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -39,8 +41,12 @@ internal class PageNoteMemo(
     private val annotationsOf: (chapter: Int) -> List<Annotation>?,
 ) {
 
-    /** 一条布点结果 + 它算出来时那一页的指纹。 */
-    private data class Entry(val fingerprint: Long, val bubbles: List<NoteBubble>)
+    /** 一条布点结果 + 它算出来时那一页的指纹与页眉页脚障碍。 */
+    private data class Entry(
+        val fingerprint: Long,
+        val headerFooter: List<Rect>,
+        val bubbles: List<NoteBubble>,
+    )
 
     private val entries = LinkedHashMap<String, Entry>()
 
@@ -72,19 +78,30 @@ internal class PageNoteMemo(
      * 批注都不动本页指纹，缓存保住（旧口径按「章代数」一刀切，改一条整章作废，回翻与
      * 预热都要白算）。指纹取不到（标注还没读回来）同样按未命中处理：空结果不能存。
      */
-    fun get(chapter: Int, charStart: Int, charEnd: Int): List<NoteBubble>? {
+    fun get(
+        chapter: Int,
+        charStart: Int,
+        charEnd: Int,
+        headerFooter: List<Rect> = emptyList(),
+    ): List<NoteBubble>? {
         val fp = fingerprint(chapter, charStart, charEnd) ?: return null
         val key = pageNoteKey(chapter, charStart, charEnd)
         val value = entries.remove(key) ?: return null
-        if (value.fingerprint != fp) return null
+        if (value.fingerprint != fp || value.headerFooter != headerFooter) return null
         entries[key] = value
         return value.bubbles
     }
 
     /** 只问「有没有」，**不动**最近使用序（预热前判重，不该把冷页顶成热页）。 */
-    fun contains(chapter: Int, charStart: Int, charEnd: Int): Boolean {
+    fun contains(
+        chapter: Int,
+        charStart: Int,
+        charEnd: Int,
+        headerFooter: List<Rect> = emptyList(),
+    ): Boolean {
         val fp = fingerprint(chapter, charStart, charEnd) ?: return false
-        return entries[pageNoteKey(chapter, charStart, charEnd)]?.fingerprint == fp
+        val entry = entries[pageNoteKey(chapter, charStart, charEnd)] ?: return false
+        return entry.fingerprint == fp && entry.headerFooter == headerFooter
     }
 
     /**
@@ -98,13 +115,14 @@ internal class PageNoteMemo(
         charEnd: Int,
         value: List<NoteBubble>,
         fingerprint: Long,
+        headerFooter: List<Rect> = emptyList(),
     ) {
         val key = pageNoteKey(chapter, charStart, charEnd)
         entries.remove(key)
         if (entries.size >= capacity) {
             entries.keys.firstOrNull()?.let { entries.remove(it) }
         }
-        entries[key] = Entry(fingerprint, value)
+        entries[key] = Entry(fingerprint, headerFooter, value)
     }
 
     /** 这一页当前的指纹；`null` = 本章标注还没读回来（判不了有效性，按未命中处理）。 */
@@ -198,6 +216,8 @@ internal class PageNoteLane(
         iconEmPx: Float,
         /** 框有没有看得见的底 / 边框（见 [noteBubblePlacements] 的 `noteFramed`）。 */
         noteFramed: Boolean,
+        /** 页眉 / 页脚占位（页坐标，含实测页码障碍）：与实体障碍同路扣除。 */
+        headerFooter: List<Rect> = emptyList(),
     ): List<NoteBubble> = computePageNotes(
         content = content,
         chapter = chapter,
@@ -217,6 +237,7 @@ internal class PageNoteLane(
         collapseAll = collapseAll,
         iconEmPx = iconEmPx,
         noteFramed = noteFramed,
+        headerFooter = headerFooter,
     )
 }
 
@@ -250,6 +271,8 @@ internal fun rememberPageNotes(
     contentBottom: Float,
     pageWidth: Float,
     pageHeight: Float,
+    /** 页眉 / 页脚占位（页坐标，含实测页码障碍）：与实体障碍同路扣除。 */
+    headerFooter: List<Rect> = emptyList(),
     /**
      * 正文主字号（物理像素，= 读者字号 × 字号缩放 × 密度，见 `TypographicProfile.bodyPx`）。
      *
@@ -297,7 +320,7 @@ internal fun rememberPageNotes(
     var bubbles by remember(pageKey) {
         // 命中缓存的那一页直接有结果（翻页的当前页、落地后的新页都走这里）：
         // 首帧就有旁注，不会先空一帧再冒出来。
-        mutableStateOf(memo.get(chapter, charStart, charEnd).orEmpty())
+        mutableStateOf(memo.get(chapter, charStart, charEnd, headerFooter).orEmpty())
     }
     // 输入一律走 `rememberUpdatedState`，**不进 effect 的键**：见下面的 KDoc。
     val contentNow by rememberUpdatedState(content)
@@ -313,14 +336,14 @@ internal fun rememberPageNotes(
     // 同一页 3 秒内 NOTE-LAYOUT 三次，翻页进去旁注仍然晚到）。
     LaunchedEffect(
         pageKey, memo, lane, content != null, bodyFontPx, fontScale, collapseAll, noteFramed,
-        decorRevision, notesReady, embeddedIdsFor,
+        decorRevision, notesReady, embeddedIdsFor, headerFooter,
     ) {
         val c = contentNow ?: run {
             bubbles = emptyList()
             return@LaunchedEffect
         }
         // 缓存里有就直接用（含「这一章的标注还没读回来、但之前算过」的情形：那时算的才作数）。
-        val cached = memo.get(chapter, charStart, charEnd)
+        val cached = memo.get(chapter, charStart, charEnd, headerFooter)
         if (cached != null) {
             bubbles = cached
             return@LaunchedEffect
@@ -360,6 +383,7 @@ internal fun rememberPageNotes(
                         contentBottom = geom.bottom,
                         pageWidth = geom.pageWidth,
                         pageHeight = geom.pageHeight,
+                        headerFooter = headerFooter,
                         bodyFontPx = bodyFontPx,
                         fontScale = fontScale,
                         collapseAll = collapseAll,
@@ -371,7 +395,7 @@ internal fun rememberPageNotes(
             // 结果只写回还活着的那张表：旧的算完时表已经换掉，它的结果不能盖到新结果上
             //（`bubbles` 这个状态跨表保留，见上面 remember 的注释）。
             if (!memo.alive) return@withContext
-            memo.put(chapter, charStart, charEnd, computed, fingerprint)
+            memo.put(chapter, charStart, charEnd, computed, fingerprint, headerFooter)
             bubbles = computed
         }
     }
@@ -415,6 +439,8 @@ internal fun computePageNotes(
     iconEmPx: Float,
     /** 框有没有看得见的底 / 边框：没有时布点只按字墨迹占位（见 [noteBubblePlacements]）。 */
     noteFramed: Boolean,
+    /** 页眉 / 页脚占位（页坐标，含实测页码障碍）：与实体障碍同路扣除。 */
+    headerFooter: List<Rect> = emptyList(),
 ): List<NoteBubble> {
     val lines = content.lines.orEmpty()
     val shift = if (lines.isEmpty()) {
@@ -646,6 +672,7 @@ internal fun computePageNotes(
         noteFramed = noteFramed,
         highlightBands = highlightBands,
         contentTop = contentTop,
+        headerFooter = headerFooter,
     )
     // 真机计时留档（P5）：只在按页缓存失效时打一行，翻页 / 改批注才出现。
     // geo = 本页整页几何（行 / 逐字墨迹 / 圆点），ink = 各条批注自己的墨迹，
@@ -725,6 +752,14 @@ internal fun WarmAdjacentPageNotes(
     collapseAll: Boolean,
     /** 框有没有看得见的底 / 边框（同 [rememberPageNotes]）：预热与翻页那次必须同一个口径。 */
     noteFramed: Boolean,
+    /** 读者打开了「显示页码」：预热按同一口径算页码障碍，翻过去才能命中缓存。 */
+    showPageNumber: Boolean,
+    /** 页码墨色（同覆盖层）：只用于与绘制同源的实测，几何不随颜色变。 */
+    pageNumberInkArgb: Int,
+    /** 页码代际（[ReaderHost.pageNumberRevision]）：页码晚到 / 变化时重排预热。 */
+    pageNumberRevision: Int,
+    /** 与覆盖层绘制共用的实测器：页码障碍矩形必须与画出来的同源。 */
+    textMeasurer: TextMeasurer,
     /** 已嵌入正文的批注 id（同 [rememberPageNotes]）：预热也不给它们布点。 */
     embeddedIdsFor: (chapter: Int) -> Set<Long> = { emptySet() },
     lane: PageNoteLane,
@@ -733,7 +768,8 @@ internal fun WarmAdjacentPageNotes(
     directionProvider: () -> Int,
 ) {
     // 与 [rememberPageNotes] 同一个口径：小图标固定约 16.5，只随密度换算。
-    val iconEmPx = with(LocalDensity.current) { NOTE_ICON_FONT_DP.dp.toPx() }
+    val density = LocalDensity.current
+    val iconEmPx = with(density) { NOTE_ICON_FONT_DP.dp.toPx() }
     val hostRef = rememberUpdatedState(host)
     val dirRef = rememberUpdatedState(directionProvider)
     val annotationsRef = rememberUpdatedState(annotationsFor)
@@ -742,6 +778,7 @@ internal fun WarmAdjacentPageNotes(
         pos, host, memo, lane, dataVersion,
         contentLeft, contentTop, contentRight, contentBottom, pageWidth, pageHeight,
         bodyFontPx, fontScale, collapseAll, noteFramed,
+        showPageNumber, pageNumberInkArgb, pageNumberRevision, textMeasurer,
     ) {
         val anchor = pos ?: return@LaunchedEffect
         val hostNow = hostRef.value
@@ -767,8 +804,9 @@ internal fun WarmAdjacentPageNotes(
                 continue
             }
             val key = pageNoteKey(target.chapter, target.slice.charStart, target.slice.charEnd)
-            if (memo.contains(target.chapter, target.slice.charStart, target.slice.charEnd)) {
-                Logger.d("Orilumn.NOTE", "NOTE-WARM skip d=$d key=$key reason=cached")
+            val rawLines = runCatching { hostNow.pageLines(target) }.getOrNull().orEmpty()
+            if (rawLines.isEmpty()) {
+                Logger.d("Orilumn.NOTE", "NOTE-WARM skip d=$d key=$key reason=no-lines")
                 continue
             }
             // 已嵌入正文的批注不再布点（方案 §7）；装饰投影仍用整表（高亮/划线照画）。
@@ -778,12 +816,8 @@ internal fun WarmAdjacentPageNotes(
             } else {
                 chapterAnnotations.filter { it.id !in embedded }
             }
-            val rawLines = runCatching { hostNow.pageLines(target) }.getOrNull().orEmpty()
-            if (rawLines.isEmpty()) {
-                Logger.d("Orilumn.NOTE", "NOTE-WARM skip d=$d key=$key reason=no-lines")
-                continue
-            }
             // 与 rememberPageContent 同一条投影口径（否则预热结果与翻页时那一页不是同一份几何）。
+            val pageBackgrounds = runCatching { hostNow.pageBackgrounds(target) }.getOrNull()
             val content = PageContent(
                 lines = projectDecor(
                     rawLines,
@@ -792,11 +826,32 @@ internal fun WarmAdjacentPageNotes(
                 ),
                 pageImages = runCatching { hostNow.pageImages(target) }.getOrNull(),
                 imageBitmaps = emptyMap(),
-                pageBackgrounds = runCatching { hostNow.pageBackgrounds(target) }.getOrNull(),
+                pageBackgrounds = pageBackgrounds,
                 bgImages = emptyMap(),
                 rasterKey = null,
                 pageFrameLead = runCatching { hostNow.pageFrameLead(target) }.getOrDefault(0),
             )
+            // 页码障碍与覆盖层同源：先实测再进缓存判重 / 布点。
+            val headerFooter = if (showPageNumber && !pageBackgrounds.hasBookPageImage()) {
+                val endInset = pageNumberEndInsetOf(
+                    (pageWidth - contentRight).coerceAtLeast(0f), bodyFontPx,
+                )
+                val spec = pageNumberLayoutOf(
+                    index = runCatching { hostNow.bookPageNumber(target) }.getOrNull()?.index,
+                    pageHeightPx = pageHeight,
+                    contentBottomPx = contentBottom,
+                    bodyFontPx = bodyFontPx,
+                    inkArgb = pageNumberInkArgb,
+                    endInsetPx = endInset,
+                )
+                listOfNotNull(spec?.let { pageNumberObstacleRect(it, pageWidth, pageHeight, textMeasurer, density) })
+            } else {
+                emptyList()
+            }
+            if (memo.contains(target.chapter, target.slice.charStart, target.slice.charEnd, headerFooter)) {
+                Logger.d("Orilumn.NOTE", "NOTE-WARM skip d=$d key=$key reason=cached")
+                continue
+            }
             // 指纹与布点列表同源（见 [PageNoteMemo.put]）：起算前捕获，算完按它入缓存。
             val fingerprint = pageAnnotationFingerprint(
                 bubbleAnnotations, target.slice.charStart, target.slice.charEnd,
@@ -825,6 +880,7 @@ internal fun WarmAdjacentPageNotes(
                             collapseAll = collapseAll,
                             iconEmPx = iconEmPx,
                             noteFramed = noteFramed,
+                            headerFooter = headerFooter,
                         )
                     }
                 } ?: return@withContext
@@ -833,7 +889,7 @@ internal fun WarmAdjacentPageNotes(
                 // 结果算完却写不进缓存，白算一遍（快翻时每一页都重算）。
                 memo.put(
                     target.chapter, target.slice.charStart, target.slice.charEnd,
-                    bubbles, fingerprint,
+                    bubbles, fingerprint, headerFooter,
                 )
                 Logger.d(
                     "Orilumn.NOTE",

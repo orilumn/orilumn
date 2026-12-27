@@ -1,7 +1,12 @@
 package orilumn.reader.ui.reader
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,7 +24,7 @@ class NoteBottomMarginBaselineTest {
     private fun rect(l: Float, t: Float, r: Float, b: Float) = Rect(l, t, r, b)
 
     @Test
-    fun `下方段间距区基线够不着时串页边距带对齐，不贴区边`() {
+    fun `下方全宽页边距带扣除页码后按推算基线单行落位，不压页码`() {
         val metrics = NoteMetrics(NoteStyle(fontPx = 24f), framed = false)
         val lines = listOf(
             NoteTextLine(
@@ -29,6 +34,8 @@ class NoteBottomMarginBaselineTest {
                 charFirst = 4750,
                 charLast = 4810,
                 baseline = 1275f,
+                inkTop = 1245f,
+                inkBottom = 1281f,
                 inkLeft = 143.5f,
                 inkRight = 988f,
             ),
@@ -39,17 +46,50 @@ class NoteBottomMarginBaselineTest {
                 charFirst = 4811,
                 charLast = 4850,
                 baseline = 1317f,
+                inkTop = 1287f,
+                inkBottom = 1323f,
                 inkLeft = 75f,
                 inkRight = 989f,
             ),
         )
-        val regions = listOf(
-            NoteBlankRegion(39, NoteRegionKind.PARAGRAPH_GAP, rect(12f, 1323f, 1052f, 1357f), 1, 194),
-            NoteBlankRegion(40, NoteRegionKind.PAGE_MARGIN, rect(75f, 1357f, 989f, 1435f), 1, 194),
+        // 页码几何与绘制同源：pageNumberLayoutOf + pageNumberObstacleRect 实测出障碍矩形。
+        val density = Density(2f)
+        val measurer = TextMeasurer(createFontFamilyResolver(), density, LayoutDirection.Ltr)
+        val spec = pageNumberLayoutOf(
+            index = 1,
+            pageHeightPx = 1447f,
+            contentBottomPx = 1357f,
+            bodyFontPx = 34f,
+            inkArgb = 0xFF202020.toInt(),
+            endInsetPx = 75f,
+        )!!
+        val numberObstacle = pageNumberObstacleRect(spec, 1064f, 1447f, measurer, density)!!
+        assertTrue("页码障碍应落在下边距带内：$numberObstacle", numberObstacle.top > 1323f && numberObstacle.bottom <= 1435f)
+
+        val regions = noteBlankRegions(
+            lines = lines,
+            textInk = listOf(
+                rect(130.5f, 1242f, 989f, 1284f),
+                rect(75f, 1284f, 989f, 1323f),
+            ),
+            solids = emptyList(),
+            bounds = rect(12f, 12f, 1052f, 1435f),
+            contentTop = 100f,
+            contentBottom = 1357f,
+            bodyEm = 34f,
+            minHeight = metrics.inkHeight(1),
+            contentLeft = 75f,
+            contentRight = 989f,
+            headerFooter = listOf(numberObstacle),
         )
+        val margins = regions.filter { it.kind == NoteRegionKind.PAGE_MARGIN && it.rect.top >= 1323f }
+        assertTrue("下方页边距带应存在：$regions", margins.isNotEmpty())
+        assertTrue("边距带横向取满可放批注页宽：$margins", margins.any { it.rect.left == 12f && it.rect.right == 1052f })
+        assertTrue("任何边距区都不压页码：$margins", margins.none { it.rect.overlaps(numberObstacle) })
+
         val note = NoteInk(
             annotationId = 11L,
-            text = "这是新增的一个批注",
+            text = "这是新增的一个批注，希望能在平板上看到。另外，小幅度的批注删掉了，也记录在这里。",
             argb = 0,
             rects = listOf(rect(588.7f, 1242f, 645.3f, 1284f)),
             charStart = 4796,
@@ -63,15 +103,19 @@ class NoteBottomMarginBaselineTest {
             sizer = EstimatedNoteTextSizer,
             contentLeft = 75f,
             contentRight = 989f,
+            bounds = rect(12f, 12f, 1052f, 1435f),
         )
         val below = candidates.filter { it.side == NoteSide.BELOW }
         assertTrue("应有下方候选：$candidates", below.isNotEmpty())
         val chosen = below.first()
         // 推算基线 = 邻行 27 基线 1317 + 行高 42 = 1359；框顶 = 基线 - baselineInset。
         val expectedTop = 1359f - metrics.baselineInset
+        assertEquals("框顶按推算基线对齐", expectedTop, chosen.rect.top, 0.01f)
+        assertEquals("全宽边距带下单行放得下整句，不再折成两行", 1, chosen.lines)
+        assertFalse("单行单区放得下，无需跨区扩框：$chosen", chosen.expanded)
         assertTrue(
-            "串页边距带扩框对齐后框顶应等于推算基线对齐值 ${expectedTop}，实际 ${chosen.rect.top}（候选 $candidates）",
-            chosen.expanded && kotlin.math.abs(chosen.rect.top - expectedTop) <= 0.01f,
+            "批注框不能压页码：box=${chosen.rect} number=$numberObstacle",
+            !chosen.rect.overlaps(numberObstacle),
         )
     }
 

@@ -1,5 +1,6 @@
 package orilumn.reader.ui.reader
 
+import androidx.compose.ui.geometry.Rect
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
 import org.junit.Assert.assertFalse
@@ -37,6 +38,21 @@ class PageNoteMemoTest {
         val store = Store(mapOf(0 to listOf(ann(1, 10, 20))))
         store.memo.put(0, 0, 100, listOf(bubble(1)), fpOf(store.chapters, 0, 0, 100))
         assertNotNull(store.memo.get(0, 0, 100))
+    }
+
+    @Test
+    fun `页码障碍变化时旧页缓存不命中`() {
+        val store = Store(mapOf(0 to listOf(ann(1, 10, 20))))
+        val fp = fpOf(store.chapters, 0, 0, 100)
+        val number = Rect(939f, 1388f, 989f, 1415f)
+        store.memo.put(0, 0, 100, listOf(bubble(1)), fp)
+        assertNotNull("无页码障碍时按默认口径命中", store.memo.get(0, 0, 100))
+        assertNull("页码出现后旧布点不能继续命中", store.memo.get(0, 0, 100, listOf(number)))
+        assertFalse(store.memo.contains(0, 0, 100, listOf(number)))
+
+        store.memo.put(0, 0, 100, listOf(bubble(1)), fp, listOf(number))
+        assertNotNull("页码障碍相同命中", store.memo.get(0, 0, 100, listOf(number)))
+        assertNull("页码消失后带障碍的旧缓存不命中", store.memo.get(0, 0, 100))
     }
 
     @Test

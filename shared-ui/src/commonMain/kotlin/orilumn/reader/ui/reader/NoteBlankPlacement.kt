@@ -35,6 +35,8 @@ internal fun noteBubblePlacements(
     noteFramed: Boolean = true,
     highlightBands: List<Rect> = emptyList(),
     contentTop: Float = 0f,
+    /** 页眉 / 页脚占位（页坐标，含实测页码障碍）：与实体障碍同路扣除。 */
+    headerFooter: List<Rect> = emptyList(),
 ): List<NoteBubble> {
     if (noteInk.isEmpty()) return emptyList()
     val startMark = TimeSource.Monotonic.markNow()
@@ -130,9 +132,10 @@ internal fun noteBubblePlacements(
         contentBottom = contentBottom,
         bodyEm = body,
         minHeight = regionMinH,
-        // 上下边距带（2026-12-23 用户定口）：横向取版心宽，两侧角条属左右边距。
+        // 页面上下边距带（2026-12-27 用户定口）：横向取满可放批注页宽（含左右页边距）。
         contentLeft = contentLeft,
         contentRight = contentRight,
+        headerFooter = headerFooter,
     )
     val regionsMs = startMark.elapsedNow().inWholeMilliseconds
 

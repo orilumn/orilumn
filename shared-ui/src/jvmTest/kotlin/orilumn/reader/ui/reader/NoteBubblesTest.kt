@@ -2711,9 +2711,10 @@ class NoteBubblesTest {
         val m = NoteMetrics(NoteStyle.forBody(61.4f), framed = false)
         val inkTop = b.topPx + m.inkTopInset
         val inkBottom = inkTop + m.inkHeight(b.maxLines)
+        val inkRect = rect(b.leftPx, inkTop, b.leftPx + b.widthPx, inkBottom)
         assertTrue(
-            "批注的字墨迹压在底色里：${inkTop}..${inkBottom}，高亮带 $band",
-            inkBottom <= band.top + 0.5f || inkTop >= band.bottom - 0.5f,
+            "批注的字墨迹压在底色里：$inkRect，高亮带 $band，气泡=$b",
+            !inkRect.overlaps(band),
         )
     }
 

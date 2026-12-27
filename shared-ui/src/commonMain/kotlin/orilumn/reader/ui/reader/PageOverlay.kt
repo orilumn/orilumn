@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Canvas
@@ -282,9 +283,12 @@ private fun DrawScope.drawCompactNote(b: NoteBubble, style: PageOverlayStyle) {
     }
 }
 
-/** 页脚页码：`. 12 .`，右沿对齐正文右沿，竖直在下边距带里居中。 */
-internal fun DrawScope.drawPageNumberLabel(spec: PageNumberSpec, textMeasurer: TextMeasurer) {
-    val layout = textMeasurer.measure(
+private fun measurePageNumberLabel(
+    spec: PageNumberSpec,
+    textMeasurer: TextMeasurer,
+    density: Density,
+) = with(density) {
+    textMeasurer.measure(
         text = spec.text,
         style = TextStyle(
             color = Color(spec.argb),
@@ -294,6 +298,11 @@ internal fun DrawScope.drawPageNumberLabel(spec: PageNumberSpec, textMeasurer: T
         softWrap = false,
         maxLines = 1,
     )
+}
+
+/** 页脚页码：`. 12 .`，右沿对齐正文右沿，竖直在下边距带里居中。 */
+internal fun DrawScope.drawPageNumberLabel(spec: PageNumberSpec, textMeasurer: TextMeasurer) {
+    val layout = measurePageNumberLabel(spec, textMeasurer, this)
     drawText(
         layout,
         topLeft = Offset(
@@ -301,6 +310,27 @@ internal fun DrawScope.drawPageNumberLabel(spec: PageNumberSpec, textMeasurer: T
             y = size.height - spec.bottomPx - spec.linePx,
         ),
     )
+}
+
+/**
+ * 页码实际落墨的障碍矩形（页坐标）：与 [drawPageNumberLabel] 用同一个实测与左上角口径，
+ * 供空白区生成扣除（批注框不得压页码）。
+ */
+internal fun pageNumberObstacleRect(
+    spec: PageNumberSpec,
+    pageWidthPx: Float,
+    pageHeightPx: Float,
+    textMeasurer: TextMeasurer,
+    density: Density,
+): Rect? {
+    if (pageWidthPx <= 0f || pageHeightPx <= 0f) return null
+    val layout = measurePageNumberLabel(spec, textMeasurer, density)
+    val w = layout.size.width.toFloat()
+    if (w <= 0f) return null
+    val left = pageWidthPx - spec.endInsetPx - w
+    val top = pageHeightPx - spec.bottomPx - spec.linePx
+    val height = maxOf(spec.linePx, layout.size.height.toFloat())
+    return Rect(left, top, left + w, top + height)
 }
 
 /**

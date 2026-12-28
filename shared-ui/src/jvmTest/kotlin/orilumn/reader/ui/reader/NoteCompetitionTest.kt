@@ -578,4 +578,64 @@ class NoteCompetitionTest {
         assertEquals(placed.getValue(2L).rect, again.getValue(2L).rect)
         assertEquals(placed.getValue(4L).rect, again.getValue(4L).rect)
     }
+
+    @Test
+    fun `角位被同区批注往右推开时留出 1rem 引线通道`() {
+        // 真机 ch=373「这是排比句吧？」（2026-12-28）：同区里 RIGHT 批注 204 先占了左边，
+        // 右下角位 203 后到。被推开后它仍是右下角位，朝原文那一侧（左边）的 1rem 引线通道
+        // 是硬性条件，不能按最小间距 0.1em 贴着 204 站，否则通道被堵、引线只能绕成短弧。
+        val m = NoteMetrics.forBody(33.3f)
+        val area = region(id = 31, rect = Rect(635f, 1116f, 990f, 1158f), lineIndex = 23)
+        val placed204 = candidate(
+            204L,
+            Rect(659.9f, 1124.4f, 773.7f, 1157.5f),
+            side = NoteSide.RIGHT,
+            regionId = 31,
+        )
+        val corner203 = candidate(
+            203L,
+            Rect(659.9f, 1124.4f, 839.3f, 1157.5f),
+            side = NoteSide.BELOW_RIGHT,
+            regionId = 31,
+        )
+        val placed = packNoteRegion(area, listOf(claim(203L, 7, corner203)), m, listOf(placed204))
+        assertEquals(1, placed.size)
+        val rect = placed.single().rect
+        assertEquals(
+            "右下角位被推到右边后仍要留 1rem 引线通道",
+            m.preferredMargin,
+            rect.left - placed204.rect.right,
+            0.01f,
+        )
+        assertTrue("推开后仍在区内：$rect", rect.right <= area.rect.right + 0.01f)
+    }
+
+    @Test
+    fun `角位被同区批注往左推开时留出 1rem 引线通道`() {
+        // 与上一条镜像：左下角位被右边的同区批注往左推，右侧朝原文的 1rem 通道同样不能挤掉。
+        val m = NoteMetrics.forBody(33.3f)
+        val area = region(id = 32, rect = Rect(0f, 1116f, 355f, 1158f), lineIndex = 23)
+        val placed204 = candidate(
+            204L,
+            Rect(216.3f, 1124.4f, 330.1f, 1157.5f),
+            side = NoteSide.LEFT,
+            regionId = 32,
+        )
+        val corner203 = candidate(
+            203L,
+            Rect(150.7f, 1124.4f, 330.1f, 1157.5f),
+            side = NoteSide.BELOW_LEFT,
+            regionId = 32,
+        )
+        val placed = packNoteRegion(area, listOf(claim(203L, 7, corner203)), m, listOf(placed204))
+        assertEquals(1, placed.size)
+        val rect = placed.single().rect
+        assertEquals(
+            "左下角位被推到左边后仍要留 1rem 引线通道",
+            m.preferredMargin,
+            placed204.rect.left - rect.right,
+            0.01f,
+        )
+        assertTrue("推开后仍在区内：$rect", rect.left >= area.rect.left - 0.01f)
+    }
 }

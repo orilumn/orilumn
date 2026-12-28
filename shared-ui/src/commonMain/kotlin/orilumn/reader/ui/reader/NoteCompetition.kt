@@ -14,8 +14,9 @@ import kotlin.math.min
  *    优先按**原文位置关系**（原文上 → 下、左 → 右）分配空间，不按文字长短抢位（§4.1）；
  * 2. 全部放不下时，取能同时放下**最多条数**的安排；条数并列时按「批注内容长 →
  *    原文位置 → id」取舍（§4.1）；
- * 3. 框先落在自己的首选位置，撞上已放的框（按 `marginX` / `marginY`）时，
- *    沿区的排列方向推开；推不出区就淘汰，由调用方推进到自己的下一个候选（§4.2）；
+ * 3. 框先落在自己的首选位置，撞上已放的框时沿区的排列方向推开；推开后的位置仍须
+ *    符合位置规则（侧位 / 角位在出线侧对挡路框留 1rem 引线通道，其余按 `marginX` /
+ *    `marginY` 避让）；推不出区就淘汰，由调用方推进到自己的下一个候选（§4.2）；
  * 4. 排列方向（§4.2）：行侧区竖排、空行区 / 段间距区横排，宽高比接近时按货架式
  *    先横后竖；所有落位都按实际矩形避让，不按区的整块占位。
  * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）是一条独立的竞争条目，
@@ -463,7 +464,21 @@ private fun pushUp(
     return next
 }
 
-/** 横向推开：框左缘挪到冲突块右缘 + 最小间距；出区就返回 null。 */
+/**
+ * 横向推开后的间距：右 / 右上 / 右下 的引线从框左侧出去，被推到冲突块右边后，
+ * 框与冲突块之间仍须留出角位 / 侧位规定的 1rem 引线通道；左 / 左上 / 左下镜像。
+ * 正上 / 正下没有横向出线侧，仍按批注间最小间距 [NoteMetrics.marginX]。
+ */
+private fun pushGapX(candidate: NoteSlotCandidate, metrics: NoteMetrics, exitLeft: Boolean): Float {
+    val exitsSide = when (candidate.side) {
+        NoteSide.RIGHT, NoteSide.ABOVE_RIGHT, NoteSide.BELOW_RIGHT -> exitLeft
+        NoteSide.LEFT, NoteSide.ABOVE_LEFT, NoteSide.BELOW_LEFT -> !exitLeft
+        else -> false
+    }
+    return if (exitsSide) max(metrics.marginX, metrics.preferredMargin) else metrics.marginX
+}
+
+/** 横向推开：框左缘挪到冲突块右缘 + 间距；出区就返回 null。 */
 private fun pushRight(
     rect: Rect,
     candidate: NoteSlotCandidate,
@@ -471,14 +486,14 @@ private fun pushRight(
     area: Rect,
     metrics: NoteMetrics,
 ): Rect? {
-    val left = max(rect.left, hit.rect.right + metrics.marginX)
+    val left = max(rect.left, hit.rect.right + pushGapX(candidate, metrics, exitLeft = true))
     if (left <= rect.left + NOTE_GEOM_EPS) return null
     val bounds = leftBounds(candidate, rect.width, area) ?: return null
     if (left > bounds.second + NOTE_GEOM_EPS) return null
     return Rect(left, rect.top, left + rect.width, rect.bottom)
 }
 
-/** 横向往左让：框右缘挪到冲突块左缘 − 最小间距；出区就返回 null。 */
+/** 横向往左让：框右缘挪到冲突块左缘 − 间距；出区就返回 null。 */
 private fun pushLeft(
     rect: Rect,
     candidate: NoteSlotCandidate,
@@ -486,7 +501,7 @@ private fun pushLeft(
     area: Rect,
     metrics: NoteMetrics,
 ): Rect? {
-    val newLeft = min(rect.left, hit.rect.left - metrics.marginX - rect.width)
+    val newLeft = min(rect.left, hit.rect.left - pushGapX(candidate, metrics, exitLeft = false) - rect.width)
     if (newLeft >= rect.left - NOTE_GEOM_EPS) return null
     val bounds = leftBounds(candidate, rect.width, area) ?: return null
     if (newLeft < bounds.first - NOTE_GEOM_EPS) return null

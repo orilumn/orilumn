@@ -14,8 +14,13 @@ enum class FileManagerMode {
 }
 
 /** 本次调用的文件类型：由入口锁定。 */
-enum class FileManagerKind(val label: String, val extensions: Set<String>) {
-    Book("书籍", setOf("epub")),
+enum class FileManagerKind(
+    val label: String,
+    val extensions: Set<String>,
+    /** 本地导入时可选的压缩包扩展名：解开后按 [extensions] 逐本导入。 */
+    val archiveExtensions: Set<String> = emptySet(),
+) {
+    Book("书籍", setOf("epub"), setOf("zip")),
     Font("字体", setOf("ttf", "otf", "ttc", "otc")),
 }
 
@@ -199,6 +204,16 @@ interface FileManagerHost {
         replacePaths: Set<String> = emptySet(),
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): FileImportOutcome
+
+    /**
+     * 导入前把所选压缩包解开成暂存文件，返回展开后的可导入清单。
+     * 非压缩包的路径原样保留；宿主不实现时也原样返回。
+     */
+    suspend fun expandImportArchives(
+        kind: FileManagerKind,
+        paths: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<String> = paths
 
     /**
      * 导入前对照书库：把所选书籍分成「比书库新 / 比书库旧 / 未收录」三组。

@@ -11,8 +11,14 @@ fun sortFsEntries(entries: List<FsEntry>): List<FsEntry> =
 fun visibleFsEntries(entries: List<FsEntry>): List<FsEntry> = entries.filterNot { it.isHidden }
 
 /** 目录浏览只显示目录与本次调用支持的文件，不支持的文件不占一行。 */
-fun displayFsEntries(entries: List<FsEntry>, kind: FileManagerKind): List<FsEntry> =
-    visibleFsEntries(entries).filter { it.isDirectory || isSupportedFile(it.name, kind) }
+fun displayFsEntries(
+    entries: List<FsEntry>,
+    kind: FileManagerKind,
+    includeArchives: Boolean = false,
+): List<FsEntry> =
+    visibleFsEntries(entries).filter {
+        it.isDirectory || if (includeArchives) isImportableFile(it.name, kind) else isSupportedFile(it.name, kind)
+    }
 
 /**
  * 目录子树里全部受支持的文件清单（同一目录只遍历一次）。
@@ -41,7 +47,7 @@ suspend fun importableFsEntries(
     listDirectory: suspend (String) -> List<FsEntry>,
 ): List<FsEntry> {
     val out = mutableListOf<FsEntry>()
-    for (entry in displayFsEntries(entries, kind)) {
+    for (entry in displayFsEntries(entries, kind, includeArchives = true)) {
         if (!entry.isDirectory || folderFilesOf(entry.path, kind, listDirectory, cache).isNotEmpty()) out += entry
     }
     return out
@@ -64,7 +70,7 @@ suspend fun selectableFolderFilesOrNull(
     cache[directory]?.let { return it }
     val children = visibleFsEntries(listDirectory(directory))
     if (children.any { it.isDirectory }) return null
-    val files = children.filter { !it.isDirectory && isSupportedFile(it.name, kind) }.map { it.path }
+    val files = children.filter { !it.isDirectory && isImportableFile(it.name, kind) }.map { it.path }
     cache[directory] = files
     return files
 }
@@ -156,13 +162,19 @@ fun isSupportedFile(name: String, kind: FileManagerKind): Boolean {
     return ext.isNotEmpty() && ext in kind.extensions
 }
 
+/** 导入时可接受的文件：本类型扩展名，或可解包的压缩包扩展名（如书库 ZIP）。 */
+fun isImportableFile(name: String, kind: FileManagerKind): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext.isNotEmpty() && (ext in kind.extensions || ext in kind.archiveExtensions)
+}
+
 /**
  * 导入模式下所有显示出来的条目都能勾选；导出模式下没有勾选框。
  * 书/字体文件在导出模式只是展示，既不勾选也不可点击。
  */
 fun isSelectable(entry: FsEntry, request: FileManagerRequest): Boolean =
     request.mode == FileManagerMode.Import && !entry.isHidden &&
-        (entry.isDirectory || isSupportedFile(entry.name, request.kind))
+        (entry.isDirectory || isImportableFile(entry.name, request.kind))
 
 /**
  * 导入：选中的文件直接用，选中的目录取 [cache] 里已扫好的清单（没有才递归收集），
@@ -230,7 +242,7 @@ suspend fun scanFoldersForImport(
         for (entry in sortFsEntries(visibleFsEntries(listDirectory(dir)))) {
             if (entry.isDirectory) {
                 files += walk(entry.path)
-            } else if (isSupportedFile(entry.name, kind)) {
+            } else if (isImportableFile(entry.name, kind)) {
                 files += entry.path
             }
         }

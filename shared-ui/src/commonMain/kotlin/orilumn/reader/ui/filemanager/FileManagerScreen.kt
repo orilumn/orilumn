@@ -168,7 +168,7 @@ fun FileManagerScreen(
         val listed = sortFsEntries(
             if (stack.isEmpty()) host.roots() else host.listDirectory(stack.last()),
         )
-        val shown = displayFsEntries(listed, request.kind)
+        val shown = displayFsEntries(listed, request.kind, includeArchives = request.mode == FileManagerMode.Import)
         entries = when {
             // 导出时所有目录都保留，文件只留本次类型，作为可导出内容展示。
             request.mode == FileManagerMode.Export -> shown
@@ -303,7 +303,7 @@ fun FileManagerScreen(
                 picked.size,
             )
             // 目录清单在列目录时已经备好，这里通常只是把清单拼起来，不会真的再扫。
-            val files = collectImportFiles(
+            val collected = collectImportFiles(
                 picked,
                 entries,
                 request.kind,
@@ -312,6 +312,13 @@ fun FileManagerScreen(
                     updateOperation(FileManagerCopy.collectingSelected(done, total), done, total)
                 },
             ) { dir -> host.listDirectory(dir) }
+            if (collected.isEmpty()) {
+                finishOperation(FileManagerCopy.NOTHING_TO_IMPORT, failed = true, closeManager = false)
+                return@launch
+            }
+            val files = host.expandImportArchives(request.kind, collected, onProgress = { done, total ->
+                updateOperation(FileManagerCopy.expandingArchives(done, total), done, total)
+            })
             if (files.isEmpty()) {
                 finishOperation(FileManagerCopy.NOTHING_TO_IMPORT, failed = true, closeManager = false)
                 return@launch
@@ -490,7 +497,10 @@ fun FileManagerScreen(
             prompt = prompt,
             p = p,
             panel = panel,
-            onCancel = { importPrompt = null },
+            onCancel = {
+                importPrompt?.files?.forEach { host.deleteTempUpload(it) }
+                importPrompt = null
+            },
             onImportAll = {
                 importPrompt = null
                 val current = stack.lastOrNull().orEmpty()

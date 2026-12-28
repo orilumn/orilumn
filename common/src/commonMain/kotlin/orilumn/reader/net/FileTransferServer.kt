@@ -1,6 +1,7 @@
 package orilumn.reader.net
 
 import orilumn.reader.io.Logger
+import orilumn.reader.io.extractArchiveFiles
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
@@ -43,7 +44,6 @@ import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
-import okio.openZip
 import okio.use
 
 /** Wi-Fi 页可下载的一条源文件（书或字体），id 只在本服务内解释。 */
@@ -857,46 +857,10 @@ class FileTransferServer(
         archive: okio.Path,
         allowedExtensions: Set<String>,
         uploadDir: okio.Path,
-    ): List<TransferStagedItem> {
-        val fs = FileSystem.SYSTEM
-        val created = mutableListOf<okio.Path>()
-        try {
-            val zip = fs.openZip(archive)
-            val out = mutableListOf<TransferStagedItem>()
-            for (entry in zip.listRecursively("/".toPath())) {
-                val meta = zip.metadataOrNull(entry) ?: continue
-                if (meta.isDirectory) continue
-                val rawPath = entry.toString()
-                val name = entry.name
-                if (name.startsWith("._") || rawPath.split('/').any { it == "__MACOSX" }) continue
-                val entryExt = name.substringAfterLast('.', "").lowercase()
-                if (entryExt !in allowedExtensions) continue
-                val safe = FontUploadServer.sanitizeFileName(name)
-                if (safe.isBlank()) continue
-                val target = uniqueTarget(safe, allowedExtensions)
-                val source = zip.source(entry).buffer()
-                val sink = fs.sink(target).buffer()
-                try {
-                    val buf = ByteArray(STREAM_BUF)
-                    while (true) {
-                        val n = source.read(buf)
-                        if (n < 0) break
-                        if (n > 0) sink.write(buf, 0, n)
-                    }
-                } finally {
-                    runCatching { source.close() }
-                    runCatching { sink.close() }
-                }
-                created += target
-                val bytes = fs.metadataOrNull(target)?.size ?: 0L
-                out += TransferStagedItem(path = target.toString(), name = target.name, sizeBytes = bytes)
-            }
-            return out
-        } catch (e: Throwable) {
-            created.forEach { runCatching { fs.delete(it) } }
-            throw e
+    ): List<TransferStagedItem> =
+        extractArchiveFiles(archive.toString(), uploadDir.toString(), allowedExtensions).map {
+            TransferStagedItem(path = it.path, name = it.name, sizeBytes = it.sizeBytes)
         }
-    }
 
     private fun uniqueTarget(sanitized: String, extensions: Set<String>): okio.Path {
         val fs = FileSystem.SYSTEM

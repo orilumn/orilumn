@@ -70,7 +70,7 @@ fun FileManagerHost.createTransferServer(
                 // 书库页标题沿用读者熟悉的“书库”，字体页直接叫“字体”。
                 label = if (kind == FileManagerKind.Book) "书库" else kind.label,
                 extensions = kind.extensions,
-                archiveExtensions = if (kind == FileManagerKind.Book) setOf("zip") else emptySet(),
+                archiveExtensions = kind.archiveExtensions,
                 uploadEnabled = true,
                 categories = kind == FileManagerKind.Book,
                 itemUnit = if (kind == FileManagerKind.Book) "本" else "个",

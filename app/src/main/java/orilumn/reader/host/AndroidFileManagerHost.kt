@@ -29,6 +29,7 @@ import orilumn.reader.data.font.preferredFace
 import orilumn.reader.data.font.weightSummary
 import orilumn.reader.data.font.FontRepository
 import orilumn.reader.io.Logger
+import orilumn.reader.io.extractArchiveFiles
 import orilumn.reader.net.TransferDownloadStage
 import orilumn.reader.ui.filemanager.CoverLoader
 import orilumn.reader.ui.filemanager.FileExportOutcome
@@ -246,6 +247,32 @@ class AndroidFileManagerHost(
         if (fingerprintCache.size >= 512) fingerprintCache.clear()
         fingerprintCache[identity] = fp
         return fp
+    }
+
+    override suspend fun expandImportArchives(
+        kind: FileManagerKind,
+        paths: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (kind.archiveExtensions.isEmpty()) {
+            onProgress(paths.size, paths.size)
+            return@withContext paths
+        }
+        val out = mutableListOf<String>()
+        val dir = transferTempDir()
+        paths.forEachIndexed { index, path ->
+            val ext = path.substringAfterLast('.', "").lowercase()
+            if (ext in kind.archiveExtensions) {
+                val extracted = runCatching {
+                    extractArchiveFiles(path, dir, kind.extensions)
+                }.getOrDefault(emptyList())
+                extracted.forEach { out += it.path }
+            } else {
+                out += path
+            }
+            onProgress(index + 1, paths.size)
+        }
+        out
     }
 
     override suspend fun inspectImport(

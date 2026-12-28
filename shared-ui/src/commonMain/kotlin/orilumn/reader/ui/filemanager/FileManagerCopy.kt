@@ -53,6 +53,8 @@ object FileManagerCopy {
 
     fun collectingSelected(done: Int, total: Int) = "正在整理所选内容（$done/$total）"
 
+    fun expandingArchives(done: Int, total: Int) = "正在解压压缩包（$done/$total）"
+
     fun checkingLibrary(done: Int, total: Int) = "正在检查书库（$done/$total）"
 
     fun exportChecking(done: Int, total: Int) = "正在检查目标文件（$done/$total）"

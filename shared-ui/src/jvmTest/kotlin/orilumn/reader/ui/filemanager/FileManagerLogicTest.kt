@@ -31,6 +31,35 @@ class FileManagerLogicTest {
     }
 
     @Test
+    fun `本地导入书籍接受ZIP压缩包但不影响导出与字体`() = runBlocking {
+        assertTrue(isImportableFile("书库.ZIP", FileManagerKind.Book))
+        assertTrue(isImportableFile("book.epub", FileManagerKind.Book))
+        assertFalse(isImportableFile("readme.txt", FileManagerKind.Book))
+        assertFalse(isImportableFile("font.zip", FileManagerKind.Font))
+        val zip = FsEntry("书库.zip", "/书库.zip", false)
+        val import = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book)
+        val export = FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, listOf("1"))
+        assertTrue(isSelectable(zip, import))
+        assertFalse(isSelectable(zip, export))
+        assertFalse(displayFsEntries(listOf(zip), FileManagerKind.Book).contains(zip))
+        assertTrue(displayFsEntries(listOf(zip), FileManagerKind.Book, includeArchives = true).contains(zip))
+        val tree = mapOf("/z" to listOf(FsEntry("书库.zip", "/z/书库.zip", false)))
+        assertEquals(
+            listOf("/z/书库.zip"),
+            scanFoldersForImport(listOf("/z"), FileManagerKind.Book, { tree[it].orEmpty() }),
+        )
+        val dirs = listOf(FsEntry("z", "/z", true))
+        assertEquals(
+            listOf("z"),
+            importableFsEntries(dirs, FileManagerKind.Book) { tree[it].orEmpty() }.map { it.name },
+        )
+        assertEquals(
+            listOf("/z/书库.zip"),
+            selectableFolderFilesOrNull("/z", FileManagerKind.Book, listDirectory = { tree[it].orEmpty() }),
+        )
+    }
+
+    @Test
     fun `导入时文件和目录都能勾选`() {
         val file = FsEntry("a.epub", "/a.epub", false)
         val other = FsEntry("cover.jpg", "/cover.jpg", false)

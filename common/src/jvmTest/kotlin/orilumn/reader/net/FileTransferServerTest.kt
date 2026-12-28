@@ -7,7 +7,9 @@ import org.junit.Test
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.io.ByteArrayInputStream
 import java.nio.file.Files
+import java.util.zip.ZipInputStream
 
 class FileTransferServerTest {
 
@@ -19,6 +21,17 @@ class FileTransferServerTest {
             val code = c.responseCode
             val body = (if (code < 400) c.inputStream else c.errorStream)
                 ?.bufferedReader()?.readText().orEmpty()
+            code to body
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun getBytes(port: Int, path: String): Pair<Int, ByteArray> {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        return try {
+            val code = c.responseCode
+            val body = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
             code to body
         } finally {
             c.disconnect()
@@ -124,7 +137,11 @@ class FileTransferServerTest {
             // 页面用沙箱 iframe 直接发起原生下载，既避开浏览器的「不安全下载」拦截，也不先缓冲整本书。
             assertTrue(body.contains("/api/dl-helper"))
             assertTrue(body.contains("downloadSelectedItems"))
-            assertTrue(body.contains("正在下载 "))
+            assertTrue(body.contains("showDirectoryPicker"))
+            assertTrue(body.contains("downloadZip"))
+            assertTrue(body.contains("下载完成"))
+            assertFalse(body.contains("已开始下载"))
+            assertFalse(body.contains("请在保存窗口选择目标文件夹"))
             // 下载/导入进度与结果都在进度弹窗里，不再写到操作栏的状态文字。
             assertTrue(body.contains("id=\"progressPanel\""))
             assertTrue(body.contains("id=\"progressFill\""))
@@ -156,6 +173,22 @@ class FileTransferServerTest {
             val disposition = contentDisposition(port, "/download/a1")
             assertTrue(disposition, disposition.contains("filename*=UTF-8''%E4%B9%A6%E5%90%8D.epub"))
             assertTrue(disposition, disposition.contains("filename=\"download.epub\""))
+
+            val (batchCode, batchJob) = post(
+                port,
+                "/api/download-batch?kind=default",
+                """{"token":"zip1","ids":["a1"]}""".toByteArray(),
+            )
+            assertEquals(200, batchCode)
+            assertTrue(batchJob.contains("\"total\":1"))
+            val (zipCode, zipBytes) = getBytes(port, "/download-batch/zip1?kind=default")
+            assertEquals(200, zipCode)
+            assertEquals(listOf<Byte>(0x50, 0x4B, 0x03, 0x04), zipBytes.take(4))
+            val unzipped = ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+                assertEquals("书名.epub", zis.nextEntry?.name)
+                zis.readBytes()
+            }
+            assertEquals(listOf<Byte>(7, 8, 9), unzipped.map { it.toInt().toByte() })
         } finally {
             server.stop()
         }
@@ -230,7 +263,7 @@ class FileTransferServerTest {
             assertTrue(body.contains("box-shadow:0 0 0 2px var(--accent)"))
             assertTrue(body.contains("clampGridMeta"))
             assertTrue(body.contains("-webkit-line-clamp:3"))
-            assertFalse(body.contains("/download-batch"))
+            assertTrue(body.contains("/api/download-batch"))
             assertTrue(body.contains("'/download/'+encodeURIComponent(item.id)"))
             assertTrue(body.contains("showProgress('下载'"))
             assertTrue(body.contains("finishProgress('下载'"))

@@ -19,6 +19,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.delay
@@ -111,8 +112,15 @@ class FileTransferServer(
 
     private val tag = "Orilumn.Wifi"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    /** 长任务进度快照：浏览器用本轮生成的 token 轮询，任务结束后立即移除。 */
+    /** 长任务进度快照：浏览器用本轮生成的 token 轮询。 */
     private val progressStates = MutableStateFlow<Map<String, TransferProgress>>(emptyMap())
+    /** 批量下载任务：token -> 本轮要打包的条目 id。 */
+    private val batchJobs = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    private val crcTable = IntArray(256) { n ->
+        var c = n
+        repeat(8) { c = if (c and 1 != 0) 0xEDB88320.toInt() xor (c ushr 1) else c ushr 1 }
+        c
+    }
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
     /** 生产入口：绑定 0.0.0.0 的 [PORT] 起连续端口，返回电脑侧可开的 `"ip:port"`。 */
@@ -249,6 +257,70 @@ class FileTransferServer(
                 val snapshot = progressStates.value[token] ?: TransferProgress()
                 call.respondText(json.encodeToString(snapshot), ContentType.Application.Json)
             }
+            post("/api/download-batch") {
+                val scope = call.scope()
+                val req = runCatching { json.decodeFromString<TransferBatchRequest>(call.receiveText()) }
+                    .getOrDefault(TransferBatchRequest())
+                val token = req.token.trim()
+                if (token.isEmpty()) {
+                    call.respondText(
+                        "{\"error\":\"缺少下载任务标识\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+                val catalog = scope.listDownloads().associateBy { it.id }
+                val ids = req.ids.map { it.trim() }.filter { it in catalog }.distinct()
+                if (ids.isEmpty()) {
+                    call.respondText(
+                        "{\"error\":\"没有可下载的条目\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+                batchJobs.update { it + (token to ids) }
+                call.respondText(
+                    json.encodeToString(TransferProgress(done = 0, total = ids.size)),
+                    ContentType.Application.Json,
+                )
+            }
+            get("/download-batch/{token}") {
+                val scope = call.scope()
+                val token = call.parameters["token"].orEmpty()
+                val ids = batchJobs.value[token]
+                if (ids.isNullOrEmpty()) {
+                    call.respondText("下载任务不存在或已过期", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                val catalog = scope.listDownloads().associateBy { it.id }
+                val entries = ids.mapNotNull { id -> catalog[id] }
+                if (entries.isEmpty()) {
+                    batchJobs.update { it - token }
+                    call.respondText("没有可下载的条目", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                val zipName = "${scope.kind.label}.zip"
+                val encoded = encodeFileName(zipName)
+                val fallback = asciiFallbackName(zipName, "zip")
+                call.response.header(
+                    "Content-Disposition",
+                    "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
+                )
+                call.respondBytesWriter(
+                    contentType = ContentType.Application.OctetStream,
+                    status = HttpStatusCode.OK,
+                    contentLength = null,
+                ) {
+                    try {
+                        flush()
+                        writeZip(scope, entries, this)
+                    } finally {
+                        batchJobs.update { it - token }
+                    }
+                }
+            }
             post("/api/inspect") {
                 val scope = call.scope()
                 if (!scope.kind.uploadEnabled) {
@@ -350,17 +422,19 @@ class FileTransferServer(
                     "Content-Disposition",
                     "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
                 )
-                // 先把响应头发出去，浏览器立刻弹出保存位置，再去做修订导出等“处理”，
-                // 不用等整份文件（或整批文件）处理完才让读者选目录。
-                // 长度因此未知，按块流式直出即可；大文件不占整份内存。
+                // 带上真实长度，浏览器才能显示原生下载进度；大文件不占整份内存。
+                val path = runCatching { scope.readDownload(meta.id) }.getOrNull()
+                if (path == null) {
+                    call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                val size = runCatching { FileSystem.SYSTEM.metadata(path.toPath()).size }.getOrNull()
+                if (size != null) call.response.header("Content-Length", size.toString())
                 call.respondBytesWriter(
                     contentType = ContentType.Application.OctetStream,
                     status = HttpStatusCode.OK,
-                    contentLength = null,
+                    contentLength = size,
                 ) {
-                    flush()
-                    val path = runCatching { scope.readDownload(meta.id) }.getOrNull()
-                        ?: return@respondBytesWriter
                     val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
                     try {
                         val buf = ByteArray(STREAM_BUF)
@@ -407,6 +481,120 @@ class FileTransferServer(
             }
         }
         return size
+    }
+
+    /** 流式写出无压缩 ZIP（store），边读边写，不把整批书读进内存。 */
+    private suspend fun writeZip(
+        scope: TransferScope,
+        entries: List<TransferFile>,
+        out: ByteWriteChannel,
+    ) {
+        var bytesWritten = 0L
+        val central = ArrayList<ZipCentralEntry>()
+        for (meta in entries) {
+            val path = runCatching { scope.readDownload(meta.id) }.getOrNull()
+                ?: throw IllegalStateException("文件不存在：${meta.fileName}")
+            val name = meta.fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "download" }
+            val nameBytes = name.encodeToByteArray()
+            val offset = bytesWritten
+            // 先过一遍算出 CRC 与长度，再写标准 store 条目（不带 data descriptor，
+            // 兼容 Windows/Java 等只接受 deflated 数据描述符的解压器）。
+            var crc = 0
+            var size = 0L
+            runCatching {
+                val check = FileSystem.SYSTEM.source(path.toPath()).buffer()
+                try {
+                    val buf = ByteArray(STREAM_BUF)
+                    while (true) {
+                        val n = check.read(buf)
+                        if (n < 0) break
+                        if (n > 0) {
+                            crc = crc32Update(crc, buf, n)
+                            size += n
+                        }
+                    }
+                } finally {
+                    runCatching { check.close() }
+                }
+            }
+            val local = ByteArray(30 + nameBytes.size)
+            local.putLe32(0, 0x04034b50L)
+            local.putLe16(4, 20)
+            local.putLe16(6, 0x0800)
+            local.putLe16(8, 0)
+            local.putLe16(10, 0)
+            local.putLe16(12, 0x21)
+            local.putLe32(14, crc.toLong() and 0xFFFFFFFFL)
+            local.putLe32(18, size)
+            local.putLe32(22, size)
+            local.putLe16(26, nameBytes.size)
+            local.putLe16(28, 0)
+            nameBytes.copyInto(local, 30)
+            out.writeFully(local, 0, local.size)
+            bytesWritten += local.size
+
+            runCatching {
+                val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
+                try {
+                    val buf = ByteArray(STREAM_BUF)
+                    while (true) {
+                        val n = source.read(buf)
+                        if (n < 0) break
+                        if (n > 0) {
+                            out.writeFully(buf, 0, n)
+                            bytesWritten += n
+                        }
+                    }
+                } finally {
+                    runCatching { source.close() }
+                }
+            }
+            central += ZipCentralEntry(nameBytes, crc, size, offset)
+        }
+        val cdOffset = bytesWritten
+        var cdSize = 0L
+        for (e in central) {
+            val h = ByteArray(46 + e.name.size)
+            h.putLe32(0, 0x02014b50L)
+            h.putLe16(4, 20)
+            h.putLe16(6, 20)
+            h.putLe16(8, 0x0800)
+            h.putLe16(10, 0)
+            h.putLe16(12, 0)
+            h.putLe16(14, 0x21)
+            h.putLe32(16, e.crc.toLong() and 0xFFFFFFFFL)
+            h.putLe32(20, e.size)
+            h.putLe32(24, e.size)
+            h.putLe16(28, e.name.size)
+            h.putLe16(30, 0)
+            h.putLe16(32, 0)
+            h.putLe16(34, 0)
+            h.putLe16(36, 0)
+            h.putLe32(38, 0L)
+            h.putLe32(42, e.offset)
+            e.name.copyInto(h, 46)
+            out.writeFully(h, 0, h.size)
+            cdSize += h.size
+            bytesWritten += h.size
+        }
+        val end = ByteArray(22)
+        end.putLe32(0, 0x06054b50L)
+        end.putLe16(4, 0)
+        end.putLe16(6, 0)
+        end.putLe16(8, central.size)
+        end.putLe16(10, central.size)
+        end.putLe32(12, cdSize)
+        end.putLe32(16, cdOffset)
+        end.putLe16(20, 0)
+        out.writeFully(end, 0, end.size)
+    }
+
+    private fun crc32Update(prev: Int, data: ByteArray, len: Int): Int {
+        var c = prev.inv()
+        for (i in 0 until len) {
+            c = crcTable[(c xor (data[i].toInt() and 0xFF)) and 0xFF] xor (c ushr 8)
+        }
+        return c.inv()
     }
 
     private suspend fun page(): String {
@@ -585,7 +773,7 @@ class FileTransferServer(
             function setProgressBar(done,total){
               const ratio=total>0?Math.max(0,Math.min(1,done/total)):0;
               progressFill.style.width=Math.round(ratio*100)+'%';
-              progressCount.textContent=total>0?(Math.min(done,total)+'/'+total):'';
+              progressCount.textContent=total>0?(Math.floor(Math.min(done,total))+'/'+total):'';
               progressPct.textContent=Math.round(ratio*100)+'%';
             }
             function showProgress(title,step,done,total){
@@ -629,7 +817,7 @@ class FileTransferServer(
                 if(stopped) return;
                 try{
                   const r=await fetch('/api/progress?token='+encodeURIComponent(token));
-                  if(r.ok){ const d=await r.json(); onUpdate(Number(d.done||0),Number(d.total||0)); }
+                  if(r.ok){ const d=await r.json(); onUpdate(Number(d.done||0),Number(d.total||0),d); }
                 }catch(e){}
                 if(!stopped) setTimeout(tick,200);
               }
@@ -637,10 +825,11 @@ class FileTransferServer(
               return function(){ stopped=true; };
             }
             // ---- 下载 ----
-            // 每本书单独下载，不打包成 ZIP（读者拿到后不用再解压）。
-            // 由浏览器自己下载：响应一到就弹保存位置/开始下载，页面不再把整本书读进内存等待。
-            // Chromium 会把局域网 HTTP 下载当成「不安全下载」拦掉，所以交给 sandbox iframe
-            // 以不透明源发起；其他浏览器直接用原生 <a download>。
+            // 单选：直接交给浏览器下载原文件（弹保存窗口，下载进度/取消都由浏览器负责）。
+            // 多选：支持 File System Access API（HTTPS / localhost 下的 Chromium）时先选目标文件夹，
+            // 由页面逐本写入并用进度弹窗显示，完成后明确提示下载完成；
+            // 局域网 HTTP 拿不到文件夹授权时，服务端流式打包成一个 ZIP，由浏览器原生下载。
+            // Chromium 会把局域网 HTTP 下载当成「不安全下载」拦掉，所以原生下载交给 sandbox iframe 以不透明源发起。
             var dlFrame=null, dlHelper=null, dlReady=false, dlBusy=false;
             function isChromium(){
               return /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent);
@@ -678,27 +867,80 @@ class FileTransferServer(
               }
               nativeDownload(url,fileName);
             }
+            async function downloadIntoDirectory(k,items,unit,dir){
+              showProgress('下载','准备下载（0/'+items.length+'）',0,items.length);
+              let ok=0; const failed=[];
+              for(let i=0;i<items.length;i++){
+                const item=items[i], name=itemFileName(item);
+                const step='正在下载（'+(i+1)+'/'+items.length+'）：'+itemLabel(item);
+                updateProgress(step,i,items.length);
+                let writable=null;
+                try{
+                  const res=await fetch('/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(k));
+                  if(!res.ok) throw new Error('HTTP '+res.status);
+                  const total=Number(res.headers.get('Content-Length')||0);
+                  const handle=await dir.getFileHandle(name,{create:true});
+                  writable=await handle.createWritable();
+                  let loaded=0;
+                  if(res.body && res.body.getReader){
+                    const reader=res.body.getReader();
+                    while(true){
+                      const chunk=await reader.read();
+                      if(chunk.done) break;
+                      await writable.write(chunk.value);
+                      loaded+=chunk.value.length;
+                      const frac=total>0?Math.min(loaded/total,1):0;
+                      updateProgress(step,i+frac,items.length);
+                    }
+                  }else{
+                    const buf=await res.arrayBuffer();
+                    await writable.write(buf);
+                  }
+                  await writable.close(); writable=null;
+                  ok++;
+                  updateProgress(step,i+1,items.length);
+                }catch(e){
+                  if(writable){ try{ await writable.abort(); }catch(_){} }
+                  failed.push(name+' '+(e&&e.message?e.message:e));
+                }
+              }
+              if(!ok) finishProgress('下载','下载失败：'+(failed[0]||'无法写入文件'),true);
+              else if(failed.length) finishProgress('下载','下载完成：'+ok+' '+unit+'，失败 '+failed.length+' '+unit,true);
+              else finishProgress('下载','下载完成：'+ok+' '+unit,false);
+            }
+            async function downloadZip(k,items){
+              const token=newProgressToken();
+              const pr=await fetch('/api/download-batch?kind='+encodeURIComponent(k),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:token,ids:items.map(x=>String(x.id))})});
+              const pdata=await pr.json().catch(function(){return {}});
+              if(!pr.ok) throw new Error(pdata.error||('HTTP '+pr.status));
+              await triggerDownload('/download-batch/'+encodeURIComponent(token)+'?kind='+encodeURIComponent(k),currentKind().label+'.zip');
+            }
             async function downloadSelectedItems(){
               if(dlBusy) return;
               const items=filtered().filter(x=>selectedIds.has(String(x.id)) && x.downloadable!==false);
-              if(!items.length){ finishProgress('下载','没有可下载的条目',true); return; }
+              if(!items.length){ setMsg('没有可下载的条目','bad'); return; }
               const k=kind, unit=itemUnit(k);
               dlBusy=true;
-              showProgress('下载','正在下载 1/'+items.length+'：'+itemLabel(items[0]),0,items.length);
               try{
-                for(let i=0;i<items.length;i++){
-                  const item=items[i];
-                  updateProgress('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(item),i,items.length);
-                  await triggerDownload(
-                    '/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(k),
-                    itemFileName(item)
-                  );
-                  updateProgress('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(item),i+1,items.length);
-                  if(i<items.length-1) await new Promise(function(r){setTimeout(r,300);});
+                if(items.length===1){
+                  await triggerDownload('/download/'+encodeURIComponent(items[0].id)+'?kind='+encodeURIComponent(k),itemFileName(items[0]));
+                  return;
                 }
-                finishProgress('下载','已开始下载 '+items.length+' '+unit,false);
+                if(typeof window.showDirectoryPicker==='function'){
+                  let dir=null;
+                  try{
+                    dir=await window.showDirectoryPicker({mode:'readwrite'});
+                  }catch(e){
+                    if(e&&e.name==='AbortError') return;
+                    setMsg('无法选择目标文件夹：'+(e&&e.message?e.message:e),'bad');
+                    return;
+                  }
+                  await downloadIntoDirectory(k,items,unit,dir);
+                  return;
+                }
+                await downloadZip(k,items);
               }catch(e){
-                finishProgress('下载','下载失败：'+(e&&e.message?e.message:e),true);
+                setMsg('下载失败：'+(e&&e.message?e.message:e),'bad');
               }finally{
                 dlBusy=false;
               }
@@ -913,6 +1155,7 @@ class FileTransferServer(
             document.addEventListener('click',()=>tagMenu.classList.remove('open'));
             tagMenu.onclick=(e)=>e.stopPropagation();
             renderKindTabs(); renderTagMenu(); syncKindControls(); render();
+            if(isChromium()) ensureHelper();
             // 内嵌的 initial 只是首帧数据：页面一到就再拉一次实时书库，
             // 应用内导入的新书在浏览器刷新/切回标签页后立即出现。
             refresh();
@@ -1091,4 +1334,23 @@ class FileTransferServer(
             return if (ascii.substringBeforeLast('.', "").isNotBlank()) ascii else "download.$ext"
         }
     }
+}
+
+private data class ZipCentralEntry(
+    val name: ByteArray,
+    val crc: Int,
+    val size: Long,
+    val offset: Long,
+)
+
+private fun ByteArray.putLe16(offset: Int, value: Int) {
+    this[offset] = (value and 0xFF).toByte()
+    this[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+}
+
+private fun ByteArray.putLe32(offset: Int, value: Long) {
+    this[offset] = (value and 0xFF).toByte()
+    this[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+    this[offset + 2] = ((value ushr 16) and 0xFF).toByte()
+    this[offset + 3] = ((value ushr 24) and 0xFF).toByte()
 }

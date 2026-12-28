@@ -106,6 +106,13 @@ data class TransferProgress(
     val total: Int = 0,
 )
 
+/** 浏览器批量下载：先登记本轮任务与条目，再发起一次 ZIP 下载。 */
+@Serializable
+data class TransferBatchRequest(
+    val token: String = "",
+    val ids: List<String> = emptyList(),
+)
+
 @Serializable
 data class TransferImportRequest(
     /** 要导入的暂存文件路径。 */

@@ -2,6 +2,7 @@ package orilumn.reader.ui.filemanager
 
 import androidx.compose.ui.graphics.ImageBitmap
 import orilumn.reader.data.epub.ImportDecision
+import orilumn.reader.net.TransferDownloadStage
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
@@ -250,6 +251,16 @@ interface FileManagerHost {
     suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String?
 
     /**
+     * 准备下载/打包用的源文件路径，并上报准备阶段进度（如烘焙修订、重打包）。
+     * 宿主未实现时退回 [sourcePath]。
+     */
+    suspend fun prepareSource(
+        request: FileManagerRequest,
+        sourceId: String,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit = { _, _, _ -> },
+    ): String? = sourcePath(request, sourceId)
+
+    /**
      * 流式写出下载内容：按块交给 [emit]，不必先落一份完整文件。
      * 默认把 [sourcePath] 指向的产品按块读出；需要边打包边发的宿主（如书籍导出）可覆写。
      */
@@ -257,15 +268,23 @@ interface FileManagerHost {
         request: FileManagerRequest,
         sourceId: String,
         emit: (ByteArray) -> Unit,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit = { _, _, _ -> },
     ): Boolean {
         val path = sourcePath(request, sourceId) ?: return false
         val source = runCatching { FileSystem.SYSTEM.source(path.toPath()).buffer() }.getOrNull() ?: return false
+        val total = runCatching { FileSystem.SYSTEM.metadataOrNull(path.toPath())?.size ?: 0L }.getOrDefault(0L)
+        var done = 0L
+        onProgress(TransferDownloadStage.Copy, 0, total)
         try {
             val buf = ByteArray(256 * 1024)
             while (true) {
                 val n = source.read(buf)
                 if (n < 0) break
-                if (n > 0) emit(buf.copyOf(n))
+                if (n > 0) {
+                    emit(buf.copyOf(n))
+                    done += n
+                    onProgress(TransferDownloadStage.Copy, done, total)
+                }
             }
         } catch (e: Exception) {
             return false

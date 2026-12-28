@@ -4,6 +4,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import orilumn.reader.net.TransferDownloadStage
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -41,6 +42,7 @@ class TransferServerRequestTest {
                 request: FileManagerRequest,
                 sourceId: String,
                 emit: (ByteArray) -> Unit,
+                onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
             ): Boolean {
                 requests += request
                 emit(byteArrayOf(1, 2, 3))

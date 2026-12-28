@@ -46,6 +46,13 @@ import orilumn.reader.io.Logger
  */
 object BookEpubExporter {
 
+    /** 导出处理阶段：准备元数据、烘焙修订章节、重打包写入。 */
+    enum class Progress {
+        Prepare,
+        Bake,
+        Package,
+    }
+
     /**
      * @param sourcePath 书库里的原始 EPUB（只读）
      * @param outputPath 导出副本的落盘路径
@@ -70,15 +77,19 @@ object BookEpubExporter {
         revisionRemoved: List<DeletedRevision> = emptyList(),
         bakeRevisions: Boolean = false,
         derivedAtMillis: Long = 0L,
+        onProgress: (Progress, Long, Long) -> Unit = { _, _, _ -> },
     ): Boolean {
         if (!hasExportContent(annotations, removed, bookmarks, bookmarkRemoved, settings, revisions, revisionRemoved)) {
             return false
         }
         return runCatching {
+            onProgress(Progress.Prepare, 0, 1)
             ZipEpubResourceReader(sourcePath).use { reader ->
                 val book = EpubParser().parse(reader)
                 val baked = if (bakeRevisions && revisions.isNotEmpty()) {
-                    val result = bakeChapters(reader, book, revisions)
+                    val result = bakeChapters(reader, book, revisions) { done, total ->
+                        onProgress(Progress.Bake, done.toLong(), total.toLong())
+                    }
                     if (result.failed.isEmpty() && result.chapters.isNotEmpty()) {
                         result.chapters
                     } else {
@@ -100,6 +111,10 @@ object BookEpubExporter {
                     settings, revisions, revisionRemoved,
                     bake = bake,
                 )
+                onProgress(Progress.Prepare, 1, 1)
+                val packageProgress = { done: Int, total: Int ->
+                    onProgress(Progress.Package, done.toLong(), total.toLong())
+                }
                 if (bake) {
                     val marker = derivedMarkerXml(book.uid, derivedAtMillis)
                     EpubZipWriter.write(
@@ -114,6 +129,7 @@ object BookEpubExporter {
                             }
                         },
                         additions = mapOf(ANNOTATION_ATTACHMENT_ENTRY to attachment),
+                        onProgress = packageProgress,
                     )
                 } else {
                     EpubZipWriter.write(
@@ -123,6 +139,7 @@ object BookEpubExporter {
                             if (normalizedName == attachmentNormalized) attachment else null
                         },
                         additions = mapOf(ANNOTATION_ATTACHMENT_ENTRY to attachment),
+                        onProgress = packageProgress,
                     )
                 }
                 true
@@ -143,12 +160,16 @@ object BookEpubExporter {
         reader: ZipEpubResourceReader,
         book: EpubBook,
         revisions: List<TextRevision>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): BakedChapters {
         val out = LinkedHashMap<String, ByteArray>()
         val failed = ArrayList<Int>()
         val converter = HtmlTreeConverter(preserveSource = true)
         val layouter = BoxChapterLayouter()
-        for ((chapter, chapterRevisions) in revisions.groupBy { it.chapter }) {
+        val grouped = revisions.groupBy { it.chapter }
+        onProgress(0, grouped.size)
+        var index = 0
+        for ((chapter, chapterRevisions) in grouped) {
             val href = book.spine.getOrNull(chapter)?.href ?: continue
             val ok = runCatching {
                 val xhtml = reader.readText(href) ?: return@runCatching false
@@ -189,6 +210,8 @@ object BookEpubExporter {
                 false
             }
             if (!ok) failed += chapter
+            index++
+            onProgress(index, grouped.size)
         }
         return BakedChapters(out, failed)
     }

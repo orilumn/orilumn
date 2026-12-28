@@ -60,6 +60,14 @@ data class TransferKindMeta(
     val deletable: Boolean = false,
 )
 
+/** 流式导出进度阶段：准备、烘焙修订、重打包、直接读取原文件。 */
+enum class TransferDownloadStage {
+    Prepare,
+    Bake,
+    Package,
+    Copy,
+}
+
 /** 一类内容的列表、下载、导入回调；由平台壳按类型装配。 */
 class TransferScope(
     val kind: TransferKind,
@@ -70,8 +78,21 @@ class TransferScope(
     /** 可下载条目；用于 `/download` 校验 id 与取文件名。 */
     val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
     val readDownload: suspend (String) -> String? = { null },
+    /** 按源 id 准备可读取的文件路径并上报准备阶段进度（如烘焙修订、重打包）；null 时退回 [readDownload]。 */
+    val prepareDownload: (
+        suspend (
+            id: String,
+            onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
+        ) -> String?
+    )? = null,
     /** 流式下载：按块发出内容，返回 false 表示条目不存在或失败；null 时退回 [readDownload]。 */
-    val streamDownload: (suspend (id: String, emit: (ByteArray) -> Unit) -> Boolean)? = null,
+    val streamDownload: (
+        suspend (
+            id: String,
+            emit: (ByteArray) -> Unit,
+            onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
+        ) -> Boolean
+    )? = null,
     val inspectUploads: suspend (List<String>, (Int, Int) -> Unit) -> List<TransferInspectItem> =
         { _, _ -> emptyList() },
     val importUploads: suspend (List<String>, List<String>, (Int, Int) -> Unit) -> TransferImportResult =
@@ -112,11 +133,26 @@ data class TransferProgress(
     val total: Int = 0,
 )
 
-/** 浏览器批量下载：先登记本轮任务与条目，再发起一次 ZIP 下载。 */
+/** 浏览器轮询下载准备状态：preparing = 正在处理，ready = 可交给浏览器下载，failed = 失败。 */
 @Serializable
-data class TransferBatchRequest(
+data class TransferDownloadStatus(
+    val state: String = "preparing",
+    val step: String = "",
+    val message: String? = null,
+    /** 当前一本书的处理进度 0..100（与 [total] 配合给上方进度条用）。 */
+    val done: Int = 0,
+    val total: Int = 100,
+    /** 当前处理到第几本（从 1 开始）；与 [itemCount] 配合给下方总进度条用。 */
+    val itemIndex: Int = 0,
+    val itemCount: Int = 0,
+)
+
+/** 浏览器发起服务端下载准备：单本或打包 ZIP；完成后从下载地址取成品。 */
+@Serializable
+data class TransferPrepareRequest(
     val token: String = "",
     val ids: List<String> = emptyList(),
+    val zip: Boolean = false,
 )
 
 @Serializable

@@ -21,6 +21,7 @@ import orilumn.reader.data.font.FontFace
 import orilumn.reader.data.font.preferredFace
 import orilumn.reader.data.font.weightSummary
 import orilumn.reader.io.Logger
+import orilumn.reader.net.TransferDownloadStage
 import orilumn.reader.ui.filemanager.CoverLoader
 import orilumn.reader.ui.filemanager.FileExportOutcome
 import orilumn.reader.ui.filemanager.FileExportStage
@@ -382,13 +383,20 @@ class DesktopFileManagerHost(
         }
 
     override suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String? =
+        prepareSource(request, sourceId) { _, _, _ -> }
+
+    override suspend fun prepareSource(
+        request: FileManagerRequest,
+        sourceId: String,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
+    ): String? =
         withContext(Dispatchers.IO) {
             when (request.kind) {
                 FileManagerKind.Book -> {
                     val id = sourceId.toLongOrNull() ?: return@withContext null
                     val book = store.allBooks().firstOrNull { it.id == id } ?: return@withContext null
                     val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext null
-                    exportBookCopy(request, id, original)
+                    exportBookCopy(request, id, original, onProgress)
                 }
                 FileManagerKind.Font -> {
                     val id = sourceId.toLongOrNull() ?: return@withContext null
@@ -408,6 +416,7 @@ class DesktopFileManagerHost(
         request: FileManagerRequest,
         id: Long,
         original: String,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit = { _, _, _ -> },
     ): String? = withContext(Dispatchers.IO) {
         val payload = loadExportPayload(request, id) ?: return@withContext original
         if (payload.isEmpty) return@withContext original
@@ -424,6 +433,17 @@ class DesktopFileManagerHost(
                 payload.revisionRemoved,
                 bakeRevisions = request.bakeRevisions,
                 derivedAtMillis = System.currentTimeMillis(),
+                onProgress = { stage, done, total ->
+                    onProgress(
+                        when (stage) {
+                            BookEpubExporter.Progress.Prepare -> TransferDownloadStage.Prepare
+                            BookEpubExporter.Progress.Bake -> TransferDownloadStage.Bake
+                            BookEpubExporter.Progress.Package -> TransferDownloadStage.Package
+                        },
+                        done,
+                        total,
+                    )
+                },
             )
         ) {
             output
@@ -479,6 +499,7 @@ class DesktopFileManagerHost(
         request: FileManagerRequest,
         sourceId: String,
         emit: (ByteArray) -> Unit,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
         when (request.kind) {
             FileManagerKind.Book -> {
@@ -486,21 +507,32 @@ class DesktopFileManagerHost(
                 val book = store.allBooks().firstOrNull { it.id == id } ?: return@withContext false
                 val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext false
                 val payload = loadExportPayload(request, id)
-                if (payload == null || payload.isEmpty) return@withContext streamFile(original, emit)
-                if (request.bakeRevisions && payload.revisions.isNotEmpty()) {
-                    val temp = exportTempPath(id)
-                    val baked = BookEpubExporter.export(
-                        original, temp, payload.annotations, payload.removed,
-                        payload.bookmarks, payload.bookmarkRemoved, payload.settings,
-                        payload.revisions, payload.revisionRemoved,
-                        bakeRevisions = true, derivedAtMillis = System.currentTimeMillis(),
-                    )
-                    if (baked) {
-                        streamFile(temp, emit)
-                        runCatching { File(temp).delete() }
-                        return@withContext true
-                    }
+                if (payload == null || payload.isEmpty) return@withContext streamFile(original, emit, onProgress)
+                val temp = exportTempPath(id)
+                val exported = BookEpubExporter.export(
+                    original, temp, payload.annotations, payload.removed,
+                    payload.bookmarks, payload.bookmarkRemoved, payload.settings,
+                    payload.revisions, payload.revisionRemoved,
+                    bakeRevisions = request.bakeRevisions,
+                    derivedAtMillis = System.currentTimeMillis(),
+                    onProgress = { stage, done, total ->
+                        onProgress(
+                            when (stage) {
+                                BookEpubExporter.Progress.Prepare -> TransferDownloadStage.Prepare
+                                BookEpubExporter.Progress.Bake -> TransferDownloadStage.Bake
+                                BookEpubExporter.Progress.Package -> TransferDownloadStage.Package
+                            },
+                            done,
+                            total,
+                        )
+                    },
+                )
+                if (exported) {
+                    val ok = streamFile(temp, emit, onProgress)
+                    runCatching { File(temp).delete() }
+                    return@withContext ok
                 }
+                runCatching { File(temp).delete() }
                 var emitted = false
                 val ok = BookEpubExporter.exportStreaming(
                     original,
@@ -516,7 +548,7 @@ class DesktopFileManagerHost(
                     payload.revisions,
                     payload.revisionRemoved,
                 )
-                if (ok || emitted) true else streamFile(original, emit)
+                if (ok || emitted) true else streamFile(original, emit, onProgress)
             }
             FileManagerKind.Font -> {
                 val fontId = sourceId.toLongOrNull() ?: return@withContext false
@@ -525,18 +557,29 @@ class DesktopFileManagerHost(
                     ?.path
                     ?.takeIf { File(it).isFile }
                     ?: return@withContext false
-                streamFile(path, emit)
+                streamFile(path, emit, onProgress)
             }
         }
     }
 
-    private fun streamFile(path: String, emit: (ByteArray) -> Unit): Boolean = try {
+    private fun streamFile(
+        path: String,
+        emit: (ByteArray) -> Unit,
+        onProgress: ((TransferDownloadStage, Long, Long) -> Unit)?,
+    ): Boolean = try {
+        val total = File(path).length()
+        var done = 0L
+        onProgress?.invoke(TransferDownloadStage.Copy, 0, total)
         File(path).inputStream().use { input ->
             val buf = ByteArray(256 * 1024)
             while (true) {
                 val n = input.read(buf)
                 if (n < 0) break
-                if (n > 0) emit(buf.copyOf(n))
+                if (n > 0) {
+                    emit(buf.copyOf(n))
+                    done += n
+                    onProgress?.invoke(TransferDownloadStage.Copy, done, total)
+                }
             }
         }
         true

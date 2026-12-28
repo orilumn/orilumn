@@ -79,6 +79,32 @@ class FileTransferServerTest {
         }
     }
 
+    private fun waitForStatus(port: Int, token: String, state: String): String {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        var last = ""
+        while (System.nanoTime() < deadline) {
+            val (code, body) = get(port, "/api/download-status?token=$token")
+            assertEquals(200, code)
+            last = body
+            if (body.contains("\"state\":\"$state\"")) return body
+            Thread.sleep(20)
+        }
+        throw AssertionError("等待下载状态 $state 超时：$last")
+    }
+
+    private fun waitForStatusPart(port: Int, token: String, part: String): String {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        var last = ""
+        while (System.nanoTime() < deadline) {
+            val (code, body) = get(port, "/api/download-status?token=$token")
+            assertEquals(200, code)
+            last = body
+            if (body.contains(part)) return body
+            Thread.sleep(20)
+        }
+        throw AssertionError("等待下载状态包含 $part 超时：$last")
+    }
+
     @Test
     fun `导入页只接受锁定类型的上传并先暂存`() {
         val dir = tempDir()
@@ -133,57 +159,59 @@ class FileTransferServerTest {
     }
 
     @Test
-    fun `单本下载先流出正文再等耗时附件`() {
+    fun `单本下载准备时就绪前不给成品并上报步骤`() {
+        val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val scope = TransferScope(
-            kind = TransferKind("book", "书库", setOf("epub")),
+            kind = TransferKind("book", "书库", setOf("epub"), itemUnit = "本"),
             listDownloads = { listOf(TransferFile("b1", "慢书.epub", 6)) },
-            streamDownload = { _, emit ->
-                emit(byteArrayOf(1, 2, 3))
+            streamDownload = { _, emit, onProgress ->
+                started.countDown()
+                onProgress(TransferDownloadStage.Bake, 1, 3)
                 release.await(5, TimeUnit.SECONDS)
-                emit(byteArrayOf(4, 5, 6))
+                emit(byteArrayOf(1, 2, 3, 4, 5, 6))
                 true
             },
         )
         val server = FileTransferServer(tempDir(), "书库", listOf(scope), "book")
         val port = server.bindAndStart("127.0.0.1", 0)
-        val first = AtomicReference<ByteArray?>(null)
-        val rest = AtomicReference<ByteArray?>(null)
-        val failure = AtomicReference<Throwable?>(null)
         try {
-            val worker = Thread {
-                try {
-                    val c = URL("http://127.0.0.1:$port/download/b1").openConnection() as HttpURLConnection
-                    try {
-                        assertEquals(200, c.responseCode)
-                        val input = c.inputStream
-                        val head = ByteArray(3)
-                        var off = 0
-                        while (off < head.size) {
-                            val n = input.read(head, off, head.size - off)
-                            if (n < 0) break
-                            off += n
-                        }
-                        first.set(head.copyOf(off))
-                        rest.set(input.use { it.readBytes() })
-                    } finally {
-                        c.disconnect()
-                    }
-                } catch (t: Throwable) {
-                    failure.set(t)
-                }
-            }
-            worker.isDaemon = true
-            worker.start()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-            while (first.get() == null && System.nanoTime() < deadline && failure.get() == null) {
-                Thread.sleep(10)
-            }
-            assertEquals(listOf<Byte>(1, 2, 3), first.get()?.map { it.toInt().toByte() })
+            val (prepCode, prepBody) = post(
+                port,
+                "/api/download-prepare?kind=book",
+                """{"token":"slow","ids":["b1"],"zip":false}""".toByteArray(),
+            )
+            assertEquals(200, prepCode)
+            assertTrue("应立即返回准备中状态：$prepBody", prepBody.contains("\"state\":\"preparing\""))
+            assertTrue("应开始准备下载文件", started.await(2, TimeUnit.SECONDS))
+            val (earlyCode, _) = getBytes(port, "/download-ready/slow")
+            assertEquals("准备完成前不能提供成品", 409, earlyCode)
+            val (statusCode, statusBody) = get(port, "/api/download-status?token=slow")
+            assertEquals(200, statusCode)
+            assertTrue("准备阶段应显示准备中：$statusBody", statusBody.contains("\"state\":\"preparing\""))
+            assertTrue("应显示当前处理步骤：$statusBody", statusBody.contains("正在烘焙修订《慢书》（1/3）"))
+            assertTrue("处理中进度应大于零且未满：$statusBody", !statusBody.contains("\"done\":0,"))
             release.countDown()
-            worker.join(3000)
-            assertTrue("下载失败：${failure.get()}", failure.get() == null)
-            assertEquals(listOf<Byte>(4, 5, 6), rest.get()?.map { it.toInt().toByte() })
+            val readyBody = waitForStatus(port, "slow", "ready")
+            assertTrue("就绪后进度应为 100：$readyBody", readyBody.contains("\"done\":100"))
+            val (readyCode, body) = getBytes(port, "/download-ready/slow?kind=book")
+            assertEquals(200, readyCode)
+            assertEquals(listOf<Byte>(1, 2, 3, 4, 5, 6), body.map { it.toInt().toByte() })
+            val disposition = contentDisposition(port, "/download-ready/slow?kind=book")
+            assertTrue(disposition, disposition.contains("filename*=UTF-8''%E6%85%A2%E4%B9%A6.epub"))
+
+            assertEquals(
+                400,
+                post(port, "/api/download-prepare?kind=book", """{"token":"none","ids":["nope"]}""".toByteArray()).first,
+            )
+            assertEquals(
+                400,
+                post(port, "/api/download-prepare?kind=book", """{"token":"","ids":["b1"]}""".toByteArray()).first,
+            )
+            val (unknownCode, unknownBody) = get(port, "/api/download-status?token=missing")
+            assertEquals(200, unknownCode)
+            assertTrue("未知任务应标 unknown：$unknownBody", unknownBody.contains("\"state\":\"unknown\""))
+            assertEquals(404, getBytes(port, "/download-ready/missing").first)
         } finally {
             release.countDown()
             server.stop()
@@ -191,49 +219,172 @@ class FileTransferServerTest {
     }
 
     @Test
-    fun `单本下载先发响应头再准备文件`() {
-        val source = Files.createTempFile("transfer_slow", ".epub").toFile()
-        source.writeBytes(byteArrayOf(7, 8, 9))
+    fun `下载准备失败时状态带原因且不提供成品`() {
+        val scope = TransferScope(
+            kind = TransferKind("book", "书库", setOf("epub")),
+            listDownloads = { listOf(TransferFile("b1", "坏书.epub", 3)) },
+            streamDownload = { _, _, _ -> false },
+        )
+        val server = FileTransferServer(tempDir(), "书库", listOf(scope), "book")
+        val port = server.bindAndStart("127.0.0.1", 0)
+        try {
+            val (code, _) = post(
+                port,
+                "/api/download-prepare?kind=book",
+                """{"token":"bad","ids":["b1"]}""".toByteArray(),
+            )
+            assertEquals(200, code)
+            val failed = waitForStatus(port, "bad", "failed")
+            assertTrue("失败状态应带原因：$failed", failed.contains("文件不存在或已被移除"))
+            assertEquals(404, getBytes(port, "/download-ready/bad").first)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `多选打包先准备 ZIP 并在就绪后取件`() {
+        val first = Files.createTempFile("transfer_zip_a", ".epub").toFile()
+        first.writeBytes(byteArrayOf(7, 8, 9))
+        val second = Files.createTempFile("transfer_zip_b", ".epub").toFile()
+        second.writeBytes(byteArrayOf(4, 5))
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val headers = CountDownLatch(1)
-        val server = FileTransferServer(
-            tempDir(), "导出书籍", setOf("epub"), uploadEnabled = false,
-            listDownloads = { listOf(TransferFile("a1", "慢书.epub", 3)) },
+        val scope = TransferScope(
+            kind = TransferKind("book", "书库", setOf("epub"), itemUnit = "本"),
+            listDownloads = {
+                listOf(
+                    TransferFile("a1", "书名.epub", 3),
+                    TransferFile("a2", "第二本.epub", 2),
+                )
+            },
             readDownload = { id ->
-                started.countDown()
-                release.await(5, TimeUnit.SECONDS)
-                if (id == "a1") source.absolutePath else null
+                when (id) {
+                    "a1" -> {
+                        started.countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                        first.absolutePath
+                    }
+                    "a2" -> second.absolutePath
+                    else -> null
+                }
             },
         )
+        val server = FileTransferServer(tempDir(), "书库", listOf(scope), "book")
         val port = server.bindAndStart("127.0.0.1", 0)
-        val failure = AtomicReference<Throwable?>(null)
-        val body = AtomicReference<List<Byte>?>(null)
         try {
-            val worker = Thread {
-                try {
-                    val c = URL("http://127.0.0.1:$port/download/a1").openConnection() as HttpURLConnection
-                    try {
-                        assertEquals(200, c.responseCode)
-                        headers.countDown()
-                        body.set(c.inputStream.use { it.readBytes() }.map { b -> b.toInt().toByte() })
-                    } finally {
-                        c.disconnect()
-                    }
-                } catch (t: Throwable) {
-                    failure.set(t)
-                }
-            }
-            worker.isDaemon = true
-            worker.start()
-            assertTrue("应开始准备下载文件", started.await(2, TimeUnit.SECONDS))
-            assertTrue("响应头不应等文件准备完成", headers.await(2, TimeUnit.SECONDS))
+            val (prepCode, prepBody) = post(
+                port,
+                "/api/download-prepare?kind=book",
+                """{"token":"zip1","ids":["a1","a2"],"zip":true}""".toByteArray(),
+            )
+            assertEquals(200, prepCode)
+            assertTrue("应返回打包准备中：$prepBody", prepBody.contains("\"state\":\"preparing\""))
+            assertTrue("应开始打包", started.await(2, TimeUnit.SECONDS))
+            val (statusCode, statusBody) = get(port, "/api/download-status?token=zip1")
+            assertEquals(200, statusCode)
+            assertTrue("准备第一本时应显示当前书名：$statusBody", statusBody.contains("正在准备《书名》"))
+            assertTrue("打包准备应标出当前第几本与总数：$statusBody", statusBody.contains("\"itemIndex\":1,\"itemCount\":2"))
+            assertEquals(409, getBytes(port, "/download-ready/zip1").first)
             release.countDown()
-            worker.join(3000)
-            assertTrue("下载失败：${failure.get()}", failure.get() == null)
-            assertEquals(listOf<Byte>(7, 8, 9), body.get())
+            val readyBody = waitForStatus(port, "zip1", "ready")
+            assertTrue("全部就绪后总进度应到最后一本：$readyBody", readyBody.contains("\"itemIndex\":2,\"itemCount\":2"))
+            val (zipCode, zipBytes) = getBytes(port, "/download-ready/zip1?kind=book")
+            assertEquals(200, zipCode)
+            assertEquals(listOf<Byte>(0x50, 0x4B, 0x03, 0x04), zipBytes.take(4))
+            val unzipped = ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+                val entries = mutableListOf<Pair<String, List<Byte>>>()
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entries += entry.name to zis.readBytes().map { it.toInt().toByte() }
+                }
+                entries
+            }
+            assertEquals(listOf("书名.epub", "第二本.epub"), unzipped.map { it.first })
+            assertEquals(listOf<Byte>(7, 8, 9), unzipped[0].second)
+            assertEquals(listOf<Byte>(4, 5), unzipped[1].second)
+            val disposition = contentDisposition(port, "/download-ready/zip1?kind=book")
+            assertTrue(disposition, disposition.contains("filename*=UTF-8''%E4%B9%A6%E5%BA%93.zip"))
         } finally {
             release.countDown()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `多选打包逐本上报准备进度与总本数`() {
+        val first = Files.createTempFile("transfer_zip_progress_a", ".epub").toFile()
+        first.writeBytes(byteArrayOf(7, 8, 9))
+        val second = Files.createTempFile("transfer_zip_progress_b", ".epub").toFile()
+        second.writeBytes(byteArrayOf(4, 5))
+        val firstStarted = CountDownLatch(1)
+        val firstRelease = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val secondRelease = CountDownLatch(1)
+        val scope = TransferScope(
+            kind = TransferKind("book", "书库", setOf("epub"), itemUnit = "本"),
+            listDownloads = {
+                listOf(
+                    TransferFile("a1", "书名.epub", 3),
+                    TransferFile("a2", "第二本.epub", 2),
+                )
+            },
+            prepareDownload = { id, onProgress ->
+                when (id) {
+                    "a1" -> {
+                        onProgress(TransferDownloadStage.Bake, 1, 2)
+                        firstStarted.countDown()
+                        firstRelease.await(5, TimeUnit.SECONDS)
+                        first.absolutePath
+                    }
+                    "a2" -> {
+                        onProgress(TransferDownloadStage.Bake, 1, 1)
+                        secondStarted.countDown()
+                        secondRelease.await(5, TimeUnit.SECONDS)
+                        second.absolutePath
+                    }
+                    else -> null
+                }
+            },
+        )
+        val server = FileTransferServer(tempDir(), "书库", listOf(scope), "book")
+        val port = server.bindAndStart("127.0.0.1", 0)
+        try {
+            val (prepCode, _) = post(
+                port,
+                "/api/download-prepare?kind=book",
+                """{"token":"zip2","ids":["a1","a2"],"zip":true}""".toByteArray(),
+            )
+            assertEquals(200, prepCode)
+            assertTrue("应开始准备第一本", firstStarted.await(2, TimeUnit.SECONDS))
+            val firstStatus = waitForStatusPart(port, "zip2", "正在烘焙修订《书名》（1/2）")
+            assertTrue("第一本准备中应显示当前本与总数：$firstStatus", firstStatus.contains("\"itemIndex\":1,\"itemCount\":2"))
+            assertFalse("第一本准备阶段上方进度应已开始走动：$firstStatus", firstStatus.contains("\"done\":0,"))
+            assertTrue("第一本准备完成前不能提供成品", getBytes(port, "/download-ready/zip2").first == 409)
+            firstRelease.countDown()
+            assertTrue("第一本完成后应继续准备第二本", secondStarted.await(2, TimeUnit.SECONDS))
+            val secondStatus = waitForStatusPart(port, "zip2", "正在烘焙修订《第二本》（1/1）")
+            assertTrue("第二本准备中应切到第 2 本：$secondStatus", secondStatus.contains("\"itemIndex\":2,\"itemCount\":2"))
+            secondRelease.countDown()
+            val readyBody = waitForStatus(port, "zip2", "ready")
+            assertTrue("就绪后上方进度应为 100：$readyBody", readyBody.contains("\"done\":100"))
+            assertTrue("就绪后下方进度应保留总数：$readyBody", readyBody.contains("\"itemIndex\":2,\"itemCount\":2"))
+            val (zipCode, zipBytes) = getBytes(port, "/download-ready/zip2?kind=book")
+            assertEquals(200, zipCode)
+            val unzipped = ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+                val entries = mutableListOf<Pair<String, List<Byte>>>()
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entries += entry.name to zis.readBytes().map { it.toInt().toByte() }
+                }
+                entries
+            }
+            assertEquals(listOf("书名.epub", "第二本.epub"), unzipped.map { it.first })
+            assertEquals(listOf<Byte>(7, 8, 9), unzipped[0].second)
+            assertEquals(listOf<Byte>(4, 5), unzipped[1].second)
+        } finally {
+            firstRelease.countDown()
+            secondRelease.countDown()
             server.stop()
         }
     }
@@ -348,7 +499,13 @@ class FileTransferServerTest {
             // 下载/导入进度与结果都在进度弹窗里，不再写到操作栏的状态文字。
             assertTrue(body.contains("id=\"progressPanel\""))
             assertTrue(body.contains("id=\"progressFill\""))
+            assertTrue("进度弹窗应有第二条总本数进度条", body.contains("id=\"progressItem\""))
+            assertTrue(body.contains("id=\"progressItemFill\""))
+            assertTrue(body.contains("id=\"progressItemCount\""))
+            assertTrue(body.contains("function setItemProgress"))
+            assertTrue(body.contains("progressItemCount.textContent=n+'/'+progressItemTotal"))
             assertTrue(body.contains("/api/progress"))
+            assertTrue("只下载页的进度弹窗完成按钮也要能关闭", body.contains("progressDone.onclick=closeProgress;"))
             // 下载入口要从书卡上找到书籍 id，卡片的 data-id 是这条链路的锚点。
             assertTrue(body.contains("\" data-id=\"'+esc(item.id)+'\""))
             // 书卡点击只负责选中/取消，不再直接下载。
@@ -377,14 +534,27 @@ class FileTransferServerTest {
             assertTrue(disposition, disposition.contains("filename*=UTF-8''%E4%B9%A6%E5%90%8D.epub"))
             assertTrue(disposition, disposition.contains("filename=\"download.epub\""))
 
+            val (prepCode, prepBody) = post(
+                port,
+                "/api/download-prepare?kind=default",
+                """{"token":"single1","ids":["a1"],"zip":false}""".toByteArray(),
+            )
+            assertEquals(200, prepCode)
+            assertTrue(prepBody.contains("\"state\":\"preparing\""))
+            waitForStatus(port, "single1", "ready")
+            val (singleCode, singleBytes) = getBytes(port, "/download-ready/single1?kind=default")
+            assertEquals(200, singleCode)
+            assertEquals(listOf<Byte>(7, 8, 9), singleBytes.map { it.toInt().toByte() })
+
             val (batchCode, batchJob) = post(
                 port,
-                "/api/download-batch?kind=default",
-                """{"token":"zip1","ids":["a1"]}""".toByteArray(),
+                "/api/download-prepare?kind=default",
+                """{"token":"zip1","ids":["a1"],"zip":true}""".toByteArray(),
             )
             assertEquals(200, batchCode)
-            assertTrue(batchJob.contains("\"total\":1"))
-            val (zipCode, zipBytes) = getBytes(port, "/download-batch/zip1?kind=default")
+            assertTrue(batchJob.contains("\"state\":\"preparing\""))
+            waitForStatus(port, "zip1", "ready")
+            val (zipCode, zipBytes) = getBytes(port, "/download-ready/zip1?kind=default")
             assertEquals(200, zipCode)
             assertEquals(listOf<Byte>(0x50, 0x4B, 0x03, 0x04), zipBytes.take(4))
             val unzipped = ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
@@ -466,12 +636,29 @@ class FileTransferServerTest {
             assertTrue(body.contains("box-shadow:0 0 0 2px var(--accent)"))
             assertTrue(body.contains("clampGridMeta"))
             assertTrue(body.contains("-webkit-line-clamp:3"))
-            assertTrue(body.contains("/api/download-batch"))
-            assertTrue(body.contains("'/download/'+encodeURIComponent(item.id)"))
+            assertTrue(body.contains("/api/download-prepare"))
+            assertTrue(body.contains("function readyUrl"))
+            assertTrue(body.contains("'/download-ready/'+encodeURIComponent(token)"))
             assertTrue(body.contains("showProgress('下载'"))
             assertTrue(body.contains("finishProgress('下载'"))
             assertTrue(body.contains("showProgress('导入'"))
             assertTrue(body.contains("finishProgress('导入'"))
+            // 点击下载立刻弹出进度弹窗，服务端准备到 ready 后才交给浏览器或写入文件夹。
+            assertTrue(body.contains("正在准备《"))
+            assertTrue(body.contains("正在准备打包下载（"))
+            assertTrue(body.contains("正在准备（1/"))
+            assertTrue(
+                "多选文件夹路径也应在弹出文件夹选择框前先显示进度弹窗",
+                body.indexOf("showProgress('下载','请选择目标文件夹…'") in 0 until body.indexOf("showDirectoryPicker({mode:'readwrite'})"),
+            )
+            assertTrue(
+                "单本应等状态 ready 后再触发浏览器下载",
+                body.indexOf("d.state==='ready'") in 0 until body.indexOf("await triggerDownload(readyUrl(k,token)"),
+            )
+            assertTrue(body.contains("await fetch(readyUrl(k,token))"))
+            assertTrue(body.contains("/api/download-status"))
+            assertTrue(body.contains("waitDownloadReady"))
+            assertTrue(body.contains("showDownloadStatus"))
             assertFalse(body.contains("setMsg('正在上传并检查…')"))
             assertFalse(body.contains("setMsg('正在导入…')"))
             assertFalse(body.contains("setMsg('已取消导入')"))

@@ -25,12 +25,13 @@ object EpubZipWriter {
         outputPath: String,
         replacement: (normalizedName: String, realName: String) -> ByteArray? = { _, _ -> null },
         additions: Map<String, ByteArray> = emptyMap(),
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ) {
         val fs = FileSystem.SYSTEM
         val out = outputPath.toPath()
         out.parent?.let { fs.createDirectories(it) }
         fs.sink(out).buffer().use { sink ->
-            writeChunks(reader, { sink.write(it) }, replacement, { additions })
+            writeChunks(reader, { sink.write(it) }, replacement, { additions }, onProgress)
         }
     }
 
@@ -44,7 +45,7 @@ object EpubZipWriter {
         replacement: (normalizedName: String, realName: String) -> ByteArray? = { _, _ -> null },
         additions: () -> Map<String, ByteArray>,
     ) {
-        writeChunks(reader, emit, replacement, additions)
+        writeChunks(reader, emit, replacement, additions, null)
     }
 
     private fun writeChunks(
@@ -52,6 +53,7 @@ object EpubZipWriter {
         emit: (ByteArray) -> Unit,
         replacement: (normalizedName: String, realName: String) -> ByteArray?,
         additions: () -> Map<String, ByteArray>,
+        onProgress: ((done: Int, total: Int) -> Unit)?,
     ) {
         val names = reader.entryNames().toList()
             .sortedBy { if (it.equals(MIMETYPE, ignoreCase = true)) 0 else 1 }
@@ -69,12 +71,13 @@ object EpubZipWriter {
             offset += localHeader.size + bytes.size
             central += CentralEntry(nameBytes, crc, bytes.size, start)
         }
-        for (name in names) {
+        for ((index, name) in names.withIndex()) {
             val normalized = reader.normalizePath(name)
             val bytes = replacement(normalized, name)
                 ?: reader.readBytes(name)
                 ?: throw IllegalStateException("读取 EPUB 条目失败：$name")
             emitEntry(name.encodeToByteArray(), bytes)
+            onProgress?.invoke(index + 1, names.size)
         }
         val extraMap = additions()
         require(names.size + extraMap.size <= 0xFFFF) { "EPUB 条目过多：${names.size + extraMap.size}" }
@@ -87,9 +90,11 @@ object EpubZipWriter {
             if (normalized in originalNormalized || !seenExtra.add(normalized)) continue
             extraNames += name
         }
-        for (name in extraNames) {
+        val extraTotal = names.size + extraNames.size
+        for ((index, name) in extraNames.withIndex()) {
             val bytes = extraMap.getValue(name)
             emitEntry(name.encodeToByteArray(), bytes)
+            onProgress?.invoke(names.size + index + 1, extraTotal)
         }
         val cdStart = offset
         for (e in central) {

@@ -486,8 +486,8 @@ private fun logNotePlacementDebug(
             append("按排序规则命中第 ${if (index >= 0) index + 1 else 1} 个候选")
             if (index > 0) append("（前 $index 个候选在竞争中没放下，已删掉、后面的依次顶上来）")
             if (movedByPack) {
-                append("；同区竞争：全放得下选引线距离之和最短的安排，" +
-                    "放不下才按最多条数→长优先→原文顺序→id；同区排布后位置为 ${r(choice.rect)}")
+                append("；同片空白区一起排：全放得下选引线距离之和最短的安排，" +
+                    "放不下才按最多条数→长优先→原文顺序→id；排布后位置为 ${r(choice.rect)}")
             }
             if (choice.expanded) append("；单区放不下，改用连续空白区扩出的矩形框")
         }
@@ -495,8 +495,9 @@ private fun logNotePlacementDebug(
             choice.expanded ->
                 "单区候选放完/放不下 → 扩展框（逐个串连续空白区，最多串到整句放得下；" +
                     "顶满版心的行切断连续性、仅页边距可扩展时不串，§3.5）；" +
-                    "与已放批注冲突时不推开、不挤掉已落位，删掉这一格、沿自己的候选链重新选" +
-                    "下一个最合理的位置"
+                    "与相撞的单区候选属于同一片空白区，合并按 §4.1 一起排（全放得下选引线距离" +
+                    "之和最短，放不下按最多条数→长优先→原文顺序→id）；单独一组且与已落位框" +
+                    "冲突时不推开、不挤掉已落位，删掉这一格、沿自己的候选链重新选下一个最合理的位置"
             choice.slotClass == NoteSlotClass.SIDE ->
                 (if (isDemotedRight(choice))
                     "右侧单区放不下整句、只剩扩展框 → 扩展框让位：排到相邻/隔行之后，" +
@@ -529,8 +530,9 @@ private fun logNotePlacementDebug(
                 " expanded=${choice.expanded}" +
                 " reason=\"$reason\" rule=\"$rule\"" +
                 " basis=\"$basis\" why=\"$why\"" +
-                " sameRegionRule=\"先尝试全部放下；放得下选多条批注引线距离之和最短的安排，" +
-                "放不下才按最多条数→长优先→原文顺序→id；位置被占就删掉该候选、" +
+                " sameRegionRule=\"同一片空白区（含重叠行带与跨区扩展框）的候选合并一起排：" +
+                "先尝试全部放下；放得下选多条批注引线距离之和最短的安排，" +
+                "放不下才按最多条数→长优先→原文顺序→id；排不下或被别处已落位框挡住才删掉该候选、" +
                 "沿候选链重新选下一个最合理的位置\"" +
                 " candidates=${chain.take(12).joinToString(" | ") { dbgCandidate(it, regions) }}",
         )

@@ -87,7 +87,7 @@ internal enum class NoteSlotClass {
  * @property anchorLine 基线对齐用的正文行下标；`-1` = 该区没有锚定行（空行区 / 段间距区）。
  * @property lines 批注排了几行。
  * @property expanded 跨区扩展框（§3.5：单区放不下整句时，逐个串连续空白区扩出的**一个矩形框**）。
- *   扩展框不参与单区装箱，竞争时按 §4.4 裁决（长 → 原文顺序 → id）。
+ *   与它相撞的单区候选属于同一片空白区，竞争时合并按 §4.1 一起排。
  */
 internal data class NoteSlotCandidate(
     val annotationId: Long,

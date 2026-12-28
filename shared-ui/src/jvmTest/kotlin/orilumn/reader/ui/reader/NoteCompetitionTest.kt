@@ -10,8 +10,8 @@ import org.junit.Test
  *
  * 覆盖：全部放得下时选引线距离之和最短的安排（不按长短抢位）、放不下时先取最多条数再长优先、
  * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠；
- * 以及跨区扩展框按落位优先级直接占位、不挤掉已落位的批注，
- * 竞争输掉的那条删掉第一格、后面的候选依次顶上来。
+ * 同一片空白区的候选（含跨区扩展框与相撞的相邻行带候选）合并一起排，
+ * 以及竞争输掉的那条删掉第一格、后面的候选依次顶上来。
  */
 class NoteCompetitionTest {
 
@@ -514,7 +514,9 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `扩展框同时挤掉两条更弱的已放批注，两条各自找次优`() {
+    fun `同一空白区放不下全部时取最多条数，两条短批注留下、扩展框让位`() {
+        // 扩展框与两条单区排在相邻行带同一片空白里：一起排时最多只能放下两条短批注（2 条 > 扩展框 1 条），
+        // 按 §4.1 放不下全部时取最多条数，两条短批注留在各自首选位，扩展框这一格被删掉。
         val zero = region(id = 0, rect = Rect(200f, 0f, 310f, 40f))
         val one = region(id = 1, rect = Rect(310f, 0f, 500f, 40f))
         val roomy = region(id = 2, rect = Rect(200f, 60f, 500f, 100f))
@@ -539,16 +541,15 @@ class NoteCompetitionTest {
             listOf(zero, one, roomy),
             metrics,
         )
-        assertEquals(setOf(1L, 2L, 3L), placed.keys)
-        assertEquals(expanded.rect, placed.getValue(1L).rect)
-        assertEquals(aNext.rect, placed.getValue(2L).rect)
-        assertEquals(bNext.rect, placed.getValue(3L).rect)
+        assertEquals(setOf(2L, 3L), placed.keys)
+        assertEquals("两条短批注都留在各自首选位", aC.rect, placed.getValue(2L).rect)
+        assertEquals(bC.rect, placed.getValue(3L).rect)
     }
 
     @Test
-    fun `长批注先占扩展框，被占候选的短批注删掉它改走候选链下一个`() {
-        // 长批注（名次最高）的第一格就是跨区扩展框，直接占位；两条短批注的首选被它挡住，
-        // 不把候选推开到同区别处，而是删掉被占的候选、沿自己的候选链选下一个位置。
+    fun `同一空白区三条都能放下时一起排，短批注留首选、长扩展框让开`() {
+        // 长批注的扩展框与两条短批注在同一片空白区：一起排全部放得下，
+        // 按引线距离之和最短选安排——两条短批注留在首选位，扩展框往右让开。
         val wide = region(id = 0, rect = Rect(0f, 0f, 700f, 40f))
         val roomy = region(id = 1, rect = Rect(0f, 60f, 700f, 100f))
         val c2 = candidate(2L, Rect(50f, 5f, 150f, 25f), regionId = 0)
@@ -569,11 +570,14 @@ class NoteCompetitionTest {
 
         val placed = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics)
         assertEquals(setOf(1L, 2L, 3L), placed.keys)
-        assertEquals("长批注的第一格就是扩展框，直接占位", expanded.rect, placed.getValue(1L).rect)
-        assertEquals("被占候选删掉，改走下一个候选区", 1, placed.getValue(2L).regionId)
-        assertEquals(c2next.rect, placed.getValue(2L).rect)
-        assertEquals("被占候选删掉，改走下一个候选区", 1, placed.getValue(3L).regionId)
-        assertEquals(c3next.rect, placed.getValue(3L).rect)
+        assertEquals("两条短批注留在同一空白区的首选位", 0, placed.getValue(2L).regionId)
+        assertEquals(c2.rect, placed.getValue(2L).rect)
+        assertEquals(0, placed.getValue(3L).regionId)
+        assertEquals(c3.rect, placed.getValue(3L).rect)
+        val longRect = placed.getValue(1L).rect
+        assertEquals("扩展框仍在原空白区", 0, placed.getValue(1L).regionId)
+        assertTrue("扩展框让开短批注、不压着它：$longRect", longRect.left >= c3.rect.right - 0.01f)
+        assertTrue("扩展框不出区：$longRect", longRect.right <= wide.rect.right + 0.01f)
         // 同一输入重跑一遍，结果必须逐字相同（稳定性）。
         val again = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics)
         assertEquals(placed.keys, again.keys)
@@ -583,11 +587,11 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `跨区扩展框占住单区候选的一部分时，删掉该候选改走下一个位置而不推到右侧`() {
-        // 真机 ch=373 id=200 扩展框 rect=(366.5,998.4,841.9,1064.6) 占住 region 29 的左半；
-        // id=202 的首选 RIGHT/SIDE rect=(323.4,1040.4,389.2,1073.5) 与它重叠。
-        // 旧做法把这个候选一路往右推到 (875.2,1040.4,941.0,1073.5)；
-        // 新规则：删掉被占候选，沿候选链重新选下一个位置 LEFT/SIDE rect=(39.8,1040.4,105.6,1073.5)。
+    fun `跨区扩展框与单区候选同处一片空白时一起排，短批注留首选位、扩展框右移让开`() {
+        // 真机 ch=373 id=200 扩展框 rect=(366.5,998.4,841.9,1064.6) 与 id=202 的首选
+        // RIGHT/SIDE rect=(323.4,1040.4,389.2,1073.5) 重叠在同一片右侧空白区里。
+        // 两者一起按 §4.1 排布：全部放得下时选引线距离之和最短的安排——id=202 留在右侧首选位，
+        // id=200 扩展框只往右让开一点，既不变 far-right 也不把 id=202 挤到左侧换区。
         val r27 = region(id = 0, rect = Rect(366.5f, 984f, 990f, 1041f), lineIndex = 20)
         val r28 = region(id = 1, rect = Rect(12f, 1026f, 130.5f, 1083f), lineIndex = 21)
         val r29 = region(id = 2, rect = Rect(298.5f, 1032f, 990f, 1074f), lineIndex = 21)
@@ -615,10 +619,82 @@ class NoteCompetitionTest {
             metrics,
         )
         assertEquals(setOf(200L, 202L), placed.keys)
-        assertEquals(expanded.rect, placed.getValue(200L).rect)
-        assertEquals("被占候选不推开，改走左侧下一个候选", left202.rect.left, placed.getValue(202L).rect.left, 0.01f)
-        assertEquals(left202.rect.top, placed.getValue(202L).rect.top, 0.01f)
-        assertEquals(1, placed.getValue(202L).regionId)
+        val shortRect = placed.getValue(202L).rect
+        assertEquals("短批注留在右侧首选位、不去左侧换区", 2, placed.getValue(202L).regionId)
+        assertEquals(right202.rect.left, shortRect.left, 0.01f)
+        assertEquals(right202.rect.top, shortRect.top, 0.01f)
+        val longRect = placed.getValue(200L).rect
+        assertEquals("扩展框仍在原空白区", 0, placed.getValue(200L).regionId)
+        assertEquals(expanded.rect.top, longRect.top, 0.01f)
+        assertTrue("扩展框右移让开短批注、不压着它：$longRect / $shortRect", longRect.left >= shortRect.right)
+    }
+
+    @Test
+    fun `同片空白区放不下全部时先定成员，留下的仍按引线距离之和最短摆位`() {
+        // 真机 ch=373 00:25 日志：id=203 的首选 ABOVE_RIGHT/ADJACENT rect=(440.1,1040.4,619.5,1073.5)
+        // 撞进 id=200 扩展框所在的右侧空白区，和 id=202 并成三姐妹。三姐妹里最多放下 2 条，
+        // 长优先留下 id=200 与 id=202；留下的两条怎么摆仍按引线距离之和最短——id=202 留在右侧
+        // 首选位、id=200 只右移让开，而不是按原文顺序把 id=202 推到远右 (875.2,...)。
+        val r27 = region(id = 0, rect = Rect(366.5f, 984f, 990f, 1041f), lineIndex = 20)
+        val r28 = region(id = 1, rect = Rect(12f, 1026f, 130.5f, 1083f), lineIndex = 21)
+        val r29 = region(id = 2, rect = Rect(298.5f, 1032f, 990f, 1074f), lineIndex = 21)
+        val r33 = region(id = 3, rect = Rect(646.5f, 1155f, 990f, 1209f), lineIndex = 24)
+        val expanded = expandedCandidate(200L, Rect(366.5f, 998.4f, 841.9f, 1064.6f), regionId = 0)
+        val right202 = candidate(202L, Rect(323.4f, 1040.4f, 389.2f, 1073.5f), side = NoteSide.RIGHT, regionId = 2)
+        val left202 = candidate(202L, Rect(39.8f, 1040.4f, 105.6f, 1073.5f), side = NoteSide.LEFT, regionId = 1)
+        val first203 = candidate(
+            203L,
+            Rect(440.1f, 1040.4f, 619.5f, 1073.5f),
+            side = NoteSide.ABOVE_RIGHT,
+            regionId = 2,
+        )
+        val next203 = candidate(
+            203L,
+            Rect(646.5f, 1166.4f, 825.9f, 1199.5f),
+            side = NoteSide.BELOW,
+            regionId = 3,
+        )
+        val notes = listOf(
+            NoteInk(
+                annotationId = 200L,
+                text = "还是要改成距离优先，页面/段落上方优先。 短行右侧优先，折行少优先。",
+                argb = 0,
+                rects = listOf(Rect(635f, 906f, 691f, 948f)),
+            ),
+            NoteInk(
+                annotationId = 202L,
+                text = "测试",
+                argb = 0,
+                rects = listOf(Rect(130.5f, 1032f, 298.5f, 1074f)),
+            ),
+            NoteInk(
+                annotationId = 203L,
+                text = "这是排比句吧？",
+                argb = 0,
+                rects = listOf(Rect(415.1f, 1074f, 813.1f, 1116f)),
+            ),
+        )
+        val placed = assignNoteSlots(
+            notes,
+            mapOf(
+                200L to listOf(expanded),
+                202L to listOf(right202, left202),
+                203L to listOf(first203, next203),
+            ),
+            listOf(r27, r28, r29, r33),
+            metrics,
+        )
+        assertEquals(setOf(200L, 202L, 203L), placed.keys)
+        val shortRect = placed.getValue(202L).rect
+        assertEquals("短批注留在右侧首选位，不被推到远右", right202.rect.left, shortRect.left, 0.01f)
+        assertEquals(right202.rect.top, shortRect.top, 0.01f)
+        assertEquals(2, placed.getValue(202L).regionId)
+        val longRect = placed.getValue(200L).rect
+        assertEquals("扩展框仍在原空白区", 0, placed.getValue(200L).regionId)
+        assertEquals(expanded.rect.top, longRect.top, 0.01f)
+        assertTrue("扩展框右移让开短批注：$longRect / $shortRect", longRect.left >= shortRect.right)
+        assertEquals("放不下的第三条删掉这一格、沿候选链走次优", next203.rect, placed.getValue(203L).rect)
+        assertEquals(3, placed.getValue(203L).regionId)
     }
 
     @Test

@@ -14,19 +14,18 @@ import kotlin.math.sqrt
  * 1. **先尝试全部放下**：枚举区内顺序逐条贪心装箱，能一起放下就一起放；全部放得下时
  *    选**各条批注引线距离之和最短**的安排（框到原文选区墨迹的几何最短距离，§4.1），
  *    不按文字长短抢位；
- * 2. 全部放不下时，取能同时放下**最多条数**的安排；条数并列时按「批注内容长 →
- *    原文位置 → id」取舍（§4.1，不适用引线距离之和）；
- * 3. 同一区多条一起排布时沿区的排列方向错开（§4.2）；候选位置被别的批注占去时，
- *    不把该候选推开到别处，而是删掉这个候选、由这条批注沿自己的候选链重新选下一个
- *    最合理的位置（§4.4）；
+ * 2. 全部放不下时，先取能同时放下**最多条数**的安排；条数并列时按「批注内容长 →
+ *    原文位置 → id」取舍（§4.1，不拿引线距离之和换成员）；留下的成员怎么摆仍按
+ *    引线距离之和最短；
+ * 3. 同一区多条一起排布时沿区的排列方向错开（§4.2）；候选位置被别的批注占去且排不进
+ *    同一片空白区时，不把该候选推开到别处，而是删掉这个候选、由这条批注沿自己的候选链
+ *    重新选下一个最合理的位置（§4.4）；
  * 4. 排列方向（§4.2）：行侧区竖排、空行区 / 段间距区横排，宽高比接近时按货架式
  *    先横后竖。
- * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）是一条独立的竞争条目，
- *    只跟**已落位**的框按矩形相撞 / 最小间距查冲突，不另行预留独占走廊；
- *    冲突就删掉自己的第一格、下一格顶上；**不挤掉谁**——先挑好的位置不会被后来者抢走
- *    （2026-12-24 用户定口：旧的两阶段 + 驱逐会让「长批注拿备用格挤掉短批注的首选格、
- *    自己转头走掉、短批注回不去」，真机 ch=373「这是排比句吧？」被顶到页边距）。
- *    「最多条数」只在区装箱里做安排比较。
+ * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）与它相撞的单区候选属于
+ *    同一片空白区，合并成一组按 §4.1 一起排（取各区与候选框的并集作竞争区）；
+ *    单独一组时才直接占位，只跟**已落位**的框按矩形相撞 / 最小间距查冲突，
+ *    冲突就删掉自己的第一格、下一格顶上；**不挤掉谁**——先挑好的位置不会被后来者抢走。
  */
 
 /** 一条批注想在某个区里落位的请求（单区竞争的输入）。 */
@@ -36,7 +35,7 @@ internal data class NoteRegionClaim(
     val textLength: Int,
     /** 这条批注在该区里的首选候选。 */
     val candidate: NoteSlotCandidate,
-    /** 原文选区上缘（页坐标）：全部放得下时按原文上 → 下、左 → 右分配。 */
+    /** 原文选区上缘（页坐标）：全部放不下时按原文上 → 下、左 → 右取舍。 */
     val sourceTop: Float = 0f,
     /** 原文选区左缘（页坐标）。 */
     val sourceLeft: Float = 0f,
@@ -133,10 +132,11 @@ private fun membershipWins(
 /**
  * 比较两套区内安排：
  *
- * - 条数多 → 条数并列长优先（原文顺序、id）；
- * - **全部放得下时**：各条框到原文墨迹的引线距离之和最短 → 最大单条距离更小 →
- *   原文顺序 → 坐标/id 确定性兜底（§4.1，2026-12-28 用户定口）；
- * - 放不下全部时：沿用原规则（原文顺序 → 移动最少 → 坐标/id 兜底），不用引线距离之和。
+ * - 条数多 → 条数并列长优先（原文顺序、id）定留下哪些成员（放不下全部时）；
+ * - 成员确定后（全部放得下，或条数与成员都相同）：选各条框到原文墨迹的引线距离之和
+ *   最短 → 最大单条距离更小 → 原文顺序 → 坐标/id 确定性兜底（§4.1，2026-12-28 用户定口）；
+ * - 放不下全部时只在成员打平之后比摆法，不拿引线距离之和去换掉该留下的人；
+ *   仍打平沿用原文顺序 → 移动最少 → 坐标/id 兜底。
  */
 private fun arrangementBetter(
     a: List<PackedClaim>,
@@ -148,26 +148,23 @@ private fun arrangementBetter(
     allFitCount: Int,
 ): Boolean {
     if (a.size != b.size) return a.size > b.size
-    if (a.size == allFitCount) {
-        val distancesA = leadDistances(a)
-        val distancesB = leadDistances(b)
-        if (distancesA != null && distancesB != null) {
-            val sumA = distancesA.sum()
-            val sumB = distancesB.sum()
-            if (abs(sumA - sumB) > NOTE_GEOM_EPS) return sumA < sumB
-            val maxA = distancesA.maxOrNull() ?: 0f
-            val maxB = distancesB.maxOrNull() ?: 0f
-            if (abs(maxA - maxB) > NOTE_GEOM_EPS) return maxA < maxB
-            val sourceA = orderKeyA == sourceOrderKey
-            val sourceB = orderKeyB == sourceOrderKey
-            if (sourceA != sourceB) return sourceA
-            return deterministicTie(a, b, orderKeyA, orderKeyB)
-        }
+    if (a.size != allFitCount) {
+        membershipWins(a, b, priorityOrdered)?.let { return it }
     }
-    membershipWins(a, b, priorityOrdered)?.let { return it }
+    val distancesA = leadDistances(a)
+    val distancesB = leadDistances(b)
+    if (distancesA != null && distancesB != null) {
+        val sumA = distancesA.sum()
+        val sumB = distancesB.sum()
+        if (abs(sumA - sumB) > NOTE_GEOM_EPS) return sumA < sumB
+        val maxA = distancesA.maxOrNull() ?: 0f
+        val maxB = distancesB.maxOrNull() ?: 0f
+        if (abs(maxA - maxB) > NOTE_GEOM_EPS) return maxA < maxB
+    }
     val sourceA = orderKeyA == sourceOrderKey
     val sourceB = orderKeyB == sourceOrderKey
     if (sourceA != sourceB) return sourceA
+    if (a.size == allFitCount) return deterministicTie(a, b, orderKeyA, orderKeyB)
     val moveA = movement(a)
     val moveB = movement(b)
     if (abs(moveA - moveB) > NOTE_GEOM_EPS) return moveA < moveB
@@ -336,12 +333,14 @@ private const val NOTE_PACK_MAX_PERMUTE: Int = 5
  *
  * **一轮一轮比，每条批注每轮只拿自己候选链的第一格去竞争**（第一格 = 名次最高的那一格）：
  *
- * 1. 单区的第一格按区归组，走区内装箱（§4.1：全放得下选引线距离之和最短、放不下才最多条数 →
- *    长优先 → id；§4.2 的排列方向在这一步里）；
- * 2. 跨区扩展框（§3.5）的第一格各自一条，只跟**已落位**的框按矩形相撞 / 最小间距查冲突；
+ * 1. 单区按区归组；候选框相撞的条目（相邻行带伸进同一片空白、跨区扩展框与单区候选）
+ *    合并成一组，取各区与候选框的并集作竞争区，走区内装箱（§4.1：全放得下选引线距离之和
+ *    最短、放不下才最多条数 → 长优先 → id；§4.2 的排列方向在这一步里）；
+ * 2. 单独一组的跨区扩展框（§3.5）只跟**已落位**的框按矩形相撞 / 最小间距查冲突；
  * 3. 条目之间按落位优先级排（§4.1 第 4、5 条：长 → 原文顺序 → id），排定在先的先挑位置；
- * 4. **候选位置被占的，把这一格从自己的链里删掉，后面的依次顶上来**，下一轮拿新的第一格
- *    再比——重新选择这条批注最合理的下一个位置，不把被占的候选推开到别处。
+ * 4. **候选位置被占且没法在同一片空白区里一起排下的，把这一格从自己的链里删掉，后面的
+ *    依次顶上来**，下一轮拿新的第一格再比——重新选择这条批注最合理的下一个位置，
+ *    不把被占的候选推开到别处。
  *
  * 删掉的位置不会再回来，所以「输的那条沿候选链找次优」是单向的：不存在旧做法里
  * 「长批注拿第 3 格（单区备用）挤掉紧贴原文的短批注的第 1 格、自己转头升级到名次更高的
@@ -385,24 +384,59 @@ internal fun assignNoteSlots(
         }
         if (front.isEmpty()) break
 
-        // 单区的按区归组，扩展框各自一条。
-        val groups = LinkedHashMap<Int, MutableList<Long>>()
-        val frames = ArrayList<Long>()
+        // 同一轮先按区归组，扩展框各自一条；候选框互相撞上的条目属于同一片空白区，
+        // 合并成一组按 §4.1 一起排（扩展框与单区候选混排时用并集区）。
+        val entries = ArrayList<MutableList<Long>>()
+        val byRegion = LinkedHashMap<Int, MutableList<Long>>()
         for ((id, candidate) in front) {
-            if (candidate.expanded) frames += id else groups.getOrPut(candidate.regionId) { ArrayList() }.add(id)
+            if (candidate.expanded) {
+                entries += mutableListOf(id)
+            } else {
+                byRegion.getOrPut(candidate.regionId) { ArrayList<Long>().also { entries += it } }.add(id)
+            }
+        }
+        var merged = true
+        while (merged) {
+            merged = false
+            outer@ for (i in entries.indices) {
+                for (j in i + 1 until entries.size) {
+                    val collides = entries[i].any { a ->
+                        val ca = front.getValue(a)
+                        entries[j].any { b ->
+                            val cb = front.getValue(b)
+                            conflicts(ca.rect, ca, cb, metrics)
+                        }
+                    }
+                    if (collides) {
+                        entries[i].addAll(entries[j])
+                        entries.removeAt(j)
+                        merged = true
+                        break@outer
+                    }
+                }
+            }
         }
         // 条目按各自最靠前的批注的落位优先级排；一条批注只在一个条目里，这个键互不相同。
-        val entries = ArrayList<List<Long>>(groups.size + frames.size)
-        entries += groups.values
-        for (id in frames) entries += listOf(id)
         entries.sortBy { entry -> entry.minOf { rank.getValue(it) } }
 
-        for (ids in entries) {
-            val candidate = front.getValue(ids[0])
-            if (candidate.expanded) {
-                // 扩展框就是一个矩形：只跟已落位的框按矩形相撞 / 最小间距查冲突；
+        for (group in entries) {
+            val ids = group.filter { id ->
+                val c = front.getValue(id)
+                c.expanded || regions.getOrNull(c.regionId) != null
+            }
+            if (ids.size < group.size) {
+                // 候选指向了不存在的区（输入不一致）：这一格作废。
+                for (id in group) {
+                    if (id !in ids) chain.getValue(id).removeFirst()
+                }
+            }
+            if (ids.isEmpty()) continue
+            val candidates = ids.map { front.getValue(it) }
+            if (ids.size == 1 && candidates[0].expanded) {
+                // 单个扩展框就是一个矩形：只跟已落位的框按矩形相撞 / 最小间距查冲突；
                 // 撞上就删掉这一格、下一轮重新选，不推开也不挤掉谁。
                 val id = ids[0]
+                val candidate = candidates[0]
                 val blocked = placed.values.any {
                     it.annotationId != id && conflicts(candidate.rect, candidate, it, metrics)
                 }
@@ -414,12 +448,7 @@ internal fun assignNoteSlots(
                 }
                 continue
             }
-            val region = regions.getOrNull(candidate.regionId)
-            if (region == null) {
-                // 候选指向了不存在的区（输入不一致）：这一格作废。
-                for (id in ids) chain.getValue(id).removeFirst()
-                continue
-            }
+            val region = sharedRegionFor(candidates, regions)
             val claims = ids.map { id -> claimOf(byId[id], front.getValue(id)) }
             val winners = packNoteRegion(region, claims, metrics, placed.values.toList())
             val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
@@ -435,6 +464,49 @@ internal fun assignNoteSlots(
         }
     }
     return placed
+}
+
+/**
+ * 同组候选共用的竞争区：同一块空白区里的多条候选（含跨区扩展框）一起排布时的外框。
+ *
+ * 普通单区组仍用原区（id、类型都不变）；跨区扩展框或几个相撞的行带区合并进来时，
+ * 取各区与各候选框的并集，区类型不同时按外框宽高比由 [packAxis] 决定排列方向。
+ */
+private fun sharedRegionFor(
+    candidates: List<NoteSlotCandidate>,
+    regions: List<NoteBlankRegion>,
+): NoteBlankRegion {
+    val bases = candidates.mapNotNull { regions.getOrNull(it.regionId) }
+    if (bases.size == candidates.size &&
+        candidates.none { it.expanded } &&
+        bases.all { it.id == bases[0].id }
+    ) {
+        return bases[0]
+    }
+    var left = Float.POSITIVE_INFINITY
+    var top = Float.POSITIVE_INFINITY
+    var right = Float.NEGATIVE_INFINITY
+    var bottom = Float.NEGATIVE_INFINITY
+    fun include(rect: Rect) {
+        left = min(left, rect.left)
+        top = min(top, rect.top)
+        right = max(right, rect.right)
+        bottom = max(bottom, rect.bottom)
+    }
+    for (base in bases) include(base.rect)
+    for (c in candidates) include(c.rect)
+    val kinds = bases.map { it.kind }.distinct()
+    val kind = when {
+        kinds.size == 1 -> kinds[0]
+        else -> NoteRegionKind.PARAGRAPH_GAP
+    }
+    return NoteBlankRegion(
+        id = -1,
+        kind = kind,
+        rect = Rect(left, top, right, bottom),
+        lineIndex = -1,
+        blockId = -1,
+    )
 }
 
 /** 由批注与候选构造竞争请求（§4.1 取舍的输入：文字长度、原文位置、候选本身）。 */

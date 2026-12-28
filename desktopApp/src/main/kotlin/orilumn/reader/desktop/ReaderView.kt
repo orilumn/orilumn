@@ -582,9 +582,9 @@ fun ReaderView(
             FileManagerScreen(
                 request = request,
                 host = fileManagerHost,
-                onClose = { message ->
+                onClose = { completed ->
                     fontManagerRequest = null
-                    if (message != null && request.mode == FileManagerMode.Import) {
+                    if (completed && request.mode == FileManagerMode.Import) {
                         refreshFonts()
                     }
                 },

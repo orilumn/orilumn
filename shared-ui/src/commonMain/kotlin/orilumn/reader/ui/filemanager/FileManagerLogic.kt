@@ -174,17 +174,38 @@ suspend fun collectImportFiles(
     kind: FileManagerKind,
     cache: MutableMap<String, List<String>> = mutableMapOf(),
     listDirectory: suspend (String) -> List<FsEntry>,
+): List<String> = collectImportFiles(selected, entries, kind, cache, { _, _ -> }, listDirectory)
+
+/** 带进度的导入清单整理：逐个处理已选条目，再逐个取目录清单。 */
+suspend fun collectImportFiles(
+    selected: List<String>,
+    entries: List<FsEntry>,
+    kind: FileManagerKind,
+    cache: MutableMap<String, List<String>> = mutableMapOf(),
+    onProgress: (done: Int, total: Int) -> Unit,
+    listDirectory: suspend (String) -> List<FsEntry>,
 ): List<String> {
     val out = mutableListOf<String>()
     val directories = mutableListOf<String>()
+    val totalSteps = selected.size + selected.count { path ->
+        entries.firstOrNull { it.path == path }?.isDirectory == true
+    }
+    var done = 0
+    onProgress(0, totalSteps)
     for (path in selected) {
         val entry = entries.firstOrNull { it.path == path }
         when {
             entry == null || !entry.isDirectory -> out += path
             else -> directories += path
         }
+        done++
+        onProgress(done, totalSteps)
     }
-    for (dir in directories) out += folderFilesOf(dir, kind, listDirectory, cache)
+    for (dir in directories) {
+        out += folderFilesOf(dir, kind, listDirectory, cache)
+        done++
+        onProgress(done, totalSteps)
+    }
     // 同一路径被文件和目录同时选到时只导入一次。
     return out.distinct()
 }

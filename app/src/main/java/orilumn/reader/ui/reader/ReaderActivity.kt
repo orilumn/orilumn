@@ -672,19 +672,11 @@ class ReaderActivity : ComponentActivity() {
                 FileManagerScreen(
                     request = request,
                     host = fileManagerHost,
-                    onClose = { message ->
+                    onClose = { completed ->
                         fontManagerRequest = null
-                        if (message != null) {
-                            if (request.mode == FileManagerMode.Import) {
-                                loadPanelFonts()
-                                refreshFontsAndRelayout()
-                            } else {
-                                android.widget.Toast.makeText(
-                                    this@ReaderActivity,
-                                    message,
-                                    android.widget.Toast.LENGTH_SHORT,
-                                ).show()
-                            }
+                        if (completed && request.mode == FileManagerMode.Import) {
+                            loadPanelFonts()
+                            refreshFontsAndRelayout()
                         }
                     },
                     modifier = Modifier.fillMaxSize(),

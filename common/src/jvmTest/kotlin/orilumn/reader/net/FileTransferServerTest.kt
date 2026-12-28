@@ -125,6 +125,10 @@ class FileTransferServerTest {
             assertTrue(body.contains("/api/dl-helper"))
             assertTrue(body.contains("downloadSelectedItems"))
             assertTrue(body.contains("正在下载 "))
+            // 下载/导入进度与结果都在进度弹窗里，不再写到操作栏的状态文字。
+            assertTrue(body.contains("id=\"progressPanel\""))
+            assertTrue(body.contains("id=\"progressFill\""))
+            assertTrue(body.contains("/api/progress"))
             // 下载入口要从书卡上找到书籍 id，卡片的 data-id 是这条链路的锚点。
             assertTrue(body.contains("\" data-id=\"'+esc(item.id)+'\""))
             // 书卡点击只负责选中/取消，不再直接下载。
@@ -178,8 +182,14 @@ class FileTransferServerTest {
             },
             listDownloads = { listOf(TransferFile("7", "导入字体.ttf", 4)) },
             readDownload = { id -> if (id == "7") fontFile.absolutePath else null },
-            inspectUploads = { paths -> paths.map { TransferInspectItem(it, "新字体.ttf", null, "fresh") } },
-            importUploads = { paths, _ -> TransferImportResult(imported = paths.size) },
+            inspectUploads = { paths, onProgress ->
+                onProgress(paths.size, paths.size)
+                paths.map { TransferInspectItem(it, "新字体.ttf", null, "fresh") }
+            },
+            importUploads = { paths, _, onProgress ->
+                onProgress(paths.size, paths.size)
+                TransferImportResult(imported = paths.size)
+            },
             deleteItem = { id -> id == "7" || id == "8" },
         )
         val server = FileTransferServer(tempDir(), "远程管理", listOf(bookScope, fontScope))
@@ -222,6 +232,15 @@ class FileTransferServerTest {
             assertTrue(body.contains("-webkit-line-clamp:3"))
             assertFalse(body.contains("/download-batch"))
             assertTrue(body.contains("'/download/'+encodeURIComponent(item.id)"))
+            assertTrue(body.contains("showProgress('下载'"))
+            assertTrue(body.contains("finishProgress('下载'"))
+            assertTrue(body.contains("showProgress('导入'"))
+            assertTrue(body.contains("finishProgress('导入'"))
+            assertFalse(body.contains("setMsg('正在上传并检查…')"))
+            assertFalse(body.contains("setMsg('正在导入…')"))
+            assertFalse(body.contains("setMsg('已取消导入')"))
+            assertFalse(body.contains("setMsg('请等当前下载完成'"))
+            assertFalse(body.contains("setMsg('正在下载 "))
             assertFalse(body.contains("deleteFont"))
             assertTrue(body.contains("viewBtn.style.display=currentKind().listOnly?'none':''"))
 
@@ -266,6 +285,12 @@ class FileTransferServerTest {
             )
             assertEquals(200, importCode)
             assertTrue(imported.contains("\"imported\":1"))
+
+            // 进度接口按 token 返回快照；任务结束后 token 不存在时给零进度。
+            val (progressCode, progress) = get(port, "/api/progress?token=missing")
+            assertEquals(200, progressCode)
+            assertTrue(progress.contains("\"done\":0"))
+            assertTrue(progress.contains("\"total\":0"))
 
             // 书库与字体都按选中的 id 批量交给宿主删除。
             assertEquals(

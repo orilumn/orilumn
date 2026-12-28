@@ -66,9 +66,10 @@ class TransferScope(
     /** 可下载条目；用于 `/download` 校验 id 与取文件名。 */
     val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
     val readDownload: suspend (String) -> String? = { null },
-    val inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
-    val importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
-        { _, _ -> TransferImportResult() },
+    val inspectUploads: suspend (List<String>, (Int, Int) -> Unit) -> List<TransferInspectItem> =
+        { _, _ -> emptyList() },
+    val importUploads: suspend (List<String>, List<String>, (Int, Int) -> Unit) -> TransferImportResult =
+        { _, _, _ -> TransferImportResult() },
     val discardUploads: suspend (List<String>) -> Unit = {},
     /** 删除一条可删除的列表项（导入字体按字族整族删除）；返回是否真的删掉。 */
     val deleteItem: suspend (String) -> Boolean = { false },
@@ -96,6 +97,13 @@ data class TransferInspectItem(
 @Serializable
 data class TransferInspectResult(
     val items: List<TransferInspectItem> = emptyList(),
+)
+
+/** 浏览器轮询服务端长任务（检查/导入）当前进度的快照。 */
+@Serializable
+data class TransferProgress(
+    val done: Int = 0,
+    val total: Int = 0,
 )
 
 @Serializable

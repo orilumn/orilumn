@@ -99,15 +99,15 @@ fun FileManagerHost.createTransferServer(
                 libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
             },
             readCover = { id -> coverForSource(request, id) },
-            inspectUploads = { paths ->
-                val inspection = inspectImport(kind, paths)
+            inspectUploads = { paths, onProgress ->
+                val inspection = inspectImport(kind, paths, onProgress)
                 (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
                     .map { (c, freshness) ->
                         TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
                     }
             },
-            importUploads = { paths, replacePaths ->
-                val outcome = importPaths(kind, paths, replacePaths.toSet())
+            importUploads = { paths, replacePaths, onProgress ->
+                val outcome = importPaths(kind, paths, replacePaths.toSet(), onProgress)
                 if (outcome.imported > 0) onImported(kind, outcome.imported)
                 onNote(kind, importSummary(outcome, kind))
                 TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)

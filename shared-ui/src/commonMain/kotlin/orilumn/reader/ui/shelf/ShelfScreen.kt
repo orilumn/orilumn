@@ -1490,19 +1490,14 @@ fun ShelfScreen(
 
             }
         }
-        // 应用内文件管理器：整屏覆盖书架，关闭后回到原状态；导入/导出结果走书架 Snackbar。
+        // 应用内文件管理器：整屏覆盖书架，关闭后回到原状态；导入/导出进度与结果都在文件管理器的弹窗里。
         val fmHost = fileManagerHost
         val fmRequest = fileManagerRequest
         if (fmHost != null && fmRequest != null) {
             FileManagerScreen(
                 request = fmRequest,
                 host = fmHost,
-                onClose = { result ->
-                    fileManagerRequest = null
-                    if (result != null) {
-                        scope.launch { snackbarHostState.showSnackbar(result) }
-                    }
-                },
+                onClose = { _ -> fileManagerRequest = null },
                 modifier = Modifier.fillMaxSize(),
             )
         }

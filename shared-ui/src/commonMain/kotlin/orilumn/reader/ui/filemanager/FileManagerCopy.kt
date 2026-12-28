@@ -30,12 +30,11 @@ object FileManagerCopy {
     const val OVERWRITE_MESSAGE = "以下文件已存在，是否覆盖？"
 
     // ---- 本地操作 ----
-    const val EXPORTING = "正在导出…"
+    const val DONE = "完成"
     const val ACCESS_DENIED = "未获取系统文件管理权限，无法使用文件管理器。"
     const val NOTHING_TO_IMPORT = "所选内容中没有可导入的文件"
     const val NOTHING_IMPORTED = "没有可导入的文件"
     const val NOTHING_EXPORTED = "没有可写入的文件"
-    const val CHECKING_LIBRARY = "正在检查书库…"
 
     // ---- 导入前书库对照 ----
     const val IMPORT_CONFIRM_TITLE = "导入确认"
@@ -48,7 +47,13 @@ object FileManagerCopy {
 
     fun importFreshGroup(count: Int) = "新书清单"
 
+    fun collectingSelected(done: Int, total: Int) = "正在整理所选内容（$done/$total）"
+
     fun checkingLibrary(done: Int, total: Int) = "正在检查书库（$done/$total）"
+
+    fun exportChecking(done: Int, total: Int) = "正在检查目标文件（$done/$total）"
+
+    fun exportPreparing(done: Int, total: Int) = "正在生成导出副本（$done/$total）"
 
     // ---- Wi-Fi ----
     const val REMOTE_MANAGE = "远程管理"

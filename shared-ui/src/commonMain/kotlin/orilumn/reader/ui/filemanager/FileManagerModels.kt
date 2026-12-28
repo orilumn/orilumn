@@ -110,6 +110,13 @@ data class ImportInspection(
     val hasExisting: Boolean get() = newer.isNotEmpty() || older.isNotEmpty()
 }
 
+/** 本地导出阶段：先检查目标文件，再生成导出副本，最后逐个写入。 */
+enum class FileExportStage {
+    Check,
+    Prepare,
+    Copy,
+}
+
 /** 本地导出汇总；[conflicts] 非空表示存在同名目标、未写盘，等用户确认覆盖后重试。 */
 data class FileExportOutcome(
     val written: Int = 0,
@@ -200,6 +207,7 @@ interface FileManagerHost {
         destinationDirs: List<String>,
         overwrite: Boolean,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        onStage: (stage: FileExportStage, done: Int, total: Int) -> Unit = { _, _, _ -> },
     ): FileExportOutcome
 
     /** 导出/Wi-Fi 下载用的源条目清单。 */

@@ -22,6 +22,8 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
@@ -100,8 +102,8 @@ class FileTransferServer(
                 readCover = readCover,
                 listDownloads = listDownloads,
                 readDownload = readDownload,
-                inspectUploads = inspectUploads,
-                importUploads = importUploads,
+                inspectUploads = { paths, onProgress -> inspectUploads(paths).also { onProgress(0, paths.size) } },
+                importUploads = { paths, replacePaths, onProgress -> importUploads(paths, replacePaths).also { onProgress(0, paths.size) } },
                 discardUploads = discardUploads,
             ),
         ),
@@ -109,6 +111,8 @@ class FileTransferServer(
 
     private val tag = "Orilumn.Wifi"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    /** 长任务进度快照：浏览器用本轮生成的 token 轮询，任务结束后立即移除。 */
+    private val progressStates = MutableStateFlow<Map<String, TransferProgress>>(emptyMap())
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
     /** 生产入口：绑定 0.0.0.0 的 [PORT] 起连续端口，返回电脑侧可开的 `"ip:port"`。 */
@@ -239,15 +243,29 @@ class FileTransferServer(
                 val staged = TransferStagedItem(path = target.toString(), name = target.name, sizeBytes = size)
                 call.respondText(json.encodeToString(staged), ContentType.Application.Json)
             }
+            get("/api/progress") {
+                call.response.header("Cache-Control", "no-store")
+                val token = call.request.queryParameters["token"].orEmpty()
+                val snapshot = progressStates.value[token] ?: TransferProgress()
+                call.respondText(json.encodeToString(snapshot), ContentType.Application.Json)
+            }
             post("/api/inspect") {
                 val scope = call.scope()
                 if (!scope.kind.uploadEnabled) {
                     call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
+                val token = call.request.queryParameters["token"]
                 val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
                     .getOrDefault(TransferImportRequest())
-                val items = runCatching { scope.inspectUploads(req.paths) }.getOrDefault(emptyList())
+                val items = runCatching {
+                    scope.inspectUploads(req.paths) { done, total ->
+                        token?.let { key ->
+                            progressStates.update { it + (key to TransferProgress(done, total)) }
+                        }
+                    }
+                }.getOrDefault(emptyList())
+                token?.let { key -> progressStates.update { it - key } }
                 call.respondText(json.encodeToString(TransferInspectResult(items)), ContentType.Application.Json)
             }
             post("/api/import") {
@@ -256,10 +274,17 @@ class FileTransferServer(
                     call.respondText("{\"error\":\"当前任务仅支持下载，不支持上传\"}", ContentType.Application.Json, HttpStatusCode.Forbidden)
                     return@post
                 }
+                val token = call.request.queryParameters["token"]
                 val req = runCatching { json.decodeFromString<TransferImportRequest>(call.receiveText()) }
                     .getOrDefault(TransferImportRequest())
-                val result = runCatching { scope.importUploads(req.paths, req.replacePaths) }
-                    .getOrElse { TransferImportResult(failed = req.paths.size, note = it.message) }
+                val result = runCatching {
+                    scope.importUploads(req.paths, req.replacePaths) { done, total ->
+                        token?.let { key ->
+                            progressStates.update { it + (key to TransferProgress(done, total)) }
+                        }
+                    }
+                }.getOrElse { TransferImportResult(failed = req.paths.size, note = it.message) }
+                token?.let { key -> progressStates.update { it - key } }
                 call.respondText(json.encodeToString(result), ContentType.Application.Json)
             }
             post("/api/discard") {
@@ -458,6 +483,11 @@ class FileTransferServer(
             .danger{border-color:var(--bad);color:var(--bad)}
             @media(max-width:560px){.fontItem .fontName{flex:0 0 190px;width:190px}}
             .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+            .progressStep{font-size:14px;line-height:1.5;word-break:break-word}
+            .progressBar{height:8px;background:#eee;border-radius:999px;overflow:hidden;margin:12px 0 6px}
+            .progressFill{height:100%;width:0;background:var(--accent);border-radius:999px;transition:width .15s linear}
+            .progressFill.bad{background:var(--bad)}
+            .progressMeta{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted)}
             .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:10vh 16px 16px;z-index:30}
             .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
             .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
@@ -501,6 +531,13 @@ class FileTransferServer(
                 <button class="danger" id="confirmOk">删除</button>
               </div>
             </div></div>
+            <div class="panel" id="progressPanel"><div class="dialog" style="max-width:420px">
+              <h2 id="progressTitle" style="margin:0 0 8px;font-size:18px">处理中</h2>
+              <div id="progressStep" class="progressStep"></div>
+              <div class="progressBar"><div id="progressFill" class="progressFill"></div></div>
+              <div class="progressMeta"><span id="progressCount"></span><span id="progressPct">0%</span></div>
+              <div class="actions"><button class="primary" id="progressDone" style="display:none" disabled>完成</button></div>
+            </div></div>
             <script>
             const KINDS=$kindsJson;
             const DEFAULT_KIND='$defaultKind';
@@ -525,6 +562,8 @@ class FileTransferServer(
             const books=document.getElementById('books'), msg=document.getElementById('msg');
             const panel=document.getElementById('panel'), confirmList=document.getElementById('confirmList'), summary=document.getElementById('summary');
             const confirmPanel=document.getElementById('confirmPanel'), confirmText=document.getElementById('confirmText'), confirmTitle=document.getElementById('confirmTitle'), confirmOk=document.getElementById('confirmOk'), confirmCancel=document.getElementById('confirmCancel');
+            const progressPanel=document.getElementById('progressPanel'), progressTitle=document.getElementById('progressTitle'), progressStep=document.getElementById('progressStep'), progressFill=document.getElementById('progressFill'), progressCount=document.getElementById('progressCount'), progressPct=document.getElementById('progressPct'), progressDone=document.getElementById('progressDone');
+            let progressRunning=false, progressSeq=0;
             const kindTabs=document.getElementById('kindTabs');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
             const tagWrap=document.getElementById('tagWrap');
@@ -542,6 +581,61 @@ class FileTransferServer(
               return text;
             }
             function setMsg(text,cls='muted'){msg.className=cls;msg.textContent=text||''}
+            function newProgressToken(){ return Date.now()+'-'+(++progressSeq); }
+            function setProgressBar(done,total){
+              const ratio=total>0?Math.max(0,Math.min(1,done/total)):0;
+              progressFill.style.width=Math.round(ratio*100)+'%';
+              progressCount.textContent=total>0?(Math.min(done,total)+'/'+total):'';
+              progressPct.textContent=Math.round(ratio*100)+'%';
+            }
+            function showProgress(title,step,done,total){
+              progressRunning=true;
+              progressPanel.style.display='flex';
+              progressTitle.textContent=title;
+              progressStep.className='progressStep';
+              progressStep.textContent=step||'';
+              progressDone.style.display='none';
+              progressDone.disabled=true;
+              progressFill.className='progressFill';
+              setProgressBar(done||0,total||0);
+            }
+            function updateProgress(step,done,total){
+              if(!progressRunning) return;
+              progressStep.className='progressStep';
+              progressStep.textContent=step||'';
+              setProgressBar(done||0,total||0);
+            }
+            function finishProgress(title,result,failed){
+              progressRunning=false;
+              progressPanel.style.display='flex';
+              progressTitle.textContent=title;
+              progressStep.className='progressStep '+(failed?'bad':'ok');
+              progressStep.textContent=result||'';
+              progressFill.className='progressFill'+(failed?' bad':'');
+              progressFill.style.width='100%';
+              progressCount.textContent='';
+              progressPct.textContent='100%';
+              progressDone.style.display='';
+              progressDone.disabled=false;
+              progressDone.focus();
+            }
+            function closeProgress(){
+              if(progressRunning) return;
+              progressPanel.style.display='none';
+            }
+            async function pollProgress(token,onUpdate){
+              let stopped=false;
+              async function tick(){
+                if(stopped) return;
+                try{
+                  const r=await fetch('/api/progress?token='+encodeURIComponent(token));
+                  if(r.ok){ const d=await r.json(); onUpdate(Number(d.done||0),Number(d.total||0)); }
+                }catch(e){}
+                if(!stopped) setTimeout(tick,200);
+              }
+              tick();
+              return function(){ stopped=true; };
+            }
             // ---- 下载 ----
             // 每本书单独下载，不打包成 ZIP（读者拿到后不用再解压）。
             // 由浏览器自己下载：响应一到就弹保存位置/开始下载，页面不再把整本书读进内存等待。
@@ -585,22 +679,26 @@ class FileTransferServer(
               nativeDownload(url,fileName);
             }
             async function downloadSelectedItems(){
-              if(dlBusy){ setMsg('请等当前下载完成','warn'); return; }
+              if(dlBusy) return;
               const items=filtered().filter(x=>selectedIds.has(String(x.id)) && x.downloadable!==false);
-              if(!items.length){ setMsg('没有可下载的条目','warn'); return; }
-              const k=kind;
+              if(!items.length){ finishProgress('下载','没有可下载的条目',true); return; }
+              const k=kind, unit=itemUnit(k);
               dlBusy=true;
+              showProgress('下载','正在下载 1/'+items.length+'：'+itemLabel(items[0]),0,items.length);
               try{
                 for(let i=0;i<items.length;i++){
                   const item=items[i];
-                  setMsg('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(item));
+                  updateProgress('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(item),i,items.length);
                   await triggerDownload(
                     '/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(k),
                     itemFileName(item)
                   );
+                  updateProgress('正在下载 '+(i+1)+'/'+items.length+'：'+itemLabel(item),i+1,items.length);
                   if(i<items.length-1) await new Promise(function(r){setTimeout(r,300);});
                 }
-                setMsg('已开始下载 '+items.length+' 本','ok');
+                finishProgress('下载','已开始下载 '+items.length+' '+unit,false);
+              }catch(e){
+                finishProgress('下载','下载失败：'+(e&&e.message?e.message:e),true);
               }finally{
                 dlBusy=false;
               }
@@ -825,23 +923,63 @@ class FileTransferServer(
             ${if (canUpload) """
             if(pick&&file){
               pick.onclick=()=>{ if(currentKind().upload) file.click(); };
+              function uploadOne(f,uploadKind,onProgress){
+                return new Promise(function(resolve,reject){
+                  const xhr=new XMLHttpRequest();
+                  xhr.open('POST','/api/upload?kind='+encodeURIComponent(uploadKind)+'&name='+encodeURIComponent(f.name));
+                  xhr.upload.onprogress=function(e){ if(e.lengthComputable) onProgress(e.loaded); };
+                  xhr.onload=function(){
+                    let data={};
+                    try{ data=JSON.parse(xhr.responseText||'{}'); }catch(_){}
+                    if(xhr.status<200||xhr.status>=300){ reject(new Error(data.error||('HTTP '+xhr.status))); return; }
+                    resolve(data);
+                  };
+                  xhr.onerror=function(){ reject(new Error('网络错误')); };
+                  xhr.send(f);
+                });
+              }
               file.onchange=async()=>{
                 const files=[...file.files]; file.value=''; if(!files.length) return;
                 const uploadKind=kind; pendingKind=uploadKind;
-                setMsg('正在上传并检查…'); staged=[]; inspect=[];
-                for(const f of files){
+                staged=[]; inspect=[];
+                const totalBytes=files.reduce((a,f)=>a+Number(f.size||0),0);
+                let uploaded=0, firstError='';
+                showProgress('导入','正在上传 1/'+files.length+'：'+files[0].name,0,totalBytes>0?totalBytes:files.length);
+                for(let i=0;i<files.length;i++){
+                  const f=files[i];
+                  const step='正在上传 '+(i+1)+'/'+files.length+'：'+f.name;
+                  updateProgress(step,totalBytes>0?uploaded:i,totalBytes>0?totalBytes:files.length);
                   try{
-                    const r=await fetch('/api/upload?kind='+encodeURIComponent(uploadKind)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});
-                    const data=await r.json();
-                    if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+                    const data=await uploadOne(f,uploadKind,function(loaded){
+                      if(totalBytes>0) updateProgress(step,uploaded+loaded,totalBytes);
+                    });
                     staged.push(data);
-                  }catch(e){ setMsg('上传失败：'+f.name+' '+e.message,'bad'); }
+                  }catch(e){
+                    if(!firstError) firstError=f.name+' '+(e&&e.message?e.message:e);
+                  }
+                  uploaded+=Number(f.size||0);
+                  updateProgress(step,totalBytes>0?Math.min(uploaded,totalBytes):i+1,totalBytes>0?totalBytes:files.length);
                 }
-                if(!staged.length){ setMsg('没有可导入的文件','bad'); return; }
-                const ir=await fetch('/api/inspect?kind='+encodeURIComponent(uploadKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
-                const idata=await ir.json(); inspect=idata.items||[];
+                if(!staged.length){ finishProgress('导入','上传失败：'+(firstError||'没有可导入的文件'),true); return; }
+                const token=newProgressToken();
+                updateProgress('正在检查书库（0/'+staged.length+'）',0,staged.length);
+                const stopPoll=await pollProgress(token,function(done,total){
+                  updateProgress('正在检查书库（'+done+'/'+(total||staged.length)+'）',done,total||staged.length);
+                });
+                let ir;
+                try{
+                  ir=await fetch('/api/inspect?kind='+encodeURIComponent(uploadKind)+'&token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
+                }catch(e){
+                  stopPoll(); finishProgress('导入','检查失败：'+(e&&e.message?e.message:e),true); return;
+                }
+                stopPoll();
+                let idata={};
+                try{ idata=await ir.json(); }catch(_){}
+                if(!ir.ok){ finishProgress('导入','检查失败：'+(idata.error||('HTTP '+ir.status)),true); return; }
+                inspect=idata.items||[];
                 const dups=inspect.filter(i=>i.freshness!=='fresh');
                 if(!dups.length){ await doImport(uploadKind, staged.map(s=>s.path), []); return; }
+                progressRunning=false; progressPanel.style.display='none';
                 showConfirm(uploadKind);
               };
             }
@@ -860,26 +998,35 @@ class FileTransferServer(
               document.getElementById('cancelImport').focus();
             }
             async function doImport(importKind, paths, replacePaths){
-              panel.style.display='none'; setMsg('正在导入…');
+              panel.style.display='none';
+              showProgress('导入','正在导入（0/'+paths.length+'）',0,paths.length);
+              const token=newProgressToken();
+              const stopPoll=await pollProgress(token,function(done,total){
+                updateProgress('正在导入（'+done+'/'+(total||paths.length)+'）',done,total||paths.length);
+              });
               try{
-                const r=await fetch('/api/import?kind='+encodeURIComponent(importKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths,replacePaths})});
-                const data=await r.json();
+                const r=await fetch('/api/import?kind='+encodeURIComponent(importKind)+'&token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths,replacePaths})});
+                const data=await r.json().catch(function(){return {}});
+                stopPoll();
                 if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
                 const unit=itemUnit(importKind);
                 const parts=[];
                 if(data.imported>0) parts.push('成功导入 '+data.imported+' '+unit);
                 if(data.duplicates>0) parts.push('跳过重复 '+data.duplicates+' '+unit);
                 if(data.failed>0) parts.push('失败 '+data.failed+' '+unit);
-                setMsg(parts.join('，')||data.note||'没有可导入的文件', data.failed>0?'bad':'ok');
                 staged=[]; inspect=[]; if(importKind===kind) await refresh();
-              }catch(e){ setMsg('导入失败：'+e.message,'bad'); }
+                finishProgress('导入', parts.join('，')||data.note||'没有可导入的文件', Number(data.failed||0)>0);
+              }catch(e){
+                stopPoll(); finishProgress('导入','导入失败：'+(e&&e.message?e.message:e),true);
+              }
             }
             document.getElementById('cancelImport').onclick=async()=>{
               panel.style.display='none';
               await fetch('/api/discard?kind='+encodeURIComponent(pendingKind),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:staged.map(s=>s.path)})});
-              staged=[]; inspect=[]; setMsg('已取消导入');
+              staged=[]; inspect=[];
             };
             document.getElementById('allImport').onclick=()=>doImport(pendingKind, staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
+            progressDone.onclick=closeProgress;
             """ else ""}
             </script></body></html>
         """.trimIndent()

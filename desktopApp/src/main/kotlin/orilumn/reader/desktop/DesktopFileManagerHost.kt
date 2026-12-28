@@ -22,6 +22,7 @@ import orilumn.reader.data.font.weightSummary
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.filemanager.CoverLoader
 import orilumn.reader.ui.filemanager.FileExportOutcome
+import orilumn.reader.ui.filemanager.FileExportStage
 import orilumn.reader.ui.filemanager.FileImportOutcome
 import orilumn.reader.ui.filemanager.FileManagerHost
 import orilumn.reader.ui.filemanager.FileManagerKind
@@ -176,7 +177,6 @@ class DesktopFileManagerHost(
             FileManagerKind.Book -> {
                 val existing = store.allBooks().toMutableList()
                 paths.forEachIndexed { index, path ->
-                    onProgress(index + 1, paths.size)
                     val scanned = shelfHost.scanPath(path)
                     val matches = scanned?.let { book ->
                         existing.filter { it.sameBookAs(book.title, book.author) }
@@ -213,15 +213,16 @@ class DesktopFileManagerHost(
                         }
                     }
                     deleteTemp(path)
+                    onProgress(index + 1, paths.size)
                 }
             }
             FileManagerKind.Font -> {
                 paths.forEachIndexed { index, path ->
-                    onProgress(index + 1, paths.size)
                     runCatching { store.fontLibrary().importFile(path.toPath()) }
                         .onSuccess { faces -> if (faces.isEmpty()) failed++ else imported++ }
                         .onFailure { failed++ }
                     deleteTemp(path)
+                    onProgress(index + 1, paths.size)
                 }
             }
         }
@@ -246,7 +247,11 @@ class DesktopFileManagerHost(
     ): ImportInspection = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         if (kind != FileManagerKind.Book) {
-            return@withContext ImportInspection(fresh = paths.map { ImportCandidate(it, leafName(it)) })
+            val fresh = paths.mapIndexed { index, path ->
+                onProgress(index + 1, paths.size)
+                ImportCandidate(path, leafName(path))
+            }
+            return@withContext ImportInspection(fresh = fresh)
         }
         val books = store.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath) }
         inspectBookImports(
@@ -488,6 +493,7 @@ class DesktopFileManagerHost(
         destinationDirs: List<String>,
         overwrite: Boolean,
         onProgress: (done: Int, total: Int) -> Unit,
+        onStage: (stage: FileExportStage, done: Int, total: Int) -> Unit,
     ): FileExportOutcome = withContext(Dispatchers.IO) {
         val items = sources(request)
         if (items.isEmpty()) return@withContext FileExportOutcome(note = "没有找到要导出的内容")
@@ -500,21 +506,35 @@ class DesktopFileManagerHost(
         var failed = 0
         val conflicts = linkedSetOf<String>()
 
+        onStage(FileExportStage.Check, 0, total)
         if (!overwrite) {
+            var checked = 0
             for (dir in destinationDirs) {
                 for (src in items) {
                     val target = File(dir, src.fileName)
                     val duplicated = src.fileName.lowercase() in duplicateNames
-                    if (!duplicated && !target.exists()) continue
+                    if (!duplicated && !target.exists()) {
+                        checked++
+                        onStage(FileExportStage.Check, checked, total)
+                        continue
+                    }
                     conflicts += target.absolutePath
+                    checked++
+                    onStage(FileExportStage.Check, checked, total)
                 }
             }
             if (conflicts.isNotEmpty()) {
                 return@withContext FileExportOutcome(conflicts = conflicts.toList())
             }
         }
+        onStage(FileExportStage.Check, total, total)
 
-        val sourcePaths = items.associate { it.id to sourcePath(request, it.id) }
+        val sourcePaths = LinkedHashMap<String, String?>()
+        onStage(FileExportStage.Prepare, 0, items.size)
+        items.forEachIndexed { index, src ->
+            sourcePaths[src.id] = sourcePath(request, src.id)
+            onStage(FileExportStage.Prepare, index + 1, items.size)
+        }
         // 导出副本（笔记附件）的源是临时文件：若目标恰好是书库原件
         // （读者把导出目录选成了库目录），仍按「已在目标位置」处理，绝不让副本盖掉原件。
         val originalPaths = if (request.includeNotes || request.includeBookSettings ||
@@ -527,6 +547,7 @@ class DesktopFileManagerHost(
         } else {
             emptyMap()
         }
+        onStage(FileExportStage.Copy, 0, total)
         for (dir in destinationDirs) {
             for (src in items) {
                 val target = File(dir, src.fileName)
@@ -545,6 +566,7 @@ class DesktopFileManagerHost(
                 }.isSuccess)
                 done++
                 onProgress(done, total)
+                onStage(FileExportStage.Copy, done, total)
                 if (!ok) failed++ else if (existed) overwritten++ else written++
             }
         }

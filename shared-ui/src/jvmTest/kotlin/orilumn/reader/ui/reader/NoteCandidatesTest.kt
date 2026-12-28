@@ -1404,4 +1404,40 @@ class NoteCandidatesTest {
         // 开放边（页边距）没有墨迹：不留空隙，按原宽折行贴住区右缘。
         assertTrue(areaRight - c.rect.right < 0.01f)
     }
+
+    @Test
+    fun `同一位置先生成单行再生成按自然宽折两行候选`() {
+        // 2026-12-29 用户定口：候选生成阶段一开始就加入折行候选；单行用过的位置，
+        // 按自然宽 / 2 收窄出折两行的候选（宽度 = 自然宽 / 2 + 内缩合计），按名次排在单行之后。
+        val text = "一二三四五六七八"
+        val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
+        val gap = region(0, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 80f), lineIndex = 0)
+        val list = candidates(
+            ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10, text = text),
+            lines,
+            listOf(gap),
+        )
+        val single = list.first { it.lines == 1 && !it.expanded }
+        val wrapped = list.first { it.lines == 2 && !it.expanded }
+        val natural = sizer.naturalWidth(text, metrics.em)
+        val pad = metrics.padX + metrics.rightPadFor(text)
+        assertEquals("折两行按自然宽 / 2 收窄", natural / 2f + pad, wrapped.rect.width, 0.01f)
+        assertTrue("同命名次下单行排在折行前：$list", list.indexOf(single) < list.indexOf(wrapped))
+    }
+
+    @Test
+    fun `候选链按规则排序后截断到上限`() {
+        val text = "一二三四五六七八"
+        val lines = listOf(line(0f, 40f, blockId = 0), line(80f, 120f, blockId = 1, index = 1))
+        val regions = (0 until 40).map {
+            region(it, NoteRegionKind.PARAGRAPH_GAP, rect(0f, 40f, 600f, 80f), lineIndex = 0)
+        }
+        val list = candidates(
+            ink(rect(100f, 80f, 140f, 120f), charStart = 5, charEnd = 10, text = text),
+            lines,
+            regions,
+        )
+        assertEquals(NOTE_SLOT_MAX_CANDIDATES, list.size)
+        assertEquals("按规则排序后截取前若干格", list.sortedWith(noteSlotOrder()), list)
+    }
 }

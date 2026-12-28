@@ -439,30 +439,12 @@ internal fun assignNoteSlots(
             }
             if (ids.isEmpty()) continue
             val candidates = ids.map { front.getValue(it) }
-            if (ids.size == 1 && candidates[0].expanded) {
-                // 单个扩展框就是一个矩形：只跟已落位的框按矩形相撞 / 最小间距查冲突；
-                // 撞上就删掉这一格、下一轮重新选，不推开也不挤掉谁。
-                val id = ids[0]
-                val candidate = candidates[0]
-                val blocked = placed.values.any {
-                    it.annotationId != id && conflicts(candidate.rect, candidate, it, metrics)
-                }
-                if (blocked) {
-                    chain.getValue(id).removeFirst()
-                } else {
-                    placed[id] = candidate
-                    pending.remove(id)
-                }
-                continue
-            }
             val region = sharedRegionFor(candidates, regions)
             val claims = ids.map { id -> claimOf(byId[id], front.getValue(id)) }
             // 同一片空白区里已经落位的框：和本组一起按 §4.1 重新排，而不是当成挡路框
             // 直接淘汰候选（真机 ch=373：id=203 第 3 个候选到 region=31 时 id=204 已落位，
             // 两条能并排放下、留 1rem 通道，必须让 id=203 落回右下角位）。
-            val regionIds = ids.mapNotNull { id ->
-                front.getValue(id).takeIf { !it.expanded }?.regionId
-            }.toSet()
+            val regionIds = ids.mapTo(HashSet(ids.size)) { front.getValue(it).regionId }
             val residents = placed.entries.filter { (id, slot) ->
                 id !in ids && !slot.expanded && slot.regionId in regionIds
             }

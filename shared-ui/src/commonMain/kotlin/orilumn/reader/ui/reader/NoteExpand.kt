@@ -54,6 +54,8 @@ internal fun expandNoteRegionFrame(
     sizer: NoteTextSizer,
     anchorBaseline: Float? = null,
     isAbove: Boolean = false,
+    /** 折行候选的宽度上限（含内缩）；null = 用扩展框整宽（旧口径）。 */
+    maxFitWidth: Float? = null,
 ): Rect? {
     val content = ink.text.trim()
     if (content.isEmpty()) return null
@@ -146,8 +148,9 @@ internal fun expandNoteRegionFrame(
         val next = best ?: return fallback
         frame = bestFrame ?: return fallback
         chained += next.id
-        // 整句在这个框里折行放得下才算「够用」。
-        val box = noteBoxFit(content, metrics, frame.width, frame.height, sizer, completeOnly = true)
+        // 整句在这个框里折行放得下才算「够用」；窄折行候选按给定宽度上限复核。
+        val fitWidth = if (maxFitWidth != null) min(frame.width, maxFitWidth) else frame.width
+        val box = noteBoxFit(content, metrics, fitWidth, frame.height, sizer, completeOnly = true)
         if (!box.complete) continue
         if (fallback == null) fallback = frame
         // **基线与框都装得下**才算够（2026-12-25 用户定口）：capacity 口径不计透明行距，
@@ -272,6 +275,8 @@ internal fun expandedSlot(
     leftInset: Float = 0f,
     rightInset: Float = 0f,
     reserveGap: Boolean = true,
+    /** 折行候选的框宽上限（含内缩）；null = 用扩展框可用宽（旧口径）。 */
+    maxBoxWidth: Float? = null,
 ): ExpandedSlot? {
     val rightFamily =
         side == NoteSide.RIGHT || side == NoteSide.ABOVE_RIGHT || side == NoteSide.BELOW_RIGHT
@@ -288,25 +293,30 @@ internal fun expandedSlot(
         // 远侧 = 框右缘：墨迹缘时留 0.5em，收窄折行放不下退回原宽（[fitWithFarGap] 兜底）。
         // 框可能横跨选区（扩出来的并集框），角位横向从 max(框左缘, 选区左缘) 起让 1rem。
         val edge = max(frame.left, anchorLeft ?: frame.left) + reservX
-        box = fitWithFarGap(ink.text, metrics, frame.right - edge, frame.height, sizer, rightInset)
+        val availW = frame.right - edge
+        val fitW = if (maxBoxWidth != null) min(availW, maxBoxWidth) else availW
+        box = fitWithFarGap(ink.text, metrics, fitW, frame.height, sizer, rightInset)
         if (!box.complete) return null
         left = edge
         right = left + box.width
     } else if (leftFamily) {
         // 远侧 = 框左缘，同口径；框横跨选区时右侧从 min(框右缘, 选区右缘) 止。
         val edge = min(frame.right, anchorRight ?: frame.right) - reservX
-        box = fitWithFarGap(ink.text, metrics, edge - frame.left, frame.height, sizer, leftInset)
+        val availW = edge - frame.left
+        val fitW = if (maxBoxWidth != null) min(availW, maxBoxWidth) else availW
+        box = fitWithFarGap(ink.text, metrics, fitW, frame.height, sizer, leftInset)
         if (!box.complete) return null
         right = edge
         left = right - box.width
     } else {
         // 正上 / 正下没有横向出线侧，左右都是远侧（与单区同口径）。
-        box = noteBoxFit(ink.text, metrics, frame.width, frame.height, sizer, completeOnly = true)
+        val availW = if (maxBoxWidth != null) min(frame.width, maxBoxWidth) else frame.width
+        box = noteBoxFit(ink.text, metrics, availW, frame.height, sizer, completeOnly = true)
         var lo = frame.left
         var hi = frame.right
-        if (leftInset + rightInset > 0f && frame.width - leftInset - rightInset > 1f) {
+        if (leftInset + rightInset > 0f && availW - leftInset - rightInset > 1f) {
             val clamped = noteBoxFit(
-                ink.text, metrics, frame.width - leftInset - rightInset, frame.height, sizer, completeOnly = true,
+                ink.text, metrics, availW - leftInset - rightInset, frame.height, sizer, completeOnly = true,
             )
             if (clamped.complete) {
                 box = clamped

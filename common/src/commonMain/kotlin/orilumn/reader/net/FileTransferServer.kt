@@ -32,6 +32,8 @@ import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
+import okio.openZip
+import okio.use
 
 /** Wi-Fi 页可下载的一条源文件（书或字体），id 只在本服务内解释。 */
 data class TransferFile(
@@ -236,15 +238,40 @@ class FileTransferServer(
                 val raw = call.request.queryParameters["name"] ?: ""
                 val sanitized = FontUploadServer.sanitizeFileName(raw)
                 val ext = sanitized.substringAfterLast('.', "").lowercase()
-                if (ext !in scope.kind.extensions) {
+                val fileExts = scope.kind.extensions.map { it.lowercase() }.toSet()
+                val archiveExts = scope.kind.archiveExtensions.map { it.lowercase() }.toSet()
+                if (ext !in fileExts && ext !in archiveExts) {
                     call.respondText("{\"error\":\"不支持的文件格式：.$ext\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
                     return@post
                 }
-                val target = uniqueTarget(sanitized, scope.kind.extensions)
+                val target = uniqueTarget(sanitized, fileExts + archiveExts)
                 val size = runCatching { streamToFile(call.receiveChannel(), target.toString()) }.getOrDefault(-1)
                 if (size <= 0) {
                     runCatching { FileSystem.SYSTEM.delete(target) }
                     call.respondText("{\"error\":\"文件上传失败，请重试\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                    return@post
+                }
+                if (ext in archiveExts) {
+                    val extracted = runCatching {
+                        extractArchiveEntries(target, fileExts, uploadDirPath.toPath())
+                    }
+                    runCatching { FileSystem.SYSTEM.delete(target) }
+                    val items = extracted.getOrNull()
+                    if (items == null) {
+                        call.respondText("{\"error\":\"压缩包无法读取\"}", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    if (items.isEmpty()) {
+                        val want = fileExts.sorted().joinToString("/") { ".$it" }
+                        call.respondText(
+                            "{\"error\":\"压缩包中没有可导入的 $want 文件\"}",
+                            ContentType.Application.Json,
+                            HttpStatusCode.BadRequest,
+                        )
+                        return@post
+                    }
+                    Logger.i(tag, "received archive ${target.name} (${size}B) -> ${items.size} files")
+                    call.respondText(json.encodeToString(TransferStagedBatch(items)), ContentType.Application.Json)
                     return@post
                 }
                 Logger.i(tag, "received ${target.name} (${size}B)")
@@ -452,6 +479,55 @@ class FileTransferServer(
     }
 
 
+    /**
+     * 解开上传的压缩包，只提取扩展名在 [allowedExtensions] 内的文件到暂存目录。
+     * 不支持的文件、目录与系统垃圾条目静默跳过；同名条目自动加序号。失败时清掉本次已写出的半成品。
+     */
+    private fun extractArchiveEntries(
+        archive: okio.Path,
+        allowedExtensions: Set<String>,
+        uploadDir: okio.Path,
+    ): List<TransferStagedItem> {
+        val fs = FileSystem.SYSTEM
+        val created = mutableListOf<okio.Path>()
+        try {
+            val zip = fs.openZip(archive)
+            val out = mutableListOf<TransferStagedItem>()
+            for (entry in zip.listRecursively("/".toPath())) {
+                val meta = zip.metadataOrNull(entry) ?: continue
+                if (meta.isDirectory) continue
+                val rawPath = entry.toString()
+                val name = entry.name
+                if (name.startsWith("._") || rawPath.split('/').any { it == "__MACOSX" }) continue
+                val entryExt = name.substringAfterLast('.', "").lowercase()
+                if (entryExt !in allowedExtensions) continue
+                val safe = FontUploadServer.sanitizeFileName(name)
+                if (safe.isBlank()) continue
+                val target = uniqueTarget(safe, allowedExtensions)
+                val source = zip.source(entry).buffer()
+                val sink = fs.sink(target).buffer()
+                try {
+                    val buf = ByteArray(STREAM_BUF)
+                    while (true) {
+                        val n = source.read(buf)
+                        if (n < 0) break
+                        if (n > 0) sink.write(buf, 0, n)
+                    }
+                } finally {
+                    runCatching { source.close() }
+                    runCatching { sink.close() }
+                }
+                created += target
+                val bytes = fs.metadataOrNull(target)?.size ?: 0L
+                out += TransferStagedItem(path = target.toString(), name = target.name, sizeBytes = bytes)
+            }
+            return out
+        } catch (e: Throwable) {
+            created.forEach { runCatching { fs.delete(it) } }
+            throw e
+        }
+    }
+
     private fun uniqueTarget(sanitized: String, extensions: Set<String>): okio.Path {
         val fs = FileSystem.SYSTEM
         val base = sanitized.ifBlank { "upload.${extensions.firstOrNull() ?: "bin"}" }
@@ -608,6 +684,7 @@ class FileTransferServer(
                 id = it.kind.id,
                 label = it.kind.label,
                 extensions = it.kind.extensions.map(String::lowercase).sorted(),
+                archives = it.kind.archiveExtensions.map(String::lowercase).sorted(),
                 upload = it.kind.uploadEnabled,
                 categories = it.kind.categories,
                 itemUnit = it.kind.itemUnit,
@@ -619,7 +696,8 @@ class FileTransferServer(
         val kindsJson = json.encodeToString(kindMetas).replace("</", "<\\/")
         val defaultKind = defaultScope.kind.id
         val canUpload = scopes.any { it.kind.uploadEnabled }
-        val accept = defaultScope.kind.extensions.joinToString(",") { ".$it" }
+        val accept = (defaultScope.kind.extensions + defaultScope.kind.archiveExtensions)
+            .joinToString(",") { ".$it" }
         val gridIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 11V3h8v8zm0 10v-8h8v8zm10-10V3h8v8zm0 10v-8h8v8z"/></svg>"""
         val listIcon = """<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M3 13h2v-2H3zm0 4h2v-2H3zm0-8h2V7H3zm4 4h14v-2H7zm0 4h14v-2H7zM7 7v2h14V7z"/></svg>"""
         return """
@@ -761,6 +839,7 @@ class FileTransferServer(
             function esc(s){return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
             function currentKind(){return KINDS.find(k=>k.id===kind)||KINDS[0]}
             function currentExts(){return (currentKind().extensions||[]).map(e=>String(e).toLowerCase())}
+            function currentUploadExts(){return currentExts().concat((currentKind().archives||[]).map(e=>String(e).toLowerCase()))}
             function itemUnit(k){const d=KINDS.find(x=>x.id===k); return d?d.itemUnit:'个'}
             // 页面上只显示名称，去掉 .epub 这类本类型扩展名；下载文件名仍用原名。
             function bookName(s){
@@ -986,7 +1065,7 @@ class FileTransferServer(
             }
             function syncKindControls(){
               if(pick) pick.style.display=currentKind().upload?'':'none';
-              if(file) file.accept=currentExts().map(e=>'.'+e).join(',');
+              if(file) file.accept=currentUploadExts().map(e=>'.'+e).join(',');
               if(viewBtn) viewBtn.style.display=currentKind().listOnly?'none':'';
               if(downloadSelected) downloadSelected.style.display=currentKind().batchDownload?'':'none';
               if(deleteSelected) deleteSelected.style.display=currentKind().deletable?'':'none';
@@ -1196,7 +1275,8 @@ class FileTransferServer(
                     const data=await uploadOne(f,uploadKind,function(loaded){
                       if(totalBytes>0) updateProgress(step,uploaded+loaded,totalBytes);
                     });
-                    staged.push(data);
+                    if(data&&Array.isArray(data.items)){ for(const item of data.items) staged.push(item); }
+                    else{ staged.push(data); }
                   }catch(e){
                     if(!firstError) firstError=f.name+' '+(e&&e.message?e.message:e);
                   }

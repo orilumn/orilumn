@@ -9,7 +9,9 @@ import java.net.URL
 import java.net.URLEncoder
 import java.io.ByteArrayInputStream
 import java.nio.file.Files
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class FileTransferServerTest {
 
@@ -110,6 +112,98 @@ class FileTransferServerTest {
             val ok = post(port, "/api/upload?name=$name", byteArrayOf(1, 2, 3, 4))
             assertEquals(200, ok.first)
             assertTrue(ok.second.contains("book.epub"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    private fun zipBytes(vararg entries: Pair<String, ByteArray>): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            for ((name, bytes) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                if (!name.endsWith("/")) zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `书库导入接受导出的压缩包并按本拆成暂存文件`() {
+        val dir = tempDir()
+        val inspectedPaths = mutableListOf<List<String>>()
+        val bookScope = TransferScope(
+            kind = TransferKind(
+                "book", "书库", setOf("epub"),
+                archiveExtensions = setOf("zip"), categories = true, itemUnit = "本",
+            ),
+            inspectUploads = { paths, onProgress ->
+                inspectedPaths += paths
+                onProgress(paths.size, paths.size)
+                paths.map { TransferInspectItem(it, "书.epub", null, "fresh") }
+            },
+        )
+        val fontScope = TransferScope(
+            kind = TransferKind(
+                "font", "字体", setOf("ttf", "otf", "ttc", "otc"),
+                archiveExtensions = setOf("zip"), itemUnit = "个", listOnly = true, batchDownload = false,
+            ),
+        )
+        val server = FileTransferServer(dir, "远程管理", listOf(bookScope, fontScope))
+        val port = server.bindAndStart("127.0.0.1", 0)
+        try {
+            val zip = zipBytes(
+                "书名.epub" to byteArrayOf(7, 8, 9),
+                "sub/另一本.EPUB" to byteArrayOf(4, 5),
+                "readme.txt" to byteArrayOf(1),
+                "__MACOSX/._书名.epub" to byteArrayOf(2),
+                "dir/" to ByteArray(0),
+            )
+            val name = URLEncoder.encode("书库.zip", "UTF-8")
+            val ok = post(port, "/api/upload?kind=book&name=$name", zip)
+            assertEquals(200, ok.first)
+            assertTrue(ok.second.contains("\"items\""))
+            val paths = Regex("\"path\":\"([^\"]+)\"").findAll(ok.second).map { it.groupValues[1] }.toList()
+            assertEquals(2, paths.size)
+            assertTrue(paths.any { java.io.File(it).readBytes().contentEquals(byteArrayOf(7, 8, 9)) })
+            assertTrue(paths.any { java.io.File(it).readBytes().contentEquals(byteArrayOf(4, 5)) })
+            // 压缩包本身与不支持的文件都不落在暂存目录里。
+            val staged = java.io.File(dir).listFiles().orEmpty().map { it.name }.sorted()
+            assertEquals(2, staged.size)
+            assertTrue(staged.none { it.endsWith(".zip") || it.endsWith(".txt") })
+            // 取出页面的上传 accept 与解包结果处理，确认浏览器端会接收 .zip 并逐本加入暂存。
+            val (pageCode, page) = get(port, "/")
+            assertEquals(200, pageCode)
+            assertTrue(page.contains("\"archives\":[\"zip\"]"))
+            assertTrue(page.contains("accept=\".epub,.zip\""))
+            assertTrue(page.contains("data.items"))
+            // 解包后的单本路径直接走既有检查/导入接口。
+            val pathsJson = paths.joinToString(",", "[", "]") { "\"$it\"" }
+            val checked = post(
+                port,
+                "/api/inspect?kind=book",
+                """{"paths":$pathsJson}""".toByteArray(),
+            )
+            assertEquals(200, checked.first)
+            assertEquals(2, inspectedPaths.single().size)
+
+            // 损坏的压缩包与没有可导入条目的压缩包都直接报错。
+            val bad = post(port, "/api/upload?kind=book&name=" + URLEncoder.encode("坏.zip", "UTF-8"), byteArrayOf(1, 2, 3))
+            assertEquals(400, bad.first)
+            val empty = post(
+                port,
+                "/api/upload?kind=book&name=" + URLEncoder.encode("空.zip", "UTF-8"),
+                zipBytes("readme.txt" to byteArrayOf(1)),
+            )
+            assertEquals(400, empty.first)
+            assertTrue(empty.second.contains("压缩包中没有可导入的"))
+
+            // 字体类型不接受书籍压缩包扩展名。
+            assertEquals(
+                400,
+                post(port, "/api/upload?kind=font&name=" + URLEncoder.encode("字体.zip", "UTF-8"), zip).first,
+            )
         } finally {
             server.stop()
         }

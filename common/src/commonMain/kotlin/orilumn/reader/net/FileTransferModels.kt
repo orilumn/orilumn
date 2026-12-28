@@ -27,6 +27,8 @@ data class TransferKind(
     val id: String,
     val label: String,
     val extensions: Set<String>,
+    /** 可上传的压缩包扩展名：上传后自动解开，把其中符合 [extensions] 的条目逐本暂存。 */
+    val archiveExtensions: Set<String> = emptySet(),
     val uploadEnabled: Boolean = true,
     val categories: Boolean = false,
     /** 数量单位（书用「本」，字体用「个」）。 */
@@ -45,6 +47,8 @@ data class TransferKindMeta(
     val id: String,
     val label: String,
     val extensions: List<String>,
+    /** 可上传的压缩包扩展名（如书库的 zip）；页面据此放宽文件选择框。 */
+    val archives: List<String> = emptyList(),
     val upload: Boolean,
     val categories: Boolean,
     val itemUnit: String,
@@ -146,4 +150,10 @@ data class TransferStagedItem(
     val path: String,
     val name: String,
     val sizeBytes: Long? = null,
+)
+
+/** 上传压缩包时一次解出多个暂存文件；单文件上传仍直接返回 [TransferStagedItem]。 */
+@Serializable
+data class TransferStagedBatch(
+    val items: List<TransferStagedItem> = emptyList(),
 )

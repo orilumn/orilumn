@@ -38,6 +38,7 @@ class EpubParser {
         val derived = parseDerivedMarker(opf)
         return EpubMetadata(
             title, author, resolveModifiedAt(opf, reader, opfPath),
+            resolveUid(opf).takeIf { it.isNotBlank() },
             derived.first, derived.second, derived.third,
         )
     }

@@ -17,6 +17,14 @@ data class Book(
     val addedAt: Long = 0L,
     /** Local private path of the cover image (extracted and cached from the EPUB on import); null when there is no cover. */
     val coverPath: String? = null,
+    /** 谱系（判重/展示用）：原书出版标识。 */
+    val sourceUid: String? = null,
+    /** 谱系：派生自的原书 uid（非派生书为 null）。 */
+    val derivedFromUid: String? = null,
+    /** 谱系：派生书的修订集哈希（非派生书为 null）。 */
+    val revisionSetHash: String? = null,
+    /** 谱系：派生自的库内记录 id（可空，仅展示/回溯）。 */
+    val derivedFromBookId: Long? = null,
     /** Timestamp of the most recent open-to-read (ms); used for sorting "most recently read first". */
     val readTime: Long? = null,
 ) {

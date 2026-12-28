@@ -1,6 +1,7 @@
 package orilumn.reader.ui.filemanager
 
 import androidx.compose.ui.graphics.ImageBitmap
+import orilumn.reader.data.epub.ImportDecision
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
@@ -90,6 +91,9 @@ enum class ImportFreshness {
 
     /** 书库里还没有这一本。 */
     New,
+
+    /** 派生版（烘焙修订后导出）：永不覆盖原书，导入时作为新记录。 */
+    Derived,
 }
 
 /** 导入前对照书库的一本书：标题/作者用于展示与匹配，版本时间用于判断新/旧。 */
@@ -101,6 +105,8 @@ data class ImportCandidate(
     val versionAtMillis: Long? = null,
     /** 书库里同一本的内容版本时间；null 表示书库副本没有可用的版本信息。 */
     val libraryVersionAtMillis: Long? = null,
+    /** 派生版判重结论（NewDerived/UpdateDerived）；普通书为 null。 */
+    val decision: ImportDecision? = null,
 )
 
 /**
@@ -111,6 +117,8 @@ data class ImportInspection(
     val newer: List<ImportCandidate> = emptyList(),
     val older: List<ImportCandidate> = emptyList(),
     val fresh: List<ImportCandidate> = emptyList(),
+    /** 派生版：单独成组，导入时作为新记录，永不进入覆盖集合。 */
+    val derived: List<ImportCandidate> = emptyList(),
 ) {
     val hasExisting: Boolean get() = newer.isNotEmpty() || older.isNotEmpty()
 }

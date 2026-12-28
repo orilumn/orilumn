@@ -184,9 +184,16 @@ class AndroidFileManagerHost(
                 val existing = repository.allBooks().toMutableList()
                 paths.forEachIndexed { index, path ->
                     val scanned = importer.scanPath(path)
-                    val matches = scanned?.let { book ->
-                        existing.filter { it.sameBookAs(book.title, book.author) }
-                    }.orEmpty()
+                    val fingerprint = cachedFingerprint(path)
+                    val isDerived = !fingerprint?.derivedFromUid.isNullOrBlank() ||
+                        !fingerprint?.revisionSetHash.isNullOrBlank()
+                    val matches = if (isDerived) {
+                        emptyList() // 派生版永不覆盖原书：作为新记录导入
+                    } else {
+                        scanned?.let { book ->
+                            existing.filter { it.sameBookAs(book.title, book.author) }
+                        }.orEmpty()
+                    }
                     val replace = path in replacePaths && matches.isNotEmpty()
                     if (matches.isNotEmpty() && !replace) {
                         duplicates++
@@ -195,6 +202,14 @@ class AndroidFileManagerHost(
                         val target = if (replace) matches.firstOrNull() else null
                         val result = importer.importPath(path, replaceBookId = target?.id)
                         if (result.isSuccess) {
+                            fingerprint?.let { fp ->
+                                runCatching {
+                                    repository.updateLineage(
+                                        target?.id ?: result.getOrNull() ?: return@runCatching,
+                                        fp.uid, fp.derivedFromUid, fp.revisionSetHash, null,
+                                    )
+                                }
+                            }
                             if (replace) {
                                 matches.filter { it.id != target?.id }.forEach { old ->
                                     runCatching { File(old.filePath).delete() }
@@ -253,7 +268,7 @@ class AndroidFileManagerHost(
             }
             return@withContext ImportInspection(fresh = fresh)
         }
-        val books = repository.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath) }
+        val books = repository.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath, it.sourceUid, it.derivedFromUid, it.revisionSetHash) }
         inspectBookImports(
             paths = paths,
             books = books,

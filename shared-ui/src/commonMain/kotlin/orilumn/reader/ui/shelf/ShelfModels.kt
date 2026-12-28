@@ -17,6 +17,12 @@ data class ShelfBook(
     val coverRef: String? = null,
     /** 最近一次打开阅读的时间戳（ms）；用于「阅读优先」排序。 */
     val readTime: Long? = null,
+    /** 谱系：原书出版标识（判重用）。 */
+    val sourceUid: String? = null,
+    /** 谱系：派生自的原书 uid（非派生书为 null）。 */
+    val derivedFromUid: String? = null,
+    /** 谱系：派生书的修订集哈希（非派生书为 null）。 */
+    val revisionSetHash: String? = null,
 ) {
     /**
      * 是否与「另一本书」算同一本：书名（忽略大小写）且作者一致。

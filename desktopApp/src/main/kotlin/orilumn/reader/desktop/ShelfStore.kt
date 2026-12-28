@@ -394,6 +394,14 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     /** 整行更新书目（同一本书替换文件时沿用原记录 id 与进度/标签等关联）。 */
     suspend fun updateBook(book: Book) = requireDb().updateBook(book)
 
+    suspend fun updateLineage(
+        id: Long,
+        sourceUid: String?,
+        derivedFromUid: String?,
+        revisionSetHash: String?,
+        derivedFromBookId: Long?,
+    ) = requireDb().updateLineage(id, sourceUid, derivedFromUid, revisionSetHash, derivedFromBookId)
+
     suspend fun updateCover(id: Long, coverPath: String) {
         val library = requireDb()
         library.getBook(id)?.let { library.updateBook(it.copy(coverPath = coverPath)) }
@@ -695,6 +703,9 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         addedAt = addedAt,
         coverRef = coverPath,
         readTime = readTime,
+        sourceUid = sourceUid,
+        derivedFromUid = derivedFromUid,
+        revisionSetHash = revisionSetHash,
     )
 
     private fun BookTag.toShelf(): ShelfTag = ShelfTag(id = id, name = name)

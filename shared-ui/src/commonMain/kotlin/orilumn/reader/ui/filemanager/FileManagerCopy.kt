@@ -50,6 +50,7 @@ object FileManagerCopy {
     fun importDuplicateGroup(count: Int) = "重复书籍清单"
 
     fun importFreshGroup(count: Int) = "新书清单"
+    fun importDerivedGroup(count: Int) = "派生版清单（将作为新书导入）"
 
     fun collectingSelected(done: Int, total: Int) = "正在整理所选内容（$done/$total）"
 

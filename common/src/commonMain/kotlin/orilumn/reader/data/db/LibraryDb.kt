@@ -1153,7 +1153,22 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         addedAt = addedAt,
         coverPath = coverPath,
         readTime = readTime,
+        sourceUid = sourceUid,
+        derivedFromUid = derivedFromUid,
+        revisionSetHash = revisionSetHash,
+        derivedFromBookId = derivedFromBookId,
     )
+
+    /** 导入检查发现指纹后懒回填谱系（不做全库扫描）。 */
+    suspend fun updateLineage(
+        id: Long,
+        sourceUid: String?,
+        derivedFromUid: String?,
+        revisionSetHash: String?,
+        derivedFromBookId: Long?,
+    ) = withContext(Dispatchers.IO) {
+        books.updateLineage(sourceUid, derivedFromUid, revisionSetHash, derivedFromBookId, id)
+    }
 
     private fun orilumn.reader.db.Reading_states.toState(): BookReadingState = BookReadingState(
         bookId = bookId,

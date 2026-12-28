@@ -24,6 +24,7 @@ fun FileManagerHost.createTransferServer(
     includeBookSettings: Boolean = false,
     includeBookmarks: Boolean = false,
     includeRevisions: Boolean = false,
+    bakeRevisions: Boolean = false,
     onImported: (Int) -> Unit = {},
     onNote: (String) -> Unit = {},
 ): FileTransferServer = createTransferServer(
@@ -32,6 +33,7 @@ fun FileManagerHost.createTransferServer(
     includeBookSettings = includeBookSettings,
     includeBookmarks = includeBookmarks,
     includeRevisions = includeRevisions,
+    bakeRevisions = bakeRevisions,
     onImported = { _, count -> onImported(count) },
     onNote = { _, note -> onNote(note) },
 )
@@ -46,6 +48,7 @@ fun FileManagerHost.createTransferServer(
     includeBookSettings: Boolean = false,
     includeBookmarks: Boolean = false,
     includeRevisions: Boolean = false,
+    bakeRevisions: Boolean = false,
     onImported: (FileManagerKind, Int) -> Unit = { _, _ -> },
     onNote: (FileManagerKind, String) -> Unit = { _, _ -> },
 ): FileTransferServer {
@@ -57,6 +60,7 @@ fun FileManagerHost.createTransferServer(
             includeBookSettings = includeBookSettings,
             includeBookmarks = includeBookmarks,
             includeRevisions = includeRevisions,
+            bakeRevisions = bakeRevisions,
         )
         TransferScope(
             kind = TransferKind(

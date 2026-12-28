@@ -9,6 +9,8 @@ data class EpubFingerprint(
     val title: String,
     val author: String?,
     val versionAtMillis: Long?,
+    /** OPF unique-identifier（出版标识）；缺失为 null。 */
+    val uid: String? = null,
     /** 派生标记（烘焙导出写入），非派生书为 null。 */
     val derivedFromUid: String? = null,
     val revisionSetHash: String? = null,
@@ -24,7 +26,7 @@ fun readEpubFingerprint(path: String): EpubFingerprint? = runCatching {
     ZipEpubResourceReader(path).use { reader ->
         val meta = EpubParser().parseMetadataOnly(reader)
         EpubFingerprint(
-            meta.title ?: "未知书名", meta.author, meta.versionAtMillis,
+            meta.title ?: "未知书名", meta.author, meta.versionAtMillis, meta.uid,
             meta.derivedFromUid, meta.revisionSetHash, meta.derivedAtMillis,
         )
     }

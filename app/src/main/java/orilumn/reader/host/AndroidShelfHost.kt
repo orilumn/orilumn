@@ -121,6 +121,9 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
         addedAt = addedAt,
         coverRef = coverPath,
         readTime = readTime,
+        sourceUid = sourceUid,
+        derivedFromUid = derivedFromUid,
+        revisionSetHash = revisionSetHash,
     )
 }
 

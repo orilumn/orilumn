@@ -130,5 +130,10 @@ fun classifyImport(
         val sameSet = sameUid.firstOrNull { it.revisionSetHash == fingerprint.revisionSetHash }
         return if (sameSet != null) ImportDecision.UpdateDerived else ImportDecision.NewDerived
     }
+    if (!fingerprint.uid.isNullOrBlank() &&
+        existing.any { it.sourceUid == fingerprint.uid }
+    ) {
+        return ImportDecision.UidMatch
+    }
     return if (titleAuthorMatch != null) ImportDecision.TitleAuthorMatch else ImportDecision.New
 }

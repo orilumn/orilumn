@@ -1110,6 +1110,15 @@ private fun ImportConfirmDialog(
                             expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
                         },
                     )
+                    ImportGroup(
+                        label = FileManagerCopy.importDerivedGroup(inspection.derived.size),
+                        items = inspection.derived,
+                        expanded = "derived" in expanded,
+                        p = p,
+                        onToggle = {
+                            expanded = if ("derived" in expanded) expanded - "derived" else expanded + "derived"
+                        },
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),

@@ -60,6 +60,14 @@ class BookRepository(
     /** Update a book's cover local path. */
     suspend fun updateBook(book: Book) = db.updateBook(book)
 
+    suspend fun updateLineage(
+        id: Long,
+        sourceUid: String?,
+        derivedFromUid: String?,
+        revisionSetHash: String?,
+        derivedFromBookId: Long?,
+    ) = db.updateLineage(id, sourceUid, derivedFromUid, revisionSetHash, derivedFromBookId)
+
     suspend fun touchRead(id: Long) = db.touchRead(id, System.currentTimeMillis())
 
     suspend fun removeBook(book: Book) {

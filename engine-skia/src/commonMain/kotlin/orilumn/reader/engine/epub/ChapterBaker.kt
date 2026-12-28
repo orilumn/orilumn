@@ -84,12 +84,14 @@ object ChapterBaker {
             val prefix = fSeg.third.substring(0, (rev.charStart - plainStart[first]).coerceIn(0, fSeg.third.length))
             val lSeg = mutable[last]
             val suffix = lSeg.third.substring((rev.charEnd - plainStart[last]).coerceIn(0, lSeg.third.length))
-            mutable[first] = Triple(fSeg.first, fSeg.second, prefix + rev.text)
-            for (mid in touched.drop(1).dropLast(1)) {
-                val mSeg = mutable[mid]
-                mutable[mid] = Triple(mSeg.first, mSeg.second, "")
-            }
-            if (last != first) {
+            if (last == first) {
+                mutable[first] = Triple(fSeg.first, fSeg.second, prefix + rev.text + suffix)
+            } else {
+                mutable[first] = Triple(fSeg.first, fSeg.second, prefix + rev.text)
+                for (mid in touched.drop(1).dropLast(1)) {
+                    val mSeg = mutable[mid]
+                    mutable[mid] = Triple(mSeg.first, mSeg.second, "")
+                }
                 mutable[last] = Triple(lSeg.first, lSeg.second, suffix)
             }
             applied++

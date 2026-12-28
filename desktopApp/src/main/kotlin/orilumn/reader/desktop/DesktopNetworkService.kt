@@ -446,6 +446,7 @@ private class HeadlessNetworkService(
         val includeBookSettings = settings?.exportBookSettings ?: true
         val includeBookmarks = settings?.exportBookmarks ?: true
         val includeRevisions = settings?.exportRevisions ?: true
+        val bakeRevisions = includeRevisions && (settings?.exportRevisionsIntoText ?: false)
         val host = DesktopFileManagerHost(store, shelfHost)
         val srv = host.createTransferServer(
             kinds = listOf(FileManagerKind.Book, FileManagerKind.Font),
@@ -453,6 +454,7 @@ private class HeadlessNetworkService(
             includeBookSettings = includeBookSettings,
             includeBookmarks = includeBookmarks,
             includeRevisions = includeRevisions,
+            bakeRevisions = bakeRevisions,
         )
         return when (val result = srv.startOn(port)) {
             is FileTransferServer.StartResult.Ok -> {

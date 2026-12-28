@@ -93,12 +93,14 @@ class NetworkServiceService : Service() {
         val includeBookSettings = settings?.exportBookSettings ?: true
         val includeBookmarks = settings?.exportBookmarks ?: true
         val includeRevisions = settings?.exportRevisions ?: true
+        val bakeRevisions = includeRevisions && (settings?.exportRevisionsIntoText ?: false)
         val srv = host.createTransferServer(
             kinds = listOf(FileManagerKind.Book, FileManagerKind.Font),
             includeNotes = includeNotes,
             includeBookSettings = includeBookSettings,
             includeBookmarks = includeBookmarks,
             includeRevisions = includeRevisions,
+            bakeRevisions = bakeRevisions,
         )
         when (val result = srv.startOn(port)) {
             is FileTransferServer.StartResult.Ok -> {

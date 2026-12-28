@@ -357,6 +357,9 @@ data class ReaderSettings(
     /** 导出/下载书籍时写入全部正文修订到附件（默认开；只写附件，不改章节正文）。 */
     val exportRevisions: Boolean = true,
 
+    /** 导出时把正文修订直接写入章节正文（派生版）；与 exportRevisions 同时开才生效，默认关。 */
+    val exportRevisionsIntoText: Boolean = false,
+
     /**
      * 持久化结构版本（**只增不改**）：`[fromJson]` 用它识别「这份存档是哪个版本写的」，
      * 从而对**只影响本版本**的字段做一次性迁移。纯全局（[BookSettings] 无此字段，
@@ -521,6 +524,7 @@ data class ReaderSettings(
         exportBookSettings = false,
         exportBookmarks = false,
         exportRevisions = false,
+        exportRevisionsIntoText = false,
         // 开书探针的只读读数：只给面板显示，永不参与渲染。
         probeIndent = null,
         probeLineSpacing = null,
@@ -811,6 +815,7 @@ data class ReaderSettings(
                     exportBookSettings = SettingsJson.optBoolean(o, "exportBookSettings", d.exportBookSettings),
                     exportBookmarks = SettingsJson.optBoolean(o, "exportBookmarks", d.exportBookmarks),
                     exportRevisions = SettingsJson.optBoolean(o, "exportRevisions", d.exportRevisions),
+                    exportRevisionsIntoText = SettingsJson.optBoolean(o, "exportRevisionsIntoText", d.exportRevisionsIntoText),
                     cjkLatinSpacing = migrateCjkLatinSpacing(
                         SettingsJson.optDouble(o, "cjkLatinSpacing", d.cjkLatinSpacing),
                         SettingsJson.optInt(o, "schemaVersion", 0),

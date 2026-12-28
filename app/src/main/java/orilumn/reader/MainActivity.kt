@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
         val initialExportBookSettings = settingsStore.load().exportBookSettings
         val initialExportBookmarks = settingsStore.load().exportBookmarks
         val initialExportRevisions = settingsStore.load().exportRevisions
+        val initialExportRevisionsIntoText = settingsStore.load().exportRevisionsIntoText
 
         setContent {
             var colorTheme by remember { mutableStateOf(ColorThemeMode.fromName(settingsStore.load().colorTheme)) }
@@ -196,6 +197,10 @@ class MainActivity : ComponentActivity() {
                     exportRevisions = initialExportRevisions,
                     onExportRevisionsChange = { enabled ->
                         settingsStore.save(settingsStore.load().copy(exportRevisions = enabled))
+                    },
+                    exportRevisionsIntoText = initialExportRevisionsIntoText,
+                    onExportRevisionsIntoTextChange = { enabled ->
+                        settingsStore.save(settingsStore.load().copy(exportRevisionsIntoText = enabled))
                     },
                     fileManagerHost = fileManagerHost,
                     networkServiceHost = networkService,

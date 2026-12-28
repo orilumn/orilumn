@@ -750,6 +750,10 @@ private fun DesktopRoot(
                 onExportRevisionsChange = { enabled ->
                     persistSettings(settings.copy(exportRevisions = enabled))
                 },
+                exportRevisionsIntoText = settings.exportRevisionsIntoText,
+                onExportRevisionsIntoTextChange = { enabled ->
+                    persistSettings(settings.copy(exportRevisionsIntoText = enabled))
+                },
                 fileManagerHost = fileManagerHost,
                 networkServiceHost = networkServiceHost,
                 modifier = Modifier.fillMaxSize(),

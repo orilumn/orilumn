@@ -425,6 +425,8 @@ class DesktopFileManagerHost(
                 payload.settings,
                 payload.revisions,
                 payload.revisionRemoved,
+                bakeRevisions = request.bakeRevisions,
+                derivedAtMillis = System.currentTimeMillis(),
             )
         ) {
             output
@@ -488,6 +490,20 @@ class DesktopFileManagerHost(
                 val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext false
                 val payload = loadExportPayload(request, id)
                 if (payload == null || payload.isEmpty) return@withContext streamFile(original, emit)
+                if (request.bakeRevisions && payload.revisions.isNotEmpty()) {
+                    val temp = exportTempPath(id)
+                    val baked = BookEpubExporter.export(
+                        original, temp, payload.annotations, payload.removed,
+                        payload.bookmarks, payload.bookmarkRemoved, payload.settings,
+                        payload.revisions, payload.revisionRemoved,
+                        bakeRevisions = true, derivedAtMillis = System.currentTimeMillis(),
+                    )
+                    if (baked) {
+                        streamFile(temp, emit)
+                        runCatching { File(temp).delete() }
+                        return@withContext true
+                    }
+                }
                 var emitted = false
                 val ok = BookEpubExporter.exportStreaming(
                     original,

@@ -297,6 +297,7 @@ class SettingsPersistenceScopeTest {
         "exportBookSettings" -> s.copy(exportBookSettings = !s.exportBookSettings)
         "exportBookmarks" -> s.copy(exportBookmarks = !s.exportBookmarks)
         "exportRevisions" -> s.copy(exportRevisions = !s.exportRevisions)
+        "exportRevisionsIntoText" -> s.copy(exportRevisionsIntoText = !s.exportRevisionsIntoText)
         // 字体：代码槽与衬线/无衬线通用族（2026-11 起纯全局）。
         "fontCode" -> s.copy(fontCode = "ProbeCode")
         "fontSerif" -> s.copy(fontSerif = "ProbeSerif")

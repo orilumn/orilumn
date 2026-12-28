@@ -94,6 +94,7 @@ fun ShelfSettingsPanel(
     exportBookSettings: Boolean,
     exportBookmarks: Boolean,
     exportRevisions: Boolean,
+    exportRevisionsIntoText: Boolean,
     onPickTheme: (ColorThemeMode) -> Unit,
     onCoverSizePreview: (Int) -> Unit,
     onCoverSizeCommit: (Int) -> Unit,
@@ -101,6 +102,7 @@ fun ShelfSettingsPanel(
     onExportBookSettingsChange: (Boolean) -> Unit,
     onExportBookmarksChange: (Boolean) -> Unit,
     onExportRevisionsChange: (Boolean) -> Unit,
+    onExportRevisionsIntoTextChange: (Boolean) -> Unit,
     /** 常驻网络服务宿主；不支持的平台传 null，不显示该入口。 */
     networkServiceHost: NetworkServiceHost? = null,
     onDismiss: () -> Unit,
@@ -399,6 +401,17 @@ fun ShelfSettingsPanel(
                             p = p,
                             nav = nav,
                             index = 3,
+                        )
+                    }
+                    item {
+                        SetSwitch(
+                            label = "把修订写入正文",
+                            checked = exportRevisionsIntoText,
+                            onChange = onExportRevisionsIntoTextChange,
+                            p = p,
+                            nav = nav,
+                            index = 4,
+                            subtitle = "写入正文后，书籍本质不能再合并导入。",
                         )
                     }
                 }

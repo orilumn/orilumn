@@ -43,7 +43,7 @@ class SettingsLayoutScopeTest {
         "shelfCoverSize",
         "remoteCoverSize",
         // 导出内容开关族：只影响导出产物，不进阅读排版。
-        "exportNotes", "exportBookSettings", "exportBookmarks", "exportRevisions",
+        "exportNotes", "exportBookSettings", "exportBookmarks", "exportRevisions", "exportRevisionsIntoText",
         // 标注色槽只改像素，不影响分页。
         "highlightColorSlots", "underlineColorSlots",
         "highlightDefaultSlot", "underlineDefaultSlot",
@@ -129,6 +129,7 @@ class SettingsLayoutScopeTest {
         "exportBookSettings" -> s.copy(exportBookSettings = !s.exportBookSettings)
         "exportBookmarks" -> s.copy(exportBookmarks = !s.exportBookmarks)
         "exportRevisions" -> s.copy(exportRevisions = !s.exportRevisions)
+        "exportRevisionsIntoText" -> s.copy(exportRevisionsIntoText = !s.exportRevisionsIntoText)
         "probeIndent" -> s.copy(probeIndent = if (s.probeIndent == null) 2.0 else null)
         "probeLineSpacing" -> s.copy(probeLineSpacing = if (s.probeLineSpacing == null) 1.7 else null)
         "probeParagraphSpacing" -> s.copy(probeParagraphSpacing = if (s.probeParagraphSpacing == null) 0.9 else null)

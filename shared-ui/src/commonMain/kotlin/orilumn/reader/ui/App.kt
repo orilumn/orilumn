@@ -54,6 +54,8 @@ fun App(
     onExportBookmarksChange: (Boolean) -> Unit = {},
     exportRevisions: Boolean = true,
     onExportRevisionsChange: (Boolean) -> Unit = {},
+    exportRevisionsIntoText: Boolean = false,
+    onExportRevisionsIntoTextChange: (Boolean) -> Unit = {},
     fileManagerHost: FileManagerHost? = null,
     networkServiceHost: NetworkServiceHost? = null,
 ) {
@@ -88,6 +90,8 @@ fun App(
         onExportBookmarksChange = onExportBookmarksChange,
         exportRevisions = exportRevisions,
         onExportRevisionsChange = onExportRevisionsChange,
+        exportRevisionsIntoText = exportRevisionsIntoText,
+        onExportRevisionsIntoTextChange = onExportRevisionsIntoTextChange,
         fileManagerHost = fileManagerHost,
         networkServiceHost = networkServiceHost,
     )

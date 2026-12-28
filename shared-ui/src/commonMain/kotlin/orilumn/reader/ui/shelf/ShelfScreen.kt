@@ -189,6 +189,8 @@ fun ShelfScreen(
     /** 导出/下载书籍时是否把全部正文修订写进附件。 */
     exportRevisions: Boolean = true,
     onExportRevisionsChange: (Boolean) -> Unit = {},
+    exportRevisionsIntoText: Boolean = false,
+    onExportRevisionsIntoTextChange: (Boolean) -> Unit = {},
     /** 应用内文件管理器宿主；为空时导入仍退回系统文件选择器。 */
     fileManagerHost: FileManagerHost? = null,
     /** 常驻网络服务宿主；不支持的平台传 null 时不显示设置入口。 */
@@ -246,6 +248,7 @@ fun ShelfScreen(
     var exportBookSettings by remember(exportBookSettings) { mutableStateOf(exportBookSettings) }
     var exportBookmarks by remember(exportBookmarks) { mutableStateOf(exportBookmarks) }
     var exportRevisions by remember(exportRevisions) { mutableStateOf(exportRevisions) }
+    var exportRevisionsIntoText by remember(exportRevisionsIntoText) { mutableStateOf(exportRevisionsIntoText) }
     val coverWidth = shelfCoverWidth(screenClass, coverSize)
     val remoteCoverWidth = shelfCoverWidth(screenClass, remoteCover)
     // 离屏条目会被 Lazy 列表丢弃；位图留在书架层，滚回来不再先闪占位符。
@@ -1013,6 +1016,7 @@ fun ShelfScreen(
                                                     includeBookSettings = exportBookSettings,
                                                     includeBookmarks = exportBookmarks,
                                                     includeRevisions = exportRevisions,
+                                                    bakeRevisions = exportRevisionsIntoText && exportRevisions,
                                                 ),
                                             )
                                         }
@@ -1515,6 +1519,7 @@ fun ShelfScreen(
                     exportBookSettings = exportBookSettings,
                     exportBookmarks = exportBookmarks,
                     exportRevisions = exportRevisions,
+                    exportRevisionsIntoText = exportRevisionsIntoText,
                     onPickTheme = { mode -> onColorThemeChange(mode) },
                     onCoverSizePreview = { if (onShelfPage) coverSize = it else remoteCover = it },
                     onCoverSizeCommit = { if (onShelfPage) onShelfCoverSizeChange(it) else onRemoteCoverSizeChange(it) },
@@ -1524,6 +1529,7 @@ fun ShelfScreen(
                     },
                     onExportBookmarksChange = { exportBookmarks = it; onExportBookmarksChange(it) },
                     onExportRevisionsChange = { exportRevisions = it; onExportRevisionsChange(it) },
+                    onExportRevisionsIntoTextChange = { exportRevisionsIntoText = it; onExportRevisionsIntoTextChange(it) },
                     networkServiceHost = networkServiceHost,
                     onDismiss = { settingsOpen = false },
                 )

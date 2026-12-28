@@ -115,6 +115,13 @@ class LibraryDbTest {
             0,
         ) { }.value
         val bookmarkCols = columnsOf("bookmarks")
+        // 27.sqm（v28）给 books 加派生谱系列：伪装旧库时同样要退掉。
+        val bookCols = columnsOf("books")
+        for (col in listOf("sourceUid", "derivedFromUid", "revisionSetHash", "derivedFromBookId")) {
+            if (col in bookCols) {
+                driver.execute(null, "ALTER TABLE books DROP COLUMN $col;", 0)
+            }
+        }
         if ("updatedAt" in bookmarkCols) {
             driver.execute(null, "ALTER TABLE bookmarks DROP COLUMN updatedAt;", 0)
         }
@@ -231,7 +238,8 @@ class LibraryDbTest {
         driver.execute(null, "INSERT INTO books(title, filePath, addedAt) VALUES ('T', '/b', 9);", 0)
         driver.execute(null, "PRAGMA user_version = 1;", 0)
 
-        OrilumnDb.Schema.migrate(driver, 1, 2)
+        // 迁到最新版（1→2 的货架列只是链上一步，后续谱系列等列也一并补齐）。
+        OrilumnDb.Schema.migrate(driver, 1, OrilumnDb.Schema.version)
 
         val db = LibraryDb(OrilumnDb(driver))
         runBlocking {

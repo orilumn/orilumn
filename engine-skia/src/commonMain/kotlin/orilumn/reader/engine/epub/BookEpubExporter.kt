@@ -19,7 +19,10 @@ import orilumn.reader.data.epub.fileFingerprint
 import orilumn.reader.data.revision.DeletedRevision
 import orilumn.reader.data.revision.RevisionStyles
 import orilumn.reader.data.revision.TextRevision
+import orilumn.reader.data.epub.iso8601Utc
+import orilumn.reader.data.epub.revisionSetHash
 import orilumn.reader.data.settings.BookSettings
+import orilumn.reader.engine.revision.ChapterRevisionMap
 import orilumn.reader.io.Logger
 
 /**
@@ -60,23 +63,91 @@ object BookEpubExporter {
         settings: BookSettings? = null,
         revisions: List<TextRevision> = emptyList(),
         revisionRemoved: List<DeletedRevision> = emptyList(),
+        bakeRevisions: Boolean = false,
+        derivedAtMillis: Long = 0L,
     ): Boolean {
         if (!hasExportContent(annotations, removed, bookmarks, bookmarkRemoved, settings, revisions, revisionRemoved)) {
             return false
         }
+        val bake = bakeRevisions && revisions.isNotEmpty()
         return runCatching {
             ZipEpubResourceReader(sourcePath).use { reader ->
                 val book = EpubParser().parse(reader)
                 val attachment = buildAttachment(
                     sourcePath, book, annotations, removed, bookmarks, bookmarkRemoved,
                     settings, revisions, revisionRemoved,
+                    bake = bake,
                 )
-                EpubZipWriter.write(reader, outputPath, additions = mapOf(ANNOTATION_ATTACHMENT_ENTRY to attachment))
+                if (bake) {
+                    val baked = bakeChapters(reader, book, revisions)
+                    val marker = derivedMarkerXml(book.uid, revisions, derivedAtMillis)
+                    EpubZipWriter.write(
+                        reader, outputPath,
+                        replacement = { normalizedName, _ ->
+                            when {
+                                baked.containsKey(normalizedName) -> baked[normalizedName]
+                                normalizedName.endsWith(".opf", ignoreCase = true) ->
+                                    injectDerivedMarker(reader, normalizedName, marker)
+                                else -> null
+                            }
+                        },
+                        additions = mapOf(ANNOTATION_ATTACHMENT_ENTRY to attachment),
+                    )
+                } else {
+                    EpubZipWriter.write(reader, outputPath, additions = mapOf(ANNOTATION_ATTACHMENT_ENTRY to attachment))
+                }
                 true
             }
         }.getOrElse {
             Logger.w(LOG_TAG, "export failed ${it::class.simpleName}: ${it.message}")
             false
+        }
+    }
+
+    /** 把修订烘焙进各章 XHTML：返回 normalizedName -> 新字节。 */
+    private fun bakeChapters(
+        reader: ZipEpubResourceReader,
+        book: EpubBook,
+        revisions: List<TextRevision>,
+    ): Map<String, ByteArray> {
+        val out = LinkedHashMap<String, ByteArray>()
+        for ((chapter, chapterRevisions) in revisions.groupBy { it.chapter }) {
+            val href = book.spine.getOrNull(chapter)?.href ?: continue
+            val bytes = reader.readBytes(href) ?: continue
+            val result = ChapterBaker.bake(bytes.decodeToString(), chapterRevisions)
+            if (result.applied > 0) {
+                // 重打包回调收到的是归一化（小写）名，键必须同样归一化。
+                out[reader.normalizePath(href)] = result.xhtml.encodeToByteArray()
+            }
+        }
+        return out
+    }
+
+    private fun derivedMarkerXml(uid: String, revisions: List<TextRevision>, derivedAtMillis: Long): String {
+        val sb = StringBuilder()
+        sb.append("<meta property=\"orilumn:derived-from\" refines=\"#id\">")
+            .append(uid.xmlEscape()).append("</meta>")
+        sb.append("<meta property=\"orilumn:revision-set\">")
+            .append(revisionSetHash(revisions)).append("</meta>")
+        if (derivedAtMillis > 0) {
+            sb.append("<meta property=\"orilumn:derived-at\">")
+                .append(iso8601Utc(derivedAtMillis)).append("</meta>")
+        }
+        return sb.toString()
+    }
+
+    private fun injectDerivedMarker(reader: ZipEpubResourceReader, normalizedName: String, marker: String): ByteArray? {
+        val bytes = reader.readBytes(normalizedName) ?: return null
+        val text = bytes.decodeToString()
+        val idx = text.indexOf("</metadata>", ignoreCase = true)
+        if (idx < 0) return null
+        return (text.substring(0, idx) + marker + text.substring(idx)).encodeToByteArray()
+    }
+
+    private fun String.xmlEscape(): String = buildString {
+        for (c in this@xmlEscape) when (c) {
+            '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;")
+            '"' -> append("&quot;"); else -> append(c)
         }
     }
 
@@ -146,6 +217,7 @@ object BookEpubExporter {
         settings: BookSettings?,
         revisions: List<TextRevision>,
         revisionRemoved: List<DeletedRevision>,
+        bake: Boolean = false,
     ): ByteArray {
         val annosByChapter = annotations.groupBy { it.chapter }
         val bookmarksByChapter = bookmarks.groupBy { it.chapter }
@@ -177,8 +249,17 @@ object BookEpubExporter {
                 )
                 continue
             }
+            val revisionMap = if (bake) {
+                revisionsByChapter[chapter]?.takeIf { it.isNotEmpty() }?.let { ChapterRevisionMap(it) }
+            } else {
+                null
+            }
             for (a in annosByChapter[chapter].orEmpty()) {
-                val range = a.charStart until a.charEnd
+                val range = if (revisionMap != null) {
+                    revisionMap.toRenderedRange(a.charStart, a.charEnd)
+                } else {
+                    a.charStart until a.charEnd
+                }
                 if (range.isEmpty()) {
                     skippedAnnotations++
                     continue
@@ -200,19 +281,32 @@ object BookEpubExporter {
                 )
             }
             for (b in bookmarksByChapter[chapter].orEmpty()) {
+                val converted = if (revisionMap != null) {
+                    revisionMap.toRenderedRange(b.charStart, b.charEnd)
+                } else {
+                    b.charStart until b.charEnd
+                }
+                if (converted.isEmpty()) {
+                    skippedBookmarks++
+                    continue
+                }
                 attachmentBookmarks += AttachmentBookmark(
                     uuid = b.uuid,
                     chapter = chapter,
                     chapterHref = href,
-                    charStart = b.charStart,
-                    charEnd = b.charEnd,
+                    charStart = converted.first,
+                    charEnd = converted.last + 1,
                     fileFingerprint = fileFp,
                     quote = b.quote?.takeIf { it.isNotBlank() },
                     createdAt = b.createdAt,
                     updatedAt = b.updatedAt.takeIf { it > 0 } ?: b.createdAt,
                 )
             }
-            for (r in revisionsByChapter[chapter].orEmpty()) {
+            if (bake) {
+                // 烘焙导出：修订已在正文里，附件不再携带修订条目与墓碑。
+                skippedRevisions += revisionsByChapter[chapter]?.size ?: 0
+            }
+            for (r in if (bake) emptyList() else revisionsByChapter[chapter].orEmpty()) {
                 attachmentRevisions += AttachmentRevision(
                     uuid = r.uuid,
                     chapter = chapter,
@@ -258,7 +352,7 @@ object BookEpubExporter {
             bookmarkRemoved = bookmarkRemoved.map { AttachmentTombstone(it.uuid, it.deletedAt) },
             settings = settings,
             revisions = attachmentRevisions,
-            revisionRemoved = revisionRemoved.map { AttachmentTombstone(it.uuid, it.deletedAt) },
+            revisionRemoved = if (bake) emptyList() else revisionRemoved.map { AttachmentTombstone(it.uuid, it.deletedAt) },
         )
     }
 

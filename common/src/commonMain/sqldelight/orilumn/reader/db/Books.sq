@@ -29,7 +29,11 @@ CREATE TABLE books(
   filePath TEXT NOT NULL,
   addedAt INTEGER NOT NULL,
   coverPath TEXT,
-  readTime INTEGER
+  readTime INTEGER,
+  sourceUid TEXT,
+  derivedFromUid TEXT,
+  revisionSetHash TEXT,
+  derivedFromBookId INTEGER
 );
 
 insertBook:
@@ -66,6 +70,16 @@ SELECT * FROM books;
 
 updateReadTime:
 UPDATE books SET readTime = ? WHERE id = ?;
+
+-- 派生谱系懒回填（导入检查时发现指纹后补写，不做全库扫描）。
+updateLineage:
+UPDATE books SET sourceUid = ?, derivedFromUid = ?, revisionSetHash = ?, derivedFromBookId = ? WHERE id = ?;
+
+booksBySourceUid:
+SELECT * FROM books WHERE sourceUid = ?;
+
+booksByDerivedFromUid:
+SELECT * FROM books WHERE derivedFromUid = ?;
 
 deleteBook:
 DELETE FROM books WHERE id = ?;

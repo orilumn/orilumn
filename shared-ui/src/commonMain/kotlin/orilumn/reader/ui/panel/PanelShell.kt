@@ -301,6 +301,7 @@ fun SetSwitch(
     enabled: Boolean = true,
     nav: PanelNav,
     index: Int,
+    subtitle: String? = null,
 ) {
     val clickSrc = remember { MutableInteractionSource() }
     Row(
@@ -315,7 +316,12 @@ fun SetSwitch(
             .padding(start = 16.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, color = p.text, fontSize = 15.sp)
+            if (subtitle != null) {
+                Text(subtitle, color = p.muted2, fontSize = 12.sp)
+            }
+        }
         orilumn.reader.ui.reader.UiSwitch(checked = checked && enabled, p = p)
     }
 }

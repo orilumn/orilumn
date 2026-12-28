@@ -33,6 +33,8 @@ data class FileManagerRequest(
     val includeBookmarks: Boolean = false,
     /** 导出书籍时把全部正文修订写进附件（只写附件，不改章节正文）。 */
     val includeRevisions: Boolean = false,
+    /** 与 includeRevisions 同时开时把修订烘焙进章节正文（派生版）。 */
+    val bakeRevisions: Boolean = false,
 ) {
     /** 顶栏标题，例如「导入书籍」「导出字体」。 */
     val title: String get() = when {

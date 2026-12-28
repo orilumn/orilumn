@@ -207,6 +207,42 @@ class BookEpubExporterTest {
         }
     }
 
+    @Test
+    fun `bake revisions into chapter text and mark derived edition`() {
+        val dir = Files.createTempDirectory("bake-epub").toFile()
+        try {
+            val source = makeBook(dir)
+            val output = File(dir, "baked.epub")
+            val revision = orilumn.reader.data.revision.TextRevision(
+                bookId = 1, chapter = 0, charStart = 6, charEnd = 11,
+                text = "there", originalText = "world", editedText = "there",
+            )
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath, output.absolutePath,
+                    annotations = listOf(annotation(0, 5)),
+                    revisions = listOf(revision),
+                    bakeRevisions = true, derivedAtMillis = 1_700_000_000_000L,
+                ),
+            )
+            ZipEpubResourceReader(output.absolutePath).use { reader ->
+                val baked = reader.readText("OEBPS/ch1.xhtml")!!
+                assertTrue("正文已烘焙", baked.contains("<p>Hello there</p>"))
+                val opf = reader.readText("OEBPS/content.opf")!!
+                assertTrue("OPF 带派生标记", opf.contains("orilumn:derived-from"))
+                assertTrue("OPF 带修订集哈希", opf.contains("orilumn:revision-set"))
+                val attachment = Json.parseToJsonElement(
+                    reader.readText(ANNOTATION_ATTACHMENT_ENTRY)!!,
+                ).jsonObject
+                assertEquals(1, attachment["annotations"]!!.jsonArray.size)
+                assertTrue("烘焙导出附件不带修订条目", attachment["revisions"] == null ||
+                    attachment["revisions"]!!.jsonArray.isEmpty())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** 导出不读章节正文：章节 XHTML 解析失败也能导出；摘录只取库内已有值，缺失不现切。 */
     @Test
     fun `export does not read chapters or synthesize quote`() {

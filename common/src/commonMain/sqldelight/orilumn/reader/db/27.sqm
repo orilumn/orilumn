@@ -1,0 +1,6 @@
+-- 派生版谱系（27→28）：books += sourceUid / derivedFromUid / revisionSetHash / derivedFromBookId，
+-- 供烘焙导出产物的判重与谱系展示；老库懒回填，不做全库扫描。
+ALTER TABLE books ADD COLUMN sourceUid TEXT;
+ALTER TABLE books ADD COLUMN derivedFromUid TEXT;
+ALTER TABLE books ADD COLUMN revisionSetHash TEXT;
+ALTER TABLE books ADD COLUMN derivedFromBookId INTEGER;

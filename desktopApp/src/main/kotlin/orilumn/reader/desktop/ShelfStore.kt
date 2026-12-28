@@ -23,9 +23,20 @@ import orilumn.reader.ui.shelf.ShelfBookTagLink
 import orilumn.reader.ui.shelf.ShelfRepository
 import orilumn.reader.ui.shelf.ShelfTag
 import orilumn.reader.ui.shelf.ShelfSort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,6 +44,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okio.Path.Companion.toPath
 import java.io.File
+import java.sql.Connection
+import java.sql.DriverManager
 import java.util.Properties
 
 /** S33 前的书目索引行（JSON）：仅导入期读取，导入后删除文件（见 [DesktopShelfStore.load]）。 */
@@ -61,6 +74,9 @@ data class ThemePresetEntry(val label: String, val bg: String, val fg: String) {
 }
 
 private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+
+/** 跨进程书库变更轮询间隔：查一次 `PRAGMA data_version` 极轻，短间隔让远程导入尽快出现在书架。 */
+private const val EXTERNAL_DB_POLL_MS = 500L
 
 /**
  * 迁移脚本里 `ALTER TABLE ... ADD COLUMN` 加过的列（表 / 列名 / 补齐用的 DDL）。
@@ -129,6 +145,59 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     private val mutex = Mutex()
     private var db: LibraryDb? = null
     private var fontLibrary: FontLibrary? = null
+
+    /**
+     * 跨进程书库变更信号：桌面网络服务在独立后台进程里写入同一份 `orilumn.db`，
+     * SQLDelight 的查询流只监听本进程连接，收不到那边的提交。这里单开一条连接轮询
+     * `PRAGMA data_version`（别的连接每次提交都会让它递增），有新提交就重订阅查询流。
+     * 只在书架等界面收集书目流时存活。
+     */
+    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val externalDbChanges: SharedFlow<Unit> by lazy {
+        flow {
+            var conn: Connection? = null
+            try {
+                var last: Long? = null
+                while (true) {
+                    try {
+                        if (conn == null) {
+                            conn = DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}")
+                        }
+                        val version = readDataVersion(conn!!)
+                        if (last == null) {
+                            last = version
+                            emit(Unit)
+                        } else if (version != last) {
+                            last = version
+                            emit(Unit)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        runCatching { conn?.close() }
+                        conn = null
+                    }
+                    delay(EXTERNAL_DB_POLL_MS)
+                }
+            } finally {
+                runCatching { conn?.close() }
+            }
+        }.shareIn(watchScope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0), replay = 1)
+    }
+
+    private fun readDataVersion(conn: Connection): Long =
+        conn.createStatement().use { st ->
+            st.executeQuery("PRAGMA data_version;").use { rs ->
+                if (rs.next()) rs.getLong(1) else 0L
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> refreshOnExternalDbChange(observe: () -> Flow<T>): Flow<T> =
+        externalDbChanges
+            .flatMapLatest { observe() }
+            .distinctUntilChanged()
 
     private fun requireDb(): LibraryDb = checkNotNull(db) { "DesktopShelfStore.load() 尚未调用" }
 
@@ -324,19 +393,25 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     }
 
     override fun books(sort: ShelfSort): Flow<List<ShelfBook>> =
-        requireDb().observeBooks(
-            when (sort) {
-                ShelfSort.Added -> BookSort.Added
-                ShelfSort.Read -> BookSort.Read
-                ShelfSort.Name -> BookSort.Name
-            },
-        ).map { list -> list.map { it.toShelf() } }
+        refreshOnExternalDbChange {
+            requireDb().observeBooks(
+                when (sort) {
+                    ShelfSort.Added -> BookSort.Added
+                    ShelfSort.Read -> BookSort.Read
+                    ShelfSort.Name -> BookSort.Name
+                },
+            ).map { list -> list.map { it.toShelf() } }
+        }
 
     override fun tags(): Flow<List<ShelfTag>> =
-        requireDb().observeBookTags().map { list -> list.map { it.toShelf() } }
+        refreshOnExternalDbChange {
+            requireDb().observeBookTags().map { list -> list.map { it.toShelf() } }
+        }
 
     override fun bookTagLinks(): Flow<List<ShelfBookTagLink>> =
-        requireDb().observeBookTagLinks().map { list -> list.map { it.toShelf() } }
+        refreshOnExternalDbChange {
+            requireDb().observeBookTagLinks().map { list -> list.map { it.toShelf() } }
+        }
 
     override suspend fun createTag(name: String): ShelfTag = requireDb().createBookTag(name).toShelf()
 

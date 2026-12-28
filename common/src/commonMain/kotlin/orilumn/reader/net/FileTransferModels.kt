@@ -133,7 +133,7 @@ data class TransferProgress(
     val total: Int = 0,
 )
 
-/** 浏览器轮询下载准备状态：preparing = 正在处理，ready = 可交给浏览器下载，failed = 失败。 */
+/** 浏览器轮询下载准备状态：preparing = 正在处理，ready = 可交给浏览器下载，failed = 失败，canceled = 用户取消。 */
 @Serializable
 data class TransferDownloadStatus(
     val state: String = "preparing",

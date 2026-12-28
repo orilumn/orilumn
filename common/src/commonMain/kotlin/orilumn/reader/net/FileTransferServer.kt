@@ -23,12 +23,16 @@ import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -125,6 +129,8 @@ class FileTransferServer(
     private val progressStates = MutableStateFlow<Map<String, TransferProgress>>(emptyMap())
     /** 下载准备任务：token -> 状态与完成后的临时成品文件。 */
     private val downloadJobs = MutableStateFlow<Map<String, DownloadJob>>(emptyMap())
+    /** 正在后台运行的下载准备协程：取消下载时用它中止准备。 */
+    private val downloadTasks = MutableStateFlow<Map<String, Job>>(emptyMap())
     private val crcTable = IntArray(256) { n ->
         var c = n
         repeat(8) { c = if (c and 1 != 0) 0xEDB88320.toInt() xor (c ushr 1) else c ushr 1 }
@@ -195,6 +201,7 @@ class FileTransferServer(
         server = null
         runCatching { jobScope.cancel() }
         jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        downloadTasks.value = emptyMap()
         downloadJobs.value = emptyMap()
         runCatching {
             val fs = FileSystem.SYSTEM
@@ -230,13 +237,43 @@ class FileTransferServer(
         val now = System.currentTimeMillis()
         downloadJobs.update { map ->
             val job = map[token] ?: return@update map
+            if (job.status.state != "preparing") return@update map
             map + (token to job.copy(status = transform(job.status), atMillis = now))
         }
+    }
+
+    /** 用户取消后：标记任务为 canceled、删掉临时成品，并中止仍在运行的准备协程。 */
+    private fun cancelDownloadJob(token: String): TransferDownloadStatus? {
+        val job = downloadJobs.value[token] ?: return null
+        if (job.status.state != "preparing") return job.status
+        runCatching { downloadTasks.value[token]?.cancel() }
+        downloadTasks.update { it - token }
+        val previous = job.status
+        val canceled = TransferDownloadStatus(
+            state = "canceled",
+            step = "已取消下载",
+            message = "已取消下载",
+            done = previous.done,
+            total = previous.total,
+            itemIndex = previous.itemIndex,
+            itemCount = previous.itemCount,
+        )
+        setDownloadJob(
+            token,
+            job.copy(
+                status = canceled,
+                filePath = null,
+                fileName = null,
+                atMillis = System.currentTimeMillis(),
+            ),
+        )
+        return canceled
     }
 
     private fun failDownloadJob(token: String, tempPath: String?, message: String) {
         if (tempPath != null) runCatching { FileSystem.SYSTEM.delete(tempPath.toPath()) }
         val previous = downloadJobs.value[token]?.status
+        if (previous == null || previous.state == "canceled") return
         setDownloadJob(
             token,
             DownloadJob(
@@ -244,10 +281,10 @@ class FileTransferServer(
                     state = "failed",
                     step = message,
                     message = message,
-                    done = previous?.done ?: 0,
+                    done = previous.done,
                     total = 100,
-                    itemIndex = previous?.itemIndex ?: 0,
-                    itemCount = previous?.itemCount ?: 0,
+                    itemIndex = previous.itemIndex,
+                    itemCount = previous.itemCount,
                 ),
                 atMillis = System.currentTimeMillis(),
             ),
@@ -255,6 +292,11 @@ class FileTransferServer(
     }
 
     private fun finishDownloadJob(token: String, job: DownloadJob) {
+        val current = downloadJobs.value[token]?.status
+        if (current == null || current.state == "canceled") {
+            job.filePath?.let { p -> runCatching { FileSystem.SYSTEM.delete(p.toPath()) } }
+            return
+        }
         val count = job.status.itemCount
         setDownloadJob(
             token,
@@ -338,6 +380,7 @@ class FileTransferServer(
                     }
                 }
             }
+            currentCoroutineContext().ensureActive()
             finishDownloadJob(token, job)
         } catch (e: CancellationException) {
             runCatching { FileSystem.SYSTEM.delete(tempPath.toPath()) }
@@ -371,6 +414,7 @@ class FileTransferServer(
         write: (ByteArray, Int, Int) -> Unit,
     ) {
         val label = meta.fileName.substringBeforeLast('.', meta.fileName)
+        currentCoroutineContext().ensureActive()
         val stream = scope.streamDownload
         if (stream != null) {
             var sawWork = false
@@ -385,6 +429,7 @@ class FileTransferServer(
                 }
             }
             val ok = stream(meta.id, { chunk -> if (chunk.isNotEmpty()) write(chunk, 0, chunk.size) }, onProgress)
+            currentCoroutineContext().ensureActive()
             if (!ok) throw IllegalStateException("文件不存在或已被移除")
         } else {
             val path = scope.readDownload(meta.id) ?: throw IllegalStateException("文件不存在或已被移除")
@@ -394,6 +439,7 @@ class FileTransferServer(
                 var doneBytes = 0L
                 val buf = ByteArray(STREAM_BUF)
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val n = source.read(buf)
                     if (n < 0) break
                     if (n > 0) {
@@ -568,10 +614,38 @@ class FileTransferServer(
                     atMillis = System.currentTimeMillis(),
                 )
                 setDownloadJob(token, job)
-                jobScope.launch {
-                    prepareDownloadJob(scope, token, job, ids, asZip)
+                val task = jobScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        prepareDownloadJob(scope, token, job, ids, asZip)
+                    } finally {
+                        downloadTasks.update { it - token }
+                    }
                 }
+                downloadTasks.update { it + (token to task) }
+                task.start()
                 call.respondText(json.encodeToString(initial), ContentType.Application.Json)
+            }
+            post("/api/download-cancel") {
+                call.response.header("Cache-Control", "no-store")
+                val token = call.request.queryParameters["token"].orEmpty().trim()
+                if (token.isEmpty()) {
+                    call.respondText(
+                        "{\"error\":\"缺少下载任务标识\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.BadRequest,
+                    )
+                    return@post
+                }
+                val status = cancelDownloadJob(token)
+                if (status == null) {
+                    call.respondText(
+                        "{\"error\":\"下载任务不存在或已过期\"}",
+                        ContentType.Application.Json,
+                        HttpStatusCode.NotFound,
+                    )
+                    return@post
+                }
+                call.respondText(json.encodeToString(status), ContentType.Application.Json)
             }
             get("/download-ready/{token}") {
                 val token = call.parameters["token"].orEmpty()
@@ -880,6 +954,7 @@ class FileTransferServer(
         var bytesWritten = 0L
         val central = ArrayList<ZipCentralEntry>()
         for ((index, meta) in entries.withIndex()) {
+            currentCoroutineContext().ensureActive()
             val name = meta.fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "download" }
             onEntryStart(index, count, name)
             val path = if (prepare != null) {
@@ -891,6 +966,7 @@ class FileTransferServer(
             } else {
                 runCatching { scope.readDownload(meta.id) }.getOrNull()
             } ?: throw IllegalStateException("文件不存在：${meta.fileName}")
+            currentCoroutineContext().ensureActive()
             val size = runCatching { fs.metadataOrNull(path.toPath())?.size ?: 0L }.getOrDefault(0L)
             val packWork = maxOf(size, 1L) * 2
             var packDone = 0L
@@ -904,6 +980,7 @@ class FileTransferServer(
             try {
                 val buf = ByteArray(STREAM_BUF)
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val n = check.read(buf)
                     if (n < 0) break
                     if (n > 0) {
@@ -940,6 +1017,7 @@ class FileTransferServer(
                 val buf = ByteArray(STREAM_BUF)
                 var wrote = 0L
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val n = source.read(buf)
                     if (n < 0) break
                     if (n > 0) {
@@ -1137,9 +1215,9 @@ class FileTransferServer(
               <div class="progressMeta"><span id="progressCount"></span><span id="progressPct">0%</span></div>
               <div id="progressItem" class="progressItem" style="display:none">
                 <div class="progressBar"><div id="progressItemFill" class="progressFill"></div></div>
-                <div class="progressMeta"><span>下载进度</span><span id="progressItemCount">0/0</span></div>
+                <div class="progressMeta"><span>打包进度</span><span id="progressItemCount">0/0</span></div>
               </div>
-              <div class="actions"><button class="primary" id="progressDone" style="display:none" disabled>完成</button></div>
+              <div class="actions"><button id="progressCancel" style="display:none">取消</button><button class="primary" id="progressDone" style="display:none" disabled>完成</button></div>
             </div></div>
             <script>
             const KINDS=$kindsJson;
@@ -1167,7 +1245,8 @@ class FileTransferServer(
             const confirmPanel=document.getElementById('confirmPanel'), confirmText=document.getElementById('confirmText'), confirmTitle=document.getElementById('confirmTitle'), confirmOk=document.getElementById('confirmOk'), confirmCancel=document.getElementById('confirmCancel');
             const progressPanel=document.getElementById('progressPanel'), progressTitle=document.getElementById('progressTitle'), progressStep=document.getElementById('progressStep'), progressFill=document.getElementById('progressFill'), progressCount=document.getElementById('progressCount'), progressPct=document.getElementById('progressPct'), progressDone=document.getElementById('progressDone');
             const progressItem=document.getElementById('progressItem'), progressItemFill=document.getElementById('progressItemFill'), progressItemCount=document.getElementById('progressItemCount');
-            let progressRunning=false, progressSeq=0, progressItemTotal=0;
+            const progressCancel=document.getElementById('progressCancel');
+            let progressRunning=false, progressSeq=0, progressItemTotal=0, progressCancelHandler=null;
             const kindTabs=document.getElementById('kindTabs');
             const viewBtn=document.getElementById('viewBtn'), tagBtn=document.getElementById('tagBtn'), tagMenu=document.getElementById('tagMenu'), sortBtn=document.getElementById('sortBtn');
             const tagWrap=document.getElementById('tagWrap');
@@ -1206,7 +1285,7 @@ class FileTransferServer(
                 progressItemCount.textContent='';
               }
             }
-            function showProgress(title,step,done,total,itemIndex,itemCount,percentOnly){
+            function showProgress(title,step,done,total,itemIndex,itemCount,percentOnly,onCancel){
               progressRunning=true;
               progressPanel.style.display='flex';
               progressTitle.textContent=title;
@@ -1214,6 +1293,10 @@ class FileTransferServer(
               progressStep.textContent=step||'';
               progressDone.style.display='none';
               progressDone.disabled=true;
+              progressCancelHandler=(typeof onCancel==='function')?onCancel:null;
+              progressCancel.style.display=progressCancelHandler?'':'none';
+              progressCancel.disabled=false;
+              progressCancel.textContent='取消';
               progressFill.className='progressFill';
               progressItemFill.className='progressFill';
               setProgressBar(done||0,total||0,percentOnly===true);
@@ -1228,6 +1311,9 @@ class FileTransferServer(
             }
             function finishProgress(title,result,failed){
               progressRunning=false;
+              progressCancelHandler=null;
+              progressCancel.style.display='none';
+              progressCancel.disabled=true;
               progressPanel.style.display='flex';
               progressTitle.textContent=title;
               progressStep.className='progressStep '+(failed?'bad':'ok');
@@ -1272,6 +1358,7 @@ class FileTransferServer(
             // 局域网 HTTP 拿不到文件夹授权时，多选逐本准备并写入单个 ZIP，由浏览器原生下载。
             // Chromium 会把局域网 HTTP 下载当成「不安全下载」拦掉，所以原生下载交给 sandbox iframe 以不透明源发起。
             var dlFrame=null, dlHelper=null, dlReady=false, dlBusy=false;
+            var dlCanceled=false, dlActiveToken=null, dlAbortController=null, dlCancelPromise=null;
             function isChromium(){
               return /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent);
             }
@@ -1310,8 +1397,26 @@ class FileTransferServer(
             }
             function hideProgress(){
               progressRunning=false;
+              progressCancelHandler=null;
+              progressCancel.style.display='none';
               progressPanel.style.display='none';
             }
+            function resetDownloadCancel(){
+              dlCanceled=false; dlActiveToken=null; dlAbortController=null; dlCancelPromise=null;
+            }
+            function cancelServerDownload(token){
+              if(!token) return Promise.resolve();
+              return fetch('/api/download-cancel?token='+encodeURIComponent(token),{method:'POST'}).catch(function(){});
+            }
+            function requestDownloadCancel(){
+              if(dlCanceled) return;
+              dlCanceled=true;
+              const token=dlActiveToken;
+              if(dlAbortController){ try{ dlAbortController.abort(); }catch(e){} }
+              dlCancelPromise=token?cancelServerDownload(token):Promise.resolve();
+              hideProgress();
+            }
+            function finishCanceledDownload(){ hideProgress(); }
             function readyUrl(k,token){
               return '/download-ready/'+encodeURIComponent(token)+'?kind='+encodeURIComponent(k);
             }
@@ -1335,38 +1440,63 @@ class FileTransferServer(
             async function waitDownloadReady(token,onStatus){
               const deadline=Date.now()+30*60*1000;
               while(Date.now()<deadline){
+                if(dlCanceled) return {ok:false,canceled:true,message:'已取消下载'};
                 try{
                   const r=await fetch('/api/download-status?token='+encodeURIComponent(token),{cache:'no-store'});
                   if(r.ok){
                     const d=await r.json();
+                    if(dlCanceled) return {ok:false,canceled:true,message:'已取消下载'};
                     if(d.state==='ready') return {ok:true};
+                    if(d.state==='canceled') return {ok:false,canceled:true,message:d.message||d.step||'已取消下载'};
                     if(d.state==='failed'||d.state==='unknown'){
                       return {ok:false,message:d.message||d.step||'下载失败'};
                     }
                     if(onStatus) onStatus(d);
                   }
                 }catch(e){}
+                if(dlCanceled) return {ok:false,canceled:true,message:'已取消下载'};
                 await new Promise(function(resolve){setTimeout(resolve,200);});
               }
+              if(dlCanceled) return {ok:false,canceled:true,message:'已取消下载'};
               return {ok:false,message:'等待下载超时'};
             }
             async function downloadIntoDirectory(k,items,unit,dir){
-              showProgress('下载','正在准备（1/'+items.length+'）…',0,100,1,items.length,true);
+              resetDownloadCancel();
+              showProgress('准备下载','正在准备（1/'+items.length+'）…',0,100,1,items.length,true,requestDownloadCancel);
               let ok=0; const failed=[];
               for(let i=0;i<items.length;i++){
+                if(dlCanceled) break;
                 const item=items[i], name=itemFileName(item), label=itemLabel(item);
                 const token=newProgressToken();
+                dlActiveToken=token;
                 let writable=null;
+                let canceledItem=false;
                 try{
                   const initial=await prepareDownload(k,token,[String(item.id)],false);
+                  if(dlCanceled){
+                    await cancelServerDownload(token);
+                    canceledItem=true;
+                    break;
+                  }
                   updateProgress((initial&&initial.step)||('正在准备《'+label+'》…'),0,100,i+1,items.length,true);
                   const ready=await waitDownloadReady(token,function(d){
                     showDownloadStatus(d,'正在准备《'+label+'》…',i+1,items.length,0.8);
                   });
+                  if(dlCanceled || ready.canceled){
+                    if(dlCancelPromise) await dlCancelPromise;
+                    canceledItem=true;
+                    break;
+                  }
                   if(!ready.ok) throw new Error(ready.message||'下载失败');
+                  if(dlCanceled){
+                    if(dlCancelPromise) await dlCancelPromise;
+                    canceledItem=true;
+                    break;
+                  }
                   const writeStep='正在写入（'+(i+1)+'/'+items.length+'）：'+label;
                   updateProgress(writeStep,80,100,i+1,items.length,true);
-                  const res=await fetch(readyUrl(k,token));
+                  dlAbortController=(typeof AbortController==='function')?new AbortController():null;
+                  const res=await fetch(readyUrl(k,token),dlAbortController?{signal:dlAbortController.signal}:undefined);
                   if(!res.ok) throw new Error('HTTP '+res.status);
                   const total=Number(res.headers.get('Content-Length')||item.sizeBytes||0);
                   const handle=await dir.getFileHandle(name,{create:true});
@@ -1375,6 +1505,7 @@ class FileTransferServer(
                   if(res.body && res.body.getReader){
                     const reader=res.body.getReader();
                     while(true){
+                      if(dlCanceled) throw new Error('已取消下载');
                       const chunk=await reader.read();
                       if(chunk.done) break;
                       await writable.write(chunk.value);
@@ -1386,47 +1517,100 @@ class FileTransferServer(
                     const buf=await res.arrayBuffer();
                     await writable.write(buf);
                   }
+                  if(dlCanceled) throw new Error('已取消下载');
                   await writable.close(); writable=null;
                   ok++;
                   updateProgress(writeStep,100,100,i+1,items.length,true);
                 }catch(e){
                   if(writable){ try{ await writable.abort(); }catch(_){} }
-                  failed.push(name+' '+(e&&e.message?e.message:e));
+                  if(dlCanceled || canceledItem || (e&&e.name==='AbortError')){
+                    canceledItem=true;
+                    if(dlCancelPromise) await dlCancelPromise;
+                  }else{
+                    failed.push(name+' '+(e&&e.message?e.message:e));
+                  }
+                }finally{
+                  dlActiveToken=null;
+                  dlAbortController=null;
                 }
+                if(canceledItem || dlCanceled) break;
               }
-              if(!ok) finishProgress('下载','下载失败：'+(failed[0]||'无法写入文件'),true);
-              else if(failed.length) finishProgress('下载','下载完成：'+ok+' '+unit+'，失败 '+failed.length+' '+unit,true);
-              else finishProgress('下载','下载完成：'+ok+' '+unit,false);
+              if(dlCanceled){
+                if(dlCancelPromise) await dlCancelPromise;
+                finishCanceledDownload();
+              }else if(!ok) finishProgress('准备下载','下载失败：'+(failed[0]||'无法写入文件'),true);
+              else if(failed.length) finishProgress('准备下载','下载完成：'+ok+' '+unit+'，失败 '+failed.length+' '+unit,true);
+              else finishProgress('准备下载','下载完成：'+ok+' '+unit,false);
             }
             async function downloadSingle(k,item){
+              resetDownloadCancel();
               const token=newProgressToken();
+              dlActiveToken=token;
               const label=itemLabel(item);
               const fallbackStep='正在准备《'+label+'》…';
-              showProgress('下载',fallbackStep,0,100,1,1,true);
+              showProgress('准备下载',fallbackStep,0,100,1,1,true,requestDownloadCancel);
               try{
                 await prepareDownload(k,token,[String(item.id)],false);
+                if(dlCanceled){
+                  await cancelServerDownload(token);
+                  finishCanceledDownload();
+                  return;
+                }
                 const ready=await waitDownloadReady(token,function(d){ showDownloadStatus(d,fallbackStep,1,1); });
-                if(!ready.ok){ finishProgress('下载','下载失败：'+ready.message,true); return; }
+                if(dlCanceled || ready.canceled){
+                  if(dlCancelPromise) await dlCancelPromise;
+                  finishCanceledDownload();
+                  return;
+                }
+                if(!ready.ok){ finishProgress('准备下载','下载失败：'+ready.message,true); return; }
+                dlActiveToken=null;
                 updateProgress('准备完成，正在交给浏览器下载…',100,100,1,1,true);
                 await triggerDownload(readyUrl(k,token),itemFileName(item));
                 hideProgress();
               }catch(e){
-                finishProgress('下载','下载失败：'+(e&&e.message?e.message:e),true);
+                if(dlCanceled){
+                  if(dlCancelPromise) await dlCancelPromise;
+                  finishCanceledDownload();
+                }else{
+                  finishProgress('准备下载','下载失败：'+(e&&e.message?e.message:e),true);
+                }
+              }finally{
+                dlActiveToken=null;
               }
             }
             async function downloadZip(k,items){
+              resetDownloadCancel();
               const token=newProgressToken();
+              dlActiveToken=token;
               const fallbackStep='正在准备打包下载（'+items.length+' '+itemUnit(k)+'）…';
-              showProgress('下载',fallbackStep,0,100,1,items.length,true);
+              showProgress('准备下载',fallbackStep,0,100,1,items.length,true,requestDownloadCancel);
               try{
                 await prepareDownload(k,token,items.map(x=>String(x.id)),true);
+                if(dlCanceled){
+                  await cancelServerDownload(token);
+                  finishCanceledDownload();
+                  return;
+                }
                 const ready=await waitDownloadReady(token,function(d){ showDownloadStatus(d,fallbackStep); });
-                if(!ready.ok){ finishProgress('下载','下载失败：'+ready.message,true); return; }
+                if(dlCanceled || ready.canceled){
+                  if(dlCancelPromise) await dlCancelPromise;
+                  finishCanceledDownload();
+                  return;
+                }
+                if(!ready.ok){ finishProgress('准备下载','下载失败：'+ready.message,true); return; }
+                dlActiveToken=null;
                 updateProgress('准备完成，正在交给浏览器下载…',100,100,items.length,items.length,true);
                 await triggerDownload(readyUrl(k,token),currentKind().label+'.zip');
                 hideProgress();
               }catch(e){
-                finishProgress('下载','下载失败：'+(e&&e.message?e.message:e),true);
+                if(dlCanceled){
+                  if(dlCancelPromise) await dlCancelPromise;
+                  finishCanceledDownload();
+                }else{
+                  finishProgress('准备下载','下载失败：'+(e&&e.message?e.message:e),true);
+                }
+              }finally{
+                dlActiveToken=null;
               }
             }
             async function downloadSelectedItems(){
@@ -1441,13 +1625,14 @@ class FileTransferServer(
                   return;
                 }
                 if(typeof window.showDirectoryPicker==='function'){
-                  showProgress('下载','请选择目标文件夹…',0,100,1,items.length,true);
+                  resetDownloadCancel();
+                  showProgress('准备下载','请选择目标文件夹…',0,100,1,items.length,true,requestDownloadCancel);
                   let dir=null;
                   try{
                     dir=await window.showDirectoryPicker({mode:'readwrite'});
                   }catch(e){
                     if(e&&e.name==='AbortError'){ hideProgress(); return; }
-                    finishProgress('下载','无法选择目标文件夹：'+(e&&e.message?e.message:e),true);
+                    finishProgress('准备下载','无法选择目标文件夹：'+(e&&e.message?e.message:e),true);
                     return;
                   }
                   await downloadIntoDirectory(k,items,unit,dir);
@@ -1455,7 +1640,7 @@ class FileTransferServer(
                 }
                 await downloadZip(k,items);
               }catch(e){
-                if(progressRunning) finishProgress('下载','下载失败：'+(e&&e.message?e.message:e),true);
+                if(progressRunning) finishProgress('准备下载','下载失败：'+(e&&e.message?e.message:e),true);
                 else setMsg('下载失败：'+(e&&e.message?e.message:e),'bad');
               }finally{
                 dlBusy=false;
@@ -1787,6 +1972,13 @@ class FileTransferServer(
             };
             document.getElementById('allImport').onclick=()=>doImport(pendingKind, staged.map(s=>s.path), inspect.filter(i=>i.freshness!=='fresh').map(i=>i.path));
             """ else ""}
+            progressCancel.onclick=()=>{
+              if(!progressRunning || !progressCancelHandler) return;
+              progressCancel.disabled=true;
+              progressCancel.textContent='取消中…';
+              const handler=progressCancelHandler;
+              try{ handler(); }catch(e){}
+            };
             progressDone.onclick=closeProgress;
             </script></body></html>
         """.trimIndent()

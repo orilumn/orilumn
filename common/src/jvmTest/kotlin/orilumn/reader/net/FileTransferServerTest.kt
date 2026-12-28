@@ -390,6 +390,86 @@ class FileTransferServerTest {
     }
 
     @Test
+    fun `打包下载可取消并清理临时成品`() {
+        val dir = tempDir()
+        val first = Files.createTempFile("transfer_zip_cancel_a", ".epub").toFile()
+        first.writeBytes(byteArrayOf(1, 2, 3))
+        val second = Files.createTempFile("transfer_zip_cancel_b", ".epub").toFile()
+        second.writeBytes(byteArrayOf(4, 5))
+        val firstStarted = CountDownLatch(1)
+        val firstRelease = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val scope = TransferScope(
+            kind = TransferKind("book", "书库", setOf("epub"), itemUnit = "本"),
+            listDownloads = {
+                listOf(
+                    TransferFile("c1", "第一本.epub", 3),
+                    TransferFile("c2", "第二本.epub", 2),
+                )
+            },
+            prepareDownload = { id, _ ->
+                when (id) {
+                    "c1" -> {
+                        firstStarted.countDown()
+                        firstRelease.await(5, TimeUnit.SECONDS)
+                        first.absolutePath
+                    }
+                    "c2" -> {
+                        secondStarted.countDown()
+                        second.absolutePath
+                    }
+                    else -> null
+                }
+            },
+        )
+        val server = FileTransferServer(dir, "书库", listOf(scope), "book")
+        val port = server.bindAndStart("127.0.0.1", 0)
+        try {
+            val (prepCode, _) = post(
+                port,
+                "/api/download-prepare?kind=book",
+                """{"token":"zipcancel","ids":["c1","c2"],"zip":true}""".toByteArray(),
+            )
+            assertEquals(200, prepCode)
+            assertTrue("应开始处理第一本", firstStarted.await(2, TimeUnit.SECONDS))
+            val (cancelCode, cancelBody) = post(port, "/api/download-cancel?token=zipcancel", ByteArray(0))
+            assertEquals(200, cancelCode)
+            assertTrue("取消后状态应为 canceled：$cancelBody", cancelBody.contains("\"state\":\"canceled\""))
+            assertTrue("取消后应提示已取消：$cancelBody", cancelBody.contains("已取消下载"))
+            val (statusCode, statusBody) = get(port, "/api/download-status?token=zipcancel")
+            assertEquals(200, statusCode)
+            assertTrue("状态接口应保留取消状态：$statusBody", statusBody.contains("\"state\":\"canceled\""))
+            assertEquals("取消后不能再提供成品", 404, getBytes(port, "/download-ready/zipcancel").first)
+            assertEquals(
+                400,
+                post(port, "/api/download-cancel?token=", ByteArray(0)).first,
+            )
+            assertEquals(
+                404,
+                post(port, "/api/download-cancel?token=missing", ByteArray(0)).first,
+            )
+            firstRelease.countDown()
+            assertFalse("取消后不应继续处理下一本", secondStarted.await(200, TimeUnit.MILLISECONDS))
+            var leftovers = true
+            val cleanupDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (System.nanoTime() < cleanupDeadline) {
+                leftovers = Files.list(java.nio.file.Paths.get(dir)).use { stream ->
+                    stream.anyMatch { it.fileName.toString().startsWith("download-") }
+                }
+                if (!leftovers) break
+                Thread.sleep(20)
+            }
+            assertFalse("取消后应删除临时成品文件", leftovers)
+            val (_, afterBody) = get(port, "/api/download-status?token=zipcancel")
+            assertTrue("取消后不应被完成状态覆盖：$afterBody", afterBody.contains("\"state\":\"canceled\""))
+            assertEquals(404, getBytes(port, "/download-ready/zipcancel").first)
+        } finally {
+            firstRelease.countDown()
+            server.stop()
+        }
+    }
+
+    @Test
     fun `书库导入接受导出的压缩包并按本拆成暂存文件`() {
         val dir = tempDir()
         val inspectedPaths = mutableListOf<List<String>>()
@@ -502,8 +582,18 @@ class FileTransferServerTest {
             assertTrue("进度弹窗应有第二条总本数进度条", body.contains("id=\"progressItem\""))
             assertTrue(body.contains("id=\"progressItemFill\""))
             assertTrue(body.contains("id=\"progressItemCount\""))
+            assertTrue("总本数进度条应标为打包进度", body.contains("<span>打包进度</span>"))
             assertTrue(body.contains("function setItemProgress"))
             assertTrue(body.contains("progressItemCount.textContent=n+'/'+progressItemTotal"))
+            assertTrue("下载进度弹窗应有取消按钮", body.contains("id=\"progressCancel\""))
+            assertTrue(body.contains("progressCancel.onclick"))
+            assertTrue(body.contains("requestDownloadCancel"))
+            assertTrue(body.contains("/api/download-cancel"))
+            assertTrue(body.contains("function finishCanceledDownload(){ hideProgress(); }"))
+            val cancelFnStart = body.indexOf("function requestDownloadCancel(){")
+            val cancelFn = body.substring(cancelFnStart, body.indexOf("function finishCanceledDownload", cancelFnStart))
+            assertTrue(cancelFn.contains("dlCancelPromise=token?cancelServerDownload(token):Promise.resolve();"))
+            assertTrue(cancelFn.contains("hideProgress();"))
             assertTrue(body.contains("/api/progress"))
             assertTrue("只下载页的进度弹窗完成按钮也要能关闭", body.contains("progressDone.onclick=closeProgress;"))
             // 下载入口要从书卡上找到书籍 id，卡片的 data-id 是这条链路的锚点。
@@ -639,8 +729,8 @@ class FileTransferServerTest {
             assertTrue(body.contains("/api/download-prepare"))
             assertTrue(body.contains("function readyUrl"))
             assertTrue(body.contains("'/download-ready/'+encodeURIComponent(token)"))
-            assertTrue(body.contains("showProgress('下载'"))
-            assertTrue(body.contains("finishProgress('下载'"))
+            assertTrue(body.contains("showProgress('准备下载'"))
+            assertTrue(body.contains("finishProgress('准备下载'"))
             assertTrue(body.contains("showProgress('导入'"))
             assertTrue(body.contains("finishProgress('导入'"))
             // 点击下载立刻弹出进度弹窗，服务端准备到 ready 后才交给浏览器或写入文件夹。
@@ -649,13 +739,13 @@ class FileTransferServerTest {
             assertTrue(body.contains("正在准备（1/"))
             assertTrue(
                 "多选文件夹路径也应在弹出文件夹选择框前先显示进度弹窗",
-                body.indexOf("showProgress('下载','请选择目标文件夹…'") in 0 until body.indexOf("showDirectoryPicker({mode:'readwrite'})"),
+                body.indexOf("showProgress('准备下载','请选择目标文件夹…'") in 0 until body.indexOf("showDirectoryPicker({mode:'readwrite'})"),
             )
             assertTrue(
                 "单本应等状态 ready 后再触发浏览器下载",
                 body.indexOf("d.state==='ready'") in 0 until body.indexOf("await triggerDownload(readyUrl(k,token)"),
             )
-            assertTrue(body.contains("await fetch(readyUrl(k,token))"))
+            assertTrue(body.contains("await fetch(readyUrl(k,token)"))
             assertTrue(body.contains("/api/download-status"))
             assertTrue(body.contains("waitDownloadReady"))
             assertTrue(body.contains("showDownloadStatus"))

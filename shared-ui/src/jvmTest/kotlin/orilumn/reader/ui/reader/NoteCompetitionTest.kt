@@ -8,7 +8,7 @@ import org.junit.Test
 /**
  * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4）的单元测试。
  *
- * 覆盖：全部放得下时按原文位置分配（不按长短抢位）、放不下时先取最多条数再长优先、
+ * 覆盖：全部放得下时选引线距离之和最短的安排（不按长短抢位）、放不下时先取最多条数再长优先、
  * 2 条 / 3 条的同时放下、竖排 / 横排互不重叠；
  * 以及跨区扩展框按落位优先级直接占位、不挤掉已落位的批注，
  * 竞争输掉的那条删掉第一格、后面的候选依次顶上来。
@@ -44,12 +44,14 @@ class NoteCompetitionTest {
         c: NoteSlotCandidate,
         sourceTop: Float = 0f,
         sourceLeft: Float = 0f,
+        sourceRects: List<Rect> = emptyList(),
     ) = NoteRegionClaim(
         annotationId = id,
         textLength = textLength,
         candidate = c,
         sourceTop = sourceTop,
         sourceLeft = sourceLeft,
+        sourceRects = sourceRects,
     )
 
     private fun pack(region: NoteBlankRegion, vararg claims: NoteRegionClaim) =
@@ -173,6 +175,77 @@ class NoteCompetitionTest {
         assertTrue("长的批注让到右边", longPlaced.rect.left >= shortPlaced.rect.right - 0.01f)
         assertTrue("两条都在区里", longPlaced.rect.right <= area.rect.right + 0.01f)
         assertTrue("两条不许重叠", !shortPlaced.rect.overlaps(longPlaced.rect))
+    }
+
+    @Test
+    fun `全部放得下时选引线距离之和最短的安排，不按原文上下顺序`() {
+        // 两条都能放下：上方原文在右侧，下方原文在左侧；两条首选落在同一槽位。
+        // 旧规则按原文上→下把左侧槽给上方批注；按引线距离之和最短应让下方左侧原文拿左槽。
+        val area = region(kind = NoteRegionKind.PARAGRAPH_GAP, rect = Rect(0f, 40f, 600f, 80f))
+        val upperRight = candidate(1L, Rect(100f, 40f, 200f, 60f), side = NoteSide.ABOVE)
+        val lowerLeft = candidate(2L, Rect(100f, 40f, 200f, 60f), side = NoteSide.ABOVE)
+        val placed = pack(
+            area,
+            claim(
+                1L, 4, upperRight,
+                sourceTop = 0f, sourceLeft = 400f,
+                sourceRects = listOf(Rect(400f, 0f, 460f, 20f)),
+            ),
+            claim(
+                2L, 4, lowerLeft,
+                sourceTop = 10f, sourceLeft = 100f,
+                sourceRects = listOf(Rect(100f, 10f, 160f, 30f)),
+            ),
+        )
+        assertEquals(2, placed.size)
+        val a = placed.single { it.annotationId == 1L }
+        val b = placed.single { it.annotationId == 2L }
+        assertEquals("下方左侧原文应拿左侧槽", 100f, b.rect.left, 0.01f)
+        assertTrue("上方右侧原文应让到右侧槽：${a.rect}", a.rect.left >= b.rect.right - 0.01f)
+    }
+
+    @Test
+    fun `窗口宽度微调后仍按最短引线距离，左右不翻边`() {
+        val upper = Rect(400f, 0f, 460f, 20f)
+        val lower = Rect(100f, 10f, 160f, 30f)
+        fun placeIn(width: Float): Pair<Float, Float> {
+            val area = region(kind = NoteRegionKind.PARAGRAPH_GAP, rect = Rect(0f, 40f, width, 80f))
+            val upperRight = candidate(1L, Rect(100f, 40f, 200f, 60f), side = NoteSide.ABOVE)
+            val lowerLeft = candidate(2L, Rect(100f, 40f, 200f, 60f), side = NoteSide.ABOVE)
+            val placed = pack(
+                area,
+                claim(1L, 4, upperRight, sourceTop = 0f, sourceLeft = 400f, sourceRects = listOf(upper)),
+                claim(2L, 4, lowerLeft, sourceTop = 10f, sourceLeft = 100f, sourceRects = listOf(lower)),
+            )
+            assertEquals("两种宽度都应全部放下", 2, placed.size)
+            val a = placed.single { it.annotationId == 1L }
+            val b = placed.single { it.annotationId == 2L }
+            return a.rect.left to b.rect.left
+        }
+        val narrow = placeIn(320f)
+        val wide = placeIn(520f)
+        assertTrue("窄窗口：右侧原文仍在右槽", narrow.first > narrow.second)
+        assertTrue("宽窗口：右侧原文仍在右槽", wide.first > wide.second)
+    }
+
+    @Test
+    fun `放不下全部时仍按最多条数再长优先，不用引线距离之和`() {
+        // 区里只能放下一条：短批注离原文更近、长批注更远，但放不下时仍按长优先。
+        val area = region(rect = Rect(200f, 0f, 500f, 40f))
+        val short = candidate(1L, Rect(216f, 5f, 300f, 25f))
+        val long = candidate(2L, Rect(216f, 5f, 420f, 25f))
+        val placed = pack(
+            area,
+            claim(
+                1L, 2, short,
+                sourceRects = listOf(Rect(216f, 30f, 300f, 50f)),
+            ),
+            claim(
+                2L, 30, long,
+                sourceRects = listOf(Rect(0f, 30f, 50f, 50f)),
+            ),
+        )
+        assertEquals(listOf(2L), placed.map { it.annotationId })
     }
 
     @Test
@@ -473,9 +546,9 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `长批注先占扩展框，两条短批注就近让开留在同区`() {
+    fun `长批注先占扩展框，被占候选的短批注删掉它改走候选链下一个`() {
         // 长批注（名次最高）的第一格就是跨区扩展框，直接占位；两条短批注的首选被它挡住，
-        // 按 §4.2「所有落位都按实际矩形避让」在同一个区里往右让开，不换区、也不丢位置。
+        // 不把候选推开到同区别处，而是删掉被占的候选、沿自己的候选链选下一个位置。
         val wide = region(id = 0, rect = Rect(0f, 0f, 700f, 40f))
         val roomy = region(id = 1, rect = Rect(0f, 60f, 700f, 100f))
         val c2 = candidate(2L, Rect(50f, 5f, 150f, 25f), regionId = 0)
@@ -497,22 +570,55 @@ class NoteCompetitionTest {
         val placed = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics)
         assertEquals(setOf(1L, 2L, 3L), placed.keys)
         assertEquals("长批注的第一格就是扩展框，直接占位", expanded.rect, placed.getValue(1L).rect)
-        assertEquals("两条短批注就近让开、留在同一区", 0, placed.getValue(2L).regionId)
-        assertEquals(0, placed.getValue(3L).regionId)
-        assertTrue(
-            "短批注不能压着扩展框：${placed.getValue(2L).rect}",
-            placed.getValue(2L).rect.left >= expanded.rect.right,
-        )
-        assertTrue(
-            "两条短批注不能互相压：${placed.getValue(2L).rect} / ${placed.getValue(3L).rect}",
-            placed.getValue(3L).rect.left >= placed.getValue(2L).rect.right,
-        )
+        assertEquals("被占候选删掉，改走下一个候选区", 1, placed.getValue(2L).regionId)
+        assertEquals(c2next.rect, placed.getValue(2L).rect)
+        assertEquals("被占候选删掉，改走下一个候选区", 1, placed.getValue(3L).regionId)
+        assertEquals(c3next.rect, placed.getValue(3L).rect)
         // 同一输入重跑一遍，结果必须逐字相同（稳定性）。
         val again = assignNoteSlots(notes, chains, listOf(wide, roomy), metrics)
         assertEquals(placed.keys, again.keys)
         assertEquals(placed.getValue(1L).rect, again.getValue(1L).rect)
         assertEquals(placed.getValue(2L).rect, again.getValue(2L).rect)
         assertEquals(placed.getValue(3L).rect, again.getValue(3L).rect)
+    }
+
+    @Test
+    fun `跨区扩展框占住单区候选的一部分时，删掉该候选改走下一个位置而不推到右侧`() {
+        // 真机 ch=373 id=200 扩展框 rect=(366.5,998.4,841.9,1064.6) 占住 region 29 的左半；
+        // id=202 的首选 RIGHT/SIDE rect=(323.4,1040.4,389.2,1073.5) 与它重叠。
+        // 旧做法把这个候选一路往右推到 (875.2,1040.4,941.0,1073.5)；
+        // 新规则：删掉被占候选，沿候选链重新选下一个位置 LEFT/SIDE rect=(39.8,1040.4,105.6,1073.5)。
+        val r27 = region(id = 0, rect = Rect(366.5f, 984f, 990f, 1041f), lineIndex = 20)
+        val r28 = region(id = 1, rect = Rect(12f, 1026f, 130.5f, 1083f), lineIndex = 21)
+        val r29 = region(id = 2, rect = Rect(298.5f, 1032f, 990f, 1074f), lineIndex = 21)
+        val expanded = expandedCandidate(200L, Rect(366.5f, 998.4f, 841.9f, 1064.6f), regionId = 0)
+        val right202 = candidate(202L, Rect(323.4f, 1040.4f, 389.2f, 1073.5f), side = NoteSide.RIGHT, regionId = 2)
+        val left202 = candidate(202L, Rect(39.8f, 1040.4f, 105.6f, 1073.5f), side = NoteSide.LEFT, regionId = 1)
+        val notes = listOf(
+            NoteInk(
+                annotationId = 200L,
+                text = "还是要改成距离优先，页面/段落上方优先。 短行右侧优先，折行少优先。",
+                argb = 0,
+                rects = listOf(Rect(635f, 906f, 691f, 948f)),
+            ),
+            NoteInk(
+                annotationId = 202L,
+                text = "测试",
+                argb = 0,
+                rects = listOf(Rect(130.5f, 1032f, 298.5f, 1074f)),
+            ),
+        )
+        val placed = assignNoteSlots(
+            notes,
+            mapOf(200L to listOf(expanded), 202L to listOf(right202, left202)),
+            listOf(r27, r28, r29),
+            metrics,
+        )
+        assertEquals(setOf(200L, 202L), placed.keys)
+        assertEquals(expanded.rect, placed.getValue(200L).rect)
+        assertEquals("被占候选不推开，改走左侧下一个候选", left202.rect.left, placed.getValue(202L).rect.left, 0.01f)
+        assertEquals(left202.rect.top, placed.getValue(202L).rect.top, 0.01f)
+        assertEquals(1, placed.getValue(202L).regionId)
     }
 
     @Test
@@ -580,10 +686,10 @@ class NoteCompetitionTest {
     }
 
     @Test
-    fun `角位被同区批注往右推开时留出 1rem 引线通道`() {
-        // 真机 ch=373「这是排比句吧？」（2026-12-28）：同区里 RIGHT 批注 204 先占了左边，
-        // 右下角位 203 后到。被推开后它仍是右下角位，朝原文那一侧（左边）的 1rem 引线通道
-        // 是硬性条件，不能按最小间距 0.1em 贴着 204 站，否则通道被堵、引线只能绕成短弧。
+    fun `同区排布时角位错到相邻批注右侧仍留 1rem 引线通道`() {
+        // 同区里 RIGHT 批注 204 先占了左边，右下角位 203 一起排布时错到右边。
+        // 它仍是右下角位，朝原文那一侧（左边）的 1rem 引线通道是硬性条件，
+        // 不能按最小间距 0.1em 贴着 204 站，否则通道被堵、引线只能绕成短弧。
         val m = NoteMetrics.forBody(33.3f)
         val area = region(id = 31, rect = Rect(635f, 1116f, 990f, 1158f), lineIndex = 23)
         val placed204 = candidate(
@@ -598,21 +704,27 @@ class NoteCompetitionTest {
             side = NoteSide.BELOW_RIGHT,
             regionId = 31,
         )
-        val placed = packNoteRegion(area, listOf(claim(203L, 7, corner203)), m, listOf(placed204))
-        assertEquals(1, placed.size)
-        val rect = placed.single().rect
+        val placed = packNoteRegion(
+            area,
+            listOf(claim(204L, 4, placed204, sourceTop = 0f), claim(203L, 7, corner203, sourceTop = 10f)),
+            m,
+        )
+        assertEquals(2, placed.size)
+        val r204 = placed.single { it.annotationId == 204L }.rect
+        val r203 = placed.single { it.annotationId == 203L }.rect
+        assertEquals(placed204.rect, r204)
         assertEquals(
-            "右下角位被推到右边后仍要留 1rem 引线通道",
+            "右下角位错到右边后仍要留 1rem 引线通道",
             m.preferredMargin,
-            rect.left - placed204.rect.right,
+            r203.left - r204.right,
             0.01f,
         )
-        assertTrue("推开后仍在区内：$rect", rect.right <= area.rect.right + 0.01f)
+        assertTrue("排布后仍在区内：$r203", r203.right <= area.rect.right + 0.01f)
     }
 
     @Test
-    fun `角位被同区批注往左推开时留出 1rem 引线通道`() {
-        // 与上一条镜像：左下角位被右边的同区批注往左推，右侧朝原文的 1rem 通道同样不能挤掉。
+    fun `同区排布时角位错到相邻批注左侧仍留 1rem 引线通道`() {
+        // 与上一条镜像：左下角位一起排布时错到右边批注的左侧，右侧朝原文的 1rem 通道同样不能挤掉。
         val m = NoteMetrics.forBody(33.3f)
         val area = region(id = 32, rect = Rect(0f, 1116f, 355f, 1158f), lineIndex = 23)
         val placed204 = candidate(
@@ -627,15 +739,21 @@ class NoteCompetitionTest {
             side = NoteSide.BELOW_LEFT,
             regionId = 32,
         )
-        val placed = packNoteRegion(area, listOf(claim(203L, 7, corner203)), m, listOf(placed204))
-        assertEquals(1, placed.size)
-        val rect = placed.single().rect
+        val placed = packNoteRegion(
+            area,
+            listOf(claim(204L, 4, placed204, sourceTop = 0f), claim(203L, 7, corner203, sourceTop = 10f)),
+            m,
+        )
+        assertEquals(2, placed.size)
+        val r204 = placed.single { it.annotationId == 204L }.rect
+        val r203 = placed.single { it.annotationId == 203L }.rect
+        assertEquals(placed204.rect, r204)
         assertEquals(
-            "左下角位被推到左边后仍要留 1rem 引线通道",
+            "左下角位错到左边后仍要留 1rem 引线通道",
             m.preferredMargin,
-            placed204.rect.left - rect.right,
+            r204.left - r203.right,
             0.01f,
         )
-        assertTrue("推开后仍在区内：$rect", rect.left >= area.rect.left - 0.01f)
+        assertTrue("排布后仍在区内：$r203", r203.left >= area.rect.left - 0.01f)
     }
 }

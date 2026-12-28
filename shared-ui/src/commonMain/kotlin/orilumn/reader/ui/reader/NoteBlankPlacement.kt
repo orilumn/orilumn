@@ -379,7 +379,7 @@ private fun logNotePlacementDebug(
             continue
         }
 
-        // 在候选链里找回实际命中（或同区让位后的）那一个候选：字段相同，只有 rect 可能被竞争挪过。
+        // 在候选链里找回实际命中的那一个候选：字段相同，同区排布后只有 rect 可能错开过。
         val index = chain.indexOfFirst { sameCandidateSlot(it, choice) }.let { if (it < 0) -1 else it }
         val baseCandidate = if (index >= 0) chain[index] else choice
         val movedByPack = baseCandidate.rect != choice.rect
@@ -486,8 +486,8 @@ private fun logNotePlacementDebug(
             append("按排序规则命中第 ${if (index >= 0) index + 1 else 1} 个候选")
             if (index > 0) append("（前 $index 个候选在竞争中没放下，已删掉、后面的依次顶上来）")
             if (movedByPack) {
-                append("；同区竞争：全放得下按原文位置（上→下、左→右）排位，" +
-                    "放不下才按最多条数→长优先→id；避让后位置调整为 ${r(choice.rect)}")
+                append("；同区竞争：全放得下选引线距离之和最短的安排，" +
+                    "放不下才按最多条数→长优先→原文顺序→id；同区排布后位置为 ${r(choice.rect)}")
             }
             if (choice.expanded) append("；单区放不下，改用连续空白区扩出的矩形框")
         }
@@ -495,8 +495,8 @@ private fun logNotePlacementDebug(
             choice.expanded ->
                 "单区候选放完/放不下 → 扩展框（逐个串连续空白区，最多串到整句放得下；" +
                     "顶满版心的行切断连续性、仅页边距可扩展时不串，§3.5）；" +
-                    "与已放批注冲突按 §4.1 竞争（最多条数→长优先→原文顺序→id），" +
-                    "赢家占位、输家回自己的候选链找次优"
+                    "与已放批注冲突时不推开、不挤掉已落位，删掉这一格、沿自己的候选链重新选" +
+                    "下一个最合理的位置"
             choice.slotClass == NoteSlotClass.SIDE ->
                 (if (isDemotedRight(choice))
                     "右侧单区放不下整句、只剩扩展框 → 扩展框让位：排到相邻/隔行之后，" +
@@ -529,8 +529,9 @@ private fun logNotePlacementDebug(
                 " expanded=${choice.expanded}" +
                 " reason=\"$reason\" rule=\"$rule\"" +
                 " basis=\"$basis\" why=\"$why\"" +
-                " sameRegionRule=\"先尝试全部放下；放得下按原文位置（上→下、左→右）分配，" +
-                "放不下按最多条数→长优先→原文顺序→id，输的沿候选链找次优\"" +
+                " sameRegionRule=\"先尝试全部放下；放得下选多条批注引线距离之和最短的安排，" +
+                "放不下才按最多条数→长优先→原文顺序→id；位置被占就删掉该候选、" +
+                "沿候选链重新选下一个最合理的位置\"" +
                 " candidates=${chain.take(12).joinToString(" | ") { dbgCandidate(it, regions) }}",
         )
     }
@@ -547,7 +548,7 @@ private fun noteArrowSummary(a: NoteArrow): String = when (a) {
 
 private fun pt(o: Offset): String = "(${o.x.toInt()},${o.y.toInt()})"
 
-/** 判断两个候选是不是同一个候选槽位（忽略被竞争平移过的 rect）：用于在候选链里找回名次。 */
+/** 判断两个候选是不是同一个候选槽位（忽略同区排布错开后的 rect）：用于在候选链里找回名次。 */
 private fun sameCandidateSlot(a: NoteSlotCandidate, b: NoteSlotCandidate): Boolean =
     a.annotationId == b.annotationId &&
         a.regionId == b.regionId &&

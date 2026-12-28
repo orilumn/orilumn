@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Rect
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * 单区竞争与区内排列（`docs/批注空白区与定位-重构方案.md` §4.1～§4.2）。
@@ -11,17 +12,18 @@ import kotlin.math.min
  * 同一个空白区里有多条批注要放时：
  *
  * 1. **先尝试全部放下**：枚举区内顺序逐条贪心装箱，能一起放下就一起放；全部放得下时
- *    优先按**原文位置关系**（原文上 → 下、左 → 右）分配空间，不按文字长短抢位（§4.1）；
+ *    选**各条批注引线距离之和最短**的安排（框到原文选区墨迹的几何最短距离，§4.1），
+ *    不按文字长短抢位；
  * 2. 全部放不下时，取能同时放下**最多条数**的安排；条数并列时按「批注内容长 →
- *    原文位置 → id」取舍（§4.1）；
- * 3. 框先落在自己的首选位置，撞上已放的框时沿区的排列方向推开；推开后的位置仍须
- *    符合位置规则（侧位 / 角位在出线侧对挡路框留 1rem 引线通道，其余按 `marginX` /
- *    `marginY` 避让）；推不出区就淘汰，由调用方推进到自己的下一个候选（§4.2）；
+ *    原文位置 → id」取舍（§4.1，不适用引线距离之和）；
+ * 3. 同一区多条一起排布时沿区的排列方向错开（§4.2）；候选位置被别的批注占去时，
+ *    不把该候选推开到别处，而是删掉这个候选、由这条批注沿自己的候选链重新选下一个
+ *    最合理的位置（§4.4）；
  * 4. 排列方向（§4.2）：行侧区竖排、空行区 / 段间距区横排，宽高比接近时按货架式
- *    先横后竖；所有落位都按实际矩形避让，不按区的整块占位。
+ *    先横后竖。
  * 5. 跨区扩展框（§3.5：逐个串连续空白区扩出的**一个矩形框**）是一条独立的竞争条目，
  *    只跟**已落位**的框按矩形相撞 / 最小间距查冲突，不另行预留独占走廊；
- *    挡着就删掉自己的第一格、下一格顶上；**不挤掉谁**——先挑好的位置不会被后来者抢走
+ *    冲突就删掉自己的第一格、下一格顶上；**不挤掉谁**——先挑好的位置不会被后来者抢走
  *    （2026-12-24 用户定口：旧的两阶段 + 驱逐会让「长批注拿备用格挤掉短批注的首选格、
  *    自己转头走掉、短批注回不去」，真机 ch=373「这是排比句吧？」被顶到页边距）。
  *    「最多条数」只在区装箱里做安排比较。
@@ -38,6 +40,8 @@ internal data class NoteRegionClaim(
     val sourceTop: Float = 0f,
     /** 原文选区左缘（页坐标）。 */
     val sourceLeft: Float = 0f,
+    /** 原文选区在本页的逐行墨迹矩形（页坐标）：全部放得下时按它算引线距离之和。 */
+    val sourceRects: List<Rect> = emptyList(),
 )
 
 /** 区的排列方向（方案 §4.2）。 */
@@ -57,8 +61,8 @@ private enum class NotePackAxis {
  *
  * @param region 竞争的空白区（所有候选都来自这个区）。
  * @param claims 想用这个区的批注（每条最多一个首选候选）。
- * @param blockers 已经落在**其他区**的框：行带在行间空档处互相压着（§2.1），
- *   同一块空间只能放一条，所以别的区放下的框也要避让。
+ * @param blockers 已经落位的框：行带在行间空档处互相压着（§2.1），同一块空间只能放一条；
+ *   候选撞上它们时直接淘汰（不推开），由调用方删掉该候选、重新选这条批注的下一个位置。
  * @return 放下的批注；没放下的不在表里（调用方推进各自的候选链）。
  */
 internal fun packNoteRegion(
@@ -83,7 +87,7 @@ internal fun packNoteRegion(
         val packed = tryPackOrder(region, order, metrics, blockers)
         val key = order.map { it.annotationId }
         if (best == null || arrangementBetter(
-                packed, best, priorityOrdered, sourceKey, key, bestKey.orEmpty(),
+                packed, best, priorityOrdered, sourceKey, key, bestKey.orEmpty(), fitting.size,
             )
         ) {
             best = packed
@@ -127,8 +131,12 @@ private fun membershipWins(
 }
 
 /**
- * 比较两套区内安排：条数多 → 条数并列长优先（原文顺序、id） →
- * 全部放得下 / 成员相同时优先按原文顺序排的那套 → 移动最少 → 坐标/id 确定性兜底。
+ * 比较两套区内安排：
+ *
+ * - 条数多 → 条数并列长优先（原文顺序、id）；
+ * - **全部放得下时**：各条框到原文墨迹的引线距离之和最短 → 最大单条距离更小 →
+ *   原文顺序 → 坐标/id 确定性兜底（§4.1，2026-12-28 用户定口）；
+ * - 放不下全部时：沿用原规则（原文顺序 → 移动最少 → 坐标/id 兜底），不用引线距离之和。
  */
 private fun arrangementBetter(
     a: List<PackedClaim>,
@@ -137,8 +145,25 @@ private fun arrangementBetter(
     sourceOrderKey: List<Long>,
     orderKeyA: List<Long>,
     orderKeyB: List<Long>,
+    allFitCount: Int,
 ): Boolean {
     if (a.size != b.size) return a.size > b.size
+    if (a.size == allFitCount) {
+        val distancesA = leadDistances(a)
+        val distancesB = leadDistances(b)
+        if (distancesA != null && distancesB != null) {
+            val sumA = distancesA.sum()
+            val sumB = distancesB.sum()
+            if (abs(sumA - sumB) > NOTE_GEOM_EPS) return sumA < sumB
+            val maxA = distancesA.maxOrNull() ?: 0f
+            val maxB = distancesB.maxOrNull() ?: 0f
+            if (abs(maxA - maxB) > NOTE_GEOM_EPS) return maxA < maxB
+            val sourceA = orderKeyA == sourceOrderKey
+            val sourceB = orderKeyB == sourceOrderKey
+            if (sourceA != sourceB) return sourceA
+            return deterministicTie(a, b, orderKeyA, orderKeyB)
+        }
+    }
     membershipWins(a, b, priorityOrdered)?.let { return it }
     val sourceA = orderKeyA == sourceOrderKey
     val sourceB = orderKeyB == sourceOrderKey
@@ -146,7 +171,16 @@ private fun arrangementBetter(
     val moveA = movement(a)
     val moveB = movement(b)
     if (abs(moveA - moveB) > NOTE_GEOM_EPS) return moveA < moveB
-    // 完全打平时按坐标与 id 定序：同一输入必须给出同一结果。
+    return deterministicTie(a, b, orderKeyA, orderKeyB)
+}
+
+/** 完全打平时按坐标与 id 定序：同一输入必须给出同一结果。 */
+private fun deterministicTie(
+    a: List<PackedClaim>,
+    b: List<PackedClaim>,
+    orderKeyA: List<Long>,
+    orderKeyB: List<Long>,
+): Boolean {
     val rectA = a.sortedBy { it.claim.annotationId }.map { it.slot.rect }
     val rectB = b.sortedBy { it.claim.annotationId }.map { it.slot.rect }
     for (i in 0 until min(rectA.size, rectB.size)) {
@@ -159,6 +193,25 @@ private fun arrangementBetter(
         if (orderKeyA[i] != orderKeyB[i]) return orderKeyA[i] < orderKeyB[i]
     }
     return orderKeyA.size < orderKeyB.size
+}
+
+/**
+ * 每套安排里各条批注的引线距离：最终框与原文墨迹矩形之间的几何最短距离（边到边）。
+ * 任意一条缺少原文墨迹时返回 null，退回原规则。
+ */
+private fun leadDistances(packed: List<PackedClaim>): List<Float>? {
+    val out = ArrayList<Float>(packed.size)
+    for (p in packed) {
+        val ink = p.claim.sourceRects
+        if (ink.isEmpty()) return null
+        val rect = p.slot.rect
+        out += ink.minOf { source ->
+            val dx = max(0f, max(rect.left - source.right, source.left - rect.right))
+            val dy = max(0f, max(rect.top - source.bottom, source.top - rect.bottom))
+            sqrt(dx * dx + dy * dy)
+        }
+    }
+    return out
 }
 
 /** 相对各自首选候选挪了多少（横向 + 纵向绝对位移之和）。 */
@@ -222,22 +275,20 @@ private fun tryPackOrder(
     val area = region.rect
     val axis = packAxis(region)
     val placed = ArrayList<PackedClaim>(order.size)
-    // 别的区已经放下的框同样算「已占」，但不算这个区的战果。
-    val occupied = ArrayList<NoteSlotCandidate>(order.size + blockers.size)
-    occupied += blockers
     for (claim in order) {
         var rect = legalize(claim.candidate.rect, claim.candidate, area, metrics) ?: continue
+        // 已落位框占着的位置不能靠平移绕开：候选被占就丢掉，调用方会沿候选链重选。
+        if (blockers.any { conflicts(rect, claim.candidate, it, metrics) }) continue
         var fits = false
         var guard = 0
         while (guard++ < 64) {
-            val hit = occupied.firstOrNull { conflicts(rect, claim.candidate, it, metrics) }
+            val hit = placed.firstOrNull { conflicts(rect, claim.candidate, it.slot, metrics) }?.slot
             if (hit == null) {
                 fits = true
                 break
             }
             val next = when (axis) {
-                // 行侧区优先竖排；竖排挤不下时，再在这条行带的横向余量里找位置
-                // （真机「让位后贴到挡路框右侧」就是这种情况，§4.2「所有落位按实际矩形避让」）。
+                // 行侧区优先竖排；竖排挤不下时，再在这条行带的横向余量里找位置。
                 NotePackAxis.VERTICAL ->
                     pushDown(rect, claim.candidate, hit, area, metrics)
                         ?: pushUp(rect, claim.candidate, hit, area, metrics)
@@ -255,7 +306,7 @@ private fun tryPackOrder(
                     } else {
                         // 这一行放不下了：换到下一行，从区左缘重新起排。
                         // 新行的顶要越过所有已放框的下缘，否则每轮换行都落在同一高度、原地打转。
-                        val rowBottom = occupied.maxOfOrNull { it.rect.bottom } ?: area.top
+                        val rowBottom = placed.maxOfOrNull { it.slot.rect.bottom } ?: area.top
                         val top = max(rect.top, rowBottom + noteGapY(metrics))
                         val next = Rect(area.left, top, area.left + rect.width, top + rect.height)
                         if (verticalInkFits(next, claim.candidate.lines, area, metrics)) next else null
@@ -263,13 +314,16 @@ private fun tryPackOrder(
                 }
             } ?: break
             val nextRect = legalize(next, claim.candidate, area, metrics) ?: break
-            if (nextRect == rect) break // 推不动：避免原地打转
+            if (nextRect == rect) break // 原地打转
+            if (blockers.any { conflicts(nextRect, claim.candidate, it, metrics) }) {
+                fits = false
+                break
+            }
             rect = nextRect
         }
         if (!fits) continue
         val slot = claim.candidate.at(rect)
         placed += PackedClaim(claim, slot)
-        occupied += slot
     }
     return placed
 }
@@ -282,11 +336,12 @@ private const val NOTE_PACK_MAX_PERMUTE: Int = 5
  *
  * **一轮一轮比，每条批注每轮只拿自己候选链的第一格去竞争**（第一格 = 名次最高的那一格）：
  *
- * 1. 单区的第一格按区归组，走区内装箱（§4.1：全放得下按原文位置排位、放不下才最多条数 →
- *    长优先 → id；§4.2 的排列方向与就近让开都在这一步里）；
+ * 1. 单区的第一格按区归组，走区内装箱（§4.1：全放得下选引线距离之和最短、放不下才最多条数 →
+ *    长优先 → id；§4.2 的排列方向在这一步里）；
  * 2. 跨区扩展框（§3.5）的第一格各自一条，只跟**已落位**的框按矩形相撞 / 最小间距查冲突；
  * 3. 条目之间按落位优先级排（§4.1 第 4、5 条：长 → 原文顺序 → id），排定在先的先挑位置；
- * 4. **输掉的把第一格从自己的链里删掉，后面的依次顶上来**，下一轮拿新的第一格再比。
+ * 4. **候选位置被占的，把这一格从自己的链里删掉，后面的依次顶上来**，下一轮拿新的第一格
+ *    再比——重新选择这条批注最合理的下一个位置，不把被占的候选推开到别处。
  *
  * 删掉的位置不会再回来，所以「输的那条沿候选链找次优」是单向的：不存在旧做法里
  * 「长批注拿第 3 格（单区备用）挤掉紧贴原文的短批注的第 1 格、自己转头升级到名次更高的
@@ -345,7 +400,8 @@ internal fun assignNoteSlots(
         for (ids in entries) {
             val candidate = front.getValue(ids[0])
             if (candidate.expanded) {
-                // 扩展框就是一个矩形：只跟已落位的框按矩形相撞 / 最小间距查冲突，不挤掉谁。
+                // 扩展框就是一个矩形：只跟已落位的框按矩形相撞 / 最小间距查冲突；
+                // 撞上就删掉这一格、下一轮重新选，不推开也不挤掉谁。
                 val id = ids[0]
                 val blocked = placed.values.any {
                     it.annotationId != id && conflicts(candidate.rect, candidate, it, metrics)
@@ -373,7 +429,7 @@ internal fun assignNoteSlots(
             }
             for (id in ids) {
                 if (id in won) continue
-                // 这一格输了：删掉第一格，后面的依次顶上来（§4.1 第 6 条）。
+                // 这一格被占了（输了或撞上已落位框）：删掉它，下一轮从候选链重新选位置。
                 chain.getValue(id).removeFirst()
             }
         }
@@ -390,6 +446,7 @@ private fun claimOf(note: NoteInk?, candidate: NoteSlotCandidate): NoteRegionCla
         candidate = candidate,
         sourceTop = inkRects.minOfOrNull { it.top } ?: 0f,
         sourceLeft = inkRects.minOfOrNull { it.left } ?: 0f,
+        sourceRects = inkRects,
     )
 }
 
@@ -434,7 +491,7 @@ private fun conflicts(
     return noteRectsConflict(a, b, metrics.marginX, noteGapY(metrics))
 }
 
-/** 竖向推开：框顶挪到冲突块下缘 + 最小间距；出区就返回 null。 */
+/** 同区排布向下错开：框顶挪到相邻框下缘 + 最小间距；出区就返回 null。 */
 private fun pushDown(
     rect: Rect,
     candidate: NoteSlotCandidate,
@@ -449,7 +506,7 @@ private fun pushDown(
     return next
 }
 
-/** 竖向往上让：框底挪到冲突块上缘 − 最小间距；出区就返回 null。 */
+/** 同区排布向上错开：框底挪到相邻框上缘 − 最小间距；出区就返回 null。 */
 private fun pushUp(
     rect: Rect,
     candidate: NoteSlotCandidate,
@@ -465,9 +522,9 @@ private fun pushUp(
 }
 
 /**
- * 横向推开后的间距：右 / 右上 / 右下 的引线从框左侧出去，被推到冲突块右边后，
- * 框与冲突块之间仍须留出角位 / 侧位规定的 1rem 引线通道；左 / 左上 / 左下镜像。
- * 正上 / 正下没有横向出线侧，仍按批注间最小间距 [NoteMetrics.marginX]。
+ * 同区多条错开到左右两侧时的间距：右 / 右上 / 右下 的引线从框左侧出去，
+ * 错到相邻批注右边后，框与相邻批注之间仍须留出角位 / 侧位规定的 1rem 引线通道；
+ * 左 / 左上 / 左下镜像。正上 / 正下没有横向出线侧，仍按批注间最小间距 [NoteMetrics.marginX]。
  */
 private fun pushGapX(candidate: NoteSlotCandidate, metrics: NoteMetrics, exitLeft: Boolean): Float {
     val exitsSide = when (candidate.side) {
@@ -478,7 +535,7 @@ private fun pushGapX(candidate: NoteSlotCandidate, metrics: NoteMetrics, exitLef
     return if (exitsSide) max(metrics.marginX, metrics.preferredMargin) else metrics.marginX
 }
 
-/** 横向推开：框左缘挪到冲突块右缘 + 间距；出区就返回 null。 */
+/** 同区排布横向错开：框左缘挪到相邻框右缘 + 间距；出区就返回 null。 */
 private fun pushRight(
     rect: Rect,
     candidate: NoteSlotCandidate,
@@ -493,7 +550,7 @@ private fun pushRight(
     return Rect(left, rect.top, left + rect.width, rect.bottom)
 }
 
-/** 横向往左让：框右缘挪到冲突块左缘 − 间距；出区就返回 null。 */
+/** 同区排布横向往左错开：框右缘挪到相邻框左缘 − 间距；出区就返回 null。 */
 private fun pushLeft(
     rect: Rect,
     candidate: NoteSlotCandidate,
@@ -509,7 +566,7 @@ private fun pushLeft(
 }
 
 /**
- * 横向可移动范围（方案 §3.3 的 1rem 边界不许被推开破坏）：
+ * 同区排布横向可错开的范围（方案 §3.3 的 1rem 边界不许被破坏）：
  *
  * - 左 / 左上 / 左下：框右缘已经贴住 `x − 1rem` 上界，只能往左让，不能往右；
  * - 右 / 右上 / 右下：框左缘已经贴住 `x + 1rem` 下界，只能往右让，不能往左；

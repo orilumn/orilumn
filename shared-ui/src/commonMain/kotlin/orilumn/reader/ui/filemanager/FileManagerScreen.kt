@@ -38,6 +38,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
@@ -56,12 +57,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.backhandler.BackHandler
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.panel.BottomBarToolItem
@@ -94,6 +96,17 @@ private data class ImportPromptState(
     val inspection: ImportInspection,
 )
 
+/** 导入/导出进行中与完成后的弹窗状态：步骤文字 + 进度 + 结果。 */
+private data class FileOperationProgress(
+    val title: String,
+    val step: String,
+    val done: Int,
+    val total: Int,
+    val result: String? = null,
+    val failed: Boolean = false,
+    val closeManagerOnFinish: Boolean = false,
+)
+
 /**
  * 应用内文件管理器（用户层·共享 UI）。
  *
@@ -107,7 +120,7 @@ private data class ImportPromptState(
 fun FileManagerScreen(
     request: FileManagerRequest,
     host: FileManagerHost,
-    onClose: (resultMessage: String?) -> Unit,
+    onClose: (completed: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = appPalette()
@@ -120,8 +133,7 @@ fun FileManagerScreen(
     var loading by remember { mutableStateOf(true) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
-    var progressText by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf<String?>(null) }
+    var operation by remember { mutableStateOf<FileOperationProgress?>(null) }
     var overwriteConflicts by remember { mutableStateOf<List<String>>(emptyList()) }
     var importPrompt by remember { mutableStateOf<ImportPromptState?>(null) }
     // 目录的文件清单：勾选目录后左下角立刻能报出里面有多少本书，导入也直接取这份清单，不重复遍历。
@@ -156,7 +168,7 @@ fun FileManagerScreen(
         val listed = sortFsEntries(
             if (stack.isEmpty()) host.roots() else host.listDirectory(stack.last()),
         )
-        val shown = displayFsEntries(listed, request.kind)
+        val shown = displayFsEntries(listed, request.kind, includeArchives = request.mode == FileManagerMode.Import)
         entries = when {
             // 导出时所有目录都保留，文件只留本次类型，作为可导出内容展示。
             request.mode == FileManagerMode.Export -> shown
@@ -204,7 +216,6 @@ fun FileManagerScreen(
 
     fun navigateTo(dir: String) {
         stack = stack + dir
-        message = null
     }
 
     fun goUp() {
@@ -215,7 +226,6 @@ fun FileManagerScreen(
             val parent = parentDirectoryPath(current)
             stack = if (parent != null && isUnderAnyRoot(parent, roots)) listOf(parent) else emptyList()
         }
-        message = null
     }
 
     fun toggle(entry: FsEntry) {
@@ -239,19 +249,46 @@ fun FileManagerScreen(
         host.saveLastDirectory(request.mode, directory)
     }
 
-    suspend fun importNow(files: List<String>, replacePaths: Set<String>, current: String) {
-        progressText = FileManagerCopy.importing(0, files.size)
-        val outcome = host.importPaths(request.kind, files, replacePaths) { done, total ->
-            progressText = FileManagerCopy.importing(done, total)
-        }
-        busy = false
-        progressText = ""
-        if (outcome.imported > 0) {
-            if (current.isNotBlank()) rememberDir(current)
-            onClose(importSummary(outcome, request.kind))
+    fun beginOperation(title: String, step: String, done: Int, total: Int) {
+        busy = true
+        operation = FileOperationProgress(title, step, done, total)
+    }
+
+    fun updateOperation(step: String, done: Int, total: Int) {
+        operation = operation?.copy(step = step, done = done, total = total)
+    }
+
+    fun finishOperation(result: String, failed: Boolean, closeManager: Boolean) {
+        operation = (operation ?: FileOperationProgress(request.title, result, 1, 1)).copy(
+            step = result,
+            result = result,
+            failed = failed,
+            closeManagerOnFinish = closeManager,
+        )
+    }
+
+    fun dismissOperation() {
+        val state = operation ?: return
+        if (state.result == null) return
+        operation = null
+        if (state.closeManagerOnFinish) onClose(true) else busy = false
+    }
+
+    suspend fun importFiles(files: List<String>, replacePaths: Set<String>, current: String) {
+        if (operation == null) {
+            beginOperation(request.title, FileManagerCopy.importing(0, files.size), 0, files.size)
         } else {
-            message = importSummary(outcome, request.kind)
+            updateOperation(FileManagerCopy.importing(0, files.size), 0, files.size)
         }
+        val outcome = host.importPaths(request.kind, files, replacePaths) { done, total ->
+            updateOperation(FileManagerCopy.importing(done, total), done, total)
+        }
+        if (outcome.imported > 0 && current.isNotBlank()) rememberDir(current)
+        finishOperation(
+            result = importSummary(outcome, request.kind),
+            failed = outcome.failed > 0 || (outcome.imported == 0 && outcome.duplicates == 0),
+            closeManager = outcome.imported > 0,
+        )
     }
 
     fun runImport() {
@@ -259,32 +296,47 @@ fun FileManagerScreen(
         val picked = selected.toList()
         val current = stack.lastOrNull().orEmpty()
         scope.launch {
-            busy = true
-            message = null
+            beginOperation(
+                request.title,
+                FileManagerCopy.collectingSelected(0, picked.size),
+                0,
+                picked.size,
+            )
             // 目录清单在列目录时已经备好，这里通常只是把清单拼起来，不会真的再扫。
-            val files = collectImportFiles(picked, entries, request.kind, folderFiles.toMutableMap()) { dir ->
-                host.listDirectory(dir)
+            val collected = collectImportFiles(
+                picked,
+                entries,
+                request.kind,
+                folderFiles.toMutableMap(),
+                onProgress = { done, total ->
+                    updateOperation(FileManagerCopy.collectingSelected(done, total), done, total)
+                },
+            ) { dir -> host.listDirectory(dir) }
+            if (collected.isEmpty()) {
+                finishOperation(FileManagerCopy.NOTHING_TO_IMPORT, failed = true, closeManager = false)
+                return@launch
             }
+            val files = host.expandImportArchives(request.kind, collected, onProgress = { done, total ->
+                updateOperation(FileManagerCopy.expandingArchives(done, total), done, total)
+            })
             if (files.isEmpty()) {
-                busy = false
-                progressText = ""
-                message = FileManagerCopy.NOTHING_TO_IMPORT
+                finishOperation(FileManagerCopy.NOTHING_TO_IMPORT, failed = true, closeManager = false)
                 return@launch
             }
             // 导入前先对照书库：书籍有版本可比，字体没有版本概念直接导入。
             if (request.kind == FileManagerKind.Book) {
-                progressText = FileManagerCopy.CHECKING_LIBRARY
+                updateOperation(FileManagerCopy.checkingLibrary(0, files.size), 0, files.size)
                 val inspection = host.inspectImport(request.kind, files) { done, total ->
-                    progressText = FileManagerCopy.checkingLibrary(done, total)
+                    updateOperation(FileManagerCopy.checkingLibrary(done, total), done, total)
                 }
                 if (inspection.hasExisting) {
+                    operation = null
                     busy = false
-                    progressText = ""
                     importPrompt = ImportPromptState(files, inspection)
                     return@launch
                 }
             }
-            importNow(files, emptySet(), current)
+            importFiles(files, emptySet(), current)
         }
     }
 
@@ -303,31 +355,51 @@ fun FileManagerScreen(
         val destination = stack.lastOrNull().orEmpty()
         if (destination.isBlank()) return
         if (exportSourceIds.isEmpty()) {
-            message = FileManagerCopy.NOTHING_EXPORTED
+            beginOperation(request.title, FileManagerCopy.NOTHING_EXPORTED, 0, 1)
+            finishOperation(FileManagerCopy.NOTHING_EXPORTED, failed = true, closeManager = false)
             return
         }
         scope.launch {
-            busy = true
-            message = null
             overwriteConflicts = emptyList()
-            progressText = FileManagerCopy.EXPORTING
-            val outcome = host.exportSources(exportRequest, listOf(destination), overwrite) { done, total ->
-                progressText = FileManagerCopy.exporting(done, total)
-            }
-            busy = false
-            progressText = ""
-            when {
-                outcome.hasConflicts -> overwriteConflicts = outcome.conflicts
-                outcome.written + outcome.overwritten > 0 -> {
-                    rememberDir(destination)
-                    onClose(exportSummary(outcome, request.kind))
-                }
-                else -> message = exportSummary(outcome, request.kind)
+            beginOperation(
+                request.title,
+                FileManagerCopy.exportChecking(0, exportRequest.sourceIds.size),
+                0,
+                exportRequest.sourceIds.size,
+            )
+            val outcome = host.exportSources(
+                exportRequest,
+                listOf(destination),
+                overwrite,
+                onProgress = { done, total ->
+                    updateOperation(FileManagerCopy.exporting(done, total), done, total)
+                },
+                onStage = { stage, done, total ->
+                    val step = when (stage) {
+                        FileExportStage.Check -> FileManagerCopy.exportChecking(done, total)
+                        FileExportStage.Prepare -> FileManagerCopy.exportPreparing(done, total)
+                        FileExportStage.Copy -> FileManagerCopy.exporting(done, total)
+                    }
+                    updateOperation(step, done, total)
+                },
+            )
+            if (outcome.hasConflicts) {
+                operation = null
+                busy = false
+                overwriteConflicts = outcome.conflicts
+            } else {
+                val writtenAny = outcome.written + outcome.overwritten > 0
+                if (writtenAny) rememberDir(destination)
+                finishOperation(
+                    result = exportSummary(outcome, request.kind),
+                    failed = outcome.failed > 0 || !writtenAny,
+                    closeManager = writtenAny,
+                )
             }
         }
     }
 
-    BackHandler(enabled = true) { onClose(null) }
+    BackHandler(enabled = true) { if (!busy) onClose(false) }
 
     // 每个条目该显示成什么：目录按子树里已选文件数推导（半选＝灰框），父子只有一份事实。
     val selectStates = remember(selected, entries, folderFiles) {
@@ -350,7 +422,7 @@ fun FileManagerScreen(
             modifier = Modifier.fillMaxWidth().background(p.barBg).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BackChip { onClose(null) }
+            BackChip { if (!busy) onClose(false) }
             Text(
                 text = request.title,
                 color = p.barFg,
@@ -374,8 +446,6 @@ fun FileManagerScreen(
             exportSourceCount = exportSourceIds.size,
             exportSourcesReady = exportSourcesReady,
             busy = busy,
-            progressText = progressText,
-            message = message,
             canGoUp = run {
                 val current = stack.lastOrNull()
                 stack.size > 1 || roots.size > 1 || (current != null && parentDirectoryPath(current)?.let { isUnderAnyRoot(it, roots) } == true)
@@ -427,26 +497,33 @@ fun FileManagerScreen(
             prompt = prompt,
             p = p,
             panel = panel,
-            onCancel = { importPrompt = null },
-            onImportNewBooks = {
+            onCancel = {
+                importPrompt?.files?.forEach { host.deleteTempUpload(it) }
                 importPrompt = null
-                val current = stack.lastOrNull().orEmpty()
-                scope.launch {
-                    busy = true
-                    message = null
-                    importNow(prompt.inspection.fresh.map { it.path }, emptySet(), current)
-                }
             },
             onImportAll = {
                 importPrompt = null
                 val current = stack.lastOrNull().orEmpty()
                 val replace = (prompt.inspection.newer + prompt.inspection.older).map { it.path }.toSet()
                 scope.launch {
-                    busy = true
-                    message = null
-                    importNow(prompt.files, replace, current)
+                    beginOperation(
+                        request.title,
+                        FileManagerCopy.importing(0, prompt.files.size),
+                        0,
+                        prompt.files.size,
+                    )
+                    importFiles(prompt.files, replace, current)
                 }
             },
+        )
+    }
+
+    operation?.let { state ->
+        FileOperationProgressDialog(
+            state = state,
+            p = p,
+            panel = panel,
+            onDone = ::dismissOperation,
         )
     }
 }
@@ -466,8 +543,6 @@ private fun LocalPage(
     exportSourceCount: Int,
     exportSourcesReady: Boolean,
     busy: Boolean,
-    progressText: String,
-    message: String?,
     canGoUp: Boolean,
     iconView: Boolean,
     onToggleView: () -> Unit,
@@ -484,8 +559,7 @@ private fun LocalPage(
     // 才画——勾它就是导入这一层，有子目录的目录勾了等于隐式递归整棵树，不提供这种勾选。
     fun showTick(entry: FsEntry): Boolean = importMode &&
         (!entry.isDirectory || host.importFiltersDirectories || entry.path in tickableFolders)
-    val folderIconSize = with(LocalDensity.current) { 56.dp.roundToPx() }
-    val folderIcon = rememberSystemFolderIcon(p.dark, folderIconSize)
+    val folderIcon = rememberFolderIcon()
     // 目录名与完整路径连成一段文字：路径紧跟名称右侧，超长时整体末尾省略，不再单独靠右。
     val location = remember(current, host, p.panelMuted) {
         buildAnnotatedString {
@@ -592,24 +666,6 @@ private fun LocalPage(
         }
 
         Column(modifier = Modifier.fillMaxWidth().background(p.barBg)) {
-            if (progressText.isNotEmpty()) {
-                Text(
-                    text = progressText,
-                    color = p.panelMuted,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp),
-                )
-                Spacer(Modifier.height(2.dp))
-            }
-            if (message != null) {
-                Text(
-                    text = message,
-                    color = Color(0xFFC0392B),
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp),
-                )
-                Spacer(Modifier.height(2.dp))
-            }
             Row(modifier = Modifier.fillMaxWidth().height(56.dp)) {
                 BottomBarToolItem(
                     icon = if (iconView) ShelfIcons.GridView else ShelfIcons.ListView,
@@ -654,7 +710,7 @@ private fun EntryRow(
     state: SelectState,
     selectable: Boolean,
     showCheckbox: Boolean,
-    folderIcon: SystemFolderIcon?,
+    folderIcon: ImageBitmap,
     host: FileManagerHost,
     p: AppPalette,
     onToggle: () -> Unit,
@@ -705,7 +761,7 @@ private fun EntryRow(
         ) {
             val coverImage = cover
             when {
-                entry.isDirectory -> FolderArt(folderIcon, 32.dp, p)
+                entry.isDirectory -> FolderArt(folderIcon, 32.dp)
                 coverImage != null -> Image(
                     bitmap = coverImage,
                     contentDescription = null,
@@ -762,7 +818,7 @@ private fun EntryGridCell(
     state: SelectState,
     selectable: Boolean,
     showCheckbox: Boolean,
-    folderIcon: SystemFolderIcon?,
+    folderIcon: ImageBitmap,
     host: FileManagerHost,
     p: AppPalette,
     onToggle: () -> Unit,
@@ -821,7 +877,7 @@ private fun EntryGridCell(
             contentAlignment = Alignment.Center,
         ) {
             when {
-                entry.isDirectory -> FolderArt(folderIcon, 52.dp, p)
+                entry.isDirectory -> FolderArt(folderIcon, 52.dp)
                 coverImage != null -> Image(
                     bitmap = coverImage,
                     contentDescription = null,
@@ -859,19 +915,14 @@ private fun EntryGridCell(
 }
 
 
-/** 系统文件夹图标（取不到时回退到内置单色图标，用中性灰而不是主题金色）。 */
+/** 打包的 Fluent Emoji 3D 文件夹图标：自带彩色，不套主题着色。 */
 @Composable
-private fun FolderArt(folderIcon: SystemFolderIcon?, size: Dp, p: AppPalette) {
-    if (folderIcon != null) {
-        Image(
-            bitmap = folderIcon.bitmap,
-            contentDescription = null,
-            colorFilter = folderIcon.tint?.let { ColorFilter.tint(it) },
-            modifier = Modifier.size(size),
-        )
-    } else {
-        Icon(AppIcons.Folder, contentDescription = null, tint = p.panelMuted, modifier = Modifier.size(size))
-    }
+private fun FolderArt(folderIcon: ImageBitmap, size: Dp) {
+    Image(
+        bitmap = folderIcon,
+        contentDescription = null,
+        modifier = Modifier.size(size),
+    )
 }
 
 /** 全选遮罩：约 38% 黑，压暗封面与书名，封面本色和选中金色接近时也能分辨。 */
@@ -929,6 +980,69 @@ private fun FolderSelectToggle(
     }
 }
 
+/** 导入/导出的进度弹窗：运行中不可关闭，完成后在弹窗内展示结果与「完成」按钮。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FileOperationProgressDialog(
+    state: FileOperationProgress,
+    p: AppPalette,
+    panel: Palette,
+    onDone: () -> Unit,
+) {
+    val fraction = when {
+        state.result != null -> 1f
+        state.total > 0 -> (state.done.toFloat() / state.total).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    AlertDialog(
+        onDismissRequest = { if (state.result != null) onDone() },
+        containerColor = panel.bg,
+        titleContentColor = panel.text,
+        textContentColor = panel.text,
+        shape = MaterialTheme.shapes.medium,
+        title = { Text(state.title, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = state.result ?: state.step,
+                    color = if (state.result != null && state.failed) Color(0xFFC0392B) else p.panelFg,
+                    fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = p.accent,
+                    trackColor = panel.borderSoft,
+                )
+                if (state.result == null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (state.total > 0) "${state.done}/${state.total}" else "",
+                            color = p.panelMuted,
+                            fontSize = 12.sp,
+                        )
+                        Text(
+                            text = "${(fraction * 100).roundToInt()}%",
+                            color = p.panelMuted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (state.result != null) {
+                TextButton(onClick = onDone) { Text(FileManagerCopy.DONE) }
+            }
+        },
+    )
+}
+
 private fun parentDirectoryPath(path: String): String? {
     val trimmed = path.trimEnd('/', '\\')
     val idx = trimmed.lastIndexOfAny(charArrayOf('/', '\\'))
@@ -937,7 +1051,7 @@ private fun parentDirectoryPath(path: String): String? {
     return if (parent == path) null else parent
 }
 
-/** 导入前对照书库的确认框：提示重复数量与覆盖风险，重复书可全部导入或增量导入。 */
+/** 导入前对照书库的确认框：提示重复数量与合并/覆盖提醒，确认后全部导入。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportConfirmDialog(
@@ -945,13 +1059,13 @@ private fun ImportConfirmDialog(
     p: AppPalette,
     panel: Palette,
     onCancel: () -> Unit,
-    onImportNewBooks: () -> Unit,
     onImportAll: () -> Unit,
 ) {
     val inspection = prompt.inspection
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     val duplicates = inspection.newer + inspection.older
-    val freshCount = inspection.fresh.size
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
     AlertDialog(
         onDismissRequest = onCancel,
     ) {
@@ -965,28 +1079,28 @@ private fun ImportConfirmDialog(
                     text = FileManagerCopy.IMPORT_CONFIRM_TITLE,
                     color = panel.text,
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    val summary = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size)
-                    val semi = summary.indexOf('；')
-                    Text(
-                        text = if (semi >= 0) buildAnnotatedString {
-                            append(summary.substring(0, semi + 1))
-                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                                append(summary.substring(semi + 1))
-                            }
-                        } else buildAnnotatedString { append(summary) },
-                        color = p.panelFg,
-                        fontSize = 14.sp,
-                    )
+                    val paragraphs = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size)
+                        .split("\n\n")
+                    paragraphs.forEachIndexed { index, paragraph ->
+                        if (index > 0) Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = paragraph,
+                            color = p.panelFg,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = if (index == paragraphs.lastIndex) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     ImportGroup(
                         label = FileManagerCopy.importDuplicateGroup(duplicates.size),
@@ -1009,44 +1123,25 @@ private fun ImportConfirmDialog(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onCancel) {
+                    TextButton(onClick = onImportAll) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(AppIcons.CheckCircle, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
+                            Text(FileManagerCopy.IMPORT_CONFIRM, color = p.panelFg)
+                        }
+                    }
+                    TextButton(onClick = onCancel, modifier = Modifier.focusRequester(cancelFocus)) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Icon(AppIcons.Cancel, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
                             Text(FileManagerCopy.CANCEL, color = p.panelFg)
-                        }
-                    }
-                    Row {
-                        TextButton(onClick = onImportAll) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(AppIcons.LibraryBooks, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
-                                Text(FileManagerCopy.IMPORT_ALL, color = p.panelFg)
-                            }
-                        }
-                        TextButton(onClick = onImportNewBooks, enabled = freshCount > 0) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(
-                                    AppIcons.LibraryAdd,
-                                    contentDescription = null,
-                                    tint = if (freshCount > 0) p.panelFg else p.panelMuted,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    FileManagerCopy.IMPORT_NEW_BOOKS,
-                                    color = if (freshCount > 0) p.panelFg else p.panelMuted,
-                                )
-                            }
                         }
                     }
                 }

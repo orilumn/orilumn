@@ -21,6 +21,8 @@ import orilumn.reader.data.settings.ReaderSettingsStore
 import orilumn.reader.io.Logger
 import orilumn.reader.net.FileTransferServer
 import orilumn.reader.ui.filemanager.FileManagerKind
+import orilumn.reader.ui.filemanager.FileManagerMode
+import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.createTransferServer
 import java.io.File
 
@@ -86,15 +88,27 @@ class NetworkServiceService : Service() {
             // 常驻服务不申请存储权限：书库在应用私有目录，浏览器导入也写私有暂存。
             requestAccess = { onResult -> onResult(false) },
         )
-        val settings = runCatching {
-            ReaderSettingsStore(File(context.filesDir, "settings").absolutePath).load()
-        }.getOrNull()
-        val applyRevisions = settings?.exportRevisedEpub ?: true
-        val includeNotes = settings?.exportNotes ?: true
+        val settingsDir = File(context.filesDir, "settings").absolutePath
         val srv = host.createTransferServer(
             kinds = listOf(FileManagerKind.Book, FileManagerKind.Font),
-            applyTextRevisions = applyRevisions,
-            includeNotes = includeNotes,
+            requestFor = { kind ->
+                val settings = runCatching {
+                    ReaderSettingsStore(settingsDir).load()
+                }.getOrNull()
+                val includeNotes = settings?.exportNotes ?: true
+                val includeBookSettings = settings?.exportBookSettings ?: true
+                val includeBookmarks = settings?.exportBookmarks ?: true
+                val includeRevisions = settings?.exportRevisions ?: true
+                FileManagerRequest(
+                    mode = FileManagerMode.Export,
+                    kind = kind,
+                    includeNotes = includeNotes,
+                    includeBookSettings = includeBookSettings,
+                    includeBookmarks = includeBookmarks,
+                    includeRevisions = includeRevisions,
+                    bakeRevisions = includeRevisions && (settings?.exportRevisionsIntoText ?: false),
+                )
+            },
         )
         when (val result = srv.startOn(port)) {
             is FileTransferServer.StartResult.Ok -> {

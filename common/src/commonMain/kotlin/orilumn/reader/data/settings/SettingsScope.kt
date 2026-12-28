@@ -32,10 +32,8 @@ object SettingsScope {
         "shelfCoverSize",
         // 远程书库封面尺寸（独立档位，与书架互不影响）。
         "remoteCoverSize",
-        // 导出/下载书籍时是否写入读者修订（只影响产物，不碰书库原件）。
-        "exportRevisedEpub",
-        // 导出/下载书籍时是否把全部笔记写进书内附件（只影响产物，不碰书库原件）。
-        "exportNotes",
+        // 导出/下载书籍时是否把笔记/设置/书签/修订写进书内附件（只影响产物，不碰书库原件）。
+        "exportNotes", "exportBookSettings", "exportBookmarks", "exportRevisions", "exportRevisionsIntoText",
         // 阅读主题：白天/夜间，背景与墨色覆盖；「原书」开关（底色听书 / 用读者色兜底）。
         "scheme", "bgOverride", "fgOverride", "readingThemeOriginal",
         // 亮度族：物理背光 / 遮罩 / 手势，与书无关。
@@ -191,8 +189,11 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     noteTextSameColor = next.noteTextSameColor,
     shelfCoverSize = next.shelfCoverSize,
     remoteCoverSize = next.remoteCoverSize,
-    exportRevisedEpub = next.exportRevisedEpub,
     exportNotes = next.exportNotes,
+    exportBookSettings = next.exportBookSettings,
+    exportBookmarks = next.exportBookmarks,
+    exportRevisions = next.exportRevisions,
+    exportRevisionsIntoText = next.exportRevisionsIntoText,
     schemaVersion = next.schemaVersion,
 )
 

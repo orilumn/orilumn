@@ -1,0 +1,22 @@
+-- 已删书签记录（墓碑，schema v27；迁移见 26.sqm）。
+-- 删书不留墓碑：书本身不跨端流转，只清理该书残留。
+
+CREATE TABLE deleted_bookmarks(
+  uuid TEXT NOT NULL,
+  bookId INTEGER NOT NULL,
+  deletedAt INTEGER NOT NULL
+);
+
+CREATE INDEX deleted_bookmarks_by_book ON deleted_bookmarks(bookId);
+
+insertDeletedBookmark:
+INSERT INTO deleted_bookmarks(uuid, bookId, deletedAt)
+VALUES (?, ?, ?);
+
+deletedBookmarksForBook:
+SELECT uuid, bookId, deletedAt FROM deleted_bookmarks
+WHERE bookId = ?
+ORDER BY deletedAt ASC, uuid ASC;
+
+deleteDeletedBookmarksForBook:
+DELETE FROM deleted_bookmarks WHERE bookId = ?;

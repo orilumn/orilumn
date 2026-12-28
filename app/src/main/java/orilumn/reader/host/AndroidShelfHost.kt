@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.ui.graphics.ImageBitmap
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
+import orilumn.reader.data.epub.importKey
+import orilumn.reader.data.epub.readEpubFingerprintBytes
 import orilumn.reader.ui.shelf.ScannedShelfBook
 import orilumn.reader.ui.shelf.ShelfBook
 import orilumn.reader.ui.shelf.ShelfBookTagLink
@@ -26,7 +28,7 @@ import java.io.File
  * - 文件选择走 shared-ui 内 mpfilepicker（FileKit）：本宿主只收 `PlatformFile.readBytes()`，
  *   不再持有 SAF `OpenMultipleDocuments` launcher（旧 MainActivity 的 picker 逻辑随瘦身删除）；
  * - 查重/覆盖语义与旧 `MainActivity.onBooksPicked/onOverwriteConfirm` 一致（逐本 scan、
- *   重复聚合、覆盖先删旧书）；
+ *   重复聚合；覆盖导入沿用旧书记录并合并新书内附件）；
  * - 封面解码走 skia（`ImageCodec`），壳只做 skia → Compose `ImageBitmap` 桥（E1 后）；
  * - 打开书籍是壳导航（`openBook` 默认空实现，`MainActivity` 经 `App.onOpenBook` 起
  *   `ReaderActivity`——阅读面 engine/卷曲仍是 Android 专属实现，留壳）。
@@ -121,6 +123,9 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
         addedAt = addedAt,
         coverRef = coverPath,
         readTime = readTime,
+        sourceUid = sourceUid,
+        derivedFromUid = derivedFromUid,
+        derivedEditionId = derivedEditionId,
     )
 }
 
@@ -133,25 +138,33 @@ class AndroidShelfHost(
     override suspend fun scan(file: PlatformFile): ScannedShelfBook? {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         val s = importer.scanBytes(bytes) ?: return null
-        return ScannedShelfBook(title = s.title, author = s.author)
+        return ScannedShelfBook(
+            title = s.title,
+            author = s.author,
+            uid = s.uid,
+            derivedFromUid = s.derivedFromUid,
+            derivedEditionId = s.derivedEditionId,
+        )
     }
 
     override suspend fun import(file: PlatformFile, overwrite: Boolean): Boolean {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return false
-        if (overwrite) {
-            // 覆盖语义：先删去同名旧书（记录 + 文件 + 封面），再导入新副本。
-            val scanned = importer.scanBytes(bytes)
-            if (scanned != null) {
+        val replaceBookId = if (overwrite) {
+            // 同一本书覆盖导入：沿用旧书记录，替换文件并合并新书内附件。
+            val key = runCatching {
+                readEpubFingerprintBytes(bytes, context.cacheDir.absolutePath)?.importKey
+            }.getOrNull()
+            if (key != null) {
                 repository.allBooks()
-                    .firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
-                    ?.let { old ->
-                        runCatching { File(old.filePath).delete() }
-                        BookImporter.deleteCover(old.coverPath)
-                        repository.removeBook(old)
-                    }
+                    .firstOrNull { key.isSameAs(it.toImportBookKey()) }
+                    ?.id
+            } else {
+                null
             }
+        } else {
+            null
         }
-        return importer.importBytes(bytes).isSuccess
+        return importer.importBytes(bytes, replaceBookId).isSuccess
     }
 
     override suspend fun loadCover(coverRef: String?, targetWidthPx: Int): ImageBitmap? {

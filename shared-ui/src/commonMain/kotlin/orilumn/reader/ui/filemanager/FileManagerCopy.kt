@@ -30,26 +30,36 @@ object FileManagerCopy {
     const val OVERWRITE_MESSAGE = "以下文件已存在，是否覆盖？"
 
     // ---- 本地操作 ----
-    const val EXPORTING = "正在导出…"
+    const val DONE = "完成"
     const val ACCESS_DENIED = "未获取系统文件管理权限，无法使用文件管理器。"
     const val NOTHING_TO_IMPORT = "所选内容中没有可导入的文件"
     const val NOTHING_IMPORTED = "没有可导入的文件"
     const val NOTHING_EXPORTED = "没有可写入的文件"
-    const val CHECKING_LIBRARY = "正在检查书库…"
 
     // ---- 导入前书库对照 ----
     const val IMPORT_CONFIRM_TITLE = "导入确认"
-    const val IMPORT_NEW_BOOKS = "增量导入"
-    const val IMPORT_ALL = "全部导入"
+    const val IMPORT_CONFIRM = "确定"
 
-    fun importDuplicateSummary(total: Int, duplicate: Int): String =
-        "已选中${total}本书，其中${duplicate}本与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。"
+    fun importDuplicateSummary(total: Int, duplicate: Int): String {
+        val scope = if (duplicate >= total) "所选" else "部分"
+        return "${scope}书籍与书架中现有书籍重复。\n\n" +
+            "导入书架中已有书籍会自动合并用户设置、笔记、书签和修订。\n\n" +
+            "注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。"
+    }
 
     fun importDuplicateGroup(count: Int) = "重复书籍清单"
 
     fun importFreshGroup(count: Int) = "新书清单"
 
+    fun collectingSelected(done: Int, total: Int) = "正在整理所选内容（$done/$total）"
+
+    fun expandingArchives(done: Int, total: Int) = "正在解压压缩包（$done/$total）"
+
     fun checkingLibrary(done: Int, total: Int) = "正在检查书库（$done/$total）"
+
+    fun exportChecking(done: Int, total: Int) = "正在检查目标文件（$done/$total）"
+
+    fun exportPreparing(done: Int, total: Int) = "正在生成导出副本（$done/$total）"
 
     // ---- Wi-Fi ----
     const val REMOTE_MANAGE = "远程管理"

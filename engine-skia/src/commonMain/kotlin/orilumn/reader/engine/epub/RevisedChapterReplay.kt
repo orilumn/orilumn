@@ -16,7 +16,7 @@ import orilumn.reader.engine.revision.TableRowInfo
 import orilumn.reader.engine.text.TypographicProfile
 
 /**
- * 把一章的正文修订重放到**内存副本**上（导出修订版 EPUB 用）。
+ * 把一章的正文修订重放到**内存副本**上（导出原书修订版 / 派生版用）。
  *
  * 与阅读时的非审阅路径同一套组装口径：跨叶 / 带段界的修订走合并通道，整表结构修订走
  * [ChapterRevisionReplay.TableEdit]，其余按叶落字。导出不画审阅红绿，也不需要实测 delta 修正。

@@ -27,6 +27,8 @@ data class TransferKind(
     val id: String,
     val label: String,
     val extensions: Set<String>,
+    /** 可上传的压缩包扩展名：上传后自动解开，把其中符合 [extensions] 的条目逐本暂存。 */
+    val archiveExtensions: Set<String> = emptySet(),
     val uploadEnabled: Boolean = true,
     val categories: Boolean = false,
     /** 数量单位（书用「本」，字体用「个」）。 */
@@ -45,6 +47,8 @@ data class TransferKindMeta(
     val id: String,
     val label: String,
     val extensions: List<String>,
+    /** 可上传的压缩包扩展名（如书库的 zip）；页面据此放宽文件选择框。 */
+    val archives: List<String> = emptyList(),
     val upload: Boolean,
     val categories: Boolean,
     val itemUnit: String,
@@ -56,6 +60,14 @@ data class TransferKindMeta(
     val deletable: Boolean = false,
 )
 
+/** 流式导出进度阶段：准备、烘焙修订、重打包、直接读取原文件。 */
+enum class TransferDownloadStage {
+    Prepare,
+    Bake,
+    Package,
+    Copy,
+}
+
 /** 一类内容的列表、下载、导入回调；由平台壳按类型装配。 */
 class TransferScope(
     val kind: TransferKind,
@@ -66,9 +78,25 @@ class TransferScope(
     /** 可下载条目；用于 `/download` 校验 id 与取文件名。 */
     val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
     val readDownload: suspend (String) -> String? = { null },
-    val inspectUploads: suspend (List<String>) -> List<TransferInspectItem> = { emptyList() },
-    val importUploads: suspend (List<String>, List<String>) -> TransferImportResult =
-        { _, _ -> TransferImportResult() },
+    /** 按源 id 准备可读取的文件路径并上报准备阶段进度（如烘焙修订、重打包）；null 时退回 [readDownload]。 */
+    val prepareDownload: (
+        suspend (
+            id: String,
+            onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
+        ) -> String?
+    )? = null,
+    /** 流式下载：按块发出内容，返回 false 表示条目不存在或失败；null 时退回 [readDownload]。 */
+    val streamDownload: (
+        suspend (
+            id: String,
+            emit: (ByteArray) -> Unit,
+            onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
+        ) -> Boolean
+    )? = null,
+    val inspectUploads: suspend (List<String>, (Int, Int) -> Unit) -> List<TransferInspectItem> =
+        { _, _ -> emptyList() },
+    val importUploads: suspend (List<String>, List<String>, (Int, Int) -> Unit) -> TransferImportResult =
+        { _, _, _ -> TransferImportResult() },
     val discardUploads: suspend (List<String>) -> Unit = {},
     /** 删除一条可删除的列表项（导入字体按字族整族删除）；返回是否真的删掉。 */
     val deleteItem: suspend (String) -> Boolean = { false },
@@ -96,6 +124,35 @@ data class TransferInspectItem(
 @Serializable
 data class TransferInspectResult(
     val items: List<TransferInspectItem> = emptyList(),
+)
+
+/** 浏览器轮询服务端长任务（检查/导入）当前进度的快照。 */
+@Serializable
+data class TransferProgress(
+    val done: Int = 0,
+    val total: Int = 0,
+)
+
+/** 浏览器轮询下载准备状态：preparing = 正在处理，ready = 可交给浏览器下载，failed = 失败，canceled = 用户取消。 */
+@Serializable
+data class TransferDownloadStatus(
+    val state: String = "preparing",
+    val step: String = "",
+    val message: String? = null,
+    /** 当前一本书的处理进度 0..100（与 [total] 配合给上方进度条用）。 */
+    val done: Int = 0,
+    val total: Int = 100,
+    /** 当前处理到第几本（从 1 开始）；与 [itemCount] 配合给下方总进度条用。 */
+    val itemIndex: Int = 0,
+    val itemCount: Int = 0,
+)
+
+/** 浏览器发起服务端下载准备：单本或打包 ZIP；完成后从下载地址取成品。 */
+@Serializable
+data class TransferPrepareRequest(
+    val token: String = "",
+    val ids: List<String> = emptyList(),
+    val zip: Boolean = false,
 )
 
 @Serializable
@@ -131,4 +188,10 @@ data class TransferStagedItem(
     val path: String,
     val name: String,
     val sizeBytes: Long? = null,
+)
+
+/** 上传压缩包时一次解出多个暂存文件；单文件上传仍直接返回 [TransferStagedItem]。 */
+@Serializable
+data class TransferStagedBatch(
+    val items: List<TransferStagedItem> = emptyList(),
 )

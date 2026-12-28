@@ -8,28 +8,29 @@ import okio.Buffer
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
+import orilumn.reader.data.settings.BookSettings
 
 /**
- * 自有正典附件 `META-INF/orilumn-annotations.json`（可行性分析 §3.4）：笔记的跨端载体。
+ * 自有正典附件 `META-INF/orilumn.json`（可行性分析 §3.4）：笔记、书签、本书私有设置、
+ * 正文修订的统一跨端载体。同时兼容读取旧文件名 `META-INF/orilumn-annotations.json`。
  *
- * 导出时把全部笔记原样写进书内附件（不进 OPF manifest——`META-INF/` 不属于发布资源清单，
- * Calibre 自己也把文件放在 `META-INF/` 下）；读回是后续期（P2，合并语义），本文件只管写。
- *
- * 坐标口径（§3.3 硬约束）：`charStart / charEnd` 是**导出产物自身文本坐标**
- * （未重放修订 = 原书偏移；重放修订 = 经 `ChapterRevisionMap.toRenderedRange` 换算后的渲染空间偏移）。
- * 审阅空间绝不出现在产物里。`quote / prefix / suffix` 是原书空间的摘录与上下文，
- * 仅供产物被外部工具改过后的重定位兜底（§3.2.1），不是定位主路径。
+ * 导出时把各选定类别写进书内附件（不进 OPF manifest）；章节正文与包内其余资源一个字节不动。
+ * 坐标口径：所有区间都是原书（导出产物正文）文本坐标；修订只外挂，不写进产物正文。
+ * `chapterFingerprint` 与 `prefix` / `suffix` 是可选旧字段：新导出不再写入，解析器仍兼容读取。
  *
  * 属于数据层：纯序列化，不解析正文、不碰排版。
  */
 
 /** 附件条目名（ZIP 内路径，大小写敏感）。 */
-const val ANNOTATION_ATTACHMENT_ENTRY = "META-INF/orilumn-annotations.json"
+const val ANNOTATION_ATTACHMENT_ENTRY = "META-INF/orilumn.json"
+
+/** 旧版只含笔记的附件条目名：读回时找不到新文件就回退到这里。 */
+const val LEGACY_ANNOTATION_ATTACHMENT_ENTRY = "META-INF/orilumn-annotations.json"
 
 /** 附件格式版本：只增不改；读回合并按它识别格式。 */
 const val ANNOTATION_ATTACHMENT_VERSION = 1
 
-/** 上下文摘录的长度（§3.2.1：摘录前后各 20～40 字，这里取上限 40）。 */
+/** 旧附件里上下文摘录的长度（§3.2.1：摘录前后各 20～40 字，这里取上限 40）；新导出不再写上下文。 */
 const val ANNOTATION_CONTEXT_LENGTH = 40
 
 /** 附件里的书目信息：`uid` + `spineCount` 用于判同版本（§3.4）。 */
@@ -40,41 +41,82 @@ data class AttachmentBookInfo(
     val spineCount: Int,
 )
 
-/**
- * 附件里的一条笔记。区间是产物自身文本坐标（见文件头）；两个指纹是原书空间的身份记录
- * （[contentFingerprint] / [fileFingerprint]），读回侧判「文件没变就直接按偏移命中」。
- */
+/** 附件里的一条笔记。区间是原书文本坐标（见文件头）。 */
 data class AttachmentAnnotation(
     val uuid: String?,
     val chapter: Int,
     val chapterHref: String,
     val charStart: Int,
     val charEnd: Int,
-    val chapterFingerprint: String,
+    /** 可选旧字段：新导出不写（空串 = 未提供）。 */
+    val chapterFingerprint: String = "",
     val fileFingerprint: String,
     val kind: String,
     /** ARGB 快照，`#aarrggbb` 十六进制；无颜色为 null。 */
     val color: String?,
     val lineStyle: String,
     val quote: String?,
-    val prefix: String?,
-    val suffix: String?,
+    /** 可选旧字段：新导出不写（null = 未提供）。 */
+    val prefix: String? = null,
+    /** 可选旧字段：新导出不写（null = 未提供）。 */
+    val suffix: String? = null,
     val note: String?,
     val createdAt: Long,
     val updatedAt: Long,
 )
 
-/** 已删笔记的墓碑条目（§0.1 第 8 条）：读回按时间戳合并删本地记录，删除才能传播。 */
+/** 附件里的一条书签（锚点 = 章 + 原书字符区间）。 */
+data class AttachmentBookmark(
+    val uuid: String?,
+    val chapter: Int,
+    val chapterHref: String,
+    val charStart: Int,
+    val charEnd: Int,
+    /** 可选旧字段：新导出不写（空串 = 未提供）。 */
+    val chapterFingerprint: String = "",
+    val fileFingerprint: String,
+    val quote: String?,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+/** 附件里的一条正文修订（原书空间区间 + 完整重放信息）。 */
+data class AttachmentRevision(
+    val uuid: String?,
+    val chapter: Int,
+    val chapterHref: String,
+    val charStart: Int,
+    val charEnd: Int,
+    /** 可选旧字段：新导出不写（空串 = 未提供）。 */
+    val chapterFingerprint: String = "",
+    val fileFingerprint: String,
+    val text: String,
+    val originalText: String,
+    val editedText: String,
+    /** [RevisionStyles.encode] 产出的原始列串（空串 = 老修订无样式信息）。 */
+    val styles: String,
+    val delta: Int,
+    val groupId: Long,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+/** 已删条目墓碑（笔记 / 书签 / 修订共用形状）：读回按时间戳合并删除。 */
 data class AttachmentTombstone(
     val uuid: String,
     val deletedAt: Long,
 )
 
-/** 把附件内容序列化成 UTF-8 JSON（紧凑格式）。 */
+/** 把附件内容序列化成 UTF-8 JSON（紧凑格式）。新类别仅在非空时输出，保持旧附件兼容。 */
 fun buildAnnotationAttachment(
     book: AttachmentBookInfo,
     annotations: List<AttachmentAnnotation>,
     removed: List<AttachmentTombstone>,
+    bookmarks: List<AttachmentBookmark> = emptyList(),
+    bookmarkRemoved: List<AttachmentTombstone> = emptyList(),
+    settings: BookSettings? = null,
+    revisions: List<AttachmentRevision> = emptyList(),
+    revisionRemoved: List<AttachmentTombstone> = emptyList(),
 ): ByteArray {
     val root = buildJsonObject {
         put("version", ANNOTATION_ATTACHMENT_VERSION)
@@ -97,14 +139,14 @@ fun buildAnnotationAttachment(
                         put("chapterHref", a.chapterHref)
                         put("charStart", a.charStart)
                         put("charEnd", a.charEnd)
-                        put("chapterFingerprint", a.chapterFingerprint)
+                        if (a.chapterFingerprint.isNotEmpty()) put("chapterFingerprint", a.chapterFingerprint)
                         put("fileFingerprint", a.fileFingerprint)
                         put("kind", a.kind)
                         put("color", a.color)
                         put("lineStyle", a.lineStyle)
                         put("quote", a.quote)
-                        put("prefix", a.prefix)
-                        put("suffix", a.suffix)
+                        if (a.prefix != null) put("prefix", a.prefix)
+                        if (a.suffix != null) put("suffix", a.suffix)
                         put("note", a.note)
                         put("createdAt", a.createdAt)
                         put("updatedAt", a.updatedAt)
@@ -115,23 +157,73 @@ fun buildAnnotationAttachment(
         put(
             "removed",
             buildJsonArray {
-                for (r in removed) {
-                    add(buildJsonObject {
-                        put("uuid", r.uuid)
-                        put("deletedAt", r.deletedAt)
-                    })
-                }
+                for (r in removed) add(tombstoneJson(r))
             },
         )
+        if (bookmarks.isNotEmpty()) {
+            put("bookmarks", buildJsonArray {
+                for (b in bookmarks) {
+                    add(buildJsonObject {
+                        put("uuid", b.uuid)
+                        put("chapter", b.chapter)
+                        put("chapterHref", b.chapterHref)
+                        put("charStart", b.charStart)
+                        put("charEnd", b.charEnd)
+                        if (b.chapterFingerprint.isNotEmpty()) put("chapterFingerprint", b.chapterFingerprint)
+                        put("fileFingerprint", b.fileFingerprint)
+                        put("quote", b.quote)
+                        put("createdAt", b.createdAt)
+                        put("updatedAt", b.updatedAt)
+                    })
+                }
+            })
+        }
+        if (bookmarkRemoved.isNotEmpty()) {
+            put("bookmarkRemoved", buildJsonArray { for (r in bookmarkRemoved) add(tombstoneJson(r)) })
+        }
+        if (settings != null && !settings.isEmpty) {
+            put("settings", settings.toJsonObject())
+        }
+        if (revisions.isNotEmpty()) {
+            put("revisions", buildJsonArray {
+                for (r in revisions) {
+                    add(buildJsonObject {
+                        put("uuid", r.uuid)
+                        put("chapter", r.chapter)
+                        put("chapterHref", r.chapterHref)
+                        put("charStart", r.charStart)
+                        put("charEnd", r.charEnd)
+                        if (r.chapterFingerprint.isNotEmpty()) put("chapterFingerprint", r.chapterFingerprint)
+                        put("fileFingerprint", r.fileFingerprint)
+                        put("text", r.text)
+                        put("originalText", r.originalText)
+                        put("editedText", r.editedText)
+                        put("styles", r.styles)
+                        put("delta", r.delta)
+                        put("groupId", r.groupId)
+                        put("createdAt", r.createdAt)
+                        put("updatedAt", r.updatedAt)
+                    })
+                }
+            })
+        }
+        if (revisionRemoved.isNotEmpty()) {
+            put("revisionRemoved", buildJsonArray { for (r in revisionRemoved) add(tombstoneJson(r)) })
+        }
     }
     return Json.encodeToString(root).encodeToByteArray()
 }
 
+private fun tombstoneJson(r: AttachmentTombstone) = buildJsonObject {
+    put("uuid", r.uuid)
+    put("deletedAt", r.deletedAt)
+}
+
 /**
- * 章投影文本的内容指纹：FNV-1a 64（与 [orilumn.reader.data.annotation.AnnotationUuid]、
+ * 章文本的内容指纹：FNV-1a 64（与 [orilumn.reader.data.annotation.AnnotationUuid]、
  * `ChapterRevisionMap.contentRev` 同一族哈希）按 UTF-8 字节，16 位小写十六进制。
  *
- * 读回侧的主判据：产物没被改过时章投影与指纹一致 → 直接按附件偏移命中（§3.2.1 第 1 步）。
+ * 新附件不再写入章指纹；旧附件自带章指纹时仍用它判断产物是否被改过（一致即直接命中）。
  */
 fun contentFingerprint(text: String): String = bytesFingerprint(text.encodeToByteArray())
 
@@ -143,7 +235,7 @@ fun bytesFingerprint(bytes: ByteArray): String {
 }
 
 /**
- * 源文件内容的指纹（流式读，整文件不驻留内存）：记录「这份笔记是从哪份文件导出的」。
+ * 源文件内容的指纹（流式读，整文件不驻留内存）：记录「这份书签/笔记是从哪份文件导出的」。
  * 粗粒度同源判定用；偏移命中与否由章指纹决定。
  */
 fun fileFingerprint(path: String): String {

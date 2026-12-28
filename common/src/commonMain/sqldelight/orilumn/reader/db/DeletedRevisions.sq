@@ -1,0 +1,22 @@
+-- 已删正文修订记录（墓碑，schema v27；迁移见 26.sqm）。
+-- 删书不留墓碑：书本身不跨端流转，只清理该书残留。
+
+CREATE TABLE deleted_revisions(
+  uuid TEXT NOT NULL,
+  bookId INTEGER NOT NULL,
+  deletedAt INTEGER NOT NULL
+);
+
+CREATE INDEX deleted_revisions_by_book ON deleted_revisions(bookId);
+
+insertDeletedRevision:
+INSERT INTO deleted_revisions(uuid, bookId, deletedAt)
+VALUES (?, ?, ?);
+
+deletedRevisionsForBook:
+SELECT uuid, bookId, deletedAt FROM deleted_revisions
+WHERE bookId = ?
+ORDER BY deletedAt ASC, uuid ASC;
+
+deleteDeletedRevisionsForBook:
+DELETE FROM deleted_revisions WHERE bookId = ?;

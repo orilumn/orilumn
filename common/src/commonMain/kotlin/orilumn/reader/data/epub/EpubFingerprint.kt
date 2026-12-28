@@ -9,7 +9,17 @@ data class EpubFingerprint(
     val title: String,
     val author: String?,
     val versionAtMillis: Long?,
-)
+    /** OPF unique-identifier（出版标识）；缺失为 null。 */
+    val uid: String? = null,
+    /** 派生标记（烘焙导出写入），非派生书为 null。 */
+    val derivedFromUid: String? = null,
+    val derivedAtMillis: Long? = null,
+    /** 烘焙导出的独立版本身份（每次导出随机 UUID）；非派生书为 null。 */
+    val derivedEditionId: String? = null,
+) {
+    val isDerived: Boolean
+        get() = isDerivedEdition(derivedFromUid, derivedEditionId)
+}
 
 /**
  * 读取一份 EPUB 的导入指纹；解析失败回 null。
@@ -17,11 +27,21 @@ data class EpubFingerprint(
  * 只解析 OPF 元数据，不解析目录/封面：导入前要给几十本书逐个比对，整本解析太慢。
  */
 fun readEpubFingerprint(path: String): EpubFingerprint? = runCatching {
-    ZipEpubResourceReader(path).use { reader ->
-        val meta = EpubParser().parseMetadataOnly(reader)
-        EpubFingerprint(meta.title ?: "未知书名", meta.author, meta.versionAtMillis)
-    }
+    ZipEpubResourceReader(path).use(::readEpubFingerprint)
 }.getOrNull()
+
+fun readEpubFingerprint(reader: EpubResourceReader): EpubFingerprint {
+    val meta = EpubParser().parseMetadataOnly(reader)
+    return EpubFingerprint(
+        title = meta.title ?: "未知书名",
+        author = meta.author,
+        versionAtMillis = meta.versionAtMillis,
+        uid = meta.uid,
+        derivedFromUid = meta.derivedFromUid,
+        derivedAtMillis = meta.derivedAtMillis,
+        derivedEditionId = meta.derivedEditionId,
+    )
+}
 
 private val ISO_8601 = Regex(
     """^\s*(\d{4})-(\d{2})-(\d{2})""" +

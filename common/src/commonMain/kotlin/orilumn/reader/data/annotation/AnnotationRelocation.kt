@@ -3,22 +3,22 @@ package orilumn.reader.data.annotation
 import orilumn.reader.data.epub.ANNOTATION_CONTEXT_LENGTH
 
 /**
- * 组合锚点重定位（可行性分析 §3.2.1）：章内容指纹不符时，在章投影文本上
+ * 读章懒校验的重定位（可行性分析 §3.2.1）：摘录与当前区间对不上时，在可见章文本上
  * 把笔记重新定位回去——**纯逻辑**，只碰字符串，不碰数据库、不碰排版。
  *
  * 步骤（§3.2.1 重定位流程）：
- * 1. `quote` 在章投影文本里精确查找；
+ * 1. `quote` 在可见章文本（已剔除接缝空白）里精确查找；
  * 2. 唯一命中 → 直接采用；
  * 3. 多处命中且前后文缺失 → 按「离原偏移最近」取（原偏移只当提示，§3.2.1）；
  * 4. 多处命中且有前后文 → 按 prefix/suffix 上下文相似度 + 邻近度综合打分，
  *    取最高者；最高分达阈值 → 采用，否则 → **位置待确认**
  *    （保留批注内容、原文摘录与旧锚点，不擅自移动、不删除）。
  *
- * quote / prefix / suffix 是导出时按与章投影文本同一把空白归一化尺切出来保存的
- * （见写侧 [ANNOTATION_CONTEXT_LENGTH]），这里直接精确查找，不再归一化。
+ * quote 与旧附件里的 prefix / suffix 按摘录口径保存（见 [ANNOTATION_CONTEXT_LENGTH]），
+ * 这里直接精确查找，不再归一化；命中偏移回原书坐标由调用方按接缝偏移映射。
  * 近似匹配（摘录本身被改了几个字）按规格明示后补，本步不做。
  *
- * 章节归属（chapterHref + 内容相似度配对）不在本函数：调用方把候选章的投影文本
+ * 章节归属（chapterHref + 内容相似度配对）不在本函数：调用方把候选章的可见文本
  * 传进来（entry 的章序号只当提示），找不到对应章时调用方应直接判「待确认」。
  * 宁可不定位也不错位：阈值以下一律待确认。
  *
@@ -27,7 +27,7 @@ import orilumn.reader.data.epub.ANNOTATION_CONTEXT_LENGTH
 
 /** 重定位结果。 */
 sealed interface AnnotationRelocation {
-    /** 定位成功：章投影文本上的新区间 [charStart, charEnd)。 */
+    /** 定位成功：传入文本上的新区间 [charStart, charEnd)。 */
     data class Located(val charStart: Int, val charEnd: Int) : AnnotationRelocation
 
     /** 位置待确认：找不到或置信不足；保留旧锚点与内容，界面提示用户手动指定。 */
@@ -37,9 +37,9 @@ sealed interface AnnotationRelocation {
 /**
  * 在候选章文本上重定位一条笔记。
  *
- * @param chapterText 候选章的投影文本（与偏移同一把尺；entry 的章序号只是提示）。
+ * @param chapterText 候选章的可见文本（与偏移同一把尺；entry 的章序号只是提示）。
  * @param quote 创建当时的原文摘录（精确查找目标；空 → 无法定位，待确认）。
- * @param prefix / suffix 摘录前后文（与投影文本同尺；多处命中时消歧用）。
+ * @param prefix / suffix 旧附件里的摘录前后文（多处命中时消歧用）。
  * @param originalStart / originalEnd 原书偏移（只当提示：多处命中取最近者，不是定位依据）。
  */
 fun relocateAnnotation(

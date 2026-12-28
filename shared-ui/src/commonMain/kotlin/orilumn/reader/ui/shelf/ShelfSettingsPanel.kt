@@ -71,8 +71,8 @@ private val themeOptions = listOf(
     ColorThemeMode.Dark to "深色",
 )
 
-/** 设置抽屉里的三页：主页、外观模式子页、网络服务子页。 */
-private enum class SettingsPage { Main, Theme, Network }
+/** 设置抽屉里的四页：主页、外观模式、网络服务、书籍导出子页。 */
+private enum class SettingsPage { Main, Theme, Network, Export }
 
 /**
  * 书架设置面板（用户层·共享 UI）：直接复用阅读设置的抽屉外壳、头部与行组件，
@@ -90,13 +90,19 @@ fun ShelfSettingsPanel(
     visible: Boolean,
     colorTheme: ColorThemeMode,
     coverSize: Int,
-    exportRevisedEpub: Boolean,
     exportNotes: Boolean,
+    exportBookSettings: Boolean,
+    exportBookmarks: Boolean,
+    exportRevisions: Boolean,
+    exportRevisionsIntoText: Boolean,
     onPickTheme: (ColorThemeMode) -> Unit,
     onCoverSizePreview: (Int) -> Unit,
     onCoverSizeCommit: (Int) -> Unit,
-    onExportRevisedEpubChange: (Boolean) -> Unit,
     onExportNotesChange: (Boolean) -> Unit,
+    onExportBookSettingsChange: (Boolean) -> Unit,
+    onExportBookmarksChange: (Boolean) -> Unit,
+    onExportRevisionsChange: (Boolean) -> Unit,
+    onExportRevisionsIntoTextChange: (Boolean) -> Unit,
     /** 常驻网络服务宿主；不支持的平台传 null，不显示该入口。 */
     networkServiceHost: NetworkServiceHost? = null,
     onDismiss: () -> Unit,
@@ -152,11 +158,15 @@ fun ShelfSettingsPanel(
         }
     }
 
+    val exportEnabledCount = listOf(
+        exportBookSettings, exportNotes, exportBookmarks, exportRevisions,
+    ).count { it }
     val rowCount = when (page) {
-        // Main 页可导航行：外观模式、封面尺寸、两把导出开关，有网络服务宿主再加一行入口。
-        SettingsPage.Main -> if (networkServiceHost != null) 5 else 4
+        // Main 页可导航行：外观模式、封面尺寸、书籍导出入口，有网络服务宿主再加一行入口。
+        SettingsPage.Main -> if (networkServiceHost != null) 4 else 3
         SettingsPage.Theme -> themeOptions.size
         SettingsPage.Network -> 4
+        SettingsPage.Export -> 4
     }
     fun move(dir: Int) {
         nav.move(dir, count = rowCount, isValid = { true }) { idx ->
@@ -164,8 +174,10 @@ fun ShelfSettingsPanel(
         }
     }
     fun pick(index: Int) = onPickTheme(themeOptions[index.coerceIn(themeOptions.indices)].first)
-    fun toggleExport() = onExportRevisedEpubChange(!exportRevisedEpub)
     fun toggleNotes() = onExportNotesChange(!exportNotes)
+    fun toggleBookSettings() = onExportBookSettingsChange(!exportBookSettings)
+    fun toggleBookmarks() = onExportBookmarksChange(!exportBookmarks)
+    fun toggleRevisions() = onExportRevisionsChange(!exportRevisions)
     fun toggleRunning() = networkServiceHost?.setRunning(!(networkState?.running ?: false))
     fun toggleAutoStart() = networkServiceHost?.setAutoStart(!(networkState?.autoStart ?: false))
     fun onEnter() {
@@ -173,15 +185,20 @@ fun ShelfSettingsPanel(
         when (page) {
             SettingsPage.Main -> when (idx) {
                 0 -> page = SettingsPage.Theme
-                2 -> toggleExport()
-                3 -> toggleNotes()
-                4 -> if (networkServiceHost != null) page = SettingsPage.Network
+                2 -> page = SettingsPage.Export
+                3 -> if (networkServiceHost != null) page = SettingsPage.Network
             }
             SettingsPage.Theme -> pick(idx)
             SettingsPage.Network -> when (idx) {
                 0 -> toggleRunning()
                 1 -> toggleAutoStart()
                 2 -> if (portEnabled) portFr.requestFocus()
+            }
+            SettingsPage.Export -> when (idx) {
+                0 -> toggleBookSettings()
+                1 -> toggleNotes()
+                2 -> toggleBookmarks()
+                3 -> toggleRevisions()
             }
         }
     }
@@ -209,6 +226,13 @@ fun ShelfSettingsPanel(
                 0 -> if (dir != 0) toggleRunning()
                 1 -> if (dir != 0) toggleAutoStart()
             }
+        } else if (page == SettingsPage.Export && dir != 0) {
+            when (nav.activeIdx) {
+                0 -> toggleBookSettings()
+                1 -> toggleNotes()
+                2 -> toggleBookmarks()
+                3 -> toggleRevisions()
+            }
         }
     }
 
@@ -232,24 +256,18 @@ fun ShelfSettingsPanel(
                 onEscape = ::onEscape,
                 onLeft = {
                     when (page) {
-                        SettingsPage.Main -> when (nav.activeIdx) {
-                            2 -> toggleExport()
-                            3 -> toggleNotes()
-                            else -> stepCover(-1)
-                        }
+                        SettingsPage.Main -> stepCover(-1)
                         SettingsPage.Theme -> stepTheme(-1)
                         SettingsPage.Network -> stepToggle(-1)
+                        SettingsPage.Export -> stepToggle(-1)
                     }
                 },
                 onRight = {
                     when (page) {
-                        SettingsPage.Main -> when (nav.activeIdx) {
-                            2 -> toggleExport()
-                            3 -> toggleNotes()
-                            else -> stepCover(1)
-                        }
+                        SettingsPage.Main -> stepCover(1)
                         SettingsPage.Theme -> stepTheme(1)
                         SettingsPage.Network -> stepToggle(1)
+                        SettingsPage.Export -> stepToggle(1)
                     }
                 },
             ),
@@ -259,6 +277,7 @@ fun ShelfSettingsPanel(
                     SettingsPage.Main -> "设置"
                     SettingsPage.Theme -> "外观模式"
                     SettingsPage.Network -> "网络服务"
+                    SettingsPage.Export -> "书籍导出"
                 },
                 p = p,
                 onClose = onDismiss,
@@ -301,23 +320,13 @@ fun ShelfSettingsPanel(
                         )
                     }
                     item {
-                        SetSwitch(
-                            label = "导出修订后的 EPUB",
-                            checked = exportRevisedEpub,
-                            onChange = onExportRevisedEpubChange,
+                        SetRow(
+                            label = "书籍导出",
+                            value = if (exportEnabledCount == 4) "全部开启" else "$exportEnabledCount/4 项",
+                            onTap = { page = SettingsPage.Export },
                             p = p,
                             nav = nav,
                             index = 2,
-                        )
-                    }
-                    item {
-                        SetSwitch(
-                            label = "导出笔记",
-                            checked = exportNotes,
-                            onChange = onExportNotesChange,
-                            p = p,
-                            nav = nav,
-                            index = 3,
                         )
                     }
                     if (networkServiceHost != null) {
@@ -332,7 +341,7 @@ fun ShelfSettingsPanel(
                                 onTap = { page = SettingsPage.Network },
                                 p = p,
                                 nav = nav,
-                                index = 4,
+                                index = 3,
                             )
                         }
                     }
@@ -350,6 +359,60 @@ fun ShelfSettingsPanel(
                                 index = index,
                             )
                         }
+                    }
+                }
+
+                SettingsPage.Export -> {
+                    item {
+                        SetSwitch(
+                            label = "导出书籍设置",
+                            checked = exportBookSettings,
+                            onChange = onExportBookSettingsChange,
+                            p = p,
+                            nav = nav,
+                            index = 0,
+                        )
+                    }
+                    item {
+                        SetSwitch(
+                            label = "导出笔记",
+                            checked = exportNotes,
+                            onChange = onExportNotesChange,
+                            p = p,
+                            nav = nav,
+                            index = 1,
+                        )
+                    }
+                    item {
+                        SetSwitch(
+                            label = "导出书签",
+                            checked = exportBookmarks,
+                            onChange = onExportBookmarksChange,
+                            p = p,
+                            nav = nav,
+                            index = 2,
+                        )
+                    }
+                    item {
+                        SetSwitch(
+                            label = "导出修订",
+                            checked = exportRevisions,
+                            onChange = onExportRevisionsChange,
+                            p = p,
+                            nav = nav,
+                            index = 3,
+                        )
+                    }
+                    item {
+                        SetSwitch(
+                            label = "导出原书修订版",
+                            checked = exportRevisionsIntoText,
+                            onChange = onExportRevisionsIntoTextChange,
+                            p = p,
+                            nav = nav,
+                            index = 4,
+                            subtitle = "注意修订版不能与原书合并。",
+                        )
                     }
                 }
 

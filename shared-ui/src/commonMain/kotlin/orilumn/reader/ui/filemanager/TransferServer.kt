@@ -20,14 +20,20 @@ import orilumn.reader.net.TransferTag
  */
 fun FileManagerHost.createTransferServer(
     kind: FileManagerKind,
-    applyTextRevisions: Boolean,
     includeNotes: Boolean = false,
+    includeBookSettings: Boolean = false,
+    includeBookmarks: Boolean = false,
+    includeRevisions: Boolean = false,
+    bakeRevisions: Boolean = false,
     onImported: (Int) -> Unit = {},
     onNote: (String) -> Unit = {},
 ): FileTransferServer = createTransferServer(
     kinds = listOf(kind),
-    applyTextRevisions = applyTextRevisions,
     includeNotes = includeNotes,
+    includeBookSettings = includeBookSettings,
+    includeBookmarks = includeBookmarks,
+    includeRevisions = includeRevisions,
+    bakeRevisions = bakeRevisions,
     onImported = { _, count -> onImported(count) },
     onNote = { _, note -> onNote(note) },
 )
@@ -38,24 +44,33 @@ fun FileManagerHost.createTransferServer(
  */
 fun FileManagerHost.createTransferServer(
     kinds: List<FileManagerKind>,
-    applyTextRevisions: Boolean,
     includeNotes: Boolean = false,
+    includeBookSettings: Boolean = false,
+    includeBookmarks: Boolean = false,
+    includeRevisions: Boolean = false,
+    bakeRevisions: Boolean = false,
+    requestFor: ((FileManagerKind) -> FileManagerRequest)? = null,
     onImported: (FileManagerKind, Int) -> Unit = { _, _ -> },
     onNote: (FileManagerKind, String) -> Unit = { _, _ -> },
 ): FileTransferServer {
     val scopes = kinds.distinct().map { kind ->
-        val request = FileManagerRequest(
-            FileManagerMode.Export,
-            kind,
-            applyTextRevisions = applyTextRevisions,
-            includeNotes = includeNotes,
-        )
+        fun currentRequest(): FileManagerRequest =
+            requestFor?.invoke(kind) ?: FileManagerRequest(
+                FileManagerMode.Export,
+                kind,
+                includeNotes = includeNotes,
+                includeBookSettings = includeBookSettings,
+                includeBookmarks = includeBookmarks,
+                includeRevisions = includeRevisions,
+                bakeRevisions = bakeRevisions,
+            )
         TransferScope(
             kind = TransferKind(
                 id = kind.name.lowercase(),
                 // 书库页标题沿用读者熟悉的“书库”，字体页直接叫“字体”。
                 label = if (kind == FileManagerKind.Book) "书库" else kind.label,
                 extensions = kind.extensions,
+                archiveExtensions = kind.archiveExtensions,
                 uploadEnabled = true,
                 categories = kind == FileManagerKind.Book,
                 itemUnit = if (kind == FileManagerKind.Book) "本" else "个",
@@ -71,7 +86,9 @@ fun FileManagerHost.createTransferServer(
                     .filter { it.downloadable }
                     .map { TransferFile(it.id, it.fileName, it.sizeBytes) }
             },
-            readDownload = { id -> sourcePath(request, id) },
+            readDownload = { id -> sourcePath(currentRequest(), id) },
+            prepareDownload = { id, onProgress -> prepareSource(currentRequest(), id, onProgress) },
+            streamDownload = { id, emit, onProgress -> streamSource(currentRequest(), id, emit, onProgress) },
             listLibrary = {
                 libraryItems(kind).map {
                     TransferItem(
@@ -90,16 +107,17 @@ fun FileManagerHost.createTransferServer(
             listTags = {
                 libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
             },
-            readCover = { id -> coverForSource(request, id) },
-            inspectUploads = { paths ->
-                val inspection = inspectImport(kind, paths)
+            readCover = { id -> coverForSource(currentRequest(), id) },
+            inspectUploads = { paths, onProgress ->
+                val inspection = inspectImport(kind, paths, onProgress)
+                // 派生版不单独进确认清单（与本地确认框一致），随全部上传文件导入且不进 replacePaths。
                 (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
                     .map { (c, freshness) ->
                         TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)
                     }
             },
-            importUploads = { paths, replacePaths ->
-                val outcome = importPaths(kind, paths, replacePaths.toSet())
+            importUploads = { paths, replacePaths, onProgress ->
+                val outcome = importPaths(kind, paths, replacePaths.toSet(), onProgress)
                 if (outcome.imported > 0) onImported(kind, outcome.imported)
                 onNote(kind, importSummary(outcome, kind))
                 TransferImportResult(outcome.imported, outcome.failed, outcome.duplicates, outcome.skipped, outcome.note)

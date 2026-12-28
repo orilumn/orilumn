@@ -24,6 +24,10 @@ data class Bookmark(
      */
     val quote: String? = null,
     val createdAt: Long = 0,
+    /** 跨端身份（schema v27，附件合并按 uuid 对账）。 */
+    val uuid: String? = null,
+    /** 最后修改 / 导入时间（合并时新者胜）；老数据迁移后回填为 createdAt。 */
+    val updatedAt: Long = 0,
 ) {
     init {
         require(charStart >= 0) { "charStart 不能为负：$charStart" }

@@ -35,7 +35,16 @@ class EpubParser {
             ?: throw EpubFormatException("读取 OPF 失败：$opfPath")
         val opf = parseXml(opfXml).documentElement
         val (title, author) = parseMetadata(opf)
-        return EpubMetadata(title, author, resolveModifiedAt(opf, reader, opfPath))
+        val derived = parseDerivedMarker(opf)
+        return EpubMetadata(
+            title = title,
+            author = author,
+            versionAtMillis = resolveModifiedAt(opf, reader, opfPath),
+            uid = resolveUid(opf).takeIf { it.isNotBlank() },
+            derivedFromUid = derived.derivedFromUid,
+            derivedAtMillis = derived.derivedAtMillis,
+            derivedEditionId = derived.editionId,
+        )
     }
 
     /**
@@ -120,6 +129,26 @@ class EpubParser {
     }
 
     // ---- OPF: metadata / manifest / spine ----
+
+    private data class DerivedMarker(
+        val editionId: String?,
+        val derivedFromUid: String?,
+        val derivedAtMillis: Long?,
+    )
+
+    /** 派生标记：`orilumn:edition-id`（独立身份）/ `derived-from` / `derived-at`。 */
+    private fun parseDerivedMarker(opf: XmlElement): DerivedMarker {
+        val empty = DerivedMarker(null, null, null)
+        val metadata = opf.elementChildren("metadata").firstOrNull() ?: return empty
+        fun meta(property: String): String? = metadata.elementChildren("meta")
+            .firstOrNull { it.getAttribute("property") == property }
+            ?.textContent?.trim()?.takeIf { it.isNotEmpty() }
+        return DerivedMarker(
+            editionId = meta("orilumn:edition-id"),
+            derivedFromUid = meta("orilumn:derived-from"),
+            derivedAtMillis = meta("orilumn:derived-at")?.let(::parseIso8601Millis),
+        )
+    }
 
     private fun parseMetadata(opf: XmlElement): Pair<String?, String?> {
         val metadata = opf.elementChildren("metadata").firstOrNull() ?: return null to null

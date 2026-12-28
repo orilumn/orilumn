@@ -2,10 +2,14 @@ package orilumn.reader.data.epub
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 /**
  * EpubZipWriter 重打包单测：原条目原样写回、替换通道换内容、[additions] 追加新条目。
@@ -55,6 +59,38 @@ class EpubZipWriterTest {
                 zip.getInputStream(zip.getEntry("META-INF/orilumn-annotations.json")).readBytes(),
             )
             assertArrayEquals("<p>正文</p>".encodeToByteArray(), zip.getInputStream(zip.getEntry("OEBPS/Text.xhtml")).readBytes())
+        }
+    }
+
+    @Test
+    fun streamingEmitsOriginalsBeforeLazyAdditions() {
+        val reader = FakeReader(
+            mapOf(
+                "mimetype" to "application/epub+zip".encodeToByteArray(),
+                "OEBPS/Text.xhtml" to "<p>正文</p>".encodeToByteArray(),
+            ),
+        )
+        val chunks = ByteArrayOutputStream()
+        var additionsBuilt = false
+        var emittedBeforeAdd = false
+        reader.use {
+            EpubZipWriter.writeStreaming(
+                it,
+                emit = { bytes ->
+                    if (!additionsBuilt) emittedBeforeAdd = true
+                    chunks.write(bytes)
+                },
+                additions = {
+                    assertTrue("原条目必须先流出", emittedBeforeAdd)
+                    additionsBuilt = true
+                    mapOf("META-INF/extra.json" to "{}".encodeToByteArray())
+                },
+            )
+        }
+        assertTrue(additionsBuilt)
+        ZipInputStream(ByteArrayInputStream(chunks.toByteArray())).use { zip ->
+            val names = generateSequence { zip.nextEntry }.map { it.name }.toList()
+            assertEquals(listOf("mimetype", "OEBPS/Text.xhtml", "META-INF/extra.json"), names)
         }
     }
 

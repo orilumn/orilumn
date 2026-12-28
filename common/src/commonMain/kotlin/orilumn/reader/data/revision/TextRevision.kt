@@ -88,6 +88,8 @@ data class TextRevision(
     val groupId: Long = 0,
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    /** 跨端身份（schema v27，附件合并按 uuid 对账）。 */
+    val uuid: String? = null,
 ) {
     init {
         require(charStart >= 0) { "charStart 不能为负：$charStart" }

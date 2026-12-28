@@ -25,8 +25,8 @@ class HtmlTreeConverter(
     /**
      * 是否同时记下原始标签 / 属性（[MarkupElement.sourceTag] / [MarkupElement.sourceAttrs]）。
      *
-     * 默认关闭：排版只看白名单语义，阅读路径不必为导出多存一份属性表。只有导出修订版 EPUB
-     * 需要把读者没改到的结构原样写回，调用方显式打开。
+     * 默认关闭：排版只看白名单语义，阅读路径不必为保真输出多存一份属性表。需要把未改动的
+     * 原始标签 / 属性原样写回（保真序列化 / 往返测试）时，调用方显式打开。
      */
     private val preserveSource: Boolean = false,
 ) {

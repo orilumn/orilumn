@@ -60,6 +60,14 @@ class BookRepository(
     /** Update a book's cover local path. */
     suspend fun updateBook(book: Book) = db.updateBook(book)
 
+    suspend fun updateLineage(
+        id: Long,
+        sourceUid: String?,
+        derivedFromUid: String?,
+        derivedEditionId: String?,
+        derivedFromBookId: Long?,
+    ) = db.updateLineage(id, sourceUid, derivedFromUid, derivedEditionId, derivedFromBookId)
+
     suspend fun touchRead(id: Long) = db.touchRead(id, System.currentTimeMillis())
 
     suspend fun removeBook(book: Book) {
@@ -135,9 +143,21 @@ class BookRepository(
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         db.deletedAnnotationsForBook(bookId)
 
-    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
-    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): ParsedAnnotationAttachment? =
-        importAnnotationsFromAttachment(db, bookId, reader)
+    /** 书内附件读回（P2）：开书查附件、合并笔记/书签/修订/设置写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。合并阶段不做章投影。 */
+    suspend fun importAnnotationsFromAttachment(
+        bookId: Long,
+        reader: EpubResourceReader,
+        bookSettingsStore: orilumn.reader.data.settings.BookSettingsStore? = null,
+    ): ParsedAnnotationAttachment? =
+        importAnnotationsFromAttachment(db, bookId, reader, bookSettingsStore)
+
+    /** 导入成功后立即合并书内附件；失败抛给调用方（导入照常保留，开书读回兜底重试）。 */
+    suspend fun importAnnotationsFromAttachmentAfterImport(
+        bookId: Long,
+        filePath: String,
+        settingsDir: String,
+    ): ParsedAnnotationAttachment? =
+        orilumn.reader.engine.epub.BookAttachmentImporter.importIntoBook(db, bookId, filePath, settingsDir)
 
     /** Calibre 批注导入（P4-4）：只读互通、绝不回写；source 供引擎侧定位（原书空间）。回落库条数，失败/无附件回 0。 */
     suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
@@ -163,7 +183,10 @@ class BookRepository(
         chapter: Int,
         chapterText: String,
         entries: List<ParsedAnnotationEntry>,
-    ): Boolean = verifyChapterAnnotationPositions(db, bookId, chapter, chapterText, entries)
+        seamSpaceOffsets: IntArray = IntArray(0),
+    ): Boolean = verifyChapterAnnotationPositions(
+        db, bookId, chapter, chapterText, entries, seamSpaceOffsets,
+    )
 
     // ---- 正文修订（schema v11；锚点为原书章内字符区间） ----
 
@@ -192,4 +215,23 @@ class BookRepository(
     suspend fun addBookmark(bookmark: Bookmark): Bookmark = db.addBookmark(bookmark)
 
     suspend fun deleteBookmark(id: Long) = db.deleteBookmark(id)
+
+    // ---- 书签 / 修订读回（schema v27） ----
+
+    suspend fun deletedBookmarksForBook(bookId: Long) = db.deletedBookmarksForBook(bookId)
+
+    suspend fun deletedRevisionsForBook(bookId: Long) = db.deletedRevisionsForBook(bookId)
+
+    suspend fun recordImportedAttachment(bookId: Long, fingerprint: String) =
+        db.recordImportedAttachment(bookId, fingerprint)
+
+    suspend fun applyBookmarkImport(
+        bookId: Long,
+        plan: orilumn.reader.data.annotation.BookmarkMergePlan,
+    ) = db.applyBookmarkImport(bookId, plan)
+
+    suspend fun applyRevisionImport(
+        bookId: Long,
+        plan: orilumn.reader.data.annotation.RevisionMergePlan,
+    ) = db.applyRevisionImport(bookId, plan)
 }

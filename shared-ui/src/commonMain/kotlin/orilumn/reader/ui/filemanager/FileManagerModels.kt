@@ -1,6 +1,11 @@
 package orilumn.reader.ui.filemanager
 
 import androidx.compose.ui.graphics.ImageBitmap
+import orilumn.reader.data.epub.ImportDecision
+import orilumn.reader.net.TransferDownloadStage
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import okio.buffer
 
 /** 本次调用的方向：由入口锁定，文件管理器内不可切换。 */
 enum class FileManagerMode {
@@ -9,8 +14,13 @@ enum class FileManagerMode {
 }
 
 /** 本次调用的文件类型：由入口锁定。 */
-enum class FileManagerKind(val label: String, val extensions: Set<String>) {
-    Book("书籍", setOf("epub")),
+enum class FileManagerKind(
+    val label: String,
+    val extensions: Set<String>,
+    /** 本地导入时可选的压缩包扩展名：解开后按 [extensions] 逐本导入。 */
+    val archiveExtensions: Set<String> = emptySet(),
+) {
+    Book("书籍", setOf("epub"), setOf("zip")),
     Font("字体", setOf("ttf", "otf", "ttc", "otc")),
 }
 
@@ -22,10 +32,16 @@ data class FileManagerRequest(
     val mode: FileManagerMode,
     val kind: FileManagerKind,
     val sourceIds: List<String> = emptyList(),
-    /** 导出书籍时把读者已保存的正文修订写进产物（只影响导出的临时副本，不改书库原件）。 */
-    val applyTextRevisions: Boolean = false,
     /** 导出书籍时把全部笔记写进产物的书内附件（只影响导出的临时副本，不改书库原件）。 */
     val includeNotes: Boolean = false,
+    /** 导出书籍时把本书私有设置写进附件。 */
+    val includeBookSettings: Boolean = false,
+    /** 导出书籍时把全部书签写进附件。 */
+    val includeBookmarks: Boolean = false,
+    /** 导出书籍时把全部正文修订写进附件（只写附件，不改章节正文）。 */
+    val includeRevisions: Boolean = false,
+    /** 与 includeRevisions 同时开时把修订烘焙进章节正文（派生版）。 */
+    val bakeRevisions: Boolean = false,
 ) {
     /** 顶栏标题，例如「导入书籍」「导出字体」。 */
     val title: String get() = when {
@@ -81,6 +97,9 @@ enum class ImportFreshness {
 
     /** 书库里还没有这一本。 */
     New,
+
+    /** 派生版（烘焙修订后导出）：永不覆盖原书，导入时作为新记录。 */
+    Derived,
 }
 
 /** 导入前对照书库的一本书：标题/作者用于展示与匹配，版本时间用于判断新/旧。 */
@@ -92,6 +111,8 @@ data class ImportCandidate(
     val versionAtMillis: Long? = null,
     /** 书库里同一本的内容版本时间；null 表示书库副本没有可用的版本信息。 */
     val libraryVersionAtMillis: Long? = null,
+    /** 派生版判重结论（NewDerived/UpdateDerived）；普通书为 null。 */
+    val decision: ImportDecision? = null,
 )
 
 /**
@@ -102,11 +123,17 @@ data class ImportInspection(
     val newer: List<ImportCandidate> = emptyList(),
     val older: List<ImportCandidate> = emptyList(),
     val fresh: List<ImportCandidate> = emptyList(),
+    /** 派生版：单独成组，导入时作为新记录，永不进入覆盖集合。 */
+    val derived: List<ImportCandidate> = emptyList(),
 ) {
     val hasExisting: Boolean get() = newer.isNotEmpty() || older.isNotEmpty()
+}
 
-    /** 仅导入书库里没有的书：不覆盖任何已存在条目。 */
-    val freshOnly: List<ImportCandidate> get() = fresh
+/** 本地导出阶段：先检查目标文件，再生成导出副本，最后逐个写入。 */
+enum class FileExportStage {
+    Check,
+    Prepare,
+    Copy,
 }
 
 /** 本地导出汇总；[conflicts] 非空表示存在同名目标、未写盘，等用户确认覆盖后重试。 */
@@ -168,7 +195,7 @@ interface FileManagerHost {
 
     /** 按路径导入一批文件（所选目录由调用方递归展开后再传进来）。
      *
-     * [replacePaths] 中的文件明确要求更新书库：书库里同一本会先删旧记录/文件再导入。
+     * [replacePaths] 中的文件明确要求更新书库：书库里同一本沿用旧记录、替换书文件，并把新文件的书内附件并入。
      * 不在其中的重复书仍然只计 [FileImportOutcome.duplicates]，不自动覆盖。
      */
     suspend fun importPaths(
@@ -177,6 +204,16 @@ interface FileManagerHost {
         replacePaths: Set<String> = emptySet(),
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): FileImportOutcome
+
+    /**
+     * 导入前把所选压缩包解开成暂存文件，返回展开后的可导入清单。
+     * 非压缩包的路径原样保留；宿主不实现时也原样返回。
+     */
+    suspend fun expandImportArchives(
+        kind: FileManagerKind,
+        paths: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<String> = paths
 
     /**
      * 导入前对照书库：把所选书籍分成「比书库新 / 比书库旧 / 未收录」三组。
@@ -199,6 +236,7 @@ interface FileManagerHost {
         destinationDirs: List<String>,
         overwrite: Boolean,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        onStage: (stage: FileExportStage, done: Int, total: Int) -> Unit = { _, _, _ -> },
     ): FileExportOutcome
 
     /** 导出/Wi-Fi 下载用的源条目清单。 */
@@ -226,6 +264,50 @@ interface FileManagerHost {
      * 返回 null 表示条目已不存在或不属于本次导出范围。
      */
     suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String?
+
+    /**
+     * 准备下载/打包用的源文件路径，并上报准备阶段进度（如烘焙修订、重打包）。
+     * 宿主未实现时退回 [sourcePath]。
+     */
+    suspend fun prepareSource(
+        request: FileManagerRequest,
+        sourceId: String,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit = { _, _, _ -> },
+    ): String? = sourcePath(request, sourceId)
+
+    /**
+     * 流式写出下载内容：按块交给 [emit]，不必先落一份完整文件。
+     * 默认把 [sourcePath] 指向的产品按块读出；需要边打包边发的宿主（如书籍导出）可覆写。
+     */
+    suspend fun streamSource(
+        request: FileManagerRequest,
+        sourceId: String,
+        emit: (ByteArray) -> Unit,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit = { _, _, _ -> },
+    ): Boolean {
+        val path = sourcePath(request, sourceId) ?: return false
+        val source = runCatching { FileSystem.SYSTEM.source(path.toPath()).buffer() }.getOrNull() ?: return false
+        val total = runCatching { FileSystem.SYSTEM.metadataOrNull(path.toPath())?.size ?: 0L }.getOrDefault(0L)
+        var done = 0L
+        onProgress(TransferDownloadStage.Copy, 0, total)
+        try {
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val n = source.read(buf)
+                if (n < 0) break
+                if (n > 0) {
+                    emit(buf.copyOf(n))
+                    done += n
+                    onProgress(TransferDownloadStage.Copy, done, total)
+                }
+            }
+        } catch (e: Exception) {
+            return false
+        } finally {
+            runCatching { source.close() }
+        }
+        return true
+    }
 
     /**
      * 浏览真实文件系统所需的权限是否尚未获得；桌面恒为 false。

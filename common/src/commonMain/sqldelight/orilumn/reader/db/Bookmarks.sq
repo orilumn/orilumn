@@ -13,6 +13,8 @@ CREATE TABLE bookmarks(
   charEnd INTEGER NOT NULL,        -- 页尾后一个字（不含；可为 charStart，页首落在图片上时）
   quote TEXT,                      -- 创建当时的本页摘录
   createdAt INTEGER NOT NULL,
+  uuid TEXT,                       -- 跨端身份（schema v27；读回合并按 uuid 对账）
+  updatedAt INTEGER NOT NULL DEFAULT 0,
   CHECK (charStart >= 0),
   CHECK (charEnd >= charStart)
 );
@@ -20,8 +22,22 @@ CREATE TABLE bookmarks(
 CREATE INDEX bookmarks_by_book_chapter ON bookmarks(bookId, chapter, charStart);
 
 insertBookmark:
-INSERT INTO bookmarks(bookId, chapter, charStart, charEnd, quote, createdAt)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT INTO bookmarks(bookId, chapter, charStart, charEnd, quote, createdAt, uuid, updatedAt)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+bookmarkById:
+SELECT * FROM bookmarks WHERE id = ?;
+
+bookmarksMissingUuid:
+SELECT * FROM bookmarks WHERE uuid IS NULL;
+
+updateBookmarkUuid:
+UPDATE bookmarks SET uuid = ? WHERE id = ?;
+
+applyImportedBookmark:
+UPDATE bookmarks
+SET chapter = ?, charStart = ?, charEnd = ?, quote = ?, createdAt = ?, updatedAt = ?, uuid = ?
+WHERE id = ?;
 
 -- 新增行的 id：与 books.lastInsertId 同因（Jdbc 驱动按语句取连接，last_insert_rowid 不可靠）。
 lastInsertBookmarkId:

@@ -31,6 +31,35 @@ class FileManagerLogicTest {
     }
 
     @Test
+    fun `本地导入书籍接受ZIP压缩包但不影响导出与字体`() = runBlocking {
+        assertTrue(isImportableFile("书库.ZIP", FileManagerKind.Book))
+        assertTrue(isImportableFile("book.epub", FileManagerKind.Book))
+        assertFalse(isImportableFile("readme.txt", FileManagerKind.Book))
+        assertFalse(isImportableFile("font.zip", FileManagerKind.Font))
+        val zip = FsEntry("书库.zip", "/书库.zip", false)
+        val import = FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book)
+        val export = FileManagerRequest(FileManagerMode.Export, FileManagerKind.Book, listOf("1"))
+        assertTrue(isSelectable(zip, import))
+        assertFalse(isSelectable(zip, export))
+        assertFalse(displayFsEntries(listOf(zip), FileManagerKind.Book).contains(zip))
+        assertTrue(displayFsEntries(listOf(zip), FileManagerKind.Book, includeArchives = true).contains(zip))
+        val tree = mapOf("/z" to listOf(FsEntry("书库.zip", "/z/书库.zip", false)))
+        assertEquals(
+            listOf("/z/书库.zip"),
+            scanFoldersForImport(listOf("/z"), FileManagerKind.Book, { tree[it].orEmpty() }),
+        )
+        val dirs = listOf(FsEntry("z", "/z", true))
+        assertEquals(
+            listOf("z"),
+            importableFsEntries(dirs, FileManagerKind.Book) { tree[it].orEmpty() }.map { it.name },
+        )
+        assertEquals(
+            listOf("/z/书库.zip"),
+            selectableFolderFilesOrNull("/z", FileManagerKind.Book, listDirectory = { tree[it].orEmpty() }),
+        )
+    }
+
+    @Test
     fun `导入时文件和目录都能勾选`() {
         val file = FsEntry("a.epub", "/a.epub", false)
         val other = FsEntry("cover.jpg", "/cover.jpg", false)
@@ -318,7 +347,7 @@ class FileManagerLogicTest {
     fun `导入前分组只在与书库有重合时需要确认`() {
         val empty = ImportInspection(fresh = listOf(ImportCandidate("/a.epub", "A")))
         assertFalse(empty.hasExisting)
-        assertEquals(listOf("/a.epub"), empty.freshOnly.map { it.path })
+        assertEquals(listOf("/a.epub"), empty.fresh.map { it.path })
 
         val mixed = ImportInspection(
             newer = listOf(ImportCandidate("/b.epub", "B")),
@@ -326,15 +355,15 @@ class FileManagerLogicTest {
             fresh = listOf(ImportCandidate("/a.epub", "A")),
         )
         assertTrue(mixed.hasExisting)
-        assertEquals(listOf("/a.epub"), mixed.freshOnly.map { it.path })
+        assertEquals(listOf("/a.epub"), mixed.fresh.map { it.path })
         assertEquals("重复书籍清单", FileManagerCopy.importDuplicateGroup(3))
         assertEquals("新书清单", FileManagerCopy.importFreshGroup(4))
         assertEquals(
-            "已选中5本书，其中3本与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。",
+            "部分书籍与书架中现有书籍重复。\n\n导入书架中已有书籍会自动合并用户设置、笔记、书签和修订。\n\n注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。",
             FileManagerCopy.importDuplicateSummary(5, 3),
         )
         assertEquals(
-            "已选中3本书，其中3本与书库中现有书籍重复；重复导入会丢失已有的笔记、书签和修订。",
+            "所选书籍与书架中现有书籍重复。\n\n导入书架中已有书籍会自动合并用户设置、笔记、书签和修订。\n\n注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。",
             FileManagerCopy.importDuplicateSummary(3, 3),
         )
     }

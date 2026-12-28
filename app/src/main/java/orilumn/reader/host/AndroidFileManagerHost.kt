@@ -9,11 +9,17 @@ import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.first
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.DeletedAnnotation
+import orilumn.reader.data.bookmark.Bookmark
+import orilumn.reader.data.bookmark.DeletedBookmark
+import orilumn.reader.data.revision.DeletedRevision
+import orilumn.reader.data.revision.TextRevision
+import orilumn.reader.data.settings.BookSettings
+import orilumn.reader.data.settings.BookSettingsStore
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.epub.EpubFingerprint
+import orilumn.reader.data.epub.importKey
 import orilumn.reader.data.epub.readEpubFingerprint
-import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.epub.BookEpubExporter
 import orilumn.reader.ui.filemanager.ImportLibraryBook
 import orilumn.reader.ui.filemanager.inspectBookImports
@@ -23,8 +29,11 @@ import orilumn.reader.data.font.preferredFace
 import orilumn.reader.data.font.weightSummary
 import orilumn.reader.data.font.FontRepository
 import orilumn.reader.io.Logger
+import orilumn.reader.io.extractArchiveFiles
+import orilumn.reader.net.TransferDownloadStage
 import orilumn.reader.ui.filemanager.CoverLoader
 import orilumn.reader.ui.filemanager.FileExportOutcome
+import orilumn.reader.ui.filemanager.FileExportStage
 import orilumn.reader.ui.filemanager.FileImportOutcome
 import orilumn.reader.ui.filemanager.FileManagerCopy
 import orilumn.reader.ui.filemanager.FileManagerHost
@@ -177,28 +186,35 @@ class AndroidFileManagerHost(
                 // 各自重复/覆盖一次；这也是「默认查重、明确要求更新才覆盖」的落点。
                 val existing = repository.allBooks().toMutableList()
                 paths.forEachIndexed { index, path ->
-                    onProgress(index + 1, paths.size)
-                    val scanned = importer.scanPath(path)
-                    val matches = scanned?.let { book ->
-                        existing.filter { it.sameBookAs(book.title, book.author) }
-                    }.orEmpty()
-                    val replace = path in replacePaths && matches.isNotEmpty()
-                    if (matches.isNotEmpty() && !replace) {
+                    val fingerprint = cachedFingerprint(path)
+                    val key = fingerprint?.importKey
+                    val isDerived = key?.isDerived == true
+                    val matches = if (key != null) {
+                        existing.filter { key.isSameAs(it.toImportBookKey()) }
+                    } else {
+                        emptyList()
+                    }
+                    val replace = if (isDerived) matches.isNotEmpty() else path in replacePaths && matches.isNotEmpty()
+                    if (!isDerived && matches.isNotEmpty() && !replace) {
                         duplicates++
                     } else {
-                        // 先导入新副本，成功后再删旧记录 + 书文件 + 封面：新文件损坏时书库版本还在。
-                        val result = importer.importPath(path)
+                        // 同一本书更新：沿用被替换旧书的记录与附件合并；只有成功后才清理多余的重复旧记录。
+                        val target = if (replace) matches.firstOrNull() else null
+                        val result = importer.importPath(path, replaceBookId = target?.id)
                         if (result.isSuccess) {
+                            // 谱系已在 BookImporter.importBytes 内按指纹补写，这里不再重复写。
+                            val importedId = result.getOrNull() ?: target?.id
                             if (replace) {
-                                matches.forEach { old ->
-                                    runCatching { File(old.filePath).delete() }
+                                matches.filter { it.id != target?.id }.forEach { old ->
+                                    // 旧文件由下次启动的孤儿清理删除，避免误删仍在阅读页打开的路径。
                                     BookImporter.deleteCover(old.coverPath)
                                     repository.removeBook(old)
                                     existing.remove(old)
                                 }
+                                target?.let { existing.remove(it) }
                             }
                             imported++
-                            result.getOrNull()?.let { id ->
+                            importedId?.let { id ->
                                 repository.getBook(id)?.let(existing::add)
                             }
                         } else {
@@ -206,15 +222,16 @@ class AndroidFileManagerHost(
                         }
                     }
                     deleteTemp(path)
+                    onProgress(index + 1, paths.size)
                 }
             }
             FileManagerKind.Font -> {
                 paths.forEachIndexed { index, path ->
-                    onProgress(index + 1, paths.size)
                     runCatching { fontRepository.importFile(File(path)) }
                         .onSuccess { faces -> if (faces.isEmpty()) failed++ else imported++ }
                         .onFailure { failed++ }
                     deleteTemp(path)
+                    onProgress(index + 1, paths.size)
                 }
             }
         }
@@ -232,6 +249,32 @@ class AndroidFileManagerHost(
         return fp
     }
 
+    override suspend fun expandImportArchives(
+        kind: FileManagerKind,
+        paths: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (kind.archiveExtensions.isEmpty()) {
+            onProgress(paths.size, paths.size)
+            return@withContext paths
+        }
+        val out = mutableListOf<String>()
+        val dir = transferTempDir()
+        paths.forEachIndexed { index, path ->
+            val ext = path.substringAfterLast('.', "").lowercase()
+            if (ext in kind.archiveExtensions) {
+                val extracted = runCatching {
+                    extractArchiveFiles(path, dir, kind.extensions)
+                }.getOrDefault(emptyList())
+                extracted.forEach { out += it.path }
+            } else {
+                out += path
+            }
+            onProgress(index + 1, paths.size)
+        }
+        out
+    }
+
     override suspend fun inspectImport(
         kind: FileManagerKind,
         paths: List<String>,
@@ -239,9 +282,13 @@ class AndroidFileManagerHost(
     ): ImportInspection = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         if (kind != FileManagerKind.Book) {
-            return@withContext ImportInspection(fresh = paths.map { ImportCandidate(it, leafName(it)) })
+            val fresh = paths.mapIndexed { index, path ->
+                onProgress(index + 1, paths.size)
+                ImportCandidate(path, leafName(path))
+            }
+            return@withContext ImportInspection(fresh = fresh)
         }
-        val books = repository.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath) }
+        val books = repository.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath, it.sourceUid, it.derivedFromUid, it.derivedEditionId) }
         inspectBookImports(
             paths = paths,
             books = books,
@@ -374,13 +421,20 @@ class AndroidFileManagerHost(
         }
 
     override suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String? =
+        prepareSource(request, sourceId) { _, _, _ -> }
+
+    override suspend fun prepareSource(
+        request: FileManagerRequest,
+        sourceId: String,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
+    ): String? =
         withContext(Dispatchers.IO) {
             when (request.kind) {
                 FileManagerKind.Book -> {
                     val id = sourceId.toLongOrNull() ?: return@withContext null
                     val book = repository.getBook(id) ?: return@withContext null
                     val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext null
-                    exportBookCopy(request, id, original)
+                    exportBookCopy(request, id, original, onProgress)
                 }
                 FileManagerKind.Font -> {
                     val id = sourceId.toLongOrNull() ?: return@withContext null
@@ -393,50 +447,183 @@ class AndroidFileManagerHost(
         }
 
     /**
-     * 书副本导出（修订重放 + 笔记附件）：源路径仍是书库原件本身（无修订无笔记时
+     * 书副本导出（笔记附件）：源路径仍是书库原件本身（无笔记时
      * 无需产物）；导出失败也退回原件路径——调用方按「已在目标位置/原件」处理。
      */
     private suspend fun exportBookCopy(
         request: FileManagerRequest,
         id: Long,
         original: String,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit = { _, _, _ -> },
     ): String? = withContext(Dispatchers.IO) {
-        val revisions: List<TextRevision> = if (request.applyTextRevisions) {
-            runCatching { repository.textRevisionsForBook(id) }
-                .getOrElse {
-                    Logger.w("Orilumn.Export", "读取修订失败 book=$id ${it::class.simpleName}")
-                    return@withContext original
-                }
-        } else {
-            emptyList()
-        }
-        val annotations: List<Annotation>
-        val removed: List<DeletedAnnotation>
-        if (request.includeNotes) {
-            annotations = runCatching { repository.annotationsForBook(id) }
-                .getOrElse {
-                    Logger.w("Orilumn.Export", "读取笔记失败 book=$id ${it::class.simpleName}")
-                    return@withContext original
-                }
-            removed = runCatching { repository.deletedAnnotationsForBook(id) }
-                .getOrElse {
-                    Logger.w("Orilumn.Export", "读取墓碑失败 book=$id ${it::class.simpleName}")
-                    return@withContext original
-                }
-        } else {
-            annotations = emptyList()
-            removed = emptyList()
-        }
-        if (revisions.isEmpty() && annotations.isEmpty() && removed.isEmpty()) {
-            return@withContext original
-        }
+        val payload = loadExportPayload(request, id) ?: return@withContext original
+        if (payload.isEmpty) return@withContext original
         val output = exportTempPath(id)
-        if (BookEpubExporter.export(original, output, revisions, annotations, removed)) {
+        if (BookEpubExporter.export(
+                original,
+                output,
+                payload.annotations,
+                payload.removed,
+                payload.bookmarks,
+                payload.bookmarkRemoved,
+                payload.settings,
+                payload.revisions,
+                payload.revisionRemoved,
+                bakeRevisions = request.bakeRevisions,
+                derivedAtMillis = System.currentTimeMillis(),
+                onProgress = { stage, done, total ->
+                    onProgress(
+                        when (stage) {
+                            BookEpubExporter.Progress.Prepare -> TransferDownloadStage.Prepare
+                            BookEpubExporter.Progress.Bake -> TransferDownloadStage.Bake
+                            BookEpubExporter.Progress.Package -> TransferDownloadStage.Package
+                        },
+                        done,
+                        total,
+                    )
+                },
+            )
+        ) {
             output
         } else {
             runCatching { File(output).delete() }
             original
         }
+    }
+
+    private data class ExportPayload(
+        val annotations: List<Annotation>,
+        val removed: List<DeletedAnnotation>,
+        val bookmarks: List<Bookmark>,
+        val bookmarkRemoved: List<DeletedBookmark>,
+        val revisions: List<TextRevision>,
+        val revisionRemoved: List<DeletedRevision>,
+        val settings: BookSettings?,
+    ) {
+        val isEmpty: Boolean
+            get() = annotations.isEmpty() && removed.isEmpty() && bookmarks.isEmpty() &&
+                bookmarkRemoved.isEmpty() && revisions.isEmpty() && revisionRemoved.isEmpty() &&
+                (settings == null || settings.isEmpty)
+    }
+
+    private suspend fun loadExportPayload(request: FileManagerRequest, id: Long): ExportPayload? = try {
+        ExportPayload(
+            annotations = if (request.includeNotes) repository.annotationsForBook(id) else emptyList(),
+            removed = if (request.includeNotes) repository.deletedAnnotationsForBook(id) else emptyList(),
+            bookmarks = if (request.includeBookmarks) repository.bookmarksForBook(id) else emptyList(),
+            bookmarkRemoved = if (request.includeBookmarks) {
+                repository.deletedBookmarksForBook(id)
+            } else {
+                emptyList()
+            },
+            revisions = if (request.includeRevisions) repository.textRevisionsForBook(id) else emptyList(),
+            revisionRemoved = if (request.includeRevisions) {
+                repository.deletedRevisionsForBook(id)
+            } else {
+                emptyList()
+            },
+            settings = if (request.includeBookSettings) {
+                BookSettingsStore(File(context.filesDir, "settings").absolutePath).load(id)
+            } else {
+                null
+            },
+        )
+    } catch (e: Exception) {
+        Logger.w("Orilumn.Export", "读取导出内容失败 book=$id ${e::class.simpleName}")
+        null
+    }
+
+    override suspend fun streamSource(
+        request: FileManagerRequest,
+        sourceId: String,
+        emit: (ByteArray) -> Unit,
+        onProgress: (stage: TransferDownloadStage, done: Long, total: Long) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
+        when (request.kind) {
+            FileManagerKind.Book -> {
+                val id = sourceId.toLongOrNull() ?: return@withContext false
+                val book = repository.getBook(id) ?: return@withContext false
+                val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext false
+                val payload = loadExportPayload(request, id)
+                if (payload == null || payload.isEmpty) return@withContext streamFile(original, emit, onProgress)
+                val temp = exportTempPath(id)
+                val exported = BookEpubExporter.export(
+                    original, temp, payload.annotations, payload.removed,
+                    payload.bookmarks, payload.bookmarkRemoved, payload.settings,
+                    payload.revisions, payload.revisionRemoved,
+                    bakeRevisions = request.bakeRevisions,
+                    derivedAtMillis = System.currentTimeMillis(),
+                    onProgress = { stage, done, total ->
+                        onProgress(
+                            when (stage) {
+                                BookEpubExporter.Progress.Prepare -> TransferDownloadStage.Prepare
+                                BookEpubExporter.Progress.Bake -> TransferDownloadStage.Bake
+                                BookEpubExporter.Progress.Package -> TransferDownloadStage.Package
+                            },
+                            done,
+                            total,
+                        )
+                    },
+                )
+                if (exported) {
+                    val ok = streamFile(temp, emit, onProgress)
+                    runCatching { File(temp).delete() }
+                    return@withContext ok
+                }
+                runCatching { File(temp).delete() }
+                var emitted = false
+                val ok = BookEpubExporter.exportStreaming(
+                    original,
+                    { chunk ->
+                        emitted = true
+                        emit(chunk)
+                    },
+                    payload.annotations,
+                    payload.removed,
+                    payload.bookmarks,
+                    payload.bookmarkRemoved,
+                    payload.settings,
+                    payload.revisions,
+                    payload.revisionRemoved,
+                )
+                if (ok || emitted) true else streamFile(original, emit, onProgress)
+            }
+            FileManagerKind.Font -> {
+                val fontId = sourceId.toLongOrNull() ?: return@withContext false
+                val path = fontRepository.list()
+                    .firstOrNull { it.id == fontId && it.source == FontFace.SOURCE_IMPORTED }
+                    ?.path
+                    ?.takeIf { File(it).isFile }
+                    ?: return@withContext false
+                streamFile(path, emit, onProgress)
+            }
+        }
+    }
+
+    private fun streamFile(
+        path: String,
+        emit: (ByteArray) -> Unit,
+        onProgress: ((TransferDownloadStage, Long, Long) -> Unit)?,
+    ): Boolean = try {
+        val total = File(path).length()
+        var done = 0L
+        onProgress?.invoke(TransferDownloadStage.Copy, 0, total)
+        File(path).inputStream().use { input ->
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n > 0) {
+                    emit(buf.copyOf(n))
+                    done += n
+                    onProgress?.invoke(TransferDownloadStage.Copy, done, total)
+                }
+            }
+        }
+        true
+    } catch (e: Exception) {
+        Logger.w("Orilumn.Export", "流式读取失败 ${e::class.simpleName}")
+        false
     }
 
     /** 清掉过期的历史导出临时产物。 */
@@ -463,6 +650,7 @@ class AndroidFileManagerHost(
         destinationDirs: List<String>,
         overwrite: Boolean,
         onProgress: (done: Int, total: Int) -> Unit,
+        onStage: (stage: FileExportStage, done: Int, total: Int) -> Unit,
     ): FileExportOutcome = withContext(Dispatchers.IO) {
         val sources = sources(request)
         if (sources.isEmpty()) return@withContext FileExportOutcome(note = "没有找到要导出的内容")
@@ -476,30 +664,47 @@ class AndroidFileManagerHost(
         val conflicts = linkedSetOf<String>()
 
         // 先统一检查同名目标（含源文件本身）：有冲突就一个都不写，等用户确认覆盖后整体重试。
+        onStage(FileExportStage.Check, 0, total)
         if (!overwrite) {
+            var checked = 0
             for (dir in destinationDirs) {
                 for (src in sources) {
                     val target = File(dir, src.fileName)
                     val duplicated = src.fileName.lowercase() in duplicateNames
-                    if (!duplicated && !target.exists()) continue
+                    if (!duplicated && !target.exists()) {
+                        checked++
+                        onStage(FileExportStage.Check, checked, total)
+                        continue
+                    }
                     conflicts += target.absolutePath
+                    checked++
+                    onStage(FileExportStage.Check, checked, total)
                 }
             }
             if (conflicts.isNotEmpty()) {
                 return@withContext FileExportOutcome(conflicts = conflicts.toList())
             }
         }
+        onStage(FileExportStage.Check, total, total)
 
-        val sourcePaths = sources.associate { it.id to sourcePath(request, it.id) }
-        // 导出副本（修订重放或笔记附件）的源是临时文件：若目标恰好是书库原件
+        val sourcePaths = LinkedHashMap<String, String?>()
+        onStage(FileExportStage.Prepare, 0, sources.size)
+        sources.forEachIndexed { index, src ->
+            sourcePaths[src.id] = sourcePath(request, src.id)
+            onStage(FileExportStage.Prepare, index + 1, sources.size)
+        }
+        // 导出副本（笔记附件）的源是临时文件：若目标恰好是书库原件
         // （读者把导出目录选成了库目录），仍按「已在目标位置」处理，绝不让副本盖掉原件。
-        val originalPaths = if (request.applyTextRevisions || request.includeNotes) {
+        val originalPaths = if (request.includeNotes || request.includeBookSettings ||
+            request.includeBookmarks || request.includeRevisions
+        ) {
             sources.mapNotNull { src ->
                 src.id.toLongOrNull()?.let { id -> repository.getBook(id)?.filePath }?.let { src.id to it }
             }.toMap()
         } else {
             emptyMap()
         }
+        onStage(FileExportStage.Copy, 0, total)
         for (dir in destinationDirs) {
             for (src in sources) {
                 val target = File(dir, src.fileName)
@@ -518,13 +723,13 @@ class AndroidFileManagerHost(
                 }.isSuccess)
                 done++
                 onProgress(done, total)
+                onStage(FileExportStage.Copy, done, total)
                 if (!ok) failed++ else if (existed) overwritten++ else written++
             }
         }
         // 清理本次导出的临时文件（审查 §7.1-2）：书副本（export-）、批注集合（annotations-）
-        // 与旧前缀（revised-）产物都是本次请求现造的临时文件，复制完即删——
-        // 不按 applyTextRevisions 门控（仅导笔记 / 仅导集合同样产生临时文件），
-        // 也不依赖过期清理（只在下一次创建时触发、还受 1 小时 TTL）。
+        // 与旧前缀（revised-）产物都是本次请求现造的临时文件，复制完即删，
+        // 不依赖过期清理（只在下一次创建时触发、还受 1 小时 TTL）。
         // 前缀 + 临时目录双守卫：书库原件绝不在此列。
         val tempDir = File(transferTempDir()).canonicalPath
         sourcePaths.values.filterNotNull().forEach { path ->

@@ -57,8 +57,10 @@ class TabletReaderHost(
     private val repository: BookRepository,
     /** 开书即进审阅视图（底栏「审阅」与设置首页「审阅模式」同一状态，默认打开）。 */
     private val initialReviewMode: Boolean = false,
-    /** 书内附件读取器（P2 读回：开书对账笔记）；null = 不做读回（旧调用方语义不变）。 */
+    /** 书内附件读取器（P2 读回：开书对账笔记/书签/修订/设置）；null = 不做读回（旧调用方语义不变）。 */
     private val attachmentReader: orilumn.reader.data.epub.EpubResourceReader? = null,
+    /** 本书私有设置存储（附件 settings 导入合并用）；null = 不导入设置。 */
+    private val bookSettingsStore: orilumn.reader.data.settings.BookSettingsStore? = null,
 ) : ReaderHost {
 
     private val scopeJob = SupervisorJob()
@@ -176,8 +178,9 @@ class TabletReaderHost(
             // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
             val reader = attachmentReader
             reader?.let {
-                runCatching { repository.importAnnotationsFromAttachment(bookId, it) }
-                    .getOrNull()?.let { attachmentEntries = it.entries }
+                runCatching {
+                    repository.importAnnotationsFromAttachment(bookId, it, bookSettingsStore)
+                }.getOrNull()?.let { attachmentEntries = it.entries }
             }
             val state = repository.readingState(bookId)
             if (!controller.open(bookId, state, reviewMode = initialReviewMode)) return@withContext null
@@ -594,10 +597,11 @@ class TabletReaderHost(
     }
 
     /**
-     * 读回核对（可行性分析 §3.2.1）：进章时核对导入笔记的区间；见 [ReaderHost.verifyChapterAnnotationPositions]。
+     * 读回核对（可行性分析 §3.2.1）：进章时按摘录核对导入笔记的区间；见 [ReaderHost.verifyChapterAnnotationPositions]。
      *
      * 投影空间被污染时一律不碰（偏移会算在别人的尺上）：审阅视图的痕迹字符、嵌入批注的
      * 批注字、本地修订下的渲染空间。章文本未就绪也不碰——本次不核对，下次进章再来。
+     * 摘录按去掉接缝空白的可见口径生成，接缝空白位由控制器读出后交给数据层。
      */
     override suspend fun verifyChapterAnnotationPositions(chapter: Int): Boolean {
         if (attachmentEntries.isEmpty()) return false
@@ -607,7 +611,9 @@ class TabletReaderHost(
         if (controller.noteEmbedOffsets(chapter).isNotEmpty()) return false
         if (repository.textRevisionsForChapter(bookId, chapter).isNotEmpty()) return false
         val text = controller.chapterText(chapter) ?: return false
-        return repository.verifyChapterAnnotationPositions(bookId, chapter, text, attachmentEntries)
+        return repository.verifyChapterAnnotationPositions(
+            bookId, chapter, text, attachmentEntries, controller.chapterTextSeamSpaces(chapter),
+        )
     }
 
     /**

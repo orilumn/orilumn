@@ -23,9 +23,20 @@ import orilumn.reader.ui.shelf.ShelfBookTagLink
 import orilumn.reader.ui.shelf.ShelfRepository
 import orilumn.reader.ui.shelf.ShelfTag
 import orilumn.reader.ui.shelf.ShelfSort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,6 +44,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okio.Path.Companion.toPath
 import java.io.File
+import java.sql.Connection
+import java.sql.DriverManager
 import java.util.Properties
 
 /** S33 前的书目索引行（JSON）：仅导入期读取，导入后删除文件（见 [DesktopShelfStore.load]）。 */
@@ -62,6 +75,9 @@ data class ThemePresetEntry(val label: String, val bg: String, val fg: String) {
 
 private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
+/** 跨进程书库变更轮询间隔：查一次 `PRAGMA data_version` 极轻，短间隔让远程导入尽快出现在书架。 */
+private const val EXTERNAL_DB_POLL_MS = 500L
+
 /**
  * 迁移脚本里 `ALTER TABLE ... ADD COLUMN` 加过的列（表 / 列名 / 补齐用的 DDL）。
  *
@@ -84,6 +100,13 @@ private val AddedColumns = listOf(
         "positionUnverified",
         "ALTER TABLE annotations ADD COLUMN positionUnverified INTEGER NOT NULL DEFAULT 0;",
     ),
+    AddedColumn("bookmarks", "uuid", "ALTER TABLE bookmarks ADD COLUMN uuid TEXT;"),
+    AddedColumn(
+        "bookmarks",
+        "updatedAt",
+        "ALTER TABLE bookmarks ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0;",
+    ),
+    AddedColumn("text_revisions", "uuid", "ALTER TABLE text_revisions ADD COLUMN uuid TEXT;"),
     // v26 的绑定补齐列（批注同步用）：漏登记时旧库盖章过头会撞「no column named libraryId」。
     AddedColumn("book_source_links", "libraryId", "ALTER TABLE book_source_links ADD COLUMN libraryId TEXT;"),
     AddedColumn("book_source_links", "remoteBookId", "ALTER TABLE book_source_links ADD COLUMN remoteBookId TEXT;"),
@@ -98,6 +121,11 @@ private val AddedColumns = listOf(
         "widthClass",
         "ALTER TABLE font_faces ADD COLUMN widthClass INTEGER NOT NULL DEFAULT 0;",
     ),
+    // v28 派生谱系列（27.sqm）：漏登记时旧库盖章过头会撞「no such column: books.sourceUid」。
+    AddedColumn("books", "sourceUid", "ALTER TABLE books ADD COLUMN sourceUid TEXT;"),
+    AddedColumn("books", "derivedFromUid", "ALTER TABLE books ADD COLUMN derivedFromUid TEXT;"),
+    AddedColumn("books", "revisionSetHash", "ALTER TABLE books ADD COLUMN revisionSetHash TEXT;"),
+    AddedColumn("books", "derivedFromBookId", "ALTER TABLE books ADD COLUMN derivedFromBookId INTEGER;"),
 )
 
 private data class AddedColumn(val table: String, val column: String, val ddl: String)
@@ -117,6 +145,59 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     private val mutex = Mutex()
     private var db: LibraryDb? = null
     private var fontLibrary: FontLibrary? = null
+
+    /**
+     * 跨进程书库变更信号：桌面网络服务在独立后台进程里写入同一份 `orilumn.db`，
+     * SQLDelight 的查询流只监听本进程连接，收不到那边的提交。这里单开一条连接轮询
+     * `PRAGMA data_version`（别的连接每次提交都会让它递增），有新提交就重订阅查询流。
+     * 只在书架等界面收集书目流时存活。
+     */
+    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val externalDbChanges: SharedFlow<Unit> by lazy {
+        flow {
+            var conn: Connection? = null
+            try {
+                var last: Long? = null
+                while (true) {
+                    try {
+                        if (conn == null) {
+                            conn = DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}")
+                        }
+                        val version = readDataVersion(conn!!)
+                        if (last == null) {
+                            last = version
+                            emit(Unit)
+                        } else if (version != last) {
+                            last = version
+                            emit(Unit)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        runCatching { conn?.close() }
+                        conn = null
+                    }
+                    delay(EXTERNAL_DB_POLL_MS)
+                }
+            } finally {
+                runCatching { conn?.close() }
+            }
+        }.shareIn(watchScope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0), replay = 1)
+    }
+
+    private fun readDataVersion(conn: Connection): Long =
+        conn.createStatement().use { st ->
+            st.executeQuery("PRAGMA data_version;").use { rs ->
+                if (rs.next()) rs.getLong(1) else 0L
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> refreshOnExternalDbChange(observe: () -> Flow<T>): Flow<T> =
+        externalDbChanges
+            .flatMapLatest { observe() }
+            .distinctUntilChanged()
 
     private fun requireDb(): LibraryDb = checkNotNull(db) { "DesktopShelfStore.load() 尚未调用" }
 
@@ -312,19 +393,25 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     }
 
     override fun books(sort: ShelfSort): Flow<List<ShelfBook>> =
-        requireDb().observeBooks(
-            when (sort) {
-                ShelfSort.Added -> BookSort.Added
-                ShelfSort.Read -> BookSort.Read
-                ShelfSort.Name -> BookSort.Name
-            },
-        ).map { list -> list.map { it.toShelf() } }
+        refreshOnExternalDbChange {
+            requireDb().observeBooks(
+                when (sort) {
+                    ShelfSort.Added -> BookSort.Added
+                    ShelfSort.Read -> BookSort.Read
+                    ShelfSort.Name -> BookSort.Name
+                },
+            ).map { list -> list.map { it.toShelf() } }
+        }
 
     override fun tags(): Flow<List<ShelfTag>> =
-        requireDb().observeBookTags().map { list -> list.map { it.toShelf() } }
+        refreshOnExternalDbChange {
+            requireDb().observeBookTags().map { list -> list.map { it.toShelf() } }
+        }
 
     override fun bookTagLinks(): Flow<List<ShelfBookTagLink>> =
-        requireDb().observeBookTagLinks().map { list -> list.map { it.toShelf() } }
+        refreshOnExternalDbChange {
+            requireDb().observeBookTagLinks().map { list -> list.map { it.toShelf() } }
+        }
 
     override suspend fun createTag(name: String): ShelfTag = requireDb().createBookTag(name).toShelf()
 
@@ -383,6 +470,17 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
             val id = library.addBook(title, author, filePath, coverPath, System.currentTimeMillis())
             checkNotNull(library.getBook(id))
         }
+
+    /** 整行更新书目（同一本书替换文件时沿用原记录 id 与进度/标签等关联）。 */
+    suspend fun updateBook(book: Book) = requireDb().updateBook(book)
+
+    suspend fun updateLineage(
+        id: Long,
+        sourceUid: String?,
+        derivedFromUid: String?,
+        derivedEditionId: String?,
+        derivedFromBookId: Long?,
+    ) = requireDb().updateLineage(id, sourceUid, derivedFromUid, derivedEditionId, derivedFromBookId)
 
     suspend fun updateCover(id: Long, coverPath: String) {
         val library = requireDb()
@@ -457,9 +555,23 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         requireDb().deletedAnnotationsForBook(bookId)
 
-    /** 书内笔记读回（P2）：开书查附件、合并写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
-    suspend fun importAnnotationsFromAttachment(bookId: Long, reader: EpubResourceReader): ParsedAnnotationAttachment? =
-        orilumn.reader.data.annotation.importAnnotationsFromAttachment(requireDb(), bookId, reader)
+    /** 书内附件读回（P2）：开书查附件、合并笔记/书签/修订/设置写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。合并阶段不做章投影。 */
+    suspend fun importAnnotationsFromAttachment(
+        bookId: Long,
+        reader: EpubResourceReader,
+        bookSettingsStore: orilumn.reader.data.settings.BookSettingsStore? = null,
+    ): ParsedAnnotationAttachment? =
+        orilumn.reader.data.annotation.importAnnotationsFromAttachment(
+            requireDb(), bookId, reader, bookSettingsStore,
+        )
+
+    /** 导入成功后立即合并书内附件；失败抛给调用方（导入照常保留，开书读回兜底重试）。 */
+    suspend fun importAnnotationsFromAttachmentAfterImport(
+        bookId: Long,
+        filePath: String,
+        settingsDir: String,
+    ): ParsedAnnotationAttachment? =
+        orilumn.reader.engine.epub.BookAttachmentImporter.importIntoBook(requireDb(), bookId, filePath, settingsDir)
 
     /** Calibre 批注导入（P4-4）：只读互通、绝不回写；source 供引擎侧定位（原书空间）。回落库条数，失败/无附件回 0。 */
     suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
@@ -485,8 +597,9 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         chapter: Int,
         chapterText: String,
         entries: List<ParsedAnnotationEntry>,
+        seamSpaceOffsets: IntArray = IntArray(0),
     ): Boolean = orilumn.reader.data.annotation.verifyChapterAnnotationPositions(
-        requireDb(), bookId, chapter, chapterText, entries,
+        requireDb(), bookId, chapter, chapterText, entries, seamSpaceOffsets,
     )
 
     // ---- 正文修订（与平板同一共享表；方案 §8.9 第 1 步） ----
@@ -519,6 +632,25 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         requireDb().addBookmark(bookmark)
 
     suspend fun deleteBookmark(id: Long) = requireDb().deleteBookmark(id)
+
+    // ---- 书签 / 修订读回（schema v27） ----
+
+    suspend fun deletedBookmarksForBook(bookId: Long) = requireDb().deletedBookmarksForBook(bookId)
+
+    suspend fun deletedRevisionsForBook(bookId: Long) = requireDb().deletedRevisionsForBook(bookId)
+
+    suspend fun recordImportedAttachment(bookId: Long, fingerprint: String) =
+        requireDb().recordImportedAttachment(bookId, fingerprint)
+
+    suspend fun applyBookmarkImport(
+        bookId: Long,
+        plan: orilumn.reader.data.annotation.BookmarkMergePlan,
+    ) = requireDb().applyBookmarkImport(bookId, plan)
+
+    suspend fun applyRevisionImport(
+        bookId: Long,
+        plan: orilumn.reader.data.annotation.RevisionMergePlan,
+    ) = requireDb().applyRevisionImport(bookId, plan)
 
     /** S32 `progress/{id}.json` 一次性导入，随后逐个删除旧文件。 */
     private suspend fun importLegacyProgressIfNeeded(library: LibraryDb) {
@@ -651,6 +783,9 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         addedAt = addedAt,
         coverRef = coverPath,
         readTime = readTime,
+        sourceUid = sourceUid,
+        derivedFromUid = derivedFromUid,
+        derivedEditionId = derivedEditionId,
     )
 
     private fun BookTag.toShelf(): ShelfTag = ShelfTag(id = id, name = name)

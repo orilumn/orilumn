@@ -15,6 +15,7 @@ import orilumn.reader.engine.skia.ImageCodec
 import orilumn.reader.io.Logger
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -130,7 +131,7 @@ class BookImporter(
                     ),
                 )
                 clearBookCaches(replacing.id)
-                if (replacing.filePath != target) runCatching { File(replacing.filePath).delete() }
+                // 旧文件不立即删除：开着的阅读页可能仍在从旧路径读章节；无主文件由下次启动清理。
                 deleteCover(replacing.coverPath)
                 replacing.id
             } else {
@@ -161,6 +162,7 @@ class BookImporter(
             if (coverPath != null) {
                 repository.getBook(id)?.let { repository.updateBook(it.copy(coverPath = coverPath)) }
             }
+            if (replacing != null) BookImportEvents.notifyBookReplaced(replacing.id)
             // 导入即建结构：全书 media-free 章节的块级联一次算出持久化（open/翻页/重排不再逐章级联）。
             // 后台 fire-and-forget；老书缺失由 open 首次触达补算补存（ensureMarkup→prepareLight 回调）。
             buildScope.launch {
@@ -180,6 +182,27 @@ class BookImporter(
             id
         }
     }
+    /**
+     * 启动时清理不再被书库引用的旧书文件（覆盖导入换下来的旧文件等）。
+     * 刚写入的文件留出一分钟窗口，避开导入进行中的新目标。
+     */
+    fun removeOrphanBookFiles(referencedPaths: Collection<String>, minAgeMillis: Long = 60_000L) {
+        val keep = referencedPaths.mapNotNull { path ->
+            runCatching { File(path).canonicalPath }.getOrNull()
+        }.toSet()
+        val cutoff = System.currentTimeMillis() - minAgeMillis
+        val dir = File(context.filesDir, "books")
+        dir.listFiles()?.forEach { file ->
+            if (!file.isFile || !file.name.endsWith(".epub") || file.lastModified() > cutoff) return@forEach
+            val path = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
+            if (path !in keep) {
+                runCatching { file.delete() }.onSuccess {
+                    Logger.w("Orilumn.Import", "orphan book removed ${file.name}")
+                }
+            }
+        }
+    }
+
     /** 替换同一本书后旧正文对应的结构 / 分页 / 单页快照缓存全部作废（按书 id 存储）。 */
     private fun clearBookCaches(bookId: Long) {
         for (relative in listOf("structure/book_$bookId", "pagination/book_$bookId", "page/book_$bookId")) {
@@ -301,3 +324,20 @@ data class ScannedBook(
     val title: String,
     val author: String?,
 )
+
+/** 同进程内书文件被覆盖导入替换后的通知；阅读页据此退出，避免继续使用被替换的旧文件。 */
+object BookImportEvents {
+    private val listeners = CopyOnWriteArrayList<(Long) -> Unit>()
+
+    fun addOnBookReplaced(listener: (Long) -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun removeOnBookReplaced(listener: (Long) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    fun notifyBookReplaced(bookId: Long) {
+        listeners.forEach { runCatching { it(bookId) } }
+    }
+}

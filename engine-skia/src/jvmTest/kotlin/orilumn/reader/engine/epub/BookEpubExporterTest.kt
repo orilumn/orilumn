@@ -22,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.zip.ZipEntry
@@ -201,6 +202,79 @@ class BookEpubExporterTest {
                 assertEquals(1000L, entry["createdAt"]!!.jsonPrimitive.content.toLong())
                 assertEquals(2000L, entry["updatedAt"]!!.jsonPrimitive.content.toLong())
                 assertEquals("无批注文字", null, entry["note"]!!.jsonPrimitive.contentOrNull)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `export replaces an attachment already present in the source`() {
+        val dir = Files.createTempDirectory("notes-epub").toFile()
+        try {
+            val base = makeBook(dir)
+            val source = File(dir, "source-with-attachment.epub")
+            assertTrue(
+                BookEpubExporter.export(
+                    base.absolutePath,
+                    source.absolutePath,
+                    annotations = listOf(annotation(0, 5, uuid = "old")),
+                ),
+            )
+            val output = File(dir, "out.epub")
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath,
+                    output.absolutePath,
+                    annotations = listOf(annotation(0, 5, uuid = "new")),
+                ),
+            )
+            ZipEpubResourceReader(output.absolutePath).use { reader ->
+                assertEquals(
+                    1,
+                    reader.entryNames().count { it.equals(ANNOTATION_ATTACHMENT_ENTRY, ignoreCase = true) },
+                )
+                val attachment = Json.parseToJsonElement(
+                    reader.readText(ANNOTATION_ATTACHMENT_ENTRY)!!,
+                ).jsonObject
+                val annotations = attachment["annotations"]!!.jsonArray
+                assertEquals(1, annotations.size)
+                assertEquals("new", annotations[0].jsonObject["uuid"]!!.jsonPrimitive.content)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `stream export replaces an attachment already present in the source`() {
+        val dir = Files.createTempDirectory("notes-epub").toFile()
+        try {
+            val base = makeBook(dir)
+            val source = File(dir, "source-with-attachment.epub")
+            assertTrue(
+                BookEpubExporter.export(
+                    base.absolutePath,
+                    source.absolutePath,
+                    annotations = listOf(annotation(0, 5, uuid = "old")),
+                ),
+            )
+            val chunks = ByteArrayOutputStream()
+            assertTrue(
+                BookEpubExporter.exportStreaming(
+                    source.absolutePath,
+                    { chunks.write(it) },
+                    annotations = listOf(annotation(0, 5, uuid = "new")),
+                ),
+            )
+            val output = File(dir, "out.epub").apply { writeBytes(chunks.toByteArray()) }
+            ZipEpubResourceReader(output.absolutePath).use { reader ->
+                val attachment = Json.parseToJsonElement(
+                    reader.readText(ANNOTATION_ATTACHMENT_ENTRY)!!,
+                ).jsonObject
+                val annotations = attachment["annotations"]!!.jsonArray
+                assertEquals(1, annotations.size)
+                assertEquals("new", annotations[0].jsonObject["uuid"]!!.jsonPrimitive.content)
             }
         } finally {
             dir.deleteRecursively()

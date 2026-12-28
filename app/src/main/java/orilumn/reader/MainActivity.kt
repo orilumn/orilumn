@@ -95,6 +95,10 @@ class MainActivity : ComponentActivity() {
         // S33/S34a/S34b：首启把 Room 书目/进度/字体导入 SQLDelight（后台；书架流来自新库，导入完成即推送）。
         lifecycleScope.launch(Dispatchers.IO) {
             AndroidDb.importBooksFromRoomIfNeeded(this@MainActivity)
+            // 覆盖导入换下来的旧书文件留到下次启动清理，避免删掉仍在被阅读页读取的路径。
+            runCatching {
+                importer.removeOrphanBookFiles(repository.allBooks().map { it.filePath })
+            }
             AndroidDb.importProgressFromRoomIfNeeded(this@MainActivity)
             AndroidDb.importFontsFromRoomIfNeeded(this@MainActivity)
             // 迁移 22→v23 配套：存量批注回填 uuid（幂等）。

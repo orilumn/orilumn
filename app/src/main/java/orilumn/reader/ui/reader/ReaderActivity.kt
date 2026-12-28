@@ -36,6 +36,7 @@ import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import orilumn.reader.data.book.BookImportEvents
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.annotation.Annotation
@@ -104,6 +105,18 @@ class ReaderActivity : ComponentActivity() {
 
     private var bookPath: String? = null
     private var bookId: Long = -1L
+
+    /** 覆盖导入替换了当前书文件时退出本页；回到书架后再开书会使用新文件与已合并的附件。 */
+    private val onBookReplaced: (Long) -> Unit = { replacedId ->
+        if (replacedId == bookId) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    Logger.w(TAG, "book replaced -> close reader bookId=$bookId")
+                    finish()
+                }
+            }
+        }
+    }
 
     private lateinit var repository: BookRepository
     private lateinit var settingsStore: ReaderSettingsStore
@@ -241,6 +254,7 @@ class ReaderActivity : ComponentActivity() {
         orilumn.reader.engine.CrashLog.install(filesDir)
         bookPath = intent?.getStringExtra(EXTRA_BOOK_PATH)
         bookId = intent?.getLongExtra(EXTRA_BOOK_ID, -1L) ?: -1L
+        BookImportEvents.addOnBookReplaced(onBookReplaced)
         repository = AndroidDb.repository(this)
         // 直启阅读页时同样确保 Room 书目/进度/字体已导入（通常书架已做，此处为兜底）。
         lifecycleScope.launch(Dispatchers.IO) {
@@ -1348,6 +1362,7 @@ class ReaderActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        BookImportEvents.removeOnBookReplaced(onBookReplaced)
         // 退出收口：最后定位的 finalize + 落盘（ReaderScreen 已防抖，这里兜底）。
         val host = tabletHost
         val p = currentPos

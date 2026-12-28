@@ -212,7 +212,7 @@ class AndroidFileManagerHost(
                             }
                             if (replace) {
                                 matches.filter { it.id != target?.id }.forEach { old ->
-                                    runCatching { File(old.filePath).delete() }
+                                    // 旧文件由下次启动的孤儿清理删除，避免误删仍在阅读页打开的路径。
                                     BookImporter.deleteCover(old.coverPath)
                                     repository.removeBook(old)
                                     existing.remove(old)

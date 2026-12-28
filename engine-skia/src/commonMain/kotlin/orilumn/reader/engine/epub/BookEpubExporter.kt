@@ -78,6 +78,7 @@ object BookEpubExporter {
                     settings, revisions, revisionRemoved,
                     bake = bake,
                 )
+                val attachmentNormalized = reader.normalizePath(ANNOTATION_ATTACHMENT_ENTRY)
                 if (bake) {
                     val baked = bakeChapters(reader, book, revisions)
                     val marker = derivedMarkerXml(book.uid, revisions, derivedAtMillis)
@@ -85,6 +86,7 @@ object BookEpubExporter {
                         reader, outputPath,
                         replacement = { normalizedName, _ ->
                             when {
+                                normalizedName == attachmentNormalized -> attachment
                                 baked.containsKey(normalizedName) -> baked[normalizedName]
                                 normalizedName.endsWith(".opf", ignoreCase = true) ->
                                     injectDerivedMarker(reader, normalizedName, marker)
@@ -94,7 +96,14 @@ object BookEpubExporter {
                         additions = mapOf(ANNOTATION_ATTACHMENT_ENTRY to attachment),
                     )
                 } else {
-                    EpubZipWriter.write(reader, outputPath, additions = mapOf(ANNOTATION_ATTACHMENT_ENTRY to attachment))
+                    EpubZipWriter.write(
+                        reader,
+                        outputPath,
+                        replacement = { normalizedName, _ ->
+                            if (normalizedName == attachmentNormalized) attachment else null
+                        },
+                        additions = mapOf(ANNOTATION_ATTACHMENT_ENTRY to attachment),
+                    )
                 }
                 true
             }
@@ -173,18 +182,38 @@ object BookEpubExporter {
         return runCatching {
             ZipEpubResourceReader(sourcePath).use { reader ->
                 val book = EpubParser().parse(reader)
-                EpubZipWriter.writeStreaming(
-                    reader,
-                    emit,
-                    additions = {
-                        mapOf(
-                            ANNOTATION_ATTACHMENT_ENTRY to buildAttachment(
-                                sourcePath, book, annotations, removed, bookmarks, bookmarkRemoved,
-                                settings, revisions, revisionRemoved,
-                            ),
-                        )
-                    },
-                )
+                val attachmentNormalized = reader.normalizePath(ANNOTATION_ATTACHMENT_ENTRY)
+                val hasAttachment = reader.entryNames().any {
+                    reader.normalizePath(it) == attachmentNormalized
+                }
+                if (hasAttachment) {
+                    // 原包已有附件：必须走替换通道覆盖旧附件，additions 对同名条目会跳过。
+                    val attachment = buildAttachment(
+                        sourcePath, book, annotations, removed, bookmarks, bookmarkRemoved,
+                        settings, revisions, revisionRemoved,
+                    )
+                    EpubZipWriter.writeStreaming(
+                        reader,
+                        emit,
+                        replacement = { normalizedName, _ ->
+                            if (normalizedName == attachmentNormalized) attachment else null
+                        },
+                        additions = { emptyMap() },
+                    )
+                } else {
+                    EpubZipWriter.writeStreaming(
+                        reader,
+                        emit,
+                        additions = {
+                            mapOf(
+                                ANNOTATION_ATTACHMENT_ENTRY to buildAttachment(
+                                    sourcePath, book, annotations, removed, bookmarks, bookmarkRemoved,
+                                    settings, revisions, revisionRemoved,
+                                ),
+                            )
+                        },
+                    )
+                }
             }
             true
         }.getOrElse {

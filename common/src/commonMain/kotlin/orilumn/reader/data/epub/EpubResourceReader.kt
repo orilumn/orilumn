@@ -1,11 +1,13 @@
 package orilumn.reader.data.epub
 
 import okio.FileSystem
+import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
 import okio.buffer
 import okio.openZip
 import okio.use
+import orilumn.reader.io.Logger
 
 /**
  * Abstract EPUB resource reader, hiding the underlying access method (zip / directory / network etc.).
@@ -86,17 +88,79 @@ class ZipEpubResourceReader(path: String) : EpubResourceReader {
     /** 书文件路径（[identity] 用；也保留给日志）。 */
     private val filePath: String = path
 
+    /** 修过 extra 的临时副本；[close] 时删除。正常 ZIP 为 null，不产生任何拷贝。 */
+    private var repairedPath: Path? = null
+    private var repairTried = false
+
     /** Read-only file system view over the zip archive (JVM/Android both include the zip variant). */
-    private val zip: FileSystem = FileSystem.SYSTEM.openZip(path.toPath())
+    private var zip: FileSystem = run {
+        val source = path.toPath()
+        try {
+            FileSystem.SYSTEM.openZip(source)
+        } catch (e: IOException) {
+            val repaired = repairZipExtrasToTemp(source)
+            if (repaired == null) {
+                throw e
+            }
+            repairedPath = repaired
+            repairTried = true
+            try {
+                FileSystem.SYSTEM.openZip(repaired)
+            } catch (t: Throwable) {
+                runCatching { FileSystem.SYSTEM.delete(repaired) }
+                throw e
+            }
+        }
+    }
 
     private val root: Path = "/".toPath()
+
+    /** 解压库因畸形 extra 报 bad zip 时，换一份修过 extra 的临时副本重试一次。 */
+    private fun reopenRepaired(): Boolean {
+        if (repairTried) return false
+        repairTried = true
+        val repaired = repairZipExtrasToTemp(filePath.toPath()) ?: return false
+        return try {
+            zip = FileSystem.SYSTEM.openZip(repaired)
+            repairedPath = repaired
+            Logger.w("Orilumn.EPUB", "zip extra repaired: $filePath")
+            true
+        } catch (e: IOException) {
+            runCatching { FileSystem.SYSTEM.delete(repaired) }
+            false
+        }
+    }
+
+    private fun readEntry(entry: Path): ByteArray =
+        zip.source(entry).buffer().use { it.readByteArray() }
+
+    private fun readEntryTolerant(entry: Path): ByteArray =
+        try {
+            readEntry(entry)
+        } catch (e: IOException) {
+            if (reopenRepaired()) readEntry(entry) else throw e
+        }
+
+    private fun metadataTolerant(entry: Path) =
+        try {
+            zip.metadataOrNull(entry)
+        } catch (e: IOException) {
+            if (reopenRepaired()) zip.metadataOrNull(entry) else throw e
+        }
+
+    override fun close() {
+        repairedPath?.let { p ->
+            repairedPath = null
+            runCatching { FileSystem.SYSTEM.delete(p) }
+        }
+    }
 
     /** Normalized (lowercase) path → real entry. The key to case-insensitive lookup. */
     private val normalized: Map<String, Path> by lazy {
         val m = HashMap<String, Path>()
         // listRecursively yields every entry plus synthesized parent directories; keep plain files only.
         zip.listRecursively(root).forEach { p ->
-            if (zip.metadataOrNull(p)?.isDirectory != true) {
+            if (metadataTolerant(p)?.isDirectory != true) {
                 m[normalizePath(p.toString())] = p
             }
         }
@@ -128,13 +192,15 @@ class ZipEpubResourceReader(path: String) : EpubResourceReader {
     override fun readBytes(path: String): ByteArray? {
         readDirect(path)?.let { return it }
         val entry = normalized[normalizePath(path)] ?: return null
-        return zip.source(entry).buffer().use { it.readByteArray() }
+        return readEntryTolerant(entry)
     }
 
     /** 按原样读条目；不存在或读不出来（含目录条目）回 null，不碰 [normalized]。 */
     private fun readDirect(path: String): ByteArray? {
         val entry = directEntryPath(path) ?: return null
-        return runCatching { zip.source(entry).buffer().use { it.readByteArray() } }.getOrNull()
+        val meta = runCatching { metadataTolerant(entry) }.getOrNull() ?: return null
+        if (meta.isDirectory) return null
+        return runCatching { readEntryTolerant(entry) }.getOrNull()
     }
 
     private fun directEntryPath(path: String): Path? {
@@ -144,10 +210,10 @@ class ZipEpubResourceReader(path: String) : EpubResourceReader {
 
     override fun lastModifiedAtMillis(path: String): Long? {
         directEntryPath(path)?.let { direct ->
-            runCatching { zip.metadataOrNull(direct) }.getOrNull()
+            runCatching { metadataTolerant(direct) }.getOrNull()
                 ?.let { return it.lastModifiedAtMillis }
         }
         val entry = normalized[normalizePath(path)] ?: return null
-        return runCatching { zip.metadataOrNull(entry)?.lastModifiedAtMillis }.getOrNull()
+        return runCatching { metadataTolerant(entry)?.lastModifiedAtMillis }.getOrNull()
     }
 }

@@ -25,8 +25,6 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import kotlin.math.roundToInt
 
 /**
@@ -287,14 +285,16 @@ internal fun epubContentMatches(a: File, b: File): Boolean {
         .getOrDefault(false)
 }
 
-/** 解出 EPUB 成员（名 → 解压后字节），跳过目录项与 [EPUB_VOLATILE_MEMBER]。 */
+/**
+ * 解出 EPUB 成员（名 → 解压后字节），跳过目录项与 [EPUB_VOLATILE_MEMBER]。
+ * 复用共享 [ZipEpubResourceReader]（okio），与解析共用同一套容错，不另起解压实现。
+ */
 private fun epubMembers(f: File): Map<String, ByteArray> {
     val out = HashMap<String, ByteArray>()
-    ZipInputStream(f.inputStream().buffered()).use { z ->
-        while (true) {
-            val e: ZipEntry = z.nextEntry ?: break
-            if (e.isDirectory || e.name == EPUB_VOLATILE_MEMBER) continue
-            out[e.name] = z.readBytes()
+    ZipEpubResourceReader(f.absolutePath).use { reader ->
+        for (name in reader.entryNames()) {
+            if (name == EPUB_VOLATILE_MEMBER) continue
+            out[name] = reader.readBytes(name) ?: error("EPUB member unreadable: $name")
         }
     }
     return out

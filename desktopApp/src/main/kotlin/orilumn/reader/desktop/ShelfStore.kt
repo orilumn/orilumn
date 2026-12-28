@@ -105,6 +105,11 @@ private val AddedColumns = listOf(
         "widthClass",
         "ALTER TABLE font_faces ADD COLUMN widthClass INTEGER NOT NULL DEFAULT 0;",
     ),
+    // v28 派生谱系列（27.sqm）：漏登记时旧库盖章过头会撞「no such column: books.sourceUid」。
+    AddedColumn("books", "sourceUid", "ALTER TABLE books ADD COLUMN sourceUid TEXT;"),
+    AddedColumn("books", "derivedFromUid", "ALTER TABLE books ADD COLUMN derivedFromUid TEXT;"),
+    AddedColumn("books", "revisionSetHash", "ALTER TABLE books ADD COLUMN revisionSetHash TEXT;"),
+    AddedColumn("books", "derivedFromBookId", "ALTER TABLE books ADD COLUMN derivedFromBookId INTEGER;"),
 )
 
 private data class AddedColumn(val table: String, val column: String, val ddl: String)

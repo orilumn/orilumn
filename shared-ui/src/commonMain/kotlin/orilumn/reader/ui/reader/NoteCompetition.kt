@@ -69,6 +69,7 @@ internal fun packNoteRegion(
     claims: List<NoteRegionClaim>,
     metrics: NoteMetrics,
     blockers: List<NoteSlotCandidate> = emptyList(),
+    pinned: Set<Long> = emptySet(),
 ): List<NoteSlotCandidate> {
     val area = region.rect
     if (claims.isEmpty() || area.width <= 0f || area.height <= 0f) return emptyList()
@@ -83,7 +84,7 @@ internal fun packNoteRegion(
     var best: List<PackedClaim>? = null
     var bestKey: List<Long>? = null
     for (order in orders) {
-        val packed = tryPackOrder(region, order, metrics, blockers)
+        val packed = tryPackOrder(region, order, metrics, blockers, pinned)
         val key = order.map { it.annotationId }
         if (best == null || arrangementBetter(
                 packed, best, priorityOrdered, sourceKey, key, bestKey.orEmpty(), fitting.size,
@@ -268,11 +269,17 @@ private fun tryPackOrder(
     order: List<NoteRegionClaim>,
     metrics: NoteMetrics,
     blockers: List<NoteSlotCandidate>,
+    pinned: Set<Long>,
 ): List<PackedClaim> {
     val area = region.rect
     val axis = packAxis(region)
     val placed = ArrayList<PackedClaim>(order.size)
+    // 已落位的框钉在自己的位置上：后来者只能围着它们找位置，不能把它们挤走。
     for (claim in order) {
+        if (claim.annotationId in pinned) placed += PackedClaim(claim, claim.candidate)
+    }
+    for (claim in order) {
+        if (claim.annotationId in pinned) continue
         var rect = legalize(claim.candidate.rect, claim.candidate, area, metrics) ?: continue
         // 已落位框占着的位置不能靠平移绕开：候选被占就丢掉，调用方会沿候选链重选。
         if (blockers.any { conflicts(rect, claim.candidate, it, metrics) }) continue
@@ -450,6 +457,37 @@ internal fun assignNoteSlots(
             }
             val region = sharedRegionFor(candidates, regions)
             val claims = ids.map { id -> claimOf(byId[id], front.getValue(id)) }
+            // 同一片空白区里已经落位的框：和本组一起按 §4.1 重新排，而不是当成挡路框
+            // 直接淘汰候选（真机 ch=373：id=203 第 3 个候选到 region=31 时 id=204 已落位，
+            // 两条能并排放下、留 1rem 通道，必须让 id=203 落回右下角位）。
+            val regionIds = ids.mapNotNull { id ->
+                front.getValue(id).takeIf { !it.expanded }?.regionId
+            }.toSet()
+            val residents = placed.entries.filter { (id, slot) ->
+                id !in ids && !slot.expanded && slot.regionId in regionIds
+            }
+            if (residents.isNotEmpty()) {
+                val residentIds = residents.mapTo(HashSet(residents.size)) { it.key }
+                val residentClaims = residents.map { (id, slot) -> claimOf(byId[id], slot) }
+                val otherBlockers = placed.values.filter { it.annotationId !in residentIds }
+                val packedAll = packNoteRegion(
+                    region,
+                    claims + residentClaims,
+                    metrics,
+                    otherBlockers,
+                    pinned = residentIds,
+                )
+                val wonAll = packedAll.mapTo(HashSet(packedAll.size)) { it.annotationId }
+                for (winner in packedAll) {
+                    placed[winner.annotationId] = winner
+                    if (winner.annotationId !in residentIds) pending.remove(winner.annotationId)
+                }
+                for (id in ids) {
+                    if (id in wonAll) continue
+                    chain.getValue(id).removeFirst()
+                }
+                continue
+            }
             val winners = packNoteRegion(region, claims, metrics, placed.values.toList())
             val won = winners.mapTo(HashSet(winners.size)) { it.annotationId }
             for (winner in winners) {

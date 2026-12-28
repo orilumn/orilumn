@@ -698,6 +698,76 @@ class NoteCompetitionTest {
     }
 
     @Test
+    fun `同一片空白区里已落位的框和后来轮到同区的批注一起排，不被当成已占直接淘汰`() {
+        // 真机 ch=373：id=204「批注位置」第一轮落在 region=31 的 RIGHT/SIDE (659.9,...)，
+        // id=203「这是排比句吧？」走到第 3 个候选 BELOW_RIGHT/ADJACENT 时才进同一片空白区。
+        // 两条能并排放下（203 在 204 右侧留 1rem 引线通道），必须一起排，不能因为 204 已落位
+        // 就把 203 这个候选删掉、把它推到下方隔行位。
+        val r31 = region(id = 0, rect = Rect(635f, 1116f, 990f, 1158f), lineIndex = 23)
+        val r33 = region(id = 1, rect = Rect(646.5f, 1155f, 990f, 1209f), lineIndex = 24)
+        val tiny = region(id = 2, rect = Rect(0f, 0f, 10f, 10f))
+        val first203 = candidate(
+            203L,
+            Rect(0f, 0f, 50f, 20f),
+            side = NoteSide.ABOVE,
+            regionId = 2,
+        )
+        val corner203 = candidate(
+            203L,
+            Rect(659.9f, 1124.4f, 839.3f, 1157.5f),
+            side = NoteSide.BELOW_RIGHT,
+            regionId = 0,
+        )
+        val next203 = candidate(
+            203L,
+            Rect(646.5f, 1166.4f, 825.9f, 1199.5f),
+            side = NoteSide.BELOW,
+            regionId = 1,
+        )
+        val right204 = candidate(
+            204L,
+            Rect(659.9f, 1124.4f, 773.7f, 1157.5f),
+            side = NoteSide.RIGHT,
+            regionId = 0,
+        )
+        val notes = listOf(
+            NoteInk(
+                annotationId = 203L,
+                text = "这是排比句吧？",
+                argb = 0,
+                rects = listOf(Rect(415.1f, 1074f, 813.1f, 1116f)),
+            ),
+            NoteInk(
+                annotationId = 204L,
+                text = "批注位置",
+                argb = 0,
+                rects = listOf(Rect(551f, 1116f, 635f, 1158f)),
+            ),
+        )
+        val placed = assignNoteSlots(
+            notes,
+            mapOf(
+                203L to listOf(first203, corner203, next203),
+                204L to listOf(right204),
+            ),
+            listOf(r31, r33, tiny),
+            metrics,
+        )
+        assertEquals(setOf(203L, 204L), placed.keys)
+        assertEquals("已落位的 204 留在原位", right204.rect, placed.getValue(204L).rect)
+        assertEquals("203 留在同一片空白区的右下角位", 0, placed.getValue(203L).regionId)
+        val rect203 = placed.getValue(203L).rect
+        assertEquals(
+            "203 贴在 204 右侧并保留 1rem 引线通道",
+            right204.rect.right + metrics.preferredMargin,
+            rect203.left,
+            0.01f,
+        )
+        assertEquals(corner203.rect.top, rect203.top, 0.01f)
+        assertTrue("203 不出区：$rect203", rect203.right <= r31.rect.right + 0.01f)
+    }
+
+    @Test
     fun `第一格竞争不过就删掉它，后面的候选依次顶上来`() {
         // 旧做法里「输的那条」只是把游标往前挪，位置让出来时回不去（真机 ch=373「这是排比句吧？」
         // 被顶到页边距）。新规则：输掉就把第一格从自己的链里删掉，后面的依次顶上来，

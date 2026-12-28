@@ -467,15 +467,14 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         requireDb().deletedAnnotationsForBook(bookId)
 
-    /** 书内附件读回（P2）：开书查附件、合并笔记/书签/修订/设置写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
+    /** 书内附件读回（P2）：开书查附件、合并笔记/书签/修订/设置写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。合并阶段不做章投影。 */
     suspend fun importAnnotationsFromAttachment(
         bookId: Long,
         reader: EpubResourceReader,
-        chapterFingerprint: (Int) -> String? = { null },
         bookSettingsStore: orilumn.reader.data.settings.BookSettingsStore? = null,
     ): ParsedAnnotationAttachment? =
         orilumn.reader.data.annotation.importAnnotationsFromAttachment(
-            requireDb(), bookId, reader, chapterFingerprint, bookSettingsStore,
+            requireDb(), bookId, reader, bookSettingsStore,
         )
 
     /** 导入成功后立即合并书内附件；失败抛给调用方（导入照常保留，开书读回兜底重试）。 */
@@ -510,8 +509,9 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         chapter: Int,
         chapterText: String,
         entries: List<ParsedAnnotationEntry>,
+        seamSpaceOffsets: IntArray = IntArray(0),
     ): Boolean = orilumn.reader.data.annotation.verifyChapterAnnotationPositions(
-        requireDb(), bookId, chapter, chapterText, entries,
+        requireDb(), bookId, chapter, chapterText, entries, seamSpaceOffsets,
     )
 
     // ---- 正文修订（与平板同一共享表；方案 §8.9 第 1 步） ----

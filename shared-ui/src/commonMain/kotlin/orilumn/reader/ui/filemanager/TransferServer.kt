@@ -81,6 +81,7 @@ fun FileManagerHost.createTransferServer(
                     .map { TransferFile(it.id, it.fileName, it.sizeBytes) }
             },
             readDownload = { id -> sourcePath(request, id) },
+            streamDownload = { id, emit -> streamSource(request, id, emit) },
             listLibrary = {
                 libraryItems(kind).map {
                     TransferItem(

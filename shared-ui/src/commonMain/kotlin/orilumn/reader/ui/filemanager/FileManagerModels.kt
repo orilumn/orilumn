@@ -1,6 +1,9 @@
 package orilumn.reader.ui.filemanager
 
 import androidx.compose.ui.graphics.ImageBitmap
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import okio.buffer
 
 /** 本次调用的方向：由入口锁定，文件管理器内不可切换。 */
 enum class FileManagerMode {
@@ -235,6 +238,32 @@ interface FileManagerHost {
      * 返回 null 表示条目已不存在或不属于本次导出范围。
      */
     suspend fun sourcePath(request: FileManagerRequest, sourceId: String): String?
+
+    /**
+     * 流式写出下载内容：按块交给 [emit]，不必先落一份完整文件。
+     * 默认把 [sourcePath] 指向的产品按块读出；需要边打包边发的宿主（如书籍导出）可覆写。
+     */
+    suspend fun streamSource(
+        request: FileManagerRequest,
+        sourceId: String,
+        emit: (ByteArray) -> Unit,
+    ): Boolean {
+        val path = sourcePath(request, sourceId) ?: return false
+        val source = runCatching { FileSystem.SYSTEM.source(path.toPath()).buffer() }.getOrNull() ?: return false
+        try {
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val n = source.read(buf)
+                if (n < 0) break
+                if (n > 0) emit(buf.copyOf(n))
+            }
+        } catch (e: Exception) {
+            return false
+        } finally {
+            runCatching { source.close() }
+        }
+        return true
+    }
 
     /**
      * 浏览真实文件系统所需的权限是否尚未获得；桌面恒为 false。

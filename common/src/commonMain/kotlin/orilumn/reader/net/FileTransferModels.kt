@@ -70,6 +70,8 @@ class TransferScope(
     /** 可下载条目；用于 `/download` 校验 id 与取文件名。 */
     val listDownloads: suspend () -> List<TransferFile> = { emptyList() },
     val readDownload: suspend (String) -> String? = { null },
+    /** 流式下载：按块发出内容，返回 false 表示条目不存在或失败；null 时退回 [readDownload]。 */
+    val streamDownload: (suspend (id: String, emit: (ByteArray) -> Unit) -> Boolean)? = null,
     val inspectUploads: suspend (List<String>, (Int, Int) -> Unit) -> List<TransferInspectItem> =
         { _, _ -> emptyList() },
     val importUploads: suspend (List<String>, List<String>, (Int, Int) -> Unit) -> TransferImportResult =

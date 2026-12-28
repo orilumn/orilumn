@@ -8,7 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 书签读回合并 A 方案单测：uuid + 时间新者胜、墓碑传播/防复活、章指纹整章校验。 */
+/** 书签读回合并 A 方案单测：uuid + 时间新者胜、墓碑传播/防复活、不因章指纹整章跳过。 */
 class BookmarkMergeTest {
 
     private fun local(
@@ -58,7 +58,6 @@ class BookmarkMergeTest {
             listOf(local()),
             listOf(entry(updatedAt = 300)),
             bookId = 7,
-            chapterFingerprint = { "fp0" },
         )
         assertTrue(plan.inserts.isEmpty())
         assertTrue(plan.deletes.isEmpty())
@@ -77,7 +76,6 @@ class BookmarkMergeTest {
             listOf(local(updatedAt = 300)),
             listOf(entry(updatedAt = 200)),
             bookId = 7,
-            chapterFingerprint = { "fp0" },
         )
         assertTrue(newerLocal.updates.isEmpty())
         assertTrue(newerLocal.inserts.isEmpty())
@@ -86,7 +84,6 @@ class BookmarkMergeTest {
             listOf(local(updatedAt = 200)),
             listOf(entry(updatedAt = 200)),
             bookId = 7,
-            chapterFingerprint = { "fp0" },
         )
         assertTrue(equal.updates.isEmpty())
     }
@@ -97,7 +94,6 @@ class BookmarkMergeTest {
             listOf(local(uuid = "local-only")),
             listOf(entry(uuid = "new", updatedAt = 300)),
             bookId = 7,
-            chapterFingerprint = { "fp0" },
         )
         assertEquals("new", plan.inserts.single().uuid)
         assertEquals(7L, plan.inserts.single().bookId)
@@ -126,7 +122,6 @@ class BookmarkMergeTest {
             listOf(entry(uuid = "b1", updatedAt = 100)),
             bookId = 7,
             deleted = listOf(DeletedBookmark("b1", 7, 100)),
-            chapterFingerprint = { "fp0" },
         )
         assertTrue(blocked.inserts.isEmpty())
 
@@ -135,13 +130,12 @@ class BookmarkMergeTest {
             listOf(entry(uuid = "b1", updatedAt = 200)),
             bookId = 7,
             deleted = listOf(DeletedBookmark("b1", 7, 100)),
-            chapterFingerprint = { "fp0" },
         )
         assertEquals("b1", allowed.inserts.single().uuid)
     }
 
     @Test
-    fun `chapter fingerprint mismatch skips the whole chapter`() {
+    fun `chapter fingerprint mismatch no longer skips bookmarks`() {
         val plan = mergeBookmarkAttachment(
             emptyList(),
             listOf(
@@ -149,35 +143,37 @@ class BookmarkMergeTest {
                 entry(uuid = "bad", chapter = 1, fingerprint = "stale"),
             ),
             bookId = 7,
-            chapterFingerprint = { ch ->
-                when (ch) {
-                    0 -> "fp0"
-                    1 -> "current-fp1"
-                    else -> null
-                }
-            },
         )
-        assertEquals(listOf("ok"), plan.inserts.map { it.uuid })
+        assertEquals(listOf("ok", "bad"), plan.inserts.map { it.uuid })
     }
 
     @Test
-    fun `missing chapter fingerprint skips that chapter`() {
+    fun `new attachment without chapter fingerprints inserts updates and applies tombstones`() {
         val plan = mergeBookmarkAttachment(
-            emptyList(),
-            listOf(entry(uuid = "b1", chapter = 3, fingerprint = "fp3")),
+            local = listOf(
+                local(id = 1, uuid = "b1", updatedAt = 100, start = 1, end = 4),
+                local(id = 2, uuid = "b-del", updatedAt = 100, start = 1, end = 4),
+            ),
+            entries = listOf(
+                entry(uuid = "b1", updatedAt = 300, start = 2, end = 5, fingerprint = ""),
+                entry(uuid = "b-new", updatedAt = 300, fingerprint = ""),
+            ),
             bookId = 7,
-            chapterFingerprint = { null },
+            tombstones = listOf(ParsedAnnotationTombstone("b-del", 200)),
         )
-        assertTrue(plan.inserts.isEmpty())
+        assertEquals(listOf("b-new"), plan.inserts.map { it.uuid })
+        assertEquals(listOf("b1"), plan.updates.map { it.uuid })
+        assertEquals(2, plan.updates.single().charStart)
+        assertEquals(5, plan.updates.single().charEnd)
+        assertEquals(listOf("b-del"), plan.deletes.map { it.uuid })
     }
 
     @Test
-    fun `uuidless entries are inserted when chapter fingerprint matches`() {
+    fun `uuidless entries are inserted too`() {
         val plan = mergeBookmarkAttachment(
             emptyList(),
-            listOf(entry(uuid = null, updatedAt = 300)),
+            listOf(entry(uuid = null, updatedAt = 300, fingerprint = "")),
             bookId = 7,
-            chapterFingerprint = { "fp0" },
         )
         assertEquals(1, plan.inserts.size)
         assertEquals(null, plan.inserts.single().uuid)

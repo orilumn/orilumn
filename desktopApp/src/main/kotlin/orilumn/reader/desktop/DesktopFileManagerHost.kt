@@ -412,54 +412,19 @@ class DesktopFileManagerHost(
         id: Long,
         original: String,
     ): String? = withContext(Dispatchers.IO) {
-        val annotations: List<Annotation>
-        val removed: List<DeletedAnnotation>
-        val bookmarks: List<Bookmark>
-        val bookmarkRemoved: List<DeletedBookmark>
-        val revisions: List<TextRevision>
-        val revisionRemoved: List<DeletedRevision>
-        val settings: BookSettings?
-        try {
-            annotations = if (request.includeNotes) store.annotationsForBook(id) else emptyList()
-            removed = if (request.includeNotes) store.deletedAnnotationsForBook(id) else emptyList()
-            bookmarks = if (request.includeBookmarks) store.bookmarksForBook(id) else emptyList()
-            bookmarkRemoved = if (request.includeBookmarks) {
-                store.deletedBookmarksForBook(id)
-            } else {
-                emptyList()
-            }
-            revisions = if (request.includeRevisions) store.textRevisionsForBook(id) else emptyList()
-            revisionRemoved = if (request.includeRevisions) {
-                store.deletedRevisionsForBook(id)
-            } else {
-                emptyList()
-            }
-            settings = if (request.includeBookSettings) {
-                BookSettingsStore(DesktopPaths.settingsDir.absolutePath).load(id)
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            Logger.w("Orilumn.Export", "读取导出内容失败 book=$id ${e::class.simpleName}")
-            return@withContext original
-        }
-        if (annotations.isEmpty() && removed.isEmpty() && bookmarks.isEmpty() &&
-            bookmarkRemoved.isEmpty() && revisions.isEmpty() && revisionRemoved.isEmpty() &&
-            (settings == null || settings.isEmpty)
-        ) {
-            return@withContext original
-        }
+        val payload = loadExportPayload(request, id) ?: return@withContext original
+        if (payload.isEmpty) return@withContext original
         val output = exportTempPath(id)
         if (BookEpubExporter.export(
                 original,
                 output,
-                annotations,
-                removed,
-                bookmarks,
-                bookmarkRemoved,
-                settings,
-                revisions,
-                revisionRemoved,
+                payload.annotations,
+                payload.removed,
+                payload.bookmarks,
+                payload.bookmarkRemoved,
+                payload.settings,
+                payload.revisions,
+                payload.revisionRemoved,
             )
         ) {
             output
@@ -467,6 +432,104 @@ class DesktopFileManagerHost(
             runCatching { File(output).delete() }
             original
         }
+    }
+
+    private data class ExportPayload(
+        val annotations: List<Annotation>,
+        val removed: List<DeletedAnnotation>,
+        val bookmarks: List<Bookmark>,
+        val bookmarkRemoved: List<DeletedBookmark>,
+        val revisions: List<TextRevision>,
+        val revisionRemoved: List<DeletedRevision>,
+        val settings: BookSettings?,
+    ) {
+        val isEmpty: Boolean
+            get() = annotations.isEmpty() && removed.isEmpty() && bookmarks.isEmpty() &&
+                bookmarkRemoved.isEmpty() && revisions.isEmpty() && revisionRemoved.isEmpty() &&
+                (settings == null || settings.isEmpty)
+    }
+
+    private suspend fun loadExportPayload(request: FileManagerRequest, id: Long): ExportPayload? = try {
+        ExportPayload(
+            annotations = if (request.includeNotes) store.annotationsForBook(id) else emptyList(),
+            removed = if (request.includeNotes) store.deletedAnnotationsForBook(id) else emptyList(),
+            bookmarks = if (request.includeBookmarks) store.bookmarksForBook(id) else emptyList(),
+            bookmarkRemoved = if (request.includeBookmarks) {
+                store.deletedBookmarksForBook(id)
+            } else {
+                emptyList()
+            },
+            revisions = if (request.includeRevisions) store.textRevisionsForBook(id) else emptyList(),
+            revisionRemoved = if (request.includeRevisions) {
+                store.deletedRevisionsForBook(id)
+            } else {
+                emptyList()
+            },
+            settings = if (request.includeBookSettings) {
+                BookSettingsStore(DesktopPaths.settingsDir.absolutePath).load(id)
+            } else {
+                null
+            },
+        )
+    } catch (e: Exception) {
+        Logger.w("Orilumn.Export", "读取导出内容失败 book=$id ${e::class.simpleName}")
+        null
+    }
+
+    override suspend fun streamSource(
+        request: FileManagerRequest,
+        sourceId: String,
+        emit: (ByteArray) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
+        when (request.kind) {
+            FileManagerKind.Book -> {
+                val id = sourceId.toLongOrNull() ?: return@withContext false
+                val book = store.allBooks().firstOrNull { it.id == id } ?: return@withContext false
+                val original = book.filePath.takeIf { File(it).isFile } ?: return@withContext false
+                val payload = loadExportPayload(request, id)
+                if (payload == null || payload.isEmpty) return@withContext streamFile(original, emit)
+                var emitted = false
+                val ok = BookEpubExporter.exportStreaming(
+                    original,
+                    { chunk ->
+                        emitted = true
+                        emit(chunk)
+                    },
+                    payload.annotations,
+                    payload.removed,
+                    payload.bookmarks,
+                    payload.bookmarkRemoved,
+                    payload.settings,
+                    payload.revisions,
+                    payload.revisionRemoved,
+                )
+                if (ok || emitted) true else streamFile(original, emit)
+            }
+            FileManagerKind.Font -> {
+                val fontId = sourceId.toLongOrNull() ?: return@withContext false
+                val path = store.fontLibrary().list()
+                    .firstOrNull { it.id == fontId && it.source == FontFace.SOURCE_IMPORTED }
+                    ?.path
+                    ?.takeIf { File(it).isFile }
+                    ?: return@withContext false
+                streamFile(path, emit)
+            }
+        }
+    }
+
+    private fun streamFile(path: String, emit: (ByteArray) -> Unit): Boolean = try {
+        File(path).inputStream().use { input ->
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n > 0) emit(buf.copyOf(n))
+            }
+        }
+        true
+    } catch (e: Exception) {
+        Logger.w("Orilumn.Export", "流式读取失败 ${e::class.simpleName}")
+        false
     }
 
     /** 清掉过期的历史导出临时产物。 */

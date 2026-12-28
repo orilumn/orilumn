@@ -22,9 +22,13 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
@@ -449,19 +453,41 @@ class FileTransferServer(
                     "Content-Disposition",
                     "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
                 )
-                // 带上真实长度，浏览器才能显示原生下载进度；大文件不占整份内存。
-                val path = runCatching { scope.readDownload(meta.id) }.getOrNull()
-                if (path == null) {
-                    call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
-                    return@get
-                }
-                val size = runCatching { FileSystem.SYSTEM.metadata(path.toPath()).size }.getOrNull()
-                if (size != null) call.response.header("Content-Length", size.toString())
+                // 先发响应头，浏览器立刻弹出保存位置；随后边生成边流式写出，
+                // 耗时的导出附件生成不挡第一批正文。长度未知，大文件不占整份内存。
                 call.respondBytesWriter(
                     contentType = ContentType.Application.OctetStream,
                     status = HttpStatusCode.OK,
-                    contentLength = size,
+                    contentLength = null,
                 ) {
+                    flush()
+                    val stream = scope.streamDownload
+                    if (stream != null) {
+                        val chunks = Channel<ByteArray>(4)
+                        coroutineScope {
+                            val producer = launch(Dispatchers.Default) {
+                                try {
+                                    val ok = stream(meta.id) { chunk ->
+                                        if (chunk.isNotEmpty()) runBlocking { chunks.send(chunk) }
+                                    }
+                                    if (ok) chunks.close() else chunks.close(IllegalStateException("文件不存在或已被移除"))
+                                } catch (t: Throwable) {
+                                    chunks.close(t)
+                                }
+                            }
+                            try {
+                                for (chunk in chunks) {
+                                    writeFully(chunk, 0, chunk.size)
+                                    flush()
+                                }
+                            } finally {
+                                producer.cancel()
+                            }
+                        }
+                        return@respondBytesWriter
+                    }
+                    val path = runCatching { scope.readDownload(meta.id) }.getOrNull()
+                        ?: return@respondBytesWriter
                     val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
                     try {
                         val buf = ByteArray(STREAM_BUF)
@@ -957,7 +983,7 @@ class FileTransferServer(
                 try{
                   const res=await fetch('/download/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(k));
                   if(!res.ok) throw new Error('HTTP '+res.status);
-                  const total=Number(res.headers.get('Content-Length')||0);
+                  const total=Number(res.headers.get('Content-Length')||item.sizeBytes||0);
                   const handle=await dir.getFileHandle(name,{create:true});
                   writable=await handle.createWritable();
                   let loaded=0;

@@ -16,6 +16,7 @@ import orilumn.reader.data.settings.BookSettings
  *
  * 导出时把各选定类别写进书内附件（不进 OPF manifest）；章节正文与包内其余资源一个字节不动。
  * 坐标口径：所有区间都是原书（导出产物正文）文本坐标；修订只外挂，不写进产物正文。
+ * `chapterFingerprint` 与 `prefix` / `suffix` 是可选旧字段：新导出不再写入，解析器仍兼容读取。
  *
  * 属于数据层：纯序列化，不解析正文、不碰排版。
  */
@@ -29,7 +30,7 @@ const val LEGACY_ANNOTATION_ATTACHMENT_ENTRY = "META-INF/orilumn-annotations.jso
 /** 附件格式版本：只增不改；读回合并按它识别格式。 */
 const val ANNOTATION_ATTACHMENT_VERSION = 1
 
-/** 上下文摘录的长度（§3.2.1：摘录前后各 20～40 字，这里取上限 40）。 */
+/** 旧附件里上下文摘录的长度（§3.2.1：摘录前后各 20～40 字，这里取上限 40）；新导出不再写上下文。 */
 const val ANNOTATION_CONTEXT_LENGTH = 40
 
 /** 附件里的书目信息：`uid` + `spineCount` 用于判同版本（§3.4）。 */
@@ -47,15 +48,18 @@ data class AttachmentAnnotation(
     val chapterHref: String,
     val charStart: Int,
     val charEnd: Int,
-    val chapterFingerprint: String,
+    /** 可选旧字段：新导出不写（空串 = 未提供）。 */
+    val chapterFingerprint: String = "",
     val fileFingerprint: String,
     val kind: String,
     /** ARGB 快照，`#aarrggbb` 十六进制；无颜色为 null。 */
     val color: String?,
     val lineStyle: String,
     val quote: String?,
-    val prefix: String?,
-    val suffix: String?,
+    /** 可选旧字段：新导出不写（null = 未提供）。 */
+    val prefix: String? = null,
+    /** 可选旧字段：新导出不写（null = 未提供）。 */
+    val suffix: String? = null,
     val note: String?,
     val createdAt: Long,
     val updatedAt: Long,
@@ -68,7 +72,8 @@ data class AttachmentBookmark(
     val chapterHref: String,
     val charStart: Int,
     val charEnd: Int,
-    val chapterFingerprint: String,
+    /** 可选旧字段：新导出不写（空串 = 未提供）。 */
+    val chapterFingerprint: String = "",
     val fileFingerprint: String,
     val quote: String?,
     val createdAt: Long,
@@ -82,7 +87,8 @@ data class AttachmentRevision(
     val chapterHref: String,
     val charStart: Int,
     val charEnd: Int,
-    val chapterFingerprint: String,
+    /** 可选旧字段：新导出不写（空串 = 未提供）。 */
+    val chapterFingerprint: String = "",
     val fileFingerprint: String,
     val text: String,
     val originalText: String,
@@ -133,14 +139,14 @@ fun buildAnnotationAttachment(
                         put("chapterHref", a.chapterHref)
                         put("charStart", a.charStart)
                         put("charEnd", a.charEnd)
-                        put("chapterFingerprint", a.chapterFingerprint)
+                        if (a.chapterFingerprint.isNotEmpty()) put("chapterFingerprint", a.chapterFingerprint)
                         put("fileFingerprint", a.fileFingerprint)
                         put("kind", a.kind)
                         put("color", a.color)
                         put("lineStyle", a.lineStyle)
                         put("quote", a.quote)
-                        put("prefix", a.prefix)
-                        put("suffix", a.suffix)
+                        if (a.prefix != null) put("prefix", a.prefix)
+                        if (a.suffix != null) put("suffix", a.suffix)
                         put("note", a.note)
                         put("createdAt", a.createdAt)
                         put("updatedAt", a.updatedAt)
@@ -163,7 +169,7 @@ fun buildAnnotationAttachment(
                         put("chapterHref", b.chapterHref)
                         put("charStart", b.charStart)
                         put("charEnd", b.charEnd)
-                        put("chapterFingerprint", b.chapterFingerprint)
+                        if (b.chapterFingerprint.isNotEmpty()) put("chapterFingerprint", b.chapterFingerprint)
                         put("fileFingerprint", b.fileFingerprint)
                         put("quote", b.quote)
                         put("createdAt", b.createdAt)
@@ -187,7 +193,7 @@ fun buildAnnotationAttachment(
                         put("chapterHref", r.chapterHref)
                         put("charStart", r.charStart)
                         put("charEnd", r.charEnd)
-                        put("chapterFingerprint", r.chapterFingerprint)
+                        if (r.chapterFingerprint.isNotEmpty()) put("chapterFingerprint", r.chapterFingerprint)
                         put("fileFingerprint", r.fileFingerprint)
                         put("text", r.text)
                         put("originalText", r.originalText)
@@ -214,10 +220,10 @@ private fun tombstoneJson(r: AttachmentTombstone) = buildJsonObject {
 }
 
 /**
- * 章投影文本的内容指纹：FNV-1a 64（与 [orilumn.reader.data.annotation.AnnotationUuid]、
+ * 章文本的内容指纹：FNV-1a 64（与 [orilumn.reader.data.annotation.AnnotationUuid]、
  * `ChapterRevisionMap.contentRev` 同一族哈希）按 UTF-8 字节，16 位小写十六进制。
  *
- * 读回侧的主判据：产物没被改过时章投影与指纹一致 → 直接按附件偏移命中（§3.2.1 第 1 步）。
+ * 新附件不再写入章指纹；旧附件自带章指纹时仍用它判断产物是否被改过（一致即直接命中）。
  */
 fun contentFingerprint(text: String): String = bytesFingerprint(text.encodeToByteArray())
 

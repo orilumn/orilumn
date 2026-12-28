@@ -9,6 +9,9 @@ import java.net.URL
 import java.net.URLEncoder
 import java.io.ByteArrayInputStream
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -127,6 +130,112 @@ class FileTransferServerTest {
             }
         }
         return out.toByteArray()
+    }
+
+    @Test
+    fun `单本下载先流出正文再等耗时附件`() {
+        val release = CountDownLatch(1)
+        val scope = TransferScope(
+            kind = TransferKind("book", "书库", setOf("epub")),
+            listDownloads = { listOf(TransferFile("b1", "慢书.epub", 6)) },
+            streamDownload = { _, emit ->
+                emit(byteArrayOf(1, 2, 3))
+                release.await(5, TimeUnit.SECONDS)
+                emit(byteArrayOf(4, 5, 6))
+                true
+            },
+        )
+        val server = FileTransferServer(tempDir(), "书库", listOf(scope), "book")
+        val port = server.bindAndStart("127.0.0.1", 0)
+        val first = AtomicReference<ByteArray?>(null)
+        val rest = AtomicReference<ByteArray?>(null)
+        val failure = AtomicReference<Throwable?>(null)
+        try {
+            val worker = Thread {
+                try {
+                    val c = URL("http://127.0.0.1:$port/download/b1").openConnection() as HttpURLConnection
+                    try {
+                        assertEquals(200, c.responseCode)
+                        val input = c.inputStream
+                        val head = ByteArray(3)
+                        var off = 0
+                        while (off < head.size) {
+                            val n = input.read(head, off, head.size - off)
+                            if (n < 0) break
+                            off += n
+                        }
+                        first.set(head.copyOf(off))
+                        rest.set(input.use { it.readBytes() })
+                    } finally {
+                        c.disconnect()
+                    }
+                } catch (t: Throwable) {
+                    failure.set(t)
+                }
+            }
+            worker.isDaemon = true
+            worker.start()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (first.get() == null && System.nanoTime() < deadline && failure.get() == null) {
+                Thread.sleep(10)
+            }
+            assertEquals(listOf<Byte>(1, 2, 3), first.get()?.map { it.toInt().toByte() })
+            release.countDown()
+            worker.join(3000)
+            assertTrue("下载失败：${failure.get()}", failure.get() == null)
+            assertEquals(listOf<Byte>(4, 5, 6), rest.get()?.map { it.toInt().toByte() })
+        } finally {
+            release.countDown()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `单本下载先发响应头再准备文件`() {
+        val source = Files.createTempFile("transfer_slow", ".epub").toFile()
+        source.writeBytes(byteArrayOf(7, 8, 9))
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val headers = CountDownLatch(1)
+        val server = FileTransferServer(
+            tempDir(), "导出书籍", setOf("epub"), uploadEnabled = false,
+            listDownloads = { listOf(TransferFile("a1", "慢书.epub", 3)) },
+            readDownload = { id ->
+                started.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                if (id == "a1") source.absolutePath else null
+            },
+        )
+        val port = server.bindAndStart("127.0.0.1", 0)
+        val failure = AtomicReference<Throwable?>(null)
+        val body = AtomicReference<List<Byte>?>(null)
+        try {
+            val worker = Thread {
+                try {
+                    val c = URL("http://127.0.0.1:$port/download/a1").openConnection() as HttpURLConnection
+                    try {
+                        assertEquals(200, c.responseCode)
+                        headers.countDown()
+                        body.set(c.inputStream.use { it.readBytes() }.map { b -> b.toInt().toByte() })
+                    } finally {
+                        c.disconnect()
+                    }
+                } catch (t: Throwable) {
+                    failure.set(t)
+                }
+            }
+            worker.isDaemon = true
+            worker.start()
+            assertTrue("应开始准备下载文件", started.await(2, TimeUnit.SECONDS))
+            assertTrue("响应头不应等文件准备完成", headers.await(2, TimeUnit.SECONDS))
+            release.countDown()
+            worker.join(3000)
+            assertTrue("下载失败：${failure.get()}", failure.get() == null)
+            assertEquals(listOf<Byte>(7, 8, 9), body.get())
+        } finally {
+            release.countDown()
+            server.stop()
+        }
     }
 
     @Test

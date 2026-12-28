@@ -135,14 +135,13 @@ class BookRepository(
     suspend fun deletedAnnotationsForBook(bookId: Long): List<DeletedAnnotation> =
         db.deletedAnnotationsForBook(bookId)
 
-    /** 书内附件读回（P2）：开书查附件、合并笔记/书签/修订/设置写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。 */
+    /** 书内附件读回（P2）：开书查附件、合并笔记/书签/修订/设置写库；无附件或失败回 null，不阻塞开书。返回解析出的附件（宿主缓存条目供进章核对）。合并阶段不做章投影。 */
     suspend fun importAnnotationsFromAttachment(
         bookId: Long,
         reader: EpubResourceReader,
-        chapterFingerprint: (Int) -> String? = { null },
         bookSettingsStore: orilumn.reader.data.settings.BookSettingsStore? = null,
     ): ParsedAnnotationAttachment? =
-        importAnnotationsFromAttachment(db, bookId, reader, chapterFingerprint, bookSettingsStore)
+        importAnnotationsFromAttachment(db, bookId, reader, bookSettingsStore)
 
     /** 导入成功后立即合并书内附件；失败抛给调用方（导入照常保留，开书读回兜底重试）。 */
     suspend fun importAnnotationsFromAttachmentAfterImport(
@@ -176,7 +175,10 @@ class BookRepository(
         chapter: Int,
         chapterText: String,
         entries: List<ParsedAnnotationEntry>,
-    ): Boolean = verifyChapterAnnotationPositions(db, bookId, chapter, chapterText, entries)
+        seamSpaceOffsets: IntArray = IntArray(0),
+    ): Boolean = verifyChapterAnnotationPositions(
+        db, bookId, chapter, chapterText, entries, seamSpaceOffsets,
+    )
 
     // ---- 正文修订（schema v11；锚点为原书章内字符区间） ----
 

@@ -1,6 +1,7 @@
 package orilumn.reader.data.epub
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -90,6 +91,49 @@ class AnnotationAttachmentTest {
         // 作者可空同理。
         val noAuthor = buildAnnotationAttachment(book.copy(author = null), emptyList(), emptyList()).decodeToString()
         assertTrue(noAuthor, noAuthor.contains("\"author\":null"))
+    }
+
+    @Test
+    fun `legacy fingerprint and context keys are omitted when not provided`() {
+        val bareNote = sample().copy(chapterFingerprint = "", prefix = null, suffix = null)
+        val bareBookmark = AttachmentBookmark(
+            uuid = "b-1",
+            chapter = 0,
+            chapterHref = "OEBPS/ch1.xhtml",
+            charStart = 1,
+            charEnd = 3,
+            fileFingerprint = "ffp",
+            quote = "摘录",
+            createdAt = 10L,
+            updatedAt = 20L,
+        )
+        val bareRevision = AttachmentRevision(
+            uuid = "r-1",
+            chapter = 0,
+            chapterHref = "OEBPS/ch1.xhtml",
+            charStart = 0,
+            charEnd = 1,
+            fileFingerprint = "ffp",
+            text = "改后",
+            originalText = "改前",
+            editedText = "改后",
+            styles = "",
+            delta = 0,
+            groupId = 1L,
+            createdAt = 10L,
+            updatedAt = 20L,
+        )
+        val json = buildAnnotationAttachment(
+            book,
+            listOf(bareNote),
+            emptyList(),
+            bookmarks = listOf(bareBookmark),
+            revisions = listOf(bareRevision),
+        ).decodeToString()
+        assertFalse(json, json.contains("\"chapterFingerprint\""))
+        assertFalse(json, json.contains("\"prefix\""))
+        assertFalse(json, json.contains("\"suffix\""))
+        assertTrue(json, json.contains("\"quote\":\"摘录\""))
     }
 
     @Test

@@ -1,5 +1,6 @@
 package orilumn.reader.data.epub
 
+import okio.Buffer
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
@@ -9,6 +10,7 @@ import okio.buffer
  *
  * [additions] 可追加全新条目（书内附件之类）：写在原条目之后、按名字序，`mimetype` 仍钉第一；
  * 与原包同名的新增（归一化比较）不重复添加——同名替换是 [replacement] 的职责。
+ * 追加表按需求值（[writeStreaming] 在写完原条目后才算附件，下载时首包不必等它）。
  *
  * 为什么不用 JVM 的 `ZipOutputStream`：导出要在 common 共享层完成，Android 与桌面共用；
  * 这里按 ZIP 规范手写 STORE（不压缩）条目，避免引入平台差异代码。EPUB 的 `mimetype`
@@ -27,55 +29,75 @@ object EpubZipWriter {
         val fs = FileSystem.SYSTEM
         val out = outputPath.toPath()
         out.parent?.let { fs.createDirectories(it) }
+        fs.sink(out).buffer().use { sink ->
+            writeChunks(reader, { sink.write(it) }, replacement, { additions })
+        }
+    }
+
+    /**
+     * 流式写出：每写好一段就交给 [emit]（本地头与条目的字节，可能先于耗时的附件计算到达）。
+     * [additions] 在全部原条目写完之后才调用，调用方可以据此延后导出附件的生成。
+     */
+    fun writeStreaming(
+        reader: EpubResourceReader,
+        emit: (ByteArray) -> Unit,
+        replacement: (normalizedName: String, realName: String) -> ByteArray? = { _, _ -> null },
+        additions: () -> Map<String, ByteArray>,
+    ) {
+        writeChunks(reader, emit, replacement, additions)
+    }
+
+    private fun writeChunks(
+        reader: EpubResourceReader,
+        emit: (ByteArray) -> Unit,
+        replacement: (normalizedName: String, realName: String) -> ByteArray?,
+        additions: () -> Map<String, ByteArray>,
+    ) {
         val names = reader.entryNames().toList()
             .sortedBy { if (it.equals(MIMETYPE, ignoreCase = true)) 0 else 1 }
-        require(names.size + additions.size <= 0xFFFF) { "EPUB 条目过多：${names.size + additions.size}" }
-        // 新增条目追加在原条目之后；同名（归一化比较）不添加——含 additions 内部
-        // 互相同名（按排序保留第一条，审查 §7.2-2）。
         val originalNormalized = HashSet<String>(names.size)
         for (name in names) originalNormalized += reader.normalizePath(name)
+        val central = ArrayList<CentralEntry>(names.size + 1)
+        var offset = 0L
+        fun emitEntry(nameBytes: ByteArray, bytes: ByteArray) {
+            require(bytes.size.toLong() <= 0xFFFFFFFFL) { "EPUB 条目过大" }
+            val crc = crc32(bytes)
+            val localHeader = localHeader(nameBytes, crc, bytes.size)
+            emit(localHeader)
+            emit(bytes)
+            val start = offset
+            offset += localHeader.size + bytes.size
+            central += CentralEntry(nameBytes, crc, bytes.size, start)
+        }
+        for (name in names) {
+            val normalized = reader.normalizePath(name)
+            val bytes = replacement(normalized, name)
+                ?: reader.readBytes(name)
+                ?: throw IllegalStateException("读取 EPUB 条目失败：$name")
+            emitEntry(name.encodeToByteArray(), bytes)
+        }
+        val extraMap = additions()
+        require(names.size + extraMap.size <= 0xFFFF) { "EPUB 条目过多：${names.size + extraMap.size}" }
+        // 新增条目追加在原条目之后；同名（归一化比较）不添加——含 additions 内部
+        // 互相同名（按排序保留第一条，审查 §7.2-2）。
         val extraNames = ArrayList<String>()
         val seenExtra = HashSet<String>()
-        for (name in additions.keys.sorted()) {
+        for (name in extraMap.keys.sorted()) {
             val normalized = reader.normalizePath(name)
             if (normalized in originalNormalized || !seenExtra.add(normalized)) continue
             extraNames += name
         }
-        val central = ArrayList<CentralEntry>(names.size + extraNames.size)
-        var offset = 0L
-        fs.sink(out).buffer().use { sink ->
-            for (name in names) {
-                val normalized = reader.normalizePath(name)
-                val bytes = replacement(normalized, name)
-                    ?: reader.readBytes(name)
-                    ?: throw IllegalStateException("读取 EPUB 条目失败：$name")
-                require(bytes.size.toLong() <= 0xFFFFFFFFL) { "EPUB 条目过大：$name" }
-                val nameBytes = name.encodeToByteArray()
-                val crc = crc32(bytes)
-                val localHeader = 30 + nameBytes.size
-                writeLocalHeader(sink, nameBytes, crc, bytes.size)
-                sink.write(bytes)
-                offset += localHeader + bytes.size
-                central += CentralEntry(nameBytes, crc, bytes.size, offset - localHeader - bytes.size)
-            }
-            for (name in extraNames) {
-                val bytes = additions.getValue(name)
-                require(bytes.size.toLong() <= 0xFFFFFFFFL) { "EPUB 条目过大：$name" }
-                val nameBytes = name.encodeToByteArray()
-                val crc = crc32(bytes)
-                val localHeader = 30 + nameBytes.size
-                writeLocalHeader(sink, nameBytes, crc, bytes.size)
-                sink.write(bytes)
-                offset += localHeader + bytes.size
-                central += CentralEntry(nameBytes, crc, bytes.size, offset - localHeader - bytes.size)
-            }
-            val cdStart = offset
-            for (e in central) {
-                writeCentralHeader(sink, e)
-                offset += 46 + e.name.size
-            }
-            writeEndOfCentralDirectory(sink, central.size, offset - cdStart, cdStart)
+        for (name in extraNames) {
+            val bytes = extraMap.getValue(name)
+            emitEntry(name.encodeToByteArray(), bytes)
         }
+        val cdStart = offset
+        for (e in central) {
+            val header = centralHeader(e)
+            emit(header)
+            offset += header.size
+        }
+        emit(endOfCentralDirectory(central.size, offset - cdStart, cdStart))
     }
 
     private const val MIMETYPE = "mimetype"
@@ -90,56 +112,57 @@ object EpubZipWriter {
         val offset: Long,
     )
 
-    private fun writeLocalHeader(sink: okio.BufferedSink, name: ByteArray, crc: Int, size: Int) {
-        sink.writeIntLe(0x04034b50)
-        sink.writeShortLe(VERSION)
-        sink.writeShortLe(FLAG_UTF8)
-        sink.writeShortLe(0) // STORE
-        sink.writeShortLe(0) // time
-        sink.writeShortLe(DOS_DATE)
-        sink.writeIntLe(crc)
-        sink.writeIntLe(size)
-        sink.writeIntLe(size)
-        sink.writeShortLe(name.size)
-        sink.writeShortLe(0)
-        sink.write(name)
+    private fun localHeader(name: ByteArray, crc: Int, size: Int): ByteArray {
+        val b = Buffer()
+        b.writeIntLe(0x04034b50)
+        b.writeShortLe(VERSION)
+        b.writeShortLe(FLAG_UTF8)
+        b.writeShortLe(0) // STORE
+        b.writeShortLe(0) // time
+        b.writeShortLe(DOS_DATE)
+        b.writeIntLe(crc)
+        b.writeIntLe(size)
+        b.writeIntLe(size)
+        b.writeShortLe(name.size)
+        b.writeShortLe(0)
+        b.write(name)
+        return b.readByteArray()
     }
 
-    private fun writeCentralHeader(sink: okio.BufferedSink, e: CentralEntry) {
-        sink.writeIntLe(0x02014b50)
-        sink.writeShortLe(VERSION)
-        sink.writeShortLe(VERSION)
-        sink.writeShortLe(FLAG_UTF8)
-        sink.writeShortLe(0)
-        sink.writeShortLe(0)
-        sink.writeShortLe(DOS_DATE)
-        sink.writeIntLe(e.crc)
-        sink.writeIntLe(e.size)
-        sink.writeIntLe(e.size)
-        sink.writeShortLe(e.name.size)
-        sink.writeShortLe(0) // extra
-        sink.writeShortLe(0) // comment
-        sink.writeShortLe(0) // disk
-        sink.writeShortLe(0) // internal attrs
-        sink.writeIntLe(0) // external attrs
-        sink.writeIntLe(e.offset.toInt())
-        sink.write(e.name)
+    private fun centralHeader(e: CentralEntry): ByteArray {
+        val b = Buffer()
+        b.writeIntLe(0x02014b50)
+        b.writeShortLe(VERSION)
+        b.writeShortLe(VERSION)
+        b.writeShortLe(FLAG_UTF8)
+        b.writeShortLe(0)
+        b.writeShortLe(0)
+        b.writeShortLe(DOS_DATE)
+        b.writeIntLe(e.crc)
+        b.writeIntLe(e.size)
+        b.writeIntLe(e.size)
+        b.writeShortLe(e.name.size)
+        b.writeShortLe(0) // extra
+        b.writeShortLe(0) // comment
+        b.writeShortLe(0) // disk
+        b.writeShortLe(0) // internal attrs
+        b.writeIntLe(0) // external attrs
+        b.writeIntLe(e.offset.toInt())
+        b.write(e.name)
+        return b.readByteArray()
     }
 
-    private fun writeEndOfCentralDirectory(
-        sink: okio.BufferedSink,
-        count: Int,
-        cdSize: Long,
-        cdOffset: Long,
-    ) {
-        sink.writeIntLe(0x06054b50)
-        sink.writeShortLe(0)
-        sink.writeShortLe(0)
-        sink.writeShortLe(count)
-        sink.writeShortLe(count)
-        sink.writeIntLe(cdSize.toInt())
-        sink.writeIntLe(cdOffset.toInt())
-        sink.writeShortLe(0)
+    private fun endOfCentralDirectory(count: Int, cdSize: Long, cdOffset: Long): ByteArray {
+        val b = Buffer()
+        b.writeIntLe(0x06054b50)
+        b.writeShortLe(0)
+        b.writeShortLe(0)
+        b.writeShortLe(count)
+        b.writeShortLe(count)
+        b.writeIntLe(cdSize.toInt())
+        b.writeIntLe(cdOffset.toInt())
+        b.writeShortLe(0)
+        return b.readByteArray()
     }
 
     private val crcTable: IntArray by lazy {

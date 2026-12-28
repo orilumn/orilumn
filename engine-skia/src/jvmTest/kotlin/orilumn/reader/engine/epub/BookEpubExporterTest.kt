@@ -12,7 +12,6 @@ import orilumn.reader.data.annotation.DeletedAnnotation
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.bookmark.DeletedBookmark
 import orilumn.reader.data.epub.ANNOTATION_ATTACHMENT_ENTRY
-import orilumn.reader.data.epub.contentFingerprint
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.data.revision.DeletedRevision
 import orilumn.reader.data.revision.RevisionStyle
@@ -67,12 +66,6 @@ class BookEpubExporterTest {
     """.trimIndent()
 
     private val image = byteArrayOf(1, 2, 3, 4, 5, 6, 7)
-
-    /**
-     * 本章投影文本：排版叶按文档序连续拼接、无分隔（`ChapterText` 口径），
-     * 两个 `<p>` 各为一个叶 ⇒ "Hello world" + "Second paragraph."。
-     */
-    private val projection = "Hello worldSecond paragraph."
 
     private fun makeBook(dir: File, chapterXhtml: String = chapter): File {
         val file = File(dir, "book.epub")
@@ -201,15 +194,62 @@ class BookEpubExporterTest {
                 assertEquals("#80ff0000", entry["color"]!!.jsonPrimitive.content)
                 assertEquals("straight", entry["lineStyle"]!!.jsonPrimitive.content)
                 assertEquals("Hello", entry["quote"]!!.jsonPrimitive.content)
-                // 原书空间：偏移落在章投影文本上，指纹按章文本算。
-                assertEquals(contentFingerprint(projection), entry["chapterFingerprint"]!!.jsonPrimitive.content)
+                assertFalse("新导出不写章指纹", entry.containsKey("chapterFingerprint"))
+                assertFalse("新导出不写前文", entry.containsKey("prefix"))
+                assertFalse("新导出不写后文", entry.containsKey("suffix"))
                 assertEquals(16, entry["fileFingerprint"]!!.jsonPrimitive.content.length)
                 assertEquals(1000L, entry["createdAt"]!!.jsonPrimitive.content.toLong())
                 assertEquals(2000L, entry["updatedAt"]!!.jsonPrimitive.content.toLong())
                 assertEquals("无批注文字", null, entry["note"]!!.jsonPrimitive.contentOrNull)
-                // 起点为 0 → 无前文；后文取到章尾。
-                assertEquals("无前文", null, entry["prefix"]!!.jsonPrimitive.contentOrNull)
-                assertEquals(" worldSecond paragraph.", entry["suffix"]!!.jsonPrimitive.content)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** 导出不读章节正文：章节 XHTML 解析失败也能导出；摘录只取库内已有值，缺失不现切。 */
+    @Test
+    fun `export does not read chapters or synthesize quote`() {
+        val dir = Files.createTempDirectory("notes-epub").toFile()
+        try {
+            val source = makeBook(dir, chapterXhtml = "<html><body><p>broken <<< not xml")
+            val output = File(dir, "out.epub")
+            val bookmark = Bookmark(
+                bookId = 1,
+                chapter = 0,
+                charStart = 6,
+                charEnd = 11,
+                quote = null,
+                createdAt = 1100L,
+                uuid = "b-1",
+                updatedAt = 2100L,
+            )
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath,
+                    output.absolutePath,
+                    annotations = listOf(annotation(0, 5, quote = null), annotation(6, 11, uuid = "u-6", quote = "   ")),
+                    bookmarks = listOf(bookmark),
+                ),
+            )
+            ZipEpubResourceReader(output.absolutePath).use { reader ->
+                val attachment = Json.parseToJsonElement(
+                    reader.readText(ANNOTATION_ATTACHMENT_ENTRY)!!,
+                ).jsonObject
+                val annotations = attachment["annotations"]!!.jsonArray
+                assertEquals(2, annotations.size)
+                val first = annotations[0].jsonObject
+                assertEquals("OEBPS/ch1.xhtml", first["chapterHref"]!!.jsonPrimitive.content)
+                assertEquals(null, first["quote"]!!.jsonPrimitive.contentOrNull)
+                assertFalse(first.containsKey("chapterFingerprint"))
+                assertFalse(first.containsKey("prefix"))
+                assertFalse(first.containsKey("suffix"))
+                val second = annotations[1].jsonObject
+                assertEquals(null, second["quote"]!!.jsonPrimitive.contentOrNull)
+                val b = attachment["bookmarks"]!!.jsonArray[0].jsonObject
+                assertEquals("b-1", b["uuid"]!!.jsonPrimitive.content)
+                assertEquals(null, b["quote"]!!.jsonPrimitive.contentOrNull)
+                assertFalse(b.containsKey("chapterFingerprint"))
             }
         } finally {
             dir.deleteRecursively()
@@ -280,6 +320,7 @@ class BookEpubExporterTest {
                 assertEquals(6, b["charStart"]!!.jsonPrimitive.content.toInt())
                 assertEquals(11, b["charEnd"]!!.jsonPrimitive.content.toInt())
                 assertEquals(2100L, b["updatedAt"]!!.jsonPrimitive.content.toLong())
+                assertFalse(b.containsKey("chapterFingerprint"))
                 val bt = attachment["bookmarkRemoved"]!!.jsonArray[0].jsonObject
                 assertEquals("b-gone", bt["uuid"]!!.jsonPrimitive.content)
                 assertEquals(3000L, bt["deletedAt"]!!.jsonPrimitive.content.toLong())
@@ -296,6 +337,7 @@ class BookEpubExporterTest {
                 assertTrue(r["styles"]!!.jsonPrimitive.content.contains("\"b\""))
                 assertEquals(9L, r["groupId"]!!.jsonPrimitive.content.toLong())
                 assertEquals(2200L, r["updatedAt"]!!.jsonPrimitive.content.toLong())
+                assertFalse(r.containsKey("chapterFingerprint"))
                 val rt = attachment["revisionRemoved"]!!.jsonArray[0].jsonObject
                 assertEquals("r-gone", rt["uuid"]!!.jsonPrimitive.content)
                 assertEquals(4000L, rt["deletedAt"]!!.jsonPrimitive.content.toLong())

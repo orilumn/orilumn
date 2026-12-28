@@ -11,7 +11,6 @@ import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.data.settings.BookSettings
 import orilumn.reader.data.settings.BookSettingsStore
 import orilumn.reader.engine.epub.BookEpubExporter
-import orilumn.reader.engine.epub.chapterFingerprintProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -129,7 +128,6 @@ class ShelfImportAttachmentTest {
                 val attachment = store.importAnnotationsFromAttachment(
                     book.id,
                     reader,
-                    chapterFingerprintProvider(reader),
                     settingsStore,
                 )
                 assertNotNull(attachment)

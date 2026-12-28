@@ -205,9 +205,8 @@ class DesktopReaderHost(
         if (!opened) {
             // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
             // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
-            val chapterFingerprint = orilumn.reader.engine.epub.chapterFingerprintProvider(reader)
             runCatching {
-                store.importAnnotationsFromAttachment(bookId, reader, chapterFingerprint, bookSettingsStore)
+                store.importAnnotationsFromAttachment(bookId, reader, bookSettingsStore)
             }.getOrNull()?.let { attachmentEntries = it.entries }
             val savedLoc = store.loadProgress(bookId)
             val saved = savedLoc?.let { loc ->
@@ -605,10 +604,11 @@ class DesktopReaderHost(
     }
 
     /**
-     * 读回核对（可行性分析 §3.2.1）：进章时核对导入笔记的区间；见 [ReaderHost.verifyChapterAnnotationPositions]。
+     * 读回核对（可行性分析 §3.2.1）：进章时按摘录核对导入笔记的区间；见 [ReaderHost.verifyChapterAnnotationPositions]。
      *
      * 投影空间被污染时一律不碰（偏移会算在别人的尺上）：审阅视图的痕迹字符、嵌入批注的
      * 批注字、本地修订下的渲染空间。章文本未就绪也不碰——本次不核对，下次进章再来。
+     * 摘录按去掉接缝空白的可见口径生成，接缝空白位由控制器读出后交给数据层。
      */
     override suspend fun verifyChapterAnnotationPositions(chapter: Int): Boolean {
         if (attachmentEntries.isEmpty()) return false
@@ -618,7 +618,9 @@ class DesktopReaderHost(
         if (controller.noteEmbedOffsets(chapter).isNotEmpty()) return false
         if (store.textRevisionsForChapter(bookId, chapter).isNotEmpty()) return false
         val text = controller.chapterText(chapter) ?: return false
-        return store.verifyChapterAnnotationPositions(bookId, chapter, text, attachmentEntries)
+        return store.verifyChapterAnnotationPositions(
+            bookId, chapter, text, attachmentEntries, controller.chapterTextSeamSpaces(chapter),
+        )
     }
 
     /** 阅读面判「这段字改过没有」用：本章修订换成**当前文字空间**（与选区同尺）。 */

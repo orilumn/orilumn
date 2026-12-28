@@ -49,19 +49,21 @@ fun FileManagerHost.createTransferServer(
     includeBookmarks: Boolean = false,
     includeRevisions: Boolean = false,
     bakeRevisions: Boolean = false,
+    requestFor: ((FileManagerKind) -> FileManagerRequest)? = null,
     onImported: (FileManagerKind, Int) -> Unit = { _, _ -> },
     onNote: (FileManagerKind, String) -> Unit = { _, _ -> },
 ): FileTransferServer {
     val scopes = kinds.distinct().map { kind ->
-        val request = FileManagerRequest(
-            FileManagerMode.Export,
-            kind,
-            includeNotes = includeNotes,
-            includeBookSettings = includeBookSettings,
-            includeBookmarks = includeBookmarks,
-            includeRevisions = includeRevisions,
-            bakeRevisions = bakeRevisions,
-        )
+        fun currentRequest(): FileManagerRequest =
+            requestFor?.invoke(kind) ?: FileManagerRequest(
+                FileManagerMode.Export,
+                kind,
+                includeNotes = includeNotes,
+                includeBookSettings = includeBookSettings,
+                includeBookmarks = includeBookmarks,
+                includeRevisions = includeRevisions,
+                bakeRevisions = bakeRevisions,
+            )
         TransferScope(
             kind = TransferKind(
                 id = kind.name.lowercase(),
@@ -84,8 +86,8 @@ fun FileManagerHost.createTransferServer(
                     .filter { it.downloadable }
                     .map { TransferFile(it.id, it.fileName, it.sizeBytes) }
             },
-            readDownload = { id -> sourcePath(request, id) },
-            streamDownload = { id, emit -> streamSource(request, id, emit) },
+            readDownload = { id -> sourcePath(currentRequest(), id) },
+            streamDownload = { id, emit -> streamSource(currentRequest(), id, emit) },
             listLibrary = {
                 libraryItems(kind).map {
                     TransferItem(
@@ -104,7 +106,7 @@ fun FileManagerHost.createTransferServer(
             listTags = {
                 libraryTags(kind).map { (id, name) -> TransferTag(id, name) }
             },
-            readCover = { id -> coverForSource(request, id) },
+            readCover = { id -> coverForSource(currentRequest(), id) },
             inspectUploads = { paths, onProgress ->
                 val inspection = inspectImport(kind, paths, onProgress)
                 (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })

@@ -22,6 +22,11 @@ import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.epub.iso8601Utc
 import orilumn.reader.data.epub.revisionSetHash
 import orilumn.reader.data.settings.BookSettings
+import orilumn.reader.engine.BoxChapterLayouter
+import orilumn.reader.engine.ChapterStructureCache
+import orilumn.reader.engine.ImportStructures
+import orilumn.reader.engine.html.HtmlTreeConverter
+import orilumn.reader.engine.html.MarkupXhtmlWriter
 import orilumn.reader.engine.revision.ChapterRevisionMap
 import orilumn.reader.io.Logger
 
@@ -69,18 +74,33 @@ object BookEpubExporter {
         if (!hasExportContent(annotations, removed, bookmarks, bookmarkRemoved, settings, revisions, revisionRemoved)) {
             return false
         }
-        val bake = bakeRevisions && revisions.isNotEmpty()
         return runCatching {
             ZipEpubResourceReader(sourcePath).use { reader ->
                 val book = EpubParser().parse(reader)
+                val baked = if (bakeRevisions && revisions.isNotEmpty()) {
+                    val result = bakeChapters(reader, book, revisions)
+                    if (result.failed.isEmpty() && result.chapters.isNotEmpty()) {
+                        result.chapters
+                    } else {
+                        if (result.failed.isNotEmpty()) {
+                            Logger.w(
+                                LOG_TAG,
+                                "bake failed chapters=${result.failed.joinToString(",")}; fallback to attachment export",
+                            )
+                        }
+                        emptyMap()
+                    }
+                } else {
+                    emptyMap()
+                }
+                val bake = baked.isNotEmpty()
+                val attachmentNormalized = reader.normalizePath(ANNOTATION_ATTACHMENT_ENTRY)
                 val attachment = buildAttachment(
                     sourcePath, book, annotations, removed, bookmarks, bookmarkRemoved,
                     settings, revisions, revisionRemoved,
                     bake = bake,
                 )
-                val attachmentNormalized = reader.normalizePath(ANNOTATION_ATTACHMENT_ENTRY)
                 if (bake) {
-                    val baked = bakeChapters(reader, book, revisions)
                     val marker = derivedMarkerXml(book.uid, revisions, derivedAtMillis)
                     EpubZipWriter.write(
                         reader, outputPath,
@@ -113,23 +133,64 @@ object BookEpubExporter {
         }
     }
 
-    /** 把修订烘焙进各章 XHTML：返回 normalizedName -> 新字节。 */
+    private class BakedChapters(
+        val chapters: Map<String, ByteArray>,
+        val failed: List<Int>,
+    )
+
+    /** 把修订重放并烘焙进各章 XHTML：返回 normalizedName -> 新字节。 */
     private fun bakeChapters(
         reader: ZipEpubResourceReader,
         book: EpubBook,
         revisions: List<TextRevision>,
-    ): Map<String, ByteArray> {
+    ): BakedChapters {
         val out = LinkedHashMap<String, ByteArray>()
+        val failed = ArrayList<Int>()
+        val converter = HtmlTreeConverter(preserveSource = true)
+        val layouter = BoxChapterLayouter()
         for ((chapter, chapterRevisions) in revisions.groupBy { it.chapter }) {
             val href = book.spine.getOrNull(chapter)?.href ?: continue
-            val bytes = reader.readBytes(href) ?: continue
-            val result = ChapterBaker.bake(bytes.decodeToString(), chapterRevisions)
-            if (result.applied > 0) {
+            val ok = runCatching {
+                val xhtml = reader.readText(href) ?: return@runCatching false
+                val parsed = converter.convertWithStyles(xhtml) ?: return@runCatching false
+                val bundle = ImportStructures.collectChapterCssTexts(
+                    reader,
+                    href,
+                    parsed,
+                    ImportStructures.IMPORT_VIEWPORT,
+                )
+                val structure = ChapterStructureCache()
+                layouter.prepareLight(
+                    parsed.tree,
+                    bundle,
+                    ImportStructures.IMPORT_PROFILE,
+                    CONTENT_W,
+                    structure,
+                    CONTENT_H,
+                    href = href,
+                )
+                val replayed = RevisedChapterReplay.apply(
+                    tree = parsed.tree,
+                    revisions = chapterRevisions,
+                    layouter = layouter,
+                    cssBundle = bundle,
+                    profile = ImportStructures.IMPORT_PROFILE,
+                    contentW = CONTENT_W,
+                    contentH = CONTENT_H,
+                    structure = structure,
+                )
+                val inner = MarkupXhtmlWriter.writeChildren(replayed)
+                val replaced = replaceBody(xhtml, inner) ?: return@runCatching false
                 // 重打包回调收到的是归一化（小写）名，键必须同样归一化。
-                out[reader.normalizePath(href)] = result.xhtml.encodeToByteArray()
+                out[reader.normalizePath(href)] = normalizeEncoding(replaced).encodeToByteArray()
+                true
+            }.getOrElse {
+                Logger.w(LOG_TAG, "bake chapter failed ch=$chapter ${it::class.simpleName}: ${it.message}")
+                false
             }
+            if (!ok) failed += chapter
         }
-        return out
+        return BakedChapters(out, failed)
     }
 
     private fun derivedMarkerXml(uid: String, revisions: List<TextRevision>, derivedAtMillis: Long): String {
@@ -331,10 +392,7 @@ object BookEpubExporter {
                     updatedAt = b.updatedAt.takeIf { it > 0 } ?: b.createdAt,
                 )
             }
-            if (bake) {
-                // 烘焙导出：修订已在正文里，附件不再携带修订条目与墓碑。
-                skippedRevisions += revisionsByChapter[chapter]?.size ?: 0
-            }
+            // 烘焙导出：修订已在正文里，附件不再携带修订条目与墓碑。
             for (r in if (bake) emptyList() else revisionsByChapter[chapter].orEmpty()) {
                 attachmentRevisions += AttachmentRevision(
                     uuid = r.uuid,
@@ -385,8 +443,31 @@ object BookEpubExporter {
         )
     }
 
+    private const val CONTENT_W = 1600
+    private const val CONTENT_H = 2400
     private const val LOG_TAG = "Orilumn.Export"
     private const val LOG_CHAPTER_MISSING = "章不在目录里"
+
+    private val BODY_OPEN = Regex("<body(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
+    private val BODY_CLOSE = Regex("</body\\s*>", RegexOption.IGNORE_CASE)
+    private val XML_DECL = Regex("<\\?xml[^>]*\\?>", RegexOption.IGNORE_CASE)
+    private val ENCODING = Regex("(encoding\\s*=\\s*)([\"'])[^\"']*\\2", RegexOption.IGNORE_CASE)
+
+    /** 原样保留 body 标签与 head；只换 `<body>` 内部内容。取不到 body 边界就放弃这一章。 */
+    private fun replaceBody(xhtml: String, inner: String): String? {
+        val open = BODY_OPEN.find(xhtml) ?: return null
+        val close = BODY_CLOSE.findAll(xhtml).lastOrNull() ?: return null
+        if (close.range.first < open.range.last) return null
+        return xhtml.substring(0, open.range.last + 1) + inner + xhtml.substring(close.range.first)
+    }
+
+    /** 重写后统一按 UTF-8 落盘，XML 声明里的旧编码名必须一起改，否则读包方按声明解错。 */
+    private fun normalizeEncoding(xhtml: String): String {
+        val decl = XML_DECL.find(xhtml) ?: return xhtml
+        if (!ENCODING.containsMatchIn(decl.value)) return xhtml
+        val fixed = ENCODING.replace(decl.value) { m -> m.groupValues[1] + "\"UTF-8\"" }
+        return xhtml.substring(0, decl.range.first) + fixed + xhtml.substring(decl.range.last + 1)
+    }
 
     private fun dropChapter(reason: String, chapter: Int, count: Int, category: String): Int {
         if (count > 0) Logger.w(LOG_TAG, "$category skipped ch=$chapter ($reason): $count")

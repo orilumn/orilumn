@@ -317,6 +317,122 @@ class BookEpubExporterTest {
         }
     }
 
+    /** 修订清单的 originalText 是裁剪前选区（可含段间换行）：烘焙按真实区间重放，不按摘要拦截。 */
+    @Test
+    fun `bake revision with trimmed original text across paragraphs`() {
+        val xhtml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+              <head><title>t</title></head>
+              <body>
+                <p>他想到一种全新的理解思路……</p>
+                <p>就好比。</p>
+                <p>眼前有一根弹簧。</p>
+              </body>
+            </html>
+        """.trimIndent()
+        val dir = Files.createTempDirectory("bake-epub").toFile()
+        try {
+            val source = makeBook(dir, xhtml)
+            val output = File(dir, "baked.epub")
+            val revision = TextRevision(
+                bookId = 1, chapter = 0, charStart = 14, charEnd = 19,
+                text = "就好比，眼",
+                originalText = "就好比。\n眼",
+                editedText = "就好比，眼",
+                blockKinds = listOf("p"),
+            )
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath, output.absolutePath,
+                    revisions = listOf(revision),
+                    bakeRevisions = true, derivedAtMillis = 1_700_000_000_000L,
+                ),
+            )
+            ZipEpubResourceReader(output.absolutePath).use { reader ->
+                val baked = reader.readText("OEBPS/ch1.xhtml")!!
+                val body = Regex("<body[^>]*>(.*)</body>", RegexOption.DOT_MATCHES_ALL)
+                    .find(baked)!!.groupValues[1]
+                val plain = body.replace(Regex(">\\s+<"), "><").replace(Regex("<[^>]+>"), "")
+                    .filterNot { it.isWhitespace() }
+                assertEquals("他想到一种全新的理解思路……就好比，眼前有一根弹簧。", plain)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** 只改了选区中的一部分字：originalText 比最小修订区间长，烘焙仍应生效。 */
+    @Test
+    fun `bake revision whose originalText is wider than minimal range`() {
+        val xhtml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+              <head><title>t</title></head>
+              <body><p>我们亲暱得很。</p></body>
+            </html>
+        """.trimIndent()
+        val dir = Files.createTempDirectory("bake-epub").toFile()
+        try {
+            val source = makeBook(dir, xhtml)
+            val output = File(dir, "baked.epub")
+            val revision = TextRevision(
+                bookId = 1, chapter = 0, charStart = 3, charEnd = 4,
+                text = "昵",
+                originalText = "亲暱",
+                editedText = "亲昵",
+                editRange = 2..3,
+            )
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath, output.absolutePath,
+                    revisions = listOf(revision),
+                    bakeRevisions = true, derivedAtMillis = 1_700_000_000_000L,
+                ),
+            )
+            ZipEpubResourceReader(output.absolutePath).use { reader ->
+                val baked = reader.readText("OEBPS/ch1.xhtml")!!
+                assertTrue(baked, baked.contains("<p>我们亲昵得很。</p>"))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** 跨叶修订走合并通道，导出的仍是替换后的整段文字。 */
+    @Test
+    fun `bake cross leaf revision merges into the paragraph`() {
+        val xhtml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+              <head><title>t</title></head>
+              <body><p>Hello <em>brave</em> world</p></body>
+            </html>
+        """.trimIndent()
+        val dir = Files.createTempDirectory("bake-epub").toFile()
+        try {
+            val source = makeBook(dir, xhtml)
+            val output = File(dir, "baked.epub")
+            val revision = TextRevision(bookId = 1, chapter = 0, charStart = 0, charEnd = 11, text = "Hi bold")
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath, output.absolutePath,
+                    revisions = listOf(revision),
+                    bakeRevisions = true, derivedAtMillis = 1_700_000_000_000L,
+                ),
+            )
+            ZipEpubResourceReader(output.absolutePath).use { reader ->
+                val html = reader.readText("OEBPS/ch1.xhtml")!!
+                val body = Regex("<body[^>]*>(.*)</body>", RegexOption.DOT_MATCHES_ALL)
+                    .find(html)!!.groupValues[1]
+                val plain = body.replace(Regex(">\\s+<"), "><").replace(Regex("<[^>]+>"), "")
+                assertEquals("Hi bold world", plain)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** 导出不读章节正文：章节 XHTML 解析失败也能导出；摘录只取库内已有值，缺失不现切。 */
     @Test
     fun `export does not read chapters or synthesize quote`() {

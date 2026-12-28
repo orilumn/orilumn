@@ -405,13 +405,13 @@ fun ShelfSettingsPanel(
                     }
                     item {
                         SetSwitch(
-                            label = "把修订写入正文",
+                            label = "导出原书修订版",
                             checked = exportRevisionsIntoText,
                             onChange = onExportRevisionsIntoTextChange,
                             p = p,
                             nav = nav,
                             index = 4,
-                            subtitle = "写入正文后，书籍本质不能再合并导入。",
+                            subtitle = "注意修订版不能与原书合并。",
                         )
                     }
                 }

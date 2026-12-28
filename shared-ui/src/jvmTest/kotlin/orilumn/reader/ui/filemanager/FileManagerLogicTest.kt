@@ -330,11 +330,11 @@ class FileManagerLogicTest {
         assertEquals("重复书籍清单", FileManagerCopy.importDuplicateGroup(3))
         assertEquals("新书清单", FileManagerCopy.importFreshGroup(4))
         assertEquals(
-            "已选中5本书，其中3本与书库中现有书籍重复；导入已有书籍会自动合并用户设置、笔记、书签和修订；注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。",
+            "部分书籍与书架中现有书籍重复。\n\n导入书架中已有书籍会自动合并用户设置、笔记、书签和修订。\n\n注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。",
             FileManagerCopy.importDuplicateSummary(5, 3),
         )
         assertEquals(
-            "已选中3本书，其中3本与书库中现有书籍重复；导入已有书籍会自动合并用户设置、笔记、书签和修订；注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。",
+            "所选书籍与书架中现有书籍重复。\n\n导入书架中已有书籍会自动合并用户设置、笔记、书签和修订。\n\n注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。",
             FileManagerCopy.importDuplicateSummary(3, 3),
         )
     }

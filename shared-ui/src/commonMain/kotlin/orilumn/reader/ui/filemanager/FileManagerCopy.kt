@@ -40,8 +40,12 @@ object FileManagerCopy {
     const val IMPORT_CONFIRM_TITLE = "导入确认"
     const val IMPORT_CONFIRM = "确定"
 
-    fun importDuplicateSummary(total: Int, duplicate: Int): String =
-        "已选中${total}本书，其中${duplicate}本与书库中现有书籍重复；导入已有书籍会自动合并用户设置、笔记、书签和修订；注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。"
+    fun importDuplicateSummary(total: Int, duplicate: Int): String {
+        val scope = if (duplicate >= total) "所选" else "部分"
+        return "${scope}书籍与书架中现有书籍重复。\n\n" +
+            "导入书架中已有书籍会自动合并用户设置、笔记、书签和修订。\n\n" +
+            "注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。"
+    }
 
     fun importDuplicateGroup(count: Int) = "重复书籍清单"
 

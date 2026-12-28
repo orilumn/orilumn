@@ -1069,28 +1069,28 @@ private fun ImportConfirmDialog(
                     text = FileManagerCopy.IMPORT_CONFIRM_TITLE,
                     color = panel.text,
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    val summary = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size)
-                    val semi = summary.lastIndexOf('；')
-                    Text(
-                        text = if (semi >= 0) buildAnnotatedString {
-                            append(summary.substring(0, semi + 1))
-                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                                append(summary.substring(semi + 1))
-                            }
-                        } else buildAnnotatedString { append(summary) },
-                        color = p.panelFg,
-                        fontSize = 14.sp,
-                    )
+                    val paragraphs = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size)
+                        .split("\n\n")
+                    paragraphs.forEachIndexed { index, paragraph ->
+                        if (index > 0) Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = paragraph,
+                            color = p.panelFg,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = if (index == paragraphs.lastIndex) FontWeight.Bold else FontWeight.Normal,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     ImportGroup(
                         label = FileManagerCopy.importDuplicateGroup(duplicates.size),
@@ -1113,18 +1113,9 @@ private fun ImportConfirmDialog(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onCancel, modifier = Modifier.focusRequester(cancelFocus)) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(AppIcons.Cancel, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
-                            Text(FileManagerCopy.CANCEL, color = p.panelFg)
-                        }
-                    }
                     TextButton(onClick = onImportAll) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1132,6 +1123,15 @@ private fun ImportConfirmDialog(
                         ) {
                             Icon(AppIcons.CheckCircle, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
                             Text(FileManagerCopy.IMPORT_CONFIRM, color = p.panelFg)
+                        }
+                    }
+                    TextButton(onClick = onCancel, modifier = Modifier.focusRequester(cancelFocus)) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(AppIcons.Cancel, contentDescription = null, tint = p.panelFg, modifier = Modifier.size(20.dp))
+                            Text(FileManagerCopy.CANCEL, color = p.panelFg)
                         }
                     }
                 }

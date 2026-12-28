@@ -783,7 +783,7 @@ class FileTransferServer(
             .panel{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;padding:10vh 16px 16px;z-index:30}
             .dialog{background:var(--card);max-width:760px;width:100%;max-height:80vh;overflow:auto;border-radius:12px;padding:16px}
             .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
-            .muted{color:var(--muted)} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
+            .muted{color:var(--muted)} #summary{font-size:14px;line-height:1.4} #summary p{margin:0} #summary p+p{margin-top:8px} .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
             input[type=file]{display:none}
             </style></head><body><div class="wrap">
             <div class="top">
@@ -807,7 +807,7 @@ class FileTransferServer(
             <div id="books" class="grid"></div>
             </div>
             <div class="panel" id="panel"><div class="dialog">
-              <h2 style="margin:0 0 8px;font-size:18px">导入确认</h2>
+              <h2 style="margin:0 0 12px;font-size:18px">导入确认</h2>
               <div id="summary" class="muted"></div>
               <div id="confirmList"></div>
               <div class="actions">
@@ -1334,11 +1334,11 @@ class FileTransferServer(
             }
             function showConfirm(confirmKind){
               const dups=inspect.filter(i=>i.freshness!=='fresh');
-              const unit=itemUnit(confirmKind);
-              const summaryText='已选中'+inspect.length+unit+'，其中'+dups.length+unit+'与库中现有内容重复；';
-              const mergeText='导入已有书籍会自动合并用户设置、笔记、书签和修订；';
+              const scopeText=dups.length<inspect.length?'部分':'所选';
+              const summaryText=scopeText+'书籍与书架中现有书籍重复。';
+              const mergeText='导入书架中已有书籍会自动合并用户设置、笔记、书签和修订。';
               const warnText='注意，如果导入的书籍用第三方编辑器修改过，会导致现有笔记、书签和修订位置出错。';
-              summary.innerHTML=esc(summaryText)+esc(mergeText)+'<b>'+esc(warnText)+'</b>';
+              summary.innerHTML='<p>'+esc(summaryText)+'</p><p>'+esc(mergeText)+'</p><p><b>'+esc(warnText)+'</b></p>';
               confirmList.innerHTML=inspect.map(i=>{
                 const tag=i.freshness==='fresh'?'<span class="ok">全新</span>':(i.freshness==='newer'?'<span class="warn">比库中新</span>':'<span class="warn">已在库中</span>');
                 return '<div class="row"><div><div>'+esc(bookName(i.name))+'</div><div class="muted">'+esc(i.author||'')+'</div></div><div>'+tag+'</div></div>';

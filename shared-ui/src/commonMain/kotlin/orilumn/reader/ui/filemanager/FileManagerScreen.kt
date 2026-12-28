@@ -61,10 +61,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -551,8 +549,7 @@ private fun LocalPage(
     // 才画——勾它就是导入这一层，有子目录的目录勾了等于隐式递归整棵树，不提供这种勾选。
     fun showTick(entry: FsEntry): Boolean = importMode &&
         (!entry.isDirectory || host.importFiltersDirectories || entry.path in tickableFolders)
-    val folderIconSize = with(LocalDensity.current) { 56.dp.roundToPx() }
-    val folderIcon = rememberSystemFolderIcon(p.dark, folderIconSize)
+    val folderIcon = rememberFolderIcon()
     // 目录名与完整路径连成一段文字：路径紧跟名称右侧，超长时整体末尾省略，不再单独靠右。
     val location = remember(current, host, p.panelMuted) {
         buildAnnotatedString {
@@ -703,7 +700,7 @@ private fun EntryRow(
     state: SelectState,
     selectable: Boolean,
     showCheckbox: Boolean,
-    folderIcon: SystemFolderIcon?,
+    folderIcon: ImageBitmap,
     host: FileManagerHost,
     p: AppPalette,
     onToggle: () -> Unit,
@@ -754,7 +751,7 @@ private fun EntryRow(
         ) {
             val coverImage = cover
             when {
-                entry.isDirectory -> FolderArt(folderIcon, 32.dp, p)
+                entry.isDirectory -> FolderArt(folderIcon, 32.dp)
                 coverImage != null -> Image(
                     bitmap = coverImage,
                     contentDescription = null,
@@ -811,7 +808,7 @@ private fun EntryGridCell(
     state: SelectState,
     selectable: Boolean,
     showCheckbox: Boolean,
-    folderIcon: SystemFolderIcon?,
+    folderIcon: ImageBitmap,
     host: FileManagerHost,
     p: AppPalette,
     onToggle: () -> Unit,
@@ -870,7 +867,7 @@ private fun EntryGridCell(
             contentAlignment = Alignment.Center,
         ) {
             when {
-                entry.isDirectory -> FolderArt(folderIcon, 52.dp, p)
+                entry.isDirectory -> FolderArt(folderIcon, 52.dp)
                 coverImage != null -> Image(
                     bitmap = coverImage,
                     contentDescription = null,
@@ -908,19 +905,14 @@ private fun EntryGridCell(
 }
 
 
-/** 系统文件夹图标（取不到时回退到内置单色图标，用中性灰而不是主题金色）。 */
+/** 打包的 Fluent Emoji 3D 文件夹图标：自带彩色，不套主题着色。 */
 @Composable
-private fun FolderArt(folderIcon: SystemFolderIcon?, size: Dp, p: AppPalette) {
-    if (folderIcon != null) {
-        Image(
-            bitmap = folderIcon.bitmap,
-            contentDescription = null,
-            colorFilter = folderIcon.tint?.let { ColorFilter.tint(it) },
-            modifier = Modifier.size(size),
-        )
-    } else {
-        Icon(AppIcons.Folder, contentDescription = null, tint = p.panelMuted, modifier = Modifier.size(size))
-    }
+private fun FolderArt(folderIcon: ImageBitmap, size: Dp) {
+    Image(
+        bitmap = folderIcon,
+        contentDescription = null,
+        modifier = Modifier.size(size),
+    )
 }
 
 /** 全选遮罩：约 38% 黑，压暗封面与书名，封面本色和选中金色接近时也能分辨。 */

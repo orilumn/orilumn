@@ -135,6 +135,7 @@ Kotlin 标准库、kotlinx 系列、Jetpack Compose / AndroidX、Compose Multipl
 | Ktor | 本地字体上传服务 | Apache-2.0 |
 | Okio | 跨平台文件与 zip 读取 | Apache-2.0 |
 | Ksoup | HTML 容错解析 | MIT |
+| Microsoft Fluent Emoji | 文件管理器 3D 文件夹图标 | MIT |
 | charset、io-core | 字符集解码与字节流 | Apache-2.0 |
 | FileKit | 跨平台文件选择 | MIT |
 | JNA | 桌面端 macOS CoreText 桥接 | LGPL-2.1-or-later 或 Apache-2.0 |

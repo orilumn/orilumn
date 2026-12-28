@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.ui.graphics.ImageBitmap
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
+import orilumn.reader.data.epub.importKey
+import orilumn.reader.data.epub.readEpubFingerprintBytes
 import orilumn.reader.ui.shelf.ScannedShelfBook
 import orilumn.reader.ui.shelf.ShelfBook
 import orilumn.reader.ui.shelf.ShelfBookTagLink
@@ -123,7 +125,7 @@ class AndroidShelfRepository(private val delegate: BookRepository) : ShelfReposi
         readTime = readTime,
         sourceUid = sourceUid,
         derivedFromUid = derivedFromUid,
-        revisionSetHash = revisionSetHash,
+        derivedEditionId = derivedEditionId,
     )
 }
 
@@ -136,17 +138,28 @@ class AndroidShelfHost(
     override suspend fun scan(file: PlatformFile): ScannedShelfBook? {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         val s = importer.scanBytes(bytes) ?: return null
-        return ScannedShelfBook(title = s.title, author = s.author)
+        return ScannedShelfBook(
+            title = s.title,
+            author = s.author,
+            uid = s.uid,
+            derivedFromUid = s.derivedFromUid,
+            derivedEditionId = s.derivedEditionId,
+        )
     }
 
     override suspend fun import(file: PlatformFile, overwrite: Boolean): Boolean {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return false
         val replaceBookId = if (overwrite) {
             // 同一本书覆盖导入：沿用旧书记录，替换文件并合并新书内附件。
-            importer.scanBytes(bytes)?.let { scanned ->
+            val key = runCatching {
+                readEpubFingerprintBytes(bytes, context.cacheDir.absolutePath)?.importKey
+            }.getOrNull()
+            if (key != null) {
                 repository.allBooks()
-                    .firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
+                    .firstOrNull { key.isSameAs(it.toImportBookKey()) }
                     ?.id
+            } else {
+                null
             }
         } else {
             null

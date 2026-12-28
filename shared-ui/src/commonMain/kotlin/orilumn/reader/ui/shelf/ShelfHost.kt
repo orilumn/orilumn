@@ -7,7 +7,19 @@ import io.github.vinceglb.filekit.PlatformFile
 data class ScannedShelfBook(
     val title: String,
     val author: String?,
-)
+    val uid: String? = null,
+    val derivedFromUid: String? = null,
+    val derivedEditionId: String? = null,
+) {
+    fun toImportBookKey(): orilumn.reader.data.epub.ImportBookKey =
+        orilumn.reader.data.epub.ImportBookKey(
+            title = title,
+            author = author,
+            uid = uid,
+            derivedFromUid = derivedFromUid,
+            derivedEditionId = derivedEditionId,
+        )
+}
 
 /** 一轮导入的结果：成功/失败计数 + 聚合的重复项（title 供提示）。 */
 data class ImportOutcome(

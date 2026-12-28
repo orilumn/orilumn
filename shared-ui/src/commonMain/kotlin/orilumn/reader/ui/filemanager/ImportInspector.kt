@@ -11,6 +11,7 @@ import orilumn.reader.data.epub.BookLineage
 import orilumn.reader.data.epub.EpubFingerprint
 import orilumn.reader.data.epub.ImportDecision
 import orilumn.reader.data.epub.classifyImport
+import orilumn.reader.data.epub.isDerivedEdition
 import orilumn.reader.data.epub.readEpubFingerprint
 
 /** 书库里一本书的最小快照，供导入对照匹配使用。 */
@@ -19,10 +20,10 @@ data class ImportLibraryBook(
     val title: String,
     val author: String?,
     val filePath: String,
-    /** 谱系快照（判重用；非派生书 derivedFromUid/revisionSetHash 为 null）。 */
+    /** 谱系快照（判重用；非派生书 derivedFromUid/derivedEditionId 为 null）。 */
     val sourceUid: String? = null,
     val derivedFromUid: String? = null,
-    val revisionSetHash: String? = null,
+    val derivedEditionId: String? = null,
 )
 
 /**
@@ -48,8 +49,15 @@ suspend fun inspectBookImports(
         return ImportInspection(fresh = fresh)
     }
 
-    val bookIndex = books.associateBy { bookKey(it.title, it.author) }
-    val lineages = books.map { BookLineage(it.id, it.sourceUid, it.derivedFromUid, it.revisionSetHash) }
+    val originalBooks = books.filterNot { isDerivedEdition(it.derivedFromUid, it.derivedEditionId) }
+    val bookIndex = originalBooks.associateBy { bookKey(it.title, it.author) }
+    val uidIndex = buildMap {
+        originalBooks.forEach { book ->
+            val uid = book.sourceUid?.takeIf { it.isNotBlank() } ?: return@forEach
+            putIfAbsent(uid, book)
+        }
+    }
+    val lineages = books.map { BookLineage(it.id, it.sourceUid, it.derivedFromUid, it.derivedEditionId) }
     val libraryVersions = HashMap<Long, Long?>()
     val libraryMutex = Mutex()
     val done = IntCounter()
@@ -60,7 +68,16 @@ suspend fun inspectBookImports(
         paths.map { path ->
             async {
                 semaphore.withPermit {
-                    val candidate = inspectOne(path, bookIndex, lineages, libraryVersions, libraryMutex, readFingerprint, readLibraryVersion)
+                    val candidate = inspectOne(
+                        path,
+                        bookIndex,
+                        uidIndex,
+                        lineages,
+                        libraryVersions,
+                        libraryMutex,
+                        readFingerprint,
+                        readLibraryVersion,
+                    )
                     onProgress(done.incrementAndGet(), total)
                     candidate
                 }
@@ -86,6 +103,7 @@ suspend fun inspectBookImports(
 private suspend fun inspectOne(
     path: String,
     bookIndex: Map<Pair<String, String>, ImportLibraryBook>,
+    uidIndex: Map<String, ImportLibraryBook>,
     lineages: List<BookLineage>,
     libraryVersions: HashMap<Long, Long?>,
     libraryMutex: Mutex,
@@ -97,10 +115,10 @@ private suspend fun inspectOne(
         return ImportCandidate(path, leafName(path)) to ImportFreshness.New
     }
     val titleAuthorMatch = bookIndex[bookKey(fingerprint.title, fingerprint.author)]
-        ?.let { BookLineage(it.id, it.sourceUid, it.derivedFromUid, it.revisionSetHash) }
+        ?.let { BookLineage(it.id, it.sourceUid, it.derivedFromUid, it.derivedEditionId) }
     val decision = classifyImport(fingerprint, lineages, titleAuthorMatch)
     if (decision == ImportDecision.NewDerived || decision == ImportDecision.UpdateDerived) {
-        // 派生版永不覆盖原书：单独成组，导入时作为新记录。
+        // 派生版永不覆盖原书：单独成组，导入时按自身谱系更新或新建记录。
         return ImportCandidate(
             path = path,
             title = fingerprint.title,
@@ -109,7 +127,11 @@ private suspend fun inspectOne(
             decision = decision,
         ) to ImportFreshness.Derived
     }
-    val match = bookIndex[bookKey(fingerprint.title, fingerprint.author)]
+    val match = when (decision) {
+        ImportDecision.UidMatch -> fingerprint.uid?.let { uidIndex[it] }
+        ImportDecision.TitleAuthorMatch -> bookIndex[bookKey(fingerprint.title, fingerprint.author)]
+        else -> null
+    }
     if (match == null) {
         return ImportCandidate(path, fingerprint.title, fingerprint.author, fingerprint.versionAtMillis) to ImportFreshness.New
     }

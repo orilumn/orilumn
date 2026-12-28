@@ -37,9 +37,13 @@ class EpubParser {
         val (title, author) = parseMetadata(opf)
         val derived = parseDerivedMarker(opf)
         return EpubMetadata(
-            title, author, resolveModifiedAt(opf, reader, opfPath),
-            resolveUid(opf).takeIf { it.isNotBlank() },
-            derived.first, derived.second, derived.third,
+            title = title,
+            author = author,
+            versionAtMillis = resolveModifiedAt(opf, reader, opfPath),
+            uid = resolveUid(opf).takeIf { it.isNotBlank() },
+            derivedFromUid = derived.derivedFromUid,
+            derivedAtMillis = derived.derivedAtMillis,
+            derivedEditionId = derived.editionId,
         )
     }
 
@@ -126,14 +130,24 @@ class EpubParser {
 
     // ---- OPF: metadata / manifest / spine ----
 
-    /** 派生标记：`orilumn:derived-from` / `orilumn:revision-set` / `orilumn:derived-at`。 */
-    private fun parseDerivedMarker(opf: XmlElement): Triple<String?, String?, Long?> {
-        val metadata = opf.elementChildren("metadata").firstOrNull() ?: return Triple(null, null, null)
+    private data class DerivedMarker(
+        val editionId: String?,
+        val derivedFromUid: String?,
+        val derivedAtMillis: Long?,
+    )
+
+    /** 派生标记：`orilumn:edition-id`（独立身份）/ `derived-from` / `derived-at`。 */
+    private fun parseDerivedMarker(opf: XmlElement): DerivedMarker {
+        val empty = DerivedMarker(null, null, null)
+        val metadata = opf.elementChildren("metadata").firstOrNull() ?: return empty
         fun meta(property: String): String? = metadata.elementChildren("meta")
             .firstOrNull { it.getAttribute("property") == property }
             ?.textContent?.trim()?.takeIf { it.isNotEmpty() }
-        val derivedAt = meta("orilumn:derived-at")?.let(::parseIso8601Millis)
-        return Triple(meta("orilumn:derived-from"), meta("orilumn:revision-set"), derivedAt)
+        return DerivedMarker(
+            editionId = meta("orilumn:edition-id"),
+            derivedFromUid = meta("orilumn:derived-from"),
+            derivedAtMillis = meta("orilumn:derived-at")?.let(::parseIso8601Millis),
+        )
     }
 
     private fun parseMetadata(opf: XmlElement): Pair<String?, String?> {

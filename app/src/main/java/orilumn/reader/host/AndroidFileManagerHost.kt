@@ -18,6 +18,7 @@ import orilumn.reader.data.settings.BookSettingsStore
 import orilumn.reader.data.book.BookImporter
 import orilumn.reader.data.book.BookRepository
 import orilumn.reader.data.epub.EpubFingerprint
+import orilumn.reader.data.epub.importKey
 import orilumn.reader.data.epub.readEpubFingerprint
 import orilumn.reader.engine.epub.BookEpubExporter
 import orilumn.reader.ui.filemanager.ImportLibraryBook
@@ -183,33 +184,24 @@ class AndroidFileManagerHost(
                 // 各自重复/覆盖一次；这也是「默认查重、明确要求更新才覆盖」的落点。
                 val existing = repository.allBooks().toMutableList()
                 paths.forEachIndexed { index, path ->
-                    val scanned = importer.scanPath(path)
                     val fingerprint = cachedFingerprint(path)
-                    val isDerived = !fingerprint?.derivedFromUid.isNullOrBlank() ||
-                        !fingerprint?.revisionSetHash.isNullOrBlank()
-                    val matches = if (isDerived) {
-                        emptyList() // 派生版永不覆盖原书：作为新记录导入
+                    val key = fingerprint?.importKey
+                    val isDerived = key?.isDerived == true
+                    val matches = if (key != null) {
+                        existing.filter { key.isSameAs(it.toImportBookKey()) }
                     } else {
-                        scanned?.let { book ->
-                            existing.filter { it.sameBookAs(book.title, book.author) }
-                        }.orEmpty()
+                        emptyList()
                     }
-                    val replace = path in replacePaths && matches.isNotEmpty()
-                    if (matches.isNotEmpty() && !replace) {
+                    val replace = if (isDerived) matches.isNotEmpty() else path in replacePaths && matches.isNotEmpty()
+                    if (!isDerived && matches.isNotEmpty() && !replace) {
                         duplicates++
                     } else {
                         // 同一本书更新：沿用被替换旧书的记录与附件合并；只有成功后才清理多余的重复旧记录。
                         val target = if (replace) matches.firstOrNull() else null
                         val result = importer.importPath(path, replaceBookId = target?.id)
                         if (result.isSuccess) {
-                            fingerprint?.let { fp ->
-                                runCatching {
-                                    repository.updateLineage(
-                                        target?.id ?: result.getOrNull() ?: return@runCatching,
-                                        fp.uid, fp.derivedFromUid, fp.revisionSetHash, null,
-                                    )
-                                }
-                            }
+                            // 谱系已在 BookImporter.importBytes 内按指纹补写，这里不再重复写。
+                            val importedId = result.getOrNull() ?: target?.id
                             if (replace) {
                                 matches.filter { it.id != target?.id }.forEach { old ->
                                     // 旧文件由下次启动的孤儿清理删除，避免误删仍在阅读页打开的路径。
@@ -220,7 +212,7 @@ class AndroidFileManagerHost(
                                 target?.let { existing.remove(it) }
                             }
                             imported++
-                            result.getOrNull()?.let { id ->
+                            importedId?.let { id ->
                                 repository.getBook(id)?.let(existing::add)
                             }
                         } else {
@@ -268,7 +260,7 @@ class AndroidFileManagerHost(
             }
             return@withContext ImportInspection(fresh = fresh)
         }
-        val books = repository.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath, it.sourceUid, it.derivedFromUid, it.revisionSetHash) }
+        val books = repository.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath, it.sourceUid, it.derivedFromUid, it.derivedEditionId) }
         inspectBookImports(
             paths = paths,
             books = books,

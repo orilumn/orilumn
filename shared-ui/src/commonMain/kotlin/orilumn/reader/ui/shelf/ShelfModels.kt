@@ -21,9 +21,13 @@ data class ShelfBook(
     val sourceUid: String? = null,
     /** 谱系：派生自的原书 uid（非派生书为 null）。 */
     val derivedFromUid: String? = null,
-    /** 谱系：派生书的修订集哈希（非派生书为 null）。 */
-    val revisionSetHash: String? = null,
+    /** 谱系：派生书的独立导出身份 UUID（非派生书为 null）。 */
+    val derivedEditionId: String? = null,
 ) {
+    /** 派生版（烘焙修订后导出）：独立成书，不与同名原书互相覆盖。 */
+    val isDerived: Boolean
+        get() = orilumn.reader.data.epub.isDerivedEdition(derivedFromUid, derivedEditionId)
+
     /**
      * 是否与「另一本书」算同一本：书名（忽略大小写）且作者一致。
      * null 作者按空串比较，避免「同名不同作者」或「缺作者」误判。
@@ -31,6 +35,15 @@ data class ShelfBook(
     fun sameBookAs(otherTitle: String, otherAuthor: String?): Boolean =
         title.equals(otherTitle, ignoreCase = true) &&
             (author ?: "").equals(otherAuthor ?: "", ignoreCase = true)
+
+    fun toImportBookKey(): orilumn.reader.data.epub.ImportBookKey =
+        orilumn.reader.data.epub.ImportBookKey(
+            title = title,
+            author = author,
+            uid = sourceUid,
+            derivedFromUid = derivedFromUid,
+            derivedEditionId = derivedEditionId,
+        )
 }
 
 /**

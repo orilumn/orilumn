@@ -71,12 +71,13 @@ class RemoteBookDownloader(
     ): RemoteDownloadOutcome {
         val file = platformFileOfPath(tempPath)
         val scanned = host.scan(file) ?: return RemoteDownloadOutcome.Failed("无法解析书文件")
-        val duplicate = repository.allBooks().any { it.sameBookAs(scanned.title, scanned.author) }
+        val scannedKey = scanned.toImportBookKey()
+        val duplicate = repository.allBooks().any { scannedKey.isSameAs(it.toImportBookKey()) }
         if (duplicate && !onDuplicate(scanned)) return RemoteDownloadOutcome.Cancelled
         if (!host.import(file, overwrite = duplicate)) return RemoteDownloadOutcome.Failed("导入失败")
-        // 导入后按书名+作者找回书目记录记绑定；找不回（宿主未落库等）不挡「已导入」，
+        // 导入后按同一书身份找回书目记录记绑定；找不回（宿主未落库等）不挡「已导入」，
         // 只是少了「已在本地」标记——再下一次会撞查重，不会重复进书。
-        repository.allBooks().firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
+        repository.allBooks().firstOrNull { scannedKey.isSameAs(it.toImportBookKey()) }
             ?.let {
                 repository.recordSourceLink(
                     it.id, sourceId, remoteId, "epub",

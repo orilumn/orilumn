@@ -1,8 +1,15 @@
 package orilumn.reader.desktop
 
 import androidx.compose.ui.graphics.ImageBitmap
+import orilumn.reader.data.epub.BookLineage
+import orilumn.reader.data.epub.EpubFingerprint
+import orilumn.reader.data.epub.derivedFromBookIdFor
+import orilumn.reader.data.epub.importedBookTitle
+import orilumn.reader.data.epub.ImportBookKey
+import orilumn.reader.data.epub.importKey
 import orilumn.reader.data.epub.parseEpubBytes
 import orilumn.reader.data.epub.readEpubEntry
+import orilumn.reader.data.epub.readEpubFingerprintBytes
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.engine.ChapterStructureStore
 import orilumn.reader.engine.ImportStructures
@@ -55,31 +62,50 @@ class DesktopShelfHost(
 
     override suspend fun scan(file: PlatformFile): ScannedShelfBook? = withContext(Dispatchers.IO) {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
-        parseInTmp(bytes)?.let { ScannedShelfBook(it.title, it.author) }
+        readEpubFingerprintBytes(bytes, cacheDir.absolutePath)?.toScanned()
     }
 
     override suspend fun import(file: PlatformFile, overwrite: Boolean): Boolean = withContext(Dispatchers.IO) {
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext false
         val scanned = parseInTmp(bytes) ?: return@withContext false
+        val fingerprint = readEpubFingerprintBytes(bytes, cacheDir.absolutePath)
         val replaceBookId = if (overwrite) {
-            store.allBooks().firstOrNull { it.sameBookAs(scanned.title, scanned.author) }?.id
+            val key = fingerprint?.importKey
+            if (key != null) {
+                store.allBooks().firstOrNull { key.isSameAs(it.toImportBookKey()) }?.id
+            } else {
+                null
+            }
         } else {
             null
         }
-        importParsed(bytes, scanned, replaceBookId)
+        importParsed(bytes, scanned, replaceBookId, fingerprint) != null
     }
 
     /** 应用内文件管理器：按路径预检（与 [scan] 同一解析门控，不落库）。 */
     suspend fun scanPath(path: String): ScannedShelfBook? = withContext(Dispatchers.IO) {
         val bytes = runCatching { File(path).readBytes() }.getOrNull() ?: return@withContext null
-        parseInTmp(bytes)?.let { ScannedShelfBook(it.title, it.author) }
+        readEpubFingerprintBytes(bytes, cacheDir.absolutePath)?.toScanned()
     }
 
+    private fun EpubFingerprint.toScanned(): ScannedShelfBook = ScannedShelfBook(
+        title = title,
+        author = author,
+        uid = uid,
+        derivedFromUid = derivedFromUid,
+        derivedEditionId = derivedEditionId,
+    )
+
     /** 应用内文件管理器：按路径导入（查重由调用方先做，这里只负责落库）。 */
-    suspend fun importPath(path: String, replaceBookId: Long? = null): Boolean = withContext(Dispatchers.IO) {
-        val bytes = runCatching { File(path).readBytes() }.getOrNull() ?: return@withContext false
-        val scanned = parseInTmp(bytes) ?: return@withContext false
-        importParsed(bytes, scanned, replaceBookId)
+    suspend fun importPath(path: String, replaceBookId: Long? = null): Boolean =
+        importPathId(path, replaceBookId) != null
+
+    /** 同 [importPath]，返回落库记录 id（失败为 null）。 */
+    suspend fun importPathId(path: String, replaceBookId: Long? = null): Long? = withContext(Dispatchers.IO) {
+        val bytes = runCatching { File(path).readBytes() }.getOrNull() ?: return@withContext null
+        val scanned = parseInTmp(bytes) ?: return@withContext null
+        val fingerprint = runCatching { readEpubFingerprintBytes(bytes, cacheDir.absolutePath) }.getOrNull()
+        importParsed(bytes, scanned, replaceBookId, fingerprint)
     }
 
     /**
@@ -96,21 +122,37 @@ class DesktopShelfHost(
         val file = File(path).takeIf { it.isFile } ?: return@withContext null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
         val scanned = parseInTmp(bytes) ?: return@withContext null
-        val existing = store.allBooks().firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
+        val fingerprint = readEpubFingerprintBytes(bytes, cacheDir.absolutePath)
+        val key = fingerprint?.importKey ?: ImportBookKey(scanned.title, scanned.author)
+        val existing = store.allBooks().firstOrNull { key.isSameAs(it.toImportBookKey()) }
         if (existing != null && epubContentMatches(File(existing.filePath), file)) return@withContext existing
-        if (!importParsed(bytes, scanned, existing?.id)) return@withContext null
-        store.allBooks().firstOrNull { it.sameBookAs(scanned.title, scanned.author) }
+        if (importParsed(bytes, scanned, existing?.id, fingerprint) == null) return@withContext null
+        store.allBooks().firstOrNull { key.isSameAs(it.toImportBookKey()) }
     }
 
     /** [import] 与 [openFromPath] 的共同导入体（解析已在调用方完成，两者均处于 IO 上下文）。 */
-    private suspend fun importParsed(bytes: ByteArray, scanned: Scanned, replaceBookId: Long?): Boolean {
+    private suspend fun importParsed(
+        bytes: ByteArray,
+        scanned: Scanned,
+        replaceBookId: Long?,
+        fingerprint: EpubFingerprint?,
+    ): Long? {
         val replacing = replaceBookId?.let { store.getEntry(it) }
         val target = File(booksDir, "book_${System.currentTimeMillis()}.epub")
             .also { it.parentFile.mkdirs() }
-        runCatching { target.writeBytes(bytes) }.getOrNull() ?: return false
+        runCatching { target.writeBytes(bytes) }.getOrNull() ?: return null
+        val existingBooks = store.allBooks()
+        val title = if (replacing != null) {
+            // 派生记录的书名是导入时分配的本地编号，更新同一导出文件时保持不动。
+            if (replacing.isDerived) replacing.title else scanned.title
+        } else {
+            fingerprint?.let { fp ->
+                importedBookTitle(fp, existingBooks.map { it.toImportBookKey() })
+            } ?: scanned.title
+        }
         val entry = if (replacing != null) {
             val updated = replacing.copy(
-                title = scanned.title,
+                title = title,
                 author = scanned.author,
                 filePath = target.absolutePath,
                 coverPath = null,
@@ -124,7 +166,21 @@ class DesktopShelfHost(
             }
             updated
         } else {
-            store.addBook(scanned.title, scanned.author, target.absolutePath, coverPath = null)
+            store.addBook(title, scanned.author, target.absolutePath, coverPath = null)
+        }
+        fingerprint?.let { fp ->
+            runCatching {
+                val lineages = store.allBooks().map {
+                    BookLineage(it.id, it.sourceUid, it.derivedFromUid, it.derivedEditionId)
+                }
+                store.updateLineage(
+                    entry.id,
+                    fp.uid,
+                    fp.derivedFromUid,
+                    fp.derivedEditionId,
+                    derivedFromBookIdFor(fp, entry.id, lineages),
+                )
+            }
         }
         // 导入成功即合并书内附件；失败只记日志，不回收已导入的书，开书读回仍会重试兜底。
         runCatching {
@@ -175,7 +231,7 @@ class DesktopShelfHost(
                 }
             }
         }
-        return true
+        return entry.id
     }
 
     override suspend fun loadCover(coverRef: String?, targetWidthPx: Int): ImageBitmap? {

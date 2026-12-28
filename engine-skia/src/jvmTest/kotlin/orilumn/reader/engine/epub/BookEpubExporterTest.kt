@@ -13,6 +13,7 @@ import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.bookmark.DeletedBookmark
 import orilumn.reader.data.epub.ANNOTATION_ATTACHMENT_ENTRY
 import orilumn.reader.data.epub.ZipEpubResourceReader
+import orilumn.reader.data.epub.readEpubFingerprint
 import orilumn.reader.data.revision.DeletedRevision
 import orilumn.reader.data.revision.RevisionStyle
 import orilumn.reader.data.revision.RevisionStyleSpan
@@ -68,7 +69,7 @@ class BookEpubExporterTest {
 
     private val image = byteArrayOf(1, 2, 3, 4, 5, 6, 7)
 
-    private fun makeBook(dir: File, chapterXhtml: String = chapter): File {
+    private fun makeBook(dir: File, chapterXhtml: String = chapter, opfXml: String = opf): File {
         val file = File(dir, "book.epub")
         ZipOutputStream(file.outputStream()).use { zip ->
             fun put(name: String, bytes: ByteArray) {
@@ -78,7 +79,7 @@ class BookEpubExporterTest {
             }
             put("mimetype", "application/epub+zip".toByteArray())
             put("META-INF/container.xml", container.toByteArray())
-            put("OEBPS/content.opf", opf.toByteArray())
+            put("OEBPS/content.opf", opfXml.toByteArray())
             put("OEBPS/ch1.xhtml", chapterXhtml.toByteArray())
             put("OEBPS/pic.bin", image)
         }
@@ -304,7 +305,7 @@ class BookEpubExporterTest {
                 assertTrue("正文已烘焙", baked.contains("<p>Hello there</p>"))
                 val opf = reader.readText("OEBPS/content.opf")!!
                 assertTrue("OPF 带派生标记", opf.contains("orilumn:derived-from"))
-                assertTrue("OPF 带修订集哈希", opf.contains("orilumn:revision-set"))
+                assertTrue("OPF 带独立版本身份", opf.contains("orilumn:edition-id"))
                 val attachment = Json.parseToJsonElement(
                     reader.readText(ANNOTATION_ATTACHMENT_ENTRY)!!,
                 ).jsonObject
@@ -312,6 +313,108 @@ class BookEpubExporterTest {
                 assertTrue("烘焙导出附件不带修订条目", attachment["revisions"] == null ||
                     attachment["revisions"]!!.jsonArray.isEmpty())
             }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `each baked export gets an independent edition id`() {
+        val dir = Files.createTempDirectory("bake-edition-id").toFile()
+        try {
+            val source = makeBook(dir)
+            val out1 = File(dir, "baked1.epub")
+            val out2 = File(dir, "baked2.epub")
+            val revision = TextRevision(
+                bookId = 1, chapter = 0, charStart = 6, charEnd = 11,
+                text = "there", originalText = "world", editedText = "there",
+            )
+            listOf(out1, out2).forEach { out ->
+                assertTrue(
+                    BookEpubExporter.export(
+                        source.absolutePath, out.absolutePath,
+                        revisions = listOf(revision),
+                        bakeRevisions = true, derivedAtMillis = 1_700_000_000_000L,
+                    ),
+                )
+            }
+            val fp1 = readEpubFingerprint(out1.absolutePath)!!
+            val fp2 = readEpubFingerprint(out2.absolutePath)!!
+            assertTrue(fp1.isDerived && fp2.isDerived)
+            assertEquals("test", fp1.uid)
+            assertTrue(fp1.derivedEditionId != null)
+            assertTrue(fp2.derivedEditionId != null)
+            assertTrue(fp1.derivedEditionId != fp2.derivedEditionId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `rebaking an already derived book replaces old edition marker`() {
+        val dir = Files.createTempDirectory("bake-rederive").toFile()
+        try {
+            val source = makeBook(dir)
+            val first = File(dir, "baked1.epub")
+            val revision = TextRevision(
+                bookId = 1, chapter = 0, charStart = 6, charEnd = 11,
+                text = "there", originalText = "world", editedText = "there",
+            )
+            assertTrue(
+                BookEpubExporter.export(
+                    source.absolutePath, first.absolutePath,
+                    revisions = listOf(revision),
+                    bakeRevisions = true, derivedAtMillis = 1_700_000_000_000L,
+                ),
+            )
+            val firstFp = readEpubFingerprint(first.absolutePath)!!
+            val second = File(dir, "baked2.epub")
+            val secondRevision = TextRevision(
+                bookId = 1, chapter = 0, charStart = 0, charEnd = 5,
+                text = "Hi", originalText = "Hello", editedText = "Hi",
+            )
+            assertTrue(
+                BookEpubExporter.export(
+                    first.absolutePath, second.absolutePath,
+                    revisions = listOf(secondRevision),
+                    bakeRevisions = true, derivedAtMillis = 1_700_000_001_000L,
+                ),
+            )
+            ZipEpubResourceReader(second.absolutePath).use { reader ->
+                val opf = reader.readText("OEBPS/content.opf")!!
+                assertEquals(1, Regex("orilumn:edition-id").findAll(opf).count())
+                assertEquals(1, Regex("orilumn:derived-from").findAll(opf).count())
+            }
+            val secondFp = readEpubFingerprint(second.absolutePath)!!
+            assertTrue(secondFp.isDerived)
+            assertTrue(secondFp.derivedEditionId != null)
+            assertTrue(firstFp.derivedEditionId != secondFp.derivedEditionId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bake export fails closed when opf cannot accept derived marker`() {
+        val dir = Files.createTempDirectory("bake-missing-metadata").toFile()
+        try {
+            val badOpf = opf.replace(
+                Regex("""<metadata[^>]*>.*?</metadata>""", RegexOption.DOT_MATCHES_ALL),
+                """<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"/>""",
+            )
+            val source = makeBook(dir, opfXml = badOpf)
+            val output = File(dir, "baked.epub")
+            val revision = TextRevision(
+                bookId = 1, chapter = 0, charStart = 6, charEnd = 11,
+                text = "there", originalText = "world", editedText = "there",
+            )
+            assertFalse(
+                BookEpubExporter.export(
+                    source.absolutePath, output.absolutePath,
+                    revisions = listOf(revision),
+                    bakeRevisions = true, derivedAtMillis = 1_700_000_000_000L,
+                ),
+            )
         } finally {
             dir.deleteRecursively()
         }

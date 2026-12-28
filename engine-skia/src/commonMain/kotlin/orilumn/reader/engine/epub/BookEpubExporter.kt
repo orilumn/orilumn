@@ -20,7 +20,7 @@ import orilumn.reader.data.revision.DeletedRevision
 import orilumn.reader.data.revision.RevisionStyles
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.epub.iso8601Utc
-import orilumn.reader.data.epub.revisionSetHash
+import orilumn.reader.data.epub.newDerivedEditionId
 import orilumn.reader.data.settings.BookSettings
 import orilumn.reader.engine.BoxChapterLayouter
 import orilumn.reader.engine.ChapterStructureCache
@@ -101,7 +101,7 @@ object BookEpubExporter {
                     bake = bake,
                 )
                 if (bake) {
-                    val marker = derivedMarkerXml(book.uid, revisions, derivedAtMillis)
+                    val marker = derivedMarkerXml(book.uid, derivedAtMillis)
                     EpubZipWriter.write(
                         reader, outputPath,
                         replacement = { normalizedName, _ ->
@@ -193,12 +193,12 @@ object BookEpubExporter {
         return BakedChapters(out, failed)
     }
 
-    private fun derivedMarkerXml(uid: String, revisions: List<TextRevision>, derivedAtMillis: Long): String {
+    private fun derivedMarkerXml(uid: String, derivedAtMillis: Long): String {
         val sb = StringBuilder()
+        sb.append("<meta property=\"orilumn:edition-id\">")
+            .append(newDerivedEditionId()).append("</meta>")
         sb.append("<meta property=\"orilumn:derived-from\" refines=\"#id\">")
             .append(uid.xmlEscape()).append("</meta>")
-        sb.append("<meta property=\"orilumn:revision-set\">")
-            .append(revisionSetHash(revisions)).append("</meta>")
         if (derivedAtMillis > 0) {
             sb.append("<meta property=\"orilumn:derived-at\">")
                 .append(iso8601Utc(derivedAtMillis)).append("</meta>")
@@ -206,12 +206,25 @@ object BookEpubExporter {
         return sb.toString()
     }
 
-    private fun injectDerivedMarker(reader: ZipEpubResourceReader, normalizedName: String, marker: String): ByteArray? {
-        val bytes = reader.readBytes(normalizedName) ?: return null
-        val text = bytes.decodeToString()
-        val idx = text.indexOf("</metadata>", ignoreCase = true)
-        if (idx < 0) return null
-        return (text.substring(0, idx) + marker + text.substring(idx)).encodeToByteArray()
+    private val derivedMetaMarker = Regex(
+        """<meta\b[^>]*\bproperty\s*=\s*["']orilumn:(?:edition-id|derived-from|derived-at|revision-set)["'][^>]*>[^<]*</meta\s*>|""" +
+            """<meta\b[^>]*\bproperty\s*=\s*["']orilumn:(?:edition-id|derived-from|derived-at|revision-set)["'][^>]*/\s*>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * 替换 OPF 里的派生标记：旧标记先清掉再写新的一整套，
+     * 避免对派生版再次烘焙导出时旧的 edition-id 留在前面被先读到。
+     * 注入失败必须让整次烘焙导出失败（退回安全路径），不能产出无身份的烘焙正文。
+     */
+    private fun injectDerivedMarker(reader: ZipEpubResourceReader, normalizedName: String, marker: String): ByteArray {
+        val bytes = reader.readBytes(normalizedName)
+            ?: error("派生标记注入失败：读取 OPF 失败 $normalizedName")
+        val cleaned = derivedMetaMarker.replace(bytes.decodeToString(), "")
+        val close = Regex("</metadata\\s*>", RegexOption.IGNORE_CASE).find(cleaned)
+            ?: error("派生标记注入失败：OPF 缺少 metadata 结束标签 $normalizedName")
+        return (cleaned.substring(0, close.range.first) + marker + cleaned.substring(close.range.first))
+            .encodeToByteArray()
     }
 
     private fun String.xmlEscape(): String = buildString {

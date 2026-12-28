@@ -403,9 +403,9 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         id: Long,
         sourceUid: String?,
         derivedFromUid: String?,
-        revisionSetHash: String?,
+        derivedEditionId: String?,
         derivedFromBookId: Long?,
-    ) = requireDb().updateLineage(id, sourceUid, derivedFromUid, revisionSetHash, derivedFromBookId)
+    ) = requireDb().updateLineage(id, sourceUid, derivedFromUid, derivedEditionId, derivedFromBookId)
 
     suspend fun updateCover(id: Long, coverPath: String) {
         val library = requireDb()
@@ -710,7 +710,7 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
         readTime = readTime,
         sourceUid = sourceUid,
         derivedFromUid = derivedFromUid,
-        revisionSetHash = revisionSetHash,
+        derivedEditionId = derivedEditionId,
     )
 
     private fun BookTag.toShelf(): ShelfTag = ShelfTag(id = id, name = name)

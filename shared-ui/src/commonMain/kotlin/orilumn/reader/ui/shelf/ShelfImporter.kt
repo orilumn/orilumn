@@ -4,8 +4,8 @@ import io.github.vinceglb.filekit.PlatformFile
 
 /**
  * 书架导入编排（纯逻辑，可单测）：
- * 逐本 scan → 查重（书名/作者一致）→ 非重复直接导入并入计数；重复项聚合到最后统一向用户确认。
- * 对原 app MainActivity.onBooksPicked/onOverwriteConfirm 的语义逐字对齐。
+ * 逐本 scan → 查重（派生版只认同一个派生身份，原书按 uid / 书名作者）→ 非重复直接导入并入计数；
+ * 重复项聚合到最后统一向用户确认。
  */
 class ShelfImporter(
     private val repository: ShelfRepository,
@@ -20,14 +20,16 @@ class ShelfImporter(
         var imported = 0
         var failed = 0
         val dups = mutableListOf<Pair<PlatformFile, String>>()
-        val existing = repository.allBooks()
+        val existingKeys = repository.allBooks().mapTo(mutableListOf()) { it.toImportBookKey() }
         files.forEachIndexed { i, file ->
             onProgress(i + 1, files.size)
             val scanned = host.scan(file)
-            if (scanned != null && existing.any { it.sameBookAs(scanned.title, scanned.author) }) {
+            val key = scanned?.toImportBookKey()
+            if (key != null && existingKeys.any { key.isSameAs(it) }) {
                 dups += file to scanned.title
             } else if (host.import(file, overwrite = false)) {
                 imported++
+                key?.let(existingKeys::add)
             } else {
                 failed++
             }

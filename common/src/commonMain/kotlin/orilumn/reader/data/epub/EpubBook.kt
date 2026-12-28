@@ -16,8 +16,9 @@ data class EpubMetadata(
     val uid: String? = null,
     /** 派生标记（烘焙导出写入的 OPF meta），非派生书为 null。 */
     val derivedFromUid: String? = null,
-    val revisionSetHash: String? = null,
     val derivedAtMillis: Long? = null,
+    /** 烘焙导出的独立版本身份（每次导出随机 UUID）。 */
+    val derivedEditionId: String? = null,
 )
 
 /**

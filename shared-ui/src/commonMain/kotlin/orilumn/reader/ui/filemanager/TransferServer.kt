@@ -109,6 +109,7 @@ fun FileManagerHost.createTransferServer(
             readCover = { id -> coverForSource(currentRequest(), id) },
             inspectUploads = { paths, onProgress ->
                 val inspection = inspectImport(kind, paths, onProgress)
+                // 派生版不单独进确认清单（与本地确认框一致），随全部上传文件导入且不进 replacePaths。
                 (inspection.newer.map { it to "newer" } + inspection.older.map { it to "older" } + inspection.fresh.map { it to "fresh" })
                     .map { (c, freshness) ->
                         TransferInspectItem(c.path, c.title, c.author, freshness, c.versionAtMillis, c.libraryVersionAtMillis)

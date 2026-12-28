@@ -21,13 +21,25 @@ data class Book(
     val sourceUid: String? = null,
     /** 谱系：派生自的原书 uid（非派生书为 null）。 */
     val derivedFromUid: String? = null,
-    /** 谱系：派生书的修订集哈希（非派生书为 null）。 */
-    val revisionSetHash: String? = null,
+    /** 谱系：派生书的独立导出身份 UUID（非派生书为 null）。 */
+    val derivedEditionId: String? = null,
     /** 谱系：派生自的库内记录 id（可空，仅展示/回溯）。 */
     val derivedFromBookId: Long? = null,
     /** Timestamp of the most recent open-to-read (ms); used for sorting "most recently read first". */
     val readTime: Long? = null,
 ) {
+    /** 派生版（烘焙修订后导出）：独立成书，不与同名原书互相覆盖。 */
+    val isDerived: Boolean get() = orilumn.reader.data.epub.isDerivedEdition(derivedFromUid, derivedEditionId)
+
+    fun toImportBookKey(): orilumn.reader.data.epub.ImportBookKey =
+        orilumn.reader.data.epub.ImportBookKey(
+            title = title,
+            author = author,
+            uid = sourceUid,
+            derivedFromUid = derivedFromUid,
+            derivedEditionId = derivedEditionId,
+        )
+
     /**
      * Whether another book counts as "the same book": both title (case-insensitive) and author match.
      * A null author is treated as an empty string for comparison, avoiding misjudging "same title different

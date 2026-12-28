@@ -64,9 +64,9 @@ class BookRepository(
         id: Long,
         sourceUid: String?,
         derivedFromUid: String?,
-        revisionSetHash: String?,
+        derivedEditionId: String?,
         derivedFromBookId: Long?,
-    ) = db.updateLineage(id, sourceUid, derivedFromUid, revisionSetHash, derivedFromBookId)
+    ) = db.updateLineage(id, sourceUid, derivedFromUid, derivedEditionId, derivedFromBookId)
 
     suspend fun touchRead(id: Long) = db.touchRead(id, System.currentTimeMillis())
 

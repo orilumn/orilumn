@@ -5,10 +5,14 @@ import android.net.Uri
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import orilumn.reader.data.epub.EpubBookStore
+import orilumn.reader.data.epub.BookLineage
 import orilumn.reader.data.epub.EpubFormatException
+import orilumn.reader.data.epub.derivedFromBookIdFor
+import orilumn.reader.data.epub.importedBookTitle
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.data.epub.parseEpubBytes
 import orilumn.reader.data.epub.readEpubEntry
+import orilumn.reader.data.epub.readEpubFingerprintBytes
 import orilumn.reader.engine.ChapterStructureStore
 import orilumn.reader.engine.ImportStructures
 import orilumn.reader.engine.skia.ImageCodec
@@ -100,9 +104,15 @@ class BookImporter(
      */
     suspend fun scanBytes(bytes: ByteArray): ScannedBook? = withContext(Dispatchers.IO) {
         runCatching {
-            val parsed = parseEpubBytes(bytes, context.cacheDir.absolutePath)
-                ?: throw EpubFormatException("书中没有可读正文章节")
-            ScannedBook(parsed.title, parsed.author)
+            val fp = readEpubFingerprintBytes(bytes, context.cacheDir.absolutePath)
+                ?: throw EpubFormatException("无法读取书元数据")
+            ScannedBook(
+                title = fp.title,
+                author = fp.author,
+                uid = fp.uid,
+                derivedFromUid = fp.derivedFromUid,
+                derivedEditionId = fp.derivedEditionId,
+            )
         }.getOrNull()
     }
 
@@ -117,14 +127,26 @@ class BookImporter(
         runCatching {
             val parsed = parseEpubBytes(bytes, context.cacheDir.absolutePath)
                 ?: throw EpubFormatException("书中没有可读正文章节")
+            val fingerprint = runCatching {
+                readEpubFingerprintBytes(bytes, context.cacheDir.absolutePath)
+            }.getOrNull()
             val name = "book_${System.currentTimeMillis()}.epub"
             val target = copyToPrivate(name, bytes)
                 ?: throw IllegalStateException("无法写入书库目录")
             val replacing = replaceBookId?.let { repository.getBook(it) }
+            val existingBooks = repository.allBooks()
+            val title = if (replacing != null) {
+                // 派生记录的书名是导入时分配的本地编号，更新同一导出文件时保持不动。
+                if (replacing.isDerived) replacing.title else parsed.title
+            } else {
+                fingerprint?.let { fp ->
+                    importedBookTitle(fp, existingBooks.map { it.toImportBookKey() })
+                } ?: parsed.title
+            }
             val id = if (replacing != null) {
                 repository.updateBook(
                     replacing.copy(
-                        title = parsed.title,
+                        title = title,
                         author = parsed.author,
                         filePath = target,
                         coverPath = null,
@@ -135,7 +157,21 @@ class BookImporter(
                 deleteCover(replacing.coverPath)
                 replacing.id
             } else {
-                repository.addBook(parsed.title, parsed.author, target)
+                repository.addBook(title, parsed.author, target)
+            }
+            runCatching {
+                fingerprint?.let { fp ->
+                    val lineages = repository.allBooks().map {
+                        BookLineage(it.id, it.sourceUid, it.derivedFromUid, it.derivedEditionId)
+                    }
+                    repository.updateLineage(
+                        id,
+                        fp.uid,
+                        fp.derivedFromUid,
+                        fp.derivedEditionId,
+                        derivedFromBookIdFor(fp, id, lineages),
+                    )
+                }
             }
             // 导入成功即合并书内附件；失败只记日志，不回收已导入的书，开书读回仍会重试兜底。
             runCatching {
@@ -323,7 +359,19 @@ class BookImporter(
 data class ScannedBook(
     val title: String,
     val author: String?,
-)
+    val uid: String? = null,
+    val derivedFromUid: String? = null,
+    val derivedEditionId: String? = null,
+) {
+    fun toImportBookKey(): orilumn.reader.data.epub.ImportBookKey =
+        orilumn.reader.data.epub.ImportBookKey(
+            title = title,
+            author = author,
+            uid = uid,
+            derivedFromUid = derivedFromUid,
+            derivedEditionId = derivedEditionId,
+        )
+}
 
 /** 同进程内书文件被覆盖导入替换后的通知；阅读页据此退出，避免继续使用被替换的旧文件。 */
 object BookImportEvents {

@@ -11,6 +11,7 @@ import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.settings.BookSettings
 import orilumn.reader.data.settings.BookSettingsStore
 import orilumn.reader.data.epub.EpubFingerprint
+import orilumn.reader.data.epub.importKey
 import orilumn.reader.data.epub.readEpubFingerprint
 import orilumn.reader.engine.epub.BookEpubExporter
 import orilumn.reader.ui.filemanager.ImportLibraryBook
@@ -177,37 +178,23 @@ class DesktopFileManagerHost(
             FileManagerKind.Book -> {
                 val existing = store.allBooks().toMutableList()
                 paths.forEachIndexed { index, path ->
-                    val scanned = shelfHost.scanPath(path)
                     val fingerprint = cachedFingerprint(path)
-                    val isDerived = !fingerprint?.derivedFromUid.isNullOrBlank() ||
-                        !fingerprint?.revisionSetHash.isNullOrBlank()
-                    val matches = if (isDerived) {
-                        emptyList() // 派生版永不覆盖原书：作为新记录导入
+                    val key = fingerprint?.importKey
+                    val isDerived = key?.isDerived == true
+                    val matches = if (key != null) {
+                        existing.filter { key.isSameAs(it.toImportBookKey()) }
                     } else {
-                        scanned?.let { book ->
-                            existing.filter { it.sameBookAs(book.title, book.author) }
-                        }.orEmpty()
+                        emptyList()
                     }
-                    val replace = path in replacePaths && matches.isNotEmpty()
-                    if (matches.isNotEmpty() && !replace) {
+                    val replace = if (isDerived) matches.isNotEmpty() else path in replacePaths && matches.isNotEmpty()
+                    if (!isDerived && matches.isNotEmpty() && !replace) {
                         duplicates++
                     } else {
                         // 同一本书更新：沿用被替换旧书的记录与附件合并；只有成功后才清理多余的重复旧记录。
                         val target = if (replace) matches.firstOrNull() else null
-                        if (shelfHost.importPath(path, replaceBookId = target?.id)) {
-                            fingerprint?.let { fp ->
-                                runCatching {
-                                    store.updateLineage(
-                                        target?.id ?: store.allBooks().maxByOrNull { it.id }?.id ?: return@runCatching,
-                                        fp.uid, fp.derivedFromUid, fp.revisionSetHash, null,
-                                    )
-                                }
-                            }
-                            val removedIds = if (replace) {
-                                matches.filter { it.id != target?.id }.map { it.id }.toSet()
-                            } else {
-                                emptySet()
-                            }
+                        val importedId = shelfHost.importPathId(path, replaceBookId = target?.id)
+                        if (importedId != null) {
+                            // 谱系已在 DesktopShelfHost.importParsed 内按指纹补写，这里不再重复写。
                             if (replace) {
                                 matches.filter { it.id != target?.id }.forEach { old ->
                                     store.delete(old.id)
@@ -217,12 +204,7 @@ class DesktopFileManagerHost(
                             }
                             imported++
                             // 同批里再出现同一本时按重复处理：把刚导入的记录也加入清单。
-                            scanned?.let { book ->
-                                store.allBooks()
-                                    .filter { it.id !in removedIds && it.sameBookAs(book.title, book.author) }
-                                    .maxByOrNull { it.id }
-                                    ?.let(existing::add)
-                            }
+                            store.allBooks().firstOrNull { it.id == importedId }?.let(existing::add)
                         } else {
                             failed++
                         }
@@ -268,7 +250,7 @@ class DesktopFileManagerHost(
             }
             return@withContext ImportInspection(fresh = fresh)
         }
-        val books = store.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath, it.sourceUid, it.derivedFromUid, it.revisionSetHash) }
+        val books = store.allBooks().map { ImportLibraryBook(it.id, it.title, it.author, it.filePath, it.sourceUid, it.derivedFromUid, it.derivedEditionId) }
         inspectBookImports(
             paths = paths,
             books = books,

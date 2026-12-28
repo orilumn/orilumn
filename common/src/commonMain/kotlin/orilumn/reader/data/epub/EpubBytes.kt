@@ -32,6 +32,22 @@ fun parseEpubBytes(bytes: ByteArray, tmpDirPath: String): EpubBook? {
     }
 }
 
+/** 从字节读取导入指纹（只读 OPF 元数据；异常回 null，tmp 必删）。 */
+fun readEpubFingerprintBytes(bytes: ByteArray, tmpDirPath: String): EpubFingerprint? {
+    val fs = FileSystem.SYSTEM
+    val tmp = tmpDirPath.toPath() / tmpFileName("fp")
+    return try {
+        fs.createDirectories(tmpDirPath.toPath())
+        fs.write(tmp) { write(bytes) }
+        readEpubFingerprint(tmp.toString())
+    } catch (e: Exception) {
+        Logger.w("Orilumn.EPUB", "readEpubFingerprintBytes FAIL ${e::class.simpleName} ${e.message}")
+        null
+    } finally {
+        runCatching { fs.delete(tmp) }
+    }
+}
+
 /** 从字节中直读 zip 内某条目（封面等；异常回 null，tmp 必删）。 */
 fun readEpubEntry(bytes: ByteArray, tmpDirPath: String, href: String): ByteArray? {
     val fs = FileSystem.SYSTEM

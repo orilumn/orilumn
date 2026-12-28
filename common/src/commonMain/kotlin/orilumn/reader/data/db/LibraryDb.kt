@@ -1155,7 +1155,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         readTime = readTime,
         sourceUid = sourceUid,
         derivedFromUid = derivedFromUid,
-        revisionSetHash = revisionSetHash,
+        // 数据库列沿用历史名 revisionSetHash，存独立导出的 edition-id。
+        derivedEditionId = revisionSetHash,
         derivedFromBookId = derivedFromBookId,
     )
 
@@ -1164,10 +1165,10 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         id: Long,
         sourceUid: String?,
         derivedFromUid: String?,
-        revisionSetHash: String?,
+        derivedEditionId: String?,
         derivedFromBookId: Long?,
     ) = withContext(Dispatchers.IO) {
-        books.updateLineage(sourceUid, derivedFromUid, revisionSetHash, derivedFromBookId, id)
+        books.updateLineage(sourceUid, derivedFromUid, derivedEditionId, derivedFromBookId, id)
     }
 
     private fun orilumn.reader.db.Reading_states.toState(): BookReadingState = BookReadingState(

@@ -1,0 +1,131 @@
+package orilumn.reader.data.settings
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 默认设置模板：`settings/defaults.json`（稀疏 [BookSettings]）是私有项默认值的唯一来源。
+ * 生效链 全局 → 模板 → 本书：本书 `null` 取模板，显式值压过模板；模板只由
+ * [PerBookSettings.saveAsDefault] 写入，[PerBookSettings.persist] 不触碰它。
+ */
+class DefaultSettingsTest {
+
+    private fun tempDir(): File =
+        java.nio.file.Files.createTempDirectory("orilumn-defaults").toFile()
+
+    private fun persist(dir: File) = PerBookSettings(
+        ReaderSettingsStore(dir.absolutePath),
+        BookSettingsStore(dir.absolutePath),
+        DefaultSettingsStore(dir.absolutePath),
+    )
+
+    @Test
+    fun `saveAsDefault writes private items only and new book inherits template`() {
+        val dir = tempDir()
+        try {
+            val p = persist(dir)
+            // 私有项（字号/行距）+ 全局项（亮度）一起改：模板只收私有项。
+            p.saveAsDefault(
+                ReaderSettings.DEFAULT.copy(fontSize = 22, lineSpacing = 1.6, brightness = 33),
+            )
+            val template = DefaultSettingsStore(dir.absolutePath).load()
+            assertEquals(22, template.fontSize)
+            assertEquals(1.6, template.lineSpacing ?: -1.0, 0.001)
+            // 全局项不进模板文件。
+            assertTrue(!File(dir, "defaults.json").readText().contains("brightness"))
+            // 新书（无本书文件）按模板生效。
+            val eff = p.effectiveFor(99L)
+            assertEquals(22, eff.fontSize)
+            assertEquals(1.6, eff.lineSpacing ?: -1.0, 0.001)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `existing book null inherits template, explicit value wins`() {
+        val dir = tempDir()
+        try {
+            val p = persist(dir)
+            p.saveAsDefault(ReaderSettings.DEFAULT.copy(fontSize = 22, lineSpacing = 1.6))
+            // 本书只显式改字号，行距保持模板值（生效值里已含模板）→ 行距取模板。
+            p.persist(5L, ReaderSettings.DEFAULT.copy(fontSize = 26, lineSpacing = 1.6))
+            val eff = p.effectiveFor(5L)
+            assertEquals(26, eff.fontSize)
+            assertEquals(1.6, eff.lineSpacing ?: -1.0, 0.001)
+            // 本书文件只存相对模板的差异（字号），行距不焊死进本书。
+            val overlay = BookSettingsStore(dir.absolutePath).load(5L)
+            assertEquals(26, overlay.fontSize)
+            assertEquals(null, overlay.lineSpacing)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `persist never touches template`() {
+        val dir = tempDir()
+        try {
+            val p = persist(dir)
+            p.saveAsDefault(ReaderSettings.DEFAULT.copy(fontSize = 22))
+            p.persist(5L, ReaderSettings.DEFAULT.copy(fontSize = 30))
+            assertEquals(22, DefaultSettingsStore(dir.absolutePath).load().fontSize)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `missing template seeds from bundled resource`() {
+        val dir = tempDir()
+        try {
+            val store = DefaultSettingsStore(dir.absolutePath)
+            // 首次启动：用户目录没有 defaults.json → 从随包模板播种并落盘。
+            val seeded = store.load()
+            assertTrue(File(dir, "defaults.json").exists())
+            assertEquals(seeded, DefaultSettingsStore(dir.absolutePath).load())
+            // 随包模板就是私有项出厂默认：叠到 DEFAULT 上应原样不动。
+            assertEquals(ReaderSettings.DEFAULT, ReaderSettings.DEFAULT.applyOverlay(seeded))
+            // 播种后新书按模板生效（出厂值）。
+            val p = persist(dir)
+            assertEquals(ReaderSettings.DEFAULT.fontSize, p.effectiveFor(1L).fontSize)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `corrupt template reads empty and is not overwritten`() {
+        val dir = tempDir()
+        try {
+            File(dir, "defaults.json").writeText("{ not json")
+            val store = DefaultSettingsStore(dir.absolutePath)
+            assertEquals(BookSettings.EMPTY, store.load())
+            // 损坏文件保留原样（不静默用随包模板覆盖用户数据）。
+            assertEquals("{ not json", File(dir, "defaults.json").readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `saveAsDefault with preset values deletes template file`() {
+        val dir = tempDir()
+        try {
+            val p = persist(dir)
+            p.saveAsDefault(ReaderSettings.DEFAULT.copy(fontSize = 22))
+            assertTrue(File(dir, "defaults.json").exists())
+            // 全部回到预设 → 模板归一为空 → 文件删除。
+            p.saveAsDefault(ReaderSettings.DEFAULT)
+            assertTrue(!File(dir, "defaults.json").exists())
+            // 删除后下次读重新从随包模板播种（= 恢复出厂默认），不再是空层。
+            val reloaded = p.loadTemplate()
+            assertEquals(ReaderSettings.DEFAULT, ReaderSettings.DEFAULT.applyOverlay(reloaded))
+            assertTrue(File(dir, "defaults.json").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}

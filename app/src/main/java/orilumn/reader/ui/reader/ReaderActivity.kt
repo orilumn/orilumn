@@ -617,6 +617,7 @@ class ReaderActivity : ComponentActivity() {
                 onDismiss = { closeSettingsPanel() },
                 onPreview = { previewLive(it) },
                 onCommitTypography = { commitSettings(it, typographyChanged = true) },
+                onSaveAsDefault = { settingsPersist.saveAsDefault(panelSettings) },
                 onCommitLight = { commitSettings(it, typographyChanged = false) },
                 // 颜色滑条拖动中只应用不落盘：色槽与正文墨迹随手实时变，松手才写设置。
                 onPreviewLight = { liveApply(it) },
@@ -1097,7 +1098,11 @@ class ReaderActivity : ComponentActivity() {
      * （全局项只写全局、私有项只写本书，两侧零交叉；私有项永不写全局）。
      */
     private val settingsPersist by lazy {
-        orilumn.reader.data.settings.PerBookSettings(settingsStore, bookSettingsStore)
+        orilumn.reader.data.settings.PerBookSettings(
+            settingsStore,
+            bookSettingsStore,
+            orilumn.reader.data.settings.DefaultSettingsStore(File(filesDir, "settings").absolutePath),
+        )
     }
 
     /**

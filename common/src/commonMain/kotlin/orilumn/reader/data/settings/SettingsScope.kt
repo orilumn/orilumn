@@ -205,8 +205,8 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
  * - 文件因此只剩读者真动过的项，空文件即删除（`BookSettingsStore.save` 负责）；
  * - 「原书设置」按钮 = 把本书覆盖层清空，语义唯一（文件不存在 ⇔ 完全听书）。
  */
-fun BookSettings.normalized(): BookSettings {
-    val d = ReaderSettings.DEFAULT
+fun BookSettings.normalized(baseline: ReaderSettings = ReaderSettings.DEFAULT): BookSettings {
+    val d = baseline
     return BookSettings(
         layoutTheme = layoutTheme.takeIf { it != d.layoutTheme },
         fontSize = fontSize.takeIf { it != d.fontSize },

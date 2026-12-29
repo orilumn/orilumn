@@ -1,0 +1,17 @@
+{
+  "layoutTheme": "original",
+  "fontSize": 18,
+  "fontScale": 51.39,
+  "paragraphGap": 100,
+  "cjkLatinSpacing": 25.0,
+  "marginTop": 100,
+  "marginBottom": 60,
+  "marginLeft": 50,
+  "marginRight": 50,
+  "fontBody": "",
+  "fontTitle": "",
+  "useUserScripts": false,
+  "pageAnimationMode": "slide",
+  "coverStretch": true,
+  "reviewMode": false
+}

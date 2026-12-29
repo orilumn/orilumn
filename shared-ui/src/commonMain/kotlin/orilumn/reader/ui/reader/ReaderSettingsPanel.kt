@@ -141,6 +141,8 @@ fun ReaderSettingsPanel(
      * 默认打开。null = 本宿主没有审阅视图，这一行不出现。
      */
     onToggleReview: (() -> Unit)? = null,
+    /** 「保存为默认设置」：把当前生效的私有项写成默认模板（不改本书文件）。null = 不显示。 */
+    onSaveAsDefault: (() -> Unit)? = null,
     /** 「审阅模式」的勾选态（与底栏「审阅」高亮同源）。 */
     reviewActive: Boolean = false,
     customThemes: List<ThemePreset> = emptyList(),
@@ -865,6 +867,7 @@ fun ReaderSettingsPanel(
                                 customs, p,
                                 reviewActive = reviewActive,
                                 onToggleReview = onToggleReview,
+                                onSaveAsDefault = onSaveAsDefault,
                                 showBrightness = brightnessSupported,
                             )
                             Sub.Text -> TextPage(s, keys, nav, onMove, listState, p, onPreview, onCommitTypography, fontDisplayByFamily)
@@ -1023,6 +1026,7 @@ private fun HomePage(
     reviewActive: Boolean = false,
     /** 本宿主没有审阅视图时传 null：这一行不画（键位留一个不可用占位，其后各行不挪位）。 */
     onToggleReview: (() -> Unit)? = null,
+    onSaveAsDefault: (() -> Unit)? = null,
     /** 不能调亮度的平台（桌面）：不渲染「亮度」行。 */
     showBrightness: Boolean = true,
 ) {
@@ -1052,6 +1056,17 @@ private fun HomePage(
                     p = p,
                     nav = nav,
                     index = 11,
+                )
+            }
+        }
+        if (onSaveAsDefault != null) {
+            item {
+                SetRow(
+                    "保存为默认设置",
+                    onTap = { onSaveAsDefault() },
+                    p = p,
+                    nav = nav,
+                    index = 12,
                 )
             }
         }

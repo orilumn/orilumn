@@ -182,7 +182,7 @@ data class BookSettings(
          * 全局项（亮度、阅读主题、笔记族、开关…）一个都不取 —— 私有项永不写全局，反之亦然。
          */
         @JvmStatic
-        fun fromReaderSettings(rs: ReaderSettings): BookSettings = BookSettings(
+        fun fromReaderSettings(rs: ReaderSettings, baseline: ReaderSettings = ReaderSettings.DEFAULT): BookSettings = BookSettings(
             layoutTheme = rs.layoutTheme,
             fontSize = rs.fontSize,
             fontScale = rs.fontScale,
@@ -204,6 +204,6 @@ data class BookSettings(
             reviewMode = rs.reviewMode,
             fontWeightAnchors = rs.fontWeightAnchors,
             fontWeightAnchorsBySlot = rs.fontWeightAnchorsBySlot,
-        ).normalized()
+        ).normalized(baseline)
     }
 }

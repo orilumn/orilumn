@@ -34,6 +34,9 @@ data class BorderEdgeRect(val left: Float, val top: Float, val right: Float, val
  *    `t < 3` 时段 `3t`、隙 `2t`（细线用更长的段/隙才看得出虚线）；
  *    隙再按 Chromium `SelectBestDashGap` 微调，让整数段虚线正好铺满整条边；
  *  - `DOTTED`：段长 = `厚` 的方块、步距 `2×厚`（下限 2px）；
+ *  - `DOUBLE`：两条实线，线宽 = `round(厚 / 3)`（至少 1px），隙 = 厚 − 2×线宽，
+ *    线与隙尽量对半分（厚 5 → 2/1/2，厚 10 → 3/4/3，与 Chromium 像素实测一致）；
+ *    隙 ≤ 0（厚 1–2）时两线贴合，退化为整带；
  *  - `NONE` / 零厚 / 空区间：空表（不画）。
  *
  * ⚠ 两边的**入参口径**不同，但对结果等价：[BoxDrawer] 传入**已取整**的厚（Int 口径，
@@ -103,6 +106,20 @@ fun borderEdgeRects(
                 p += step
             }
             out
+        }
+        BorderStyle.DOUBLE -> {
+            val t = (width / 3f).roundToInt().coerceAtLeast(1).toFloat()
+            if (width - 2f * t <= 0f) {
+                listOf(seg(x0, x1))
+            } else {
+                fun strip(b0: Float, b1: Float): BorderEdgeRect =
+                    if (axis == BorderEdgeAxis.HORIZONTAL) {
+                        BorderEdgeRect(left = x0, top = b0, right = x1, bottom = b1)
+                    } else {
+                        BorderEdgeRect(left = b0, top = x0, right = b1, bottom = x1)
+                    }
+                listOf(strip(band0, band0 + t), strip(band0 + width - t, band0 + width))
+            }
         }
         BorderStyle.NONE -> emptyList()
     }

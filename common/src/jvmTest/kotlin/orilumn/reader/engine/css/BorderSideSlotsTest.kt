@@ -98,7 +98,7 @@ class BorderSideSlotsTest {
 
     @Test
     fun `border-style 四槽保持 top right bottom left 顺序`() {
-        // 第 4 槽用 `none`：**必须**是 BORDER_STYLE_WORDS 里的词（none/hidden/solid/dashed/dotted），
+        // 第 4 槽用 `none`：**必须**是 BORDER_STYLE_WORDS 里的词（none/hidden/solid/dashed/dotted/double），
         // 否则会被 `filter { it in BORDER_STYLE_WORDS }` 滤掉、整条声明退化成 3 槽，
         // 3 槽语义又把 dotted 复制到 left——那样测的就不再是"4 槽顺序"了（我第一版踩过）。
         // 四槽值两两可区分，槽位整体错位（bottom↔left）会立刻改掉断言。

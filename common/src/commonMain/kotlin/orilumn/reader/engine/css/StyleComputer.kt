@@ -1512,7 +1512,7 @@ class StyleComputer(
     }
 
     /** Border style keyword words (unsupported 3D ones degrade to solid at draw; CSS-wide ignored). */
-    private val BORDER_STYLE_WORDS = setOf("none", "hidden", "solid", "dashed", "dotted")
+    private val BORDER_STYLE_WORDS = setOf("none", "hidden", "solid", "dashed", "dotted", "double")
 
     /** First border-style keyword inside a mixed shorthand (`2px solid red` → "solid"). */
     private fun borderStyleWordIn(value: String): String? {
@@ -1524,8 +1524,10 @@ class StyleComputer(
     }
 
     private fun borderStyleOf(word: String): BorderStyle = when (word) {
+        "solid" -> BorderStyle.SOLID
         "dashed" -> BorderStyle.DASHED
         "dotted" -> BorderStyle.DOTTED
+        "double" -> BorderStyle.DOUBLE
         else -> BorderStyle.NONE // "none" | "hidden" (hidden draws like none outside collapse)
     }
 
@@ -1557,7 +1559,7 @@ class StyleComputer(
                 ?: borderWord
             if (word == null) continue
             declared = true
-            out[i] = if (word == "solid") BorderStyle.SOLID else borderStyleOf(word)
+            out[i] = borderStyleOf(word)
         }
         if (!declared) return null
         return BorderStyleEdges(out[0] ?: BorderStyle.NONE, out[1] ?: BorderStyle.NONE,
@@ -1880,9 +1882,31 @@ class StyleComputer(
         }
     }
 
-    /** Resolves the computed font-size: em/% → parent, rem → root, px absolute; else inherit parent. */
+    /**
+     * Resolves the computed font-size: CSS absolute/relative keywords, then em/% → parent,
+     * rem → root, px absolute; unknown values inherit parent.
+     *
+     * Absolute keywords use Chromium's table relative to `medium` (= [rootFontPx], the
+     * reader's base font size): xx-small 9/16 … xx-large 2× … xxx-large 3×.
+     * `larger` / `smaller` scale the parent by 1.2 (Chromium's factor).
+     */
     private fun resolveFontSize(raw: String?, parentPx: Float): Float {
-        val len = raw?.let { parseLength(it) } ?: return parentPx
+        val v = raw?.trim()?.lowercase()
+        if (!v.isNullOrEmpty()) {
+            when (v) {
+                "xx-small" -> return rootFontPx * (9f / 16f)
+                "x-small" -> return rootFontPx * (10f / 16f)
+                "small" -> return rootFontPx * (13f / 16f)
+                "medium" -> return rootFontPx
+                "large" -> return rootFontPx * (18f / 16f)
+                "x-large" -> return rootFontPx * (24f / 16f)
+                "xx-large" -> return rootFontPx * 2f
+                "xxx-large" -> return rootFontPx * 3f
+                "larger" -> return parentPx * 1.2f
+                "smaller" -> return parentPx / 1.2f
+            }
+        }
+        val len = v?.let { parseLength(it) } ?: return parentPx
         return when (len) {
             is Length.Px -> len.value * pxScale
             is Length.Em -> parentPx * len.value

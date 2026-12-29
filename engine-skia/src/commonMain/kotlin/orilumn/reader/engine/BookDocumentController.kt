@@ -2518,7 +2518,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     markup.hasVisibleContent()
                 } else {
                     markup.hasSignificantText()
-                }
+                } && unit.hasDrawableLayout()
                 Logger.w(logTag, "locateStart: try ch=$ch ${ctx(unit)} hasContent=$hasContent char=$char")
                 if (hasContent) {
                     // Anchor temp streaming: the anchor page is the current temp page.
@@ -4193,13 +4193,16 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 } ?: error("layout failed")
                 val layout = product.layout
                 val slices = product.slices
+                val zeroPage = layout.lineCount <= 0
                 unit.bindFull(layout, slices)
                 // 空章（纯封面页/全空白）不落表，但页数是已知的 0 —— 全书页码要靠它凑齐。
-                if (slices.isEmpty()) noteZeroPageChapter(unit.chapterIndex, paramHash)
+                // 排版后零行（含 CSS 隐藏的导航页）同样按 0 页计：Paginator 仍给一空页用于落位，
+                // 但那张占位空页不占全书页码。
+                if (zeroPage || slices.isEmpty()) noteZeroPageChapter(unit.chapterIndex, paramHash)
 
                 // Persist pagination table (with block ranges backfilled by BoxChapterLayouter).
                 // 修订没重放上（树还是原文）时不许落表：这份页界是按原文排的，见 revisionSpaceMissing。
-                if (cache != null && cacheFile != null && slices.isNotEmpty() && slices[0].blockStart >= 0 &&
+                if (cache != null && cacheFile != null && !zeroPage && slices.isNotEmpty() && slices[0].blockStart >= 0 &&
                     !revisionSpaceMissing(unit.chapterIndex)
                 ) {
                     val totalChars = slices.last().charEnd
@@ -6260,6 +6263,17 @@ fun finalizeOnLeave(chapter: Int) {
     unitAt(chapter)?.let { finalizeTempSession(it) }
 }
 
+/** 本章排版后是否真有可绘制的行（正文或插图）。
+ *
+ *  [MarkupElement.hasVisibleContent] 只看解析树，看不到本书 CSS：书里用 `display:none` 隐藏的
+ *  导航/标记页（如《克苏鲁神话》ch2 Landmarks，`.calibre5 { display: none }`）仍有文本节点，
+ *  排版后却只有空块、lineCount == 0。跳转/翻页不能停在这样一张既无内容又无纹理的空白页上。
+ *  尚未排版（无 layout / tempRenderLayout）时保守按有内容处理。 */
+private fun ChapterUnit.hasDrawableLayout(): Boolean {
+    val layout = layout ?: tempRenderLayout ?: return true
+    return layout.lineCount > 0
+}
+
 /** Cross-chapter flip landing (shared by the temp-exhausted and the normal pageSlices paths): walks
  *  [direction] from [fromChapter] to the first content-bearing chapter and returns its ENTRY page —
  *  first page forward, LAST page backward ([backwardEntryAnchorChar]). Skips chapters with neither
@@ -6283,6 +6297,7 @@ private suspend fun crossChapterLanding(fromChapter: Int, direction: Int): Pair<
         if (!markup.hasVisibleContent()) { skipped.add(next); next += direction; continue }
         val anchorChar = if (direction > 0) 0 else backwardEntryAnchorChar(unit, markup)
         ensureChapterLayout(next, anchorChar)
+        if (!unit.hasDrawableLayout()) { skipped.add(next); next += direction; continue }
         var page = if (direction > 0) unit.pageSlices.firstOrNull() ?: unit.inProgress?.currentSlice
                    else unit.pageSlices.lastOrNull() ?: unit.inProgress?.currentSlice
         // A disk-hit landing may pick the LAST table page whose slice is an UNSHAPED stub (firstLine < 0)
@@ -6357,11 +6372,13 @@ private fun finishCanonicalBackground(
             "rev=${ip.contentRev}->$rev")
         return
     }
+    val zeroPage = layout.lineCount <= 0
+    if (zeroPage) noteZeroPageChapter(unit.chapterIndex, paramHash)
     val cache = cacheStore()
     val cacheFile = if (cache != null && bookId >= 0) {
         cache.file("book_$bookId", unit.chapterIndex, paramHash, rev)
     } else null
-    if (cache != null && cacheFile != null && slices.isNotEmpty() && slices[0].blockStart >= 0 &&
+    if (cache != null && cacheFile != null && !zeroPage && slices.isNotEmpty() && slices[0].blockStart >= 0 &&
         !revisionSpaceMissing(unit.chapterIndex)
     ) {
         val totalChars = slices.last().charEnd
@@ -6389,7 +6406,7 @@ private fun finishCanonicalBackground(
         // 全书页码：本章正典页数/页号从「未知」变「已知」了（上面落表被跳过时磁盘上并没有表，
         // 读侧用的就是这份切片）。页数必须同时记进快照——这一章若只活在这份会话切片里，
         // 离开章节后就再也数不到它，全书页码前缀会永远缺一块。
-        if (slices.isNotEmpty()) notePageCountKnown(unit.chapterIndex, paramHash, slices.size)
+        if (!zeroPage && slices.isNotEmpty()) notePageCountKnown(unit.chapterIndex, paramHash, slices.size)
         // 推一拍让页脚与目录立刻出数，不必等下一次翻页。
         notifyPageCountsChanged()
     } else {
@@ -6577,11 +6594,16 @@ private fun finishCanonicalBackground(
      */
     private fun rebindSmallTable(
         unit: ChapterUnit,
+        layout: BookLayout,
         slices: List<PageSlice>,
         paramHash: Long,
         persist: Boolean,
     ) {
         unit.blockShapeCache = null
+        if (layout.lineCount <= 0) {
+            noteZeroPageChapter(unit.chapterIndex, paramHash)
+            return
+        }
         if (slices.isEmpty() || slices[0].blockStart < 0) return
         val table = ChapterPaginationTable.fromSlices(
             chapterIndex = unit.chapterIndex,
@@ -6663,7 +6685,7 @@ private fun finishCanonicalBackground(
                     // R5: small chapters never enter the temp path, so rebind a fresh in-memory
                     // table here so the R6 guard passes on the next flip. No disk write: this is
                     // the drag-preview path and the params are still moving (see [rebindSmallTable]).
-                    rebindSmallTable(unit, product.slices, paramHash, persist = false)
+                    rebindSmallTable(unit, product.layout, product.slices, paramHash, persist = false)
                     ReflowResult(chapter, product.layout, product.slices, slice)
                 }
             } else {
@@ -6757,7 +6779,7 @@ private fun finishCanonicalBackground(
                     Logger.w(logTag, "relayout ch=$chapter SMALL-FULL prepareLight=${tLight - t0}ms fullLayout=${platformNowMs() - tLight}ms total=${platformNowMs() - t0}ms blocks=${light.totalBlocks}")
                     // R5: same in-memory table rebind as the light path, but this is the settled
                     // param cycle ⇒ persist it (see [rebindSmallTable]).
-                    rebindSmallTable(unit, product.slices, paramHash, persist = true)
+                    rebindSmallTable(unit, product.layout, product.slices, paramHash, persist = true)
                     ReflowResult(chapter, product.layout, product.slices, slice)
                 }
             } else {
@@ -7444,12 +7466,15 @@ private fun finishCanonicalBackground(
             return
         }
         // 空章（纯封面页/全空白）不落表，但页数是已知的 0 —— 全书页码要靠它凑齐。
-        if (slices.isEmpty()) noteZeroPageChapter(unit.chapterIndex, paramHash)
+        // 排版后零行（含 CSS 隐藏的导航页）同样按 0 页计：Paginator 仍给一空页用于落位，
+        // 但那张占位空页不占全书页码。
+        val zeroPage = product.layout.lineCount <= 0
+        if (zeroPage || slices.isEmpty()) noteZeroPageChapter(unit.chapterIndex, paramHash)
         val cache = cacheStore()
         val cacheFile = if (cache != null && bookId >= 0) {
             cache.file("book_$bookId", unit.chapterIndex, paramHash, rev)
         } else null
-        if (cache != null && cacheFile != null && slices.isNotEmpty() && slices[0].blockStart >= 0 &&
+        if (cache != null && cacheFile != null && !zeroPage && slices.isNotEmpty() && slices[0].blockStart >= 0 &&
             !revisionSpaceMissing(unit.chapterIndex)
         ) {
             val table = ChapterPaginationTable.fromSlices(
@@ -7938,6 +7963,7 @@ private fun finishCanonicalBackground(
 
     /** 本章正典分页的页首偏移；只认当前参数 + 内容版本，临时表不算正典。 */
     private fun canonicalPageStarts(chapter: Int, hash: Long): IntArray? {
+        if (zeroPageHash == hash && chapter in zeroPageChapters) return IntArray(0)
         val unit = unitAt(chapter) ?: return null
         unit.paginationTable?.takeIf {
             it.paramHash == hash && it.contentRev == chapterContentRev(chapter)
@@ -7949,7 +7975,6 @@ private fun finishCanonicalBackground(
         if (unit.inProgress == null && unit.pageSlices.isNotEmpty()) {
             return IntArray(unit.pageSlices.size) { i -> unit.pageSlices[i].charStart }
         }
-        if (zeroPageHash == hash && chapter in zeroPageChapters) return IntArray(0)
         return null
     }
 
@@ -7999,6 +8024,7 @@ private fun finishCanonicalBackground(
 
     /** 第 [chapter] 章在当前参数下的页数；未知返回 null（全书页码不估）。 */
     private fun chapterPageCountAt(chapter: Int, hash: Long): Int? {
+        if (zeroPageHash == hash && chapter in zeroPageChapters) return 0
         val unit = unitAt(chapter)
         if (unit != null) {
             unit.paginationTable?.takeIf {
@@ -8014,7 +8040,6 @@ private fun finishCanonicalBackground(
                 return ip.canonicalSlices.size
             }
         }
-        if (zeroPageHash == hash && chapter in zeroPageChapters) return 0
         // 磁盘清单的结论按**章内容版本**认领：版本对不上（切了审阅 / 这一章刚改过）就是「这个
         // 空间还没算过」，当未知——绝不拿另一空间的页数凑数。
         return diskPageCounts[PageCountKey(chapter, chapterContentRev(chapter))]
@@ -8059,7 +8084,9 @@ private fun finishCanonicalBackground(
         }
     }
 
-    /** 记下「本章排完是 0 页」：0 是已知页数，见 [zeroPageChapters]。 */
+    /** 记下「本章排完是 0 页」：0 是已知页数，见 [zeroPageChapters]。
+     *
+     *  含排版后零可绘制行的 CSS 隐藏章：Paginator 为落位给一张占位空页，但全书页码按 0 计。 */
     private fun noteZeroPageChapter(chapter: Int, hash: Long) {
         val added = pageCountsLock.withLock {
             if (zeroPageHash != hash) {
@@ -8168,13 +8195,19 @@ private fun finishCanonicalBackground(
         if (hash != currentParamHash()) return
         val key = PageCountKey(chapter, chapterContentRev(chapter))
         val changed = pageCountsLock.withLock {
-            if (diskPageCountsHash != hash || diskPageCounts[key] == pages) {
+            var zeroChanged = false
+            if (pages > 0 && zeroPageHash == hash && chapter in zeroPageChapters) {
+                zeroPageChapters = zeroPageChapters - chapter
+                zeroChanged = true
+            }
+            val countChanged = if (diskPageCountsHash != hash || diskPageCounts[key] == pages) {
                 false
             } else {
                 // 只覆盖**同章同版本**那一条：另一空间（或上一个版本）的结论留着，切回去时直接可用。
                 diskPageCounts = diskPageCounts + (key to pages)
                 true
             }
+            countChanged || zeroChanged
         }
         if (changed) {
             schedulePageCountsWrite(hash)
@@ -8493,7 +8526,7 @@ private fun finishCanonicalBackground(
             if (c !in 0 until chapters.size) return null
             val u = ensureChapterLayout(c) ?: continue
             val m = u.markup ?: continue
-            if (m.hasVisibleContent()) {
+            if (m.hasVisibleContent() && u.hasDrawableLayout()) {
                 val p = u.firstPage() ?: u.inProgress?.currentSlice ?: run {
                     Logger.w(logTag, "neighbor NULL: ch=$c no page (slices=${u.pageSlices.size} temp=${u.inProgress != null})")
                     continue
@@ -8550,7 +8583,7 @@ private fun finishCanonicalBackground(
             val m = unit?.markup
             if (unit != null && m != null) {
                 val hasText = m.hasSignificantText()
-                val hasContent = if (textOnly) hasText else m.hasVisibleContent()
+                val hasContent = unit.hasDrawableLayout() && if (textOnly) hasText else m.hasVisibleContent()
                 if (hasContent) {
                     val page = unit.inProgress?.currentSlice ?: unit.firstPage()
                     if (page != null) {
@@ -8559,7 +8592,7 @@ private fun finishCanonicalBackground(
                         return ch to page
                     }
                     Logger.w(logTag, "toc NULL: ch=$ch no page (slices=${unit.pageSlices.size} temp=${unit.inProgress != null})")
-                } else if (textOnly && imageFallback == null && m.hasVisibleContent()) {
+                } else if (textOnly && imageFallback == null && unit.hasDrawableLayout() && m.hasVisibleContent()) {
                     (unit.inProgress?.currentSlice ?: unit.firstPage())?.let { imageFallback = ch to it }
                 }
             }

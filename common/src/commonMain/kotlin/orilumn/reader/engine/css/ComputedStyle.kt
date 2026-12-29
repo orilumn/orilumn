@@ -44,7 +44,7 @@ enum class TextAlign { LEFT, CENTER, RIGHT, JUSTIFY }
 enum class BreakRule { AUTO, AVOID, ALWAYS }
 
 /** CSS `border-style` per edge. `hidden` is folded into [NONE] at parse (same drawing outcome). */
-enum class BorderStyle { NONE, SOLID, DASHED, DOTTED }
+enum class BorderStyle { NONE, SOLID, DASHED, DOTTED, DOUBLE }
 
 /** Per-edge `border-style`; each edge defaults to [BorderStyle.NONE]. */
 @Serializable

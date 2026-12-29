@@ -13,6 +13,9 @@ class ColorParseTest {
 
     // ---- named / hex (full alpha ff) ----
     @Test fun named_red() { assertEquals("#ffff0000", parseCssColor("red")) }
+    @Test fun named_mediumvioletred() { assertEquals("#ffc71585", parseCssColor("mediumvioletred")) }
+    @Test fun named_deeppink() { assertEquals("#ffff1493", parseCssColor("deeppink")) }
+    @Test fun named_rebeccapurple() { assertEquals("#ff663399", parseCssColor("rebeccapurple")) }
     @Test fun hex6() { assertEquals("#ffff0080", parseCssColor("#ff0080")) }
     @Test fun hex3() { assertEquals("#ffaabbcc", parseCssColor("#abc")) }
 

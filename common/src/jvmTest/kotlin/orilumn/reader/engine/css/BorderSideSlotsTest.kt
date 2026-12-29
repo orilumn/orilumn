@@ -1,6 +1,8 @@
 package orilumn.reader.engine.css
 
+import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.engine.html.HtmlTreeConverter
+import orilumn.reader.engine.text.TypographicProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -98,7 +100,7 @@ class BorderSideSlotsTest {
 
     @Test
     fun `border-style 四槽保持 top right bottom left 顺序`() {
-        // 第 4 槽用 `none`：**必须**是 BORDER_STYLE_WORDS 里的词（none/hidden/solid/dashed/dotted），
+        // 第 4 槽用 `none`：**必须**是 BORDER_STYLE_WORDS 里的词（none/hidden/solid/dashed/dotted/double），
         // 否则会被 `filter { it in BORDER_STYLE_WORDS }` 滤掉、整条声明退化成 3 槽，
         // 3 槽语义又把 dotted 复制到 left——那样测的就不再是"4 槽顺序"了（我第一版踩过）。
         // 四槽值两两可区分，槽位整体错位（bottom↔left）会立刻改掉断言。
@@ -146,5 +148,43 @@ class BorderSideSlotsTest {
         val s = paraStyle("color: red")
         assertNull("无 border 声明时颜色家族应返回 null（不产出空对象）", s.borderColors)
         assertNull("无 border 声明时线型家族应返回 null", s.borderStyles)
+    }
+
+    /**
+     * 真书《汉武帝评传》扉页：`<hr class="titlepage">`，书里写
+     * `hr.titlepage { border-style: none none dotted none; border-width: 0 0 1px 0; border-color: blue yellow }`。
+     * UA 的 `hr { border-bottom-color: #eeeeee }` 是逐边长属性、书里是 `border-color` 简写：
+     * 简写必须按 CSS 在级联期拆成逐边长属性，让作者层（tier 20）压过 UA 层（tier 10）。
+     * 不拆的话下游「逐边优先于简写」的合并会把 UA 的浅灰 `#eeeeee` 顶掉书的蓝，线像没画。
+     */
+    @Test
+    fun `书的 border-color 简写压过 UA 的逐边颜色`() {
+        val profile = TypographicProfile.build(ReaderSettings.DEFAULT, density = 1f)
+        val author = LightCssParser().parse(
+            "hr.titlepage { height: 50px; border-style: none none dotted none; " +
+                "border-width: 0px 0px 1px 0px; border-color: blue yellow; }",
+        )
+        val root = converter.convert("<html><body><hr class=\"titlepage\"/></body></html>")!!
+        val styles = StyleComputer(profile.bodyPx, uaSheetFromProfile(profile), listOf(author)).compute(root)
+        val s = styles.entries.first { it.key.tag == "hr" }.value
+        val c = s.borderColors
+        assertNotNull(c)
+        assertEquals("#ff0000ff", c!!.bottom)
+        assertEquals("#ffffff00", c.left)
+        assertEquals(BorderStyle.DOTTED, s.borderStyles!!.bottom)
+        assertEquals(0f, s.border.top, 1e-3f)
+        assertEquals(1f, s.border.bottom, 1e-3f)
+    }
+
+    /** 同一级联缺口：书的 `border` 简写也不能被 UA `hr` 的逐边颜色压掉。 */
+    @Test
+    fun `书的 border 简写压过 UA 的逐边颜色`() {
+        val profile = TypographicProfile.build(ReaderSettings.DEFAULT, density = 1f)
+        val author = LightCssParser().parse("hr { border: 1px solid red }")
+        val root = converter.convert("<html><body><hr/></body></html>")!!
+        val styles = StyleComputer(profile.bodyPx, uaSheetFromProfile(profile), listOf(author)).compute(root)
+        val s = styles.entries.first { it.key.tag == "hr" }.value
+        assertEquals("#ffff0000", s.borderColors!!.bottom)
+        assertEquals("#ffff0000", s.borderColors!!.top)
     }
 }

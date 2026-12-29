@@ -1077,6 +1077,118 @@ object NormalFlowLayout {
     class AnonymousRunSpan(val start: Int, val endExclusive: Int, val raw: String)
 
     /**
+     * 匿名 run 源包装的临时 tag：不是真实 HTML 标签，作者 CSS 命中不了它，样式只从属主继承。
+     * 塑形/绘制的 run 收集借它恢复被 [flowChildren] 拍平的 `<a>` 等行内祖先。
+     */
+    const val ANON_RUN_WRAPPER_TAG = "#anonrun"
+
+    /**
+     * 是否为排版层合成的游离 `#text` 叶（母节点是真实元素，但不在其 `children` 里）。
+     * 真实文本节点与树内元素恒 false。
+     */
+    fun isSyntheticAnonymousLeaf(el: MarkupElement): Boolean {
+        if (!el.isText) return false
+        val owner = el.parent ?: return false
+        return owner.children.none { it === el }
+    }
+
+    /**
+     * 按 [el] 在属主下的**匿名 run 序号**取回源子节点 span，包成临时包装元素（不进树，只设
+     * `parent = 属主` 供祖先/装饰回退）。越界或非合成匿名叶返回 null。
+     */
+    fun anonymousRunWrapper(
+        el: MarkupElement,
+        ordinal: Int,
+        classify: BlockClassify,
+        hidden: HiddenCheck = HIDDEN_NONE,
+    ): MarkupElement? {
+        if (!isSyntheticAnonymousLeaf(el)) return null
+        val owner = el.parent ?: return null
+        val span = anonymousRunSpans(owner, classify, hidden).getOrNull(ordinal) ?: return null
+        if (span.start < 0 || span.start >= span.endExclusive || span.endExclusive > owner.children.size) return null
+        val wrapper = MarkupElement(
+            tag = ANON_RUN_WRAPPER_TAG,
+            children = owner.children.subList(span.start, span.endExclusive).toList(),
+        )
+        wrapper.parent = owner
+        return wrapper
+    }
+
+    /**
+     * 按文档序的叶表给合成匿名 `#text` 叶编号（同一属主下 0,1,2…）。
+     * 持久化恢复后叶对象是新建的，序号只由叶序 + 属主身份决定，不依赖建树期内存对象。
+     */
+    fun anonymousLeafOrdinals(leaves: List<MarkupElement>): Map<MarkupElement, Int> {
+        val out = HashMap<MarkupElement, Int>()
+        val counts = HashMap<MarkupElement, Int>()
+        for (leaf in leaves) {
+            if (!isSyntheticAnonymousLeaf(leaf)) continue
+            val owner = leaf.parent ?: continue
+            val ord = counts[owner] ?: 0
+            out[leaf] = ord
+            counts[owner] = ord + 1
+        }
+        return out
+    }
+
+    /**
+     * 校验 [source]（[anonymousRunWrapper] 的包装）按 [styles] 走 [styledSegments] 后的文本
+     * 是否与匿名叶 [el] 的整段归一逐字一致；不一致返回 null（调用方安全回退旧行为）。
+     * [styleOf] 可选回退（轻路径懒级联）；合成包装自身永不取样式（它不是真实元素）。
+     */
+    fun validateAnonymousRunSource(
+        el: MarkupElement,
+        source: MarkupElement?,
+        styles: Map<MarkupElement, ComputedStyle>,
+        classify: BlockClassify,
+        hidden: HiddenCheck = HIDDEN_NONE,
+        genOf: GenOf = EmptyGen,
+        leafWs: WhiteSpace,
+        styleOf: ((MarkupElement) -> ComputedStyle?)? = null,
+    ): MarkupElement? {
+        if (source == null || !el.isText) return null
+        val expected = normalizeAnonymousRun(el.text, leafWs)
+        val resolve: (MarkupElement) -> ComputedStyle? = { n ->
+            if (n === source) null else styles[n] ?: styleOf?.invoke(n)
+        }
+        fun wsOf(n: MarkupElement): WhiteSpace = when {
+            n === source -> leafWs
+            else -> resolve(n)?.whiteSpace
+                ?: n.parent?.let { p -> if (p === source) leafWs else resolve(p)?.whiteSpace }
+                ?: leafWs
+        }
+        val actual = styledSegments(
+            source,
+            ::wsOf,
+            hidden::isHidden,
+            classify::isBlock,
+            leafWs,
+            genOf,
+            resolve,
+            firstLetterOf = null,
+        ).text
+        return if (actual == expected) source else null
+    }
+
+    /**
+     * 一步取回并校验匿名 run 源包装：[anonymousRunWrapper] + [validateAnonymousRunSource]。
+     * 非合成匿名叶、序号越界或归一文本不一致时返回 null（调用方回退旧行为）。
+     */
+    fun resolveAnonymousRunSource(
+        el: MarkupElement,
+        ordinal: Int,
+        styles: Map<MarkupElement, ComputedStyle>,
+        classify: BlockClassify,
+        hidden: HiddenCheck = HIDDEN_NONE,
+        genOf: GenOf = EmptyGen,
+        leafWs: WhiteSpace,
+        styleOf: ((MarkupElement) -> ComputedStyle?)? = null,
+    ): MarkupElement? {
+        val wrapper = anonymousRunWrapper(el, ordinal, classify, hidden) ?: return null
+        return validateAnonymousRunSource(el, wrapper, styles, classify, hidden, genOf, leafWs, styleOf)
+    }
+
+    /**
      * E19（CSS 2.1 §9.2.1 block-in-inline）：[el] 的**行内子树**里是否埋着块级后代（经任意深度的
      * 行内祖先可达）。行内盒一旦包住块级盒，行内盒必须在块级盒处**断开**（前后内联内容各成匿名块、
      * 块级盒提升到最近的块容器流）；整段吸收（[appendInlineText] 与 [styledSegments] 的块跳过）
@@ -1711,10 +1823,23 @@ object NormalFlowLayout {
         hidden: HiddenCheck = HIDDEN_NONE,
         /** P3-c 生成内容查找（空即无，旧路径）。 */
         genOf: GenOf = EmptyGen,
+        /** 合成匿名 run 叶的源子节点包装（见 [anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): String {
         if (el == null) return ""
         if (el.isText) {
             val ws = styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: WhiteSpace.NORMAL
+            val root = validateAnonymousRunSource(el, anonymousSource, styles, classify, hidden, genOf, ws)
+            if (root != null) {
+                val styleOf: (MarkupElement) -> ComputedStyle? = { n -> if (n === root) null else styles[n] }
+                val wsOf: (MarkupElement) -> WhiteSpace = { n ->
+                    if (n === root) ws
+                    else styleOf(n)?.whiteSpace
+                        ?: n.parent?.let { p -> if (p === root) ws else styleOf(p)?.whiteSpace }
+                        ?: ws
+                }
+                return styledSegments(root, wsOf, hidden::isHidden, classify::isBlock, ws, genOf, styleOf).text
+            }
             return normalizeAnonymousRun(el.text, ws)
         }
         if (el.tag == "table" || isReplaceable(el)) return ""
@@ -1868,11 +1993,21 @@ object NormalFlowLayout {
         genOf: GenOf = EmptyGen,
         /** `::first-letter` 伪元素查找（null = 无该规则；章节开关关掉即整个传 null）。 */
         firstLetterOf: FirstLetterOf? = null,
+        /** 合成匿名 run 叶的源子节点包装（见 [anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): List<ColorRun> {
         if (el == null) return emptyList()
-        val seed = styles[el]?.colorHex?.let(::cssHexToArgb)
         val rootWs = styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: WhiteSpace.NORMAL
-        return collectColorRuns(el, styles, hidden::isHidden, classify::isBlock, seed, rootWs, genOf, firstLetterOf = firstLetterOf)
+        val anonRoot = if (el.isText) validateAnonymousRunSource(el, anonymousSource, styles, classify, hidden, genOf, rootWs) else null
+        val root = anonRoot ?: el
+        val seedStyle = styles[el] ?: if (el.isText) el.parent?.let { styles[it] } else null
+        val seed = seedStyle?.colorHex?.let(::cssHexToArgb)
+        val styleOf: ((MarkupElement) -> ComputedStyle?)? =
+            if (anonRoot != null) { { n -> if (n === anonRoot) null else styles[n] } } else null
+        return collectColorRuns(
+            root, styles, hidden::isHidden, classify::isBlock, seed, rootWs, genOf,
+            styleOf = styleOf, firstLetterOf = if (anonRoot != null) null else firstLetterOf,
+        )
     }
 
     /**
@@ -1891,10 +2026,20 @@ object NormalFlowLayout {
         genOf: GenOf = EmptyGen,
         /** `::first-letter` 伪元素查找（null = 无该规则；章节开关关掉即整个传 null）。 */
         firstLetterOf: FirstLetterOf? = null,
+        /** 合成匿名 run 叶的源子节点包装（见 [anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): List<FontRun> {
         if (el == null) return emptyList()
         val rootWs = styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: WhiteSpace.NORMAL
-        return collectFontRuns(el, styles, hidden::isHidden, classify::isBlock, fontBaseOf(el, styles, styles[el]), rootWs, genOf, firstLetterOf = firstLetterOf)
+        val anonRoot = if (el.isText) validateAnonymousRunSource(el, anonymousSource, styles, classify, hidden, genOf, rootWs) else null
+        val root = anonRoot ?: el
+        val baseStyle = styles[el] ?: if (el.isText) el.parent?.let { styles[it] } else null
+        val styleOf: ((MarkupElement) -> ComputedStyle?)? =
+            if (anonRoot != null) { { n -> if (n === anonRoot) null else styles[n] } } else null
+        return collectFontRuns(
+            root, styles, hidden::isHidden, classify::isBlock, fontBaseOf(el, styles, baseStyle), rootWs, genOf,
+            styleOf = styleOf, firstLetterOf = if (anonRoot != null) null else firstLetterOf,
+        )
     }
 
     /**
@@ -1910,10 +2055,19 @@ object NormalFlowLayout {
         genOf: GenOf = EmptyGen,
         /** `::first-letter` 伪元素查找（null = 无该规则；章节开关关掉即整个传 null）。 */
         firstLetterOf: FirstLetterOf? = null,
+        /** 合成匿名 run 叶的源子节点包装（见 [anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): List<BaselineShift> {
         if (el == null) return emptyList()
         val rootWs = styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: WhiteSpace.NORMAL
-        return collectBaselineShifts(el, styles, hidden::isHidden, classify::isBlock, rootWs, genOf, firstLetterOf = firstLetterOf)
+        val anonRoot = if (el.isText) validateAnonymousRunSource(el, anonymousSource, styles, classify, hidden, genOf, rootWs) else null
+        val root = anonRoot ?: el
+        val styleOf: ((MarkupElement) -> ComputedStyle?)? =
+            if (anonRoot != null) { { n -> if (n === anonRoot) null else styles[n] } } else null
+        return collectBaselineShifts(
+            root, styles, hidden::isHidden, classify::isBlock, rootWs, genOf,
+            styleOf = styleOf, firstLetterOf = if (anonRoot != null) null else firstLetterOf,
+        )
     }
 
     /**
@@ -1929,10 +2083,19 @@ object NormalFlowLayout {
         genOf: GenOf = EmptyGen,
         /** `::first-letter` 伪元素查找（null = 无该规则；章节开关关掉即整个传 null）。 */
         firstLetterOf: FirstLetterOf? = null,
+        /** 合成匿名 run 叶的源子节点包装（见 [anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): List<RubyRun> {
         if (el == null) return emptyList()
         val rootWs = styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: WhiteSpace.NORMAL
-        return collectRubyRuns(el, styles, hidden::isHidden, classify::isBlock, rootWs, genOf, firstLetterOf = firstLetterOf)
+        val anonRoot = if (el.isText) validateAnonymousRunSource(el, anonymousSource, styles, classify, hidden, genOf, rootWs) else null
+        val root = anonRoot ?: el
+        val styleOf: ((MarkupElement) -> ComputedStyle?)? =
+            if (anonRoot != null) { { n -> if (n === anonRoot) null else styles[n] } } else null
+        return collectRubyRuns(
+            root, styles, hidden::isHidden, classify::isBlock, rootWs, genOf,
+            styleOf = styleOf, firstLetterOf = if (anonRoot != null) null else firstLetterOf,
+        )
     }
 
     /**
@@ -1948,10 +2111,19 @@ object NormalFlowLayout {
         genOf: GenOf = EmptyGen,
         /** `::first-letter` 伪元素查找（null = 无该规则；章节开关关掉即整个传 null）。 */
         firstLetterOf: FirstLetterOf? = null,
+        /** 合成匿名 run 叶的源子节点包装（见 [anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): List<TextDecorationRun> {
         if (el == null) return emptyList()
         val rootWs = styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: WhiteSpace.NORMAL
-        return collectTextDecorationRuns(el, styles, hidden::isHidden, classify::isBlock, rootWs, genOf, firstLetterOf = firstLetterOf)
+        val anonRoot = if (el.isText) validateAnonymousRunSource(el, anonymousSource, styles, classify, hidden, genOf, rootWs) else null
+        val root = anonRoot ?: el
+        val styleOf: ((MarkupElement) -> ComputedStyle?)? =
+            if (anonRoot != null) { { n -> if (n === anonRoot) null else styles[n] } } else null
+        return collectTextDecorationRuns(
+            root, styles, hidden::isHidden, classify::isBlock, rootWs, genOf,
+            styleOf = styleOf, firstLetterOf = if (anonRoot != null) null else firstLetterOf,
+        )
     }
 
     /**
@@ -1967,10 +2139,19 @@ object NormalFlowLayout {
         genOf: GenOf = EmptyGen,
         /** `::first-letter` 伪元素查找（null = 无该规则；章节开关关掉即整个传 null）。 */
         firstLetterOf: FirstLetterOf? = null,
+        /** 合成匿名 run 叶的源子节点包装（见 [anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): List<InlineBoxRun> {
         if (el == null) return emptyList()
         val rootWs = styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: WhiteSpace.NORMAL
-        return collectInlineBoxRuns(el, styles, hidden::isHidden, classify::isBlock, rootWs, genOf, firstLetterOf = firstLetterOf)
+        val anonRoot = if (el.isText) validateAnonymousRunSource(el, anonymousSource, styles, classify, hidden, genOf, rootWs) else null
+        val root = anonRoot ?: el
+        val styleOf: ((MarkupElement) -> ComputedStyle?)? =
+            if (anonRoot != null) { { n -> if (n === anonRoot) null else styles[n] } } else null
+        return collectInlineBoxRuns(
+            root, styles, hidden::isHidden, classify::isBlock, rootWs, genOf,
+            styleOf = styleOf, firstLetterOf = if (anonRoot != null) null else firstLetterOf,
+        )
     }
 
     /**
@@ -1988,6 +2169,8 @@ object NormalFlowLayout {
         genOf: GenOf = EmptyGen,
         /** `::first-letter` 伪元素查找（null = 无该规则；章节开关关掉即整个传 null）。 */
         firstLetterOf: FirstLetterOf? = null,
+        /** 合成匿名 run 叶的源子节点包装（见 [anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): List<IntRange> {
         if (el == null) return emptyList()
         val base = styles[el]?.visibilityHidden
@@ -1995,7 +2178,14 @@ object NormalFlowLayout {
             ?: false
         // 快筛留给调用方（本章/本子树有没有 `visibility` 声明）；这里只做叶自身已知隐藏时的短路。
         val rootWs = styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: WhiteSpace.NORMAL
-        return collectVisibilityHiddenRuns(el, styles, base, hidden::isHidden, classify::isBlock, rootWs, genOf, firstLetterOf = firstLetterOf)
+        val anonRoot = if (el.isText) validateAnonymousRunSource(el, anonymousSource, styles, classify, hidden, genOf, rootWs) else null
+        val root = anonRoot ?: el
+        val styleOf: ((MarkupElement) -> ComputedStyle?)? =
+            if (anonRoot != null) { { n -> if (n === anonRoot) null else styles[n] } } else null
+        return collectVisibilityHiddenRuns(
+            root, styles, base, hidden::isHidden, classify::isBlock, rootWs, genOf,
+            styleOf = styleOf, firstLetterOf = if (anonRoot != null) null else firstLetterOf,
+        )
     }
 
     /** 叶基底 face（行内 run 比对基准）：匿名叶不在表里时回传入后备，无表时回空基底。 */

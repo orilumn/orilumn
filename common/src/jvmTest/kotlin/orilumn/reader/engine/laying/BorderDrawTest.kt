@@ -116,4 +116,15 @@ class BorderDrawTest {
         val rs = borders(box(border = Edges()))
         assertTrue(rs.isEmpty())
     }
+
+    @Test
+    fun `double 右边画成两条 2px 细线夹 1px 缝`() {
+        val rs = borders(
+            box(border = Edges(right = 5f), styles = BorderStyleEdges(right = BorderStyle.DOUBLE)),
+        )
+        assertEquals(2, rs.size)
+        // border-box 右缘 = 100，5px 带 x ∈ [95,100)：线 [95,97) 与 [98,100)。
+        assertEquals(listOf(95, 98), rs.map { it.left }.sorted())
+        assertTrue(rs.all { it.right - it.left == 2 && it.top == 0 && it.bottom == 40 && it.colorHex == "#ff111111" })
+    }
 }

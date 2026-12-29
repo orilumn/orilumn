@@ -95,4 +95,55 @@ class BorderEdgeRectsTest {
         assertTrue(borderEdgeRects(BorderEdgeAxis.HORIZONTAL, 5f, 5f, 0f, 4f, BorderStyle.SOLID).isEmpty())
         assertTrue(borderEdgeRects(BorderEdgeAxis.HORIZONTAL, 10f, 4f, 0f, 4f, BorderStyle.DASHED).isEmpty())
     }
+
+    @Test
+    fun `double 切两条实线 线宽按宽度的三分之一取整`() {
+        // 5px → 线 2、隙 1、线 2（Chromium DSF1 实测 11011）。
+        val r5 = borderEdgeRects(BorderEdgeAxis.HORIZONTAL, 10f, 60f, 3f, 5f, BorderStyle.DOUBLE)
+        assertEquals(
+            listOf(
+                BorderEdgeRect(10f, 3f, 60f, 5f),
+                BorderEdgeRect(10f, 6f, 60f, 8f),
+            ),
+            r5,
+        )
+        // 4px → 线 1、隙 2、线 1；3px → 线 1、隙 1、线 1（Chromium 实测 1001 / 101）。
+        assertEquals(
+            listOf(BorderEdgeRect(0f, 0f, 20f, 1f), BorderEdgeRect(0f, 3f, 20f, 4f)),
+            borderEdgeRects(BorderEdgeAxis.HORIZONTAL, 0f, 20f, 0f, 4f, BorderStyle.DOUBLE),
+        )
+        assertEquals(
+            listOf(BorderEdgeRect(0f, 0f, 20f, 1f), BorderEdgeRect(0f, 2f, 20f, 3f)),
+            borderEdgeRects(BorderEdgeAxis.HORIZONTAL, 0f, 20f, 0f, 3f, BorderStyle.DOUBLE),
+        )
+        // 2x 屏物理宽 10 → 3、4、3。
+        assertEquals(
+            listOf(BorderEdgeRect(0f, 0f, 20f, 3f), BorderEdgeRect(0f, 7f, 20f, 10f)),
+            borderEdgeRects(BorderEdgeAxis.HORIZONTAL, 0f, 20f, 0f, 10f, BorderStyle.DOUBLE),
+        )
+    }
+
+    @Test
+    fun `double 宽度不足 3 时两条线贴合 等价整带`() {
+        assertEquals(
+            listOf(BorderEdgeRect(0f, 0f, 20f, 2f)),
+            borderEdgeRects(BorderEdgeAxis.HORIZONTAL, 0f, 20f, 0f, 2f, BorderStyle.DOUBLE),
+        )
+        assertEquals(
+            listOf(BorderEdgeRect(0f, 0f, 20f, 1f)),
+            borderEdgeRects(BorderEdgeAxis.HORIZONTAL, 0f, 20f, 0f, 1f, BorderStyle.DOUBLE),
+        )
+    }
+
+    @Test
+    fun `double 纵向边按 x 轴分带`() {
+        val v = borderEdgeRects(BorderEdgeAxis.VERTICAL, 10f, 60f, 3f, 5f, BorderStyle.DOUBLE)
+        assertEquals(
+            listOf(
+                BorderEdgeRect(3f, 10f, 5f, 60f),
+                BorderEdgeRect(6f, 10f, 8f, 60f),
+            ),
+            v,
+        )
+    }
 }

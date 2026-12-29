@@ -80,6 +80,11 @@ fun shapeGeometry(
      */
     letterSpacingEm: Float = profile.letterSpacingEm ?: 0f,
     isBlock: (MarkupElement) -> Boolean,
+    /**
+     * 合成匿名 run 叶的源子节点包装（见 [NormalFlowLayout.anonymousRunWrapper]）。
+     * 仅当按同一段表模板归一后的文本与匿名叶一致时启用；否则安全回退原叶行为。
+     */
+    anonymousSource: MarkupElement? = null,
 ): ShapedGeometry {
     // Replaceable (img) leaf: no text to shape — a synthetic single line whose height is the
     // resolved image height. The box flow already sized the geo; this shape only reports it.
@@ -97,9 +102,31 @@ fun shapeGeometry(
     val fontRequest = ShapeFontRequest(
         pairTag, rootStyle.fontFamilies, rootStyle.fontWeight, rootStyle.italic, rootStyle.monospace,
     )
+    val leafWs = styles[el]?.whiteSpace
+        ?: el.parent?.let { styles[it]?.whiteSpace }
+        ?: rootStyle.whiteSpace
+    val lookupStyle: (MarkupElement) -> ComputedStyle? = { n ->
+        if (n === anonymousSource) null else styles[n] ?: ancestorStyleOf?.invoke(n)
+    }
+    val anonymous: Pair<MarkupElement, List<StyledSegment>>? = if (el.isText && anonymousSource != null) {
+        val wrapper = anonymousSource
+        val expected = normalizeAnonymousRun(el.text, leafWs)
+        val segs = styledSegments(
+            wrapper,
+            { n -> if (n === wrapper) leafWs else lookupStyle(n)?.whiteSpace ?: leafWs },
+            { lookupStyle(it)?.displayNone == true },
+            { isBlock(it) },
+            leafWs,
+            genOf,
+            lookupStyle,
+            firstLetterOf = null,
+        )
+        if (segs.text == expected) wrapper to segs.segments else null
+    } else null
+    val root = anonymous?.first ?: el
     val sb = StringBuilder()
-    emitPlainText(el, styles, sb, rootStyle, genOf, isBlock)
-    val text = sb.toString()
+    if (anonymous == null) emitPlainText(el, styles, sb, rootStyle, genOf, isBlock)
+    val text = if (anonymous != null) anonymous.second.joinToString("") { it.text } else sb.toString()
     if (text.isEmpty()) {
         return ShapedGeometry(
             text = "",
@@ -113,27 +140,29 @@ fun shapeGeometry(
     // 五家收集器同根同参：段表算一次共享（`precomputed`），各家折叠不变；文本/表/img 根走各自
     // 早退分支，共享表恒为 null 不浪费。P3-c 起这张表还负责 `::first-letter`：命中即把首字单列
     // 一段（携带伪元素样式），五家收集器一次到位（文本与字符数不变，只多一个段边界）。
-    val sharedSegs: List<StyledSegment>? =
-        if (el.isText || el.tag == "table" || el.tag == "img") null
-        else styledSegments(
+    val sharedSegs: List<StyledSegment>? = when {
+        anonymous != null -> anonymous.second
+        el.isText || el.tag == "table" || el.tag == "img" -> null
+        else -> styledSegments(
             el,
             { n -> wsOfNode(n, styles, el, rootStyle.whiteSpace) },
             { styles[it]?.displayNone == true },
             { isBlock(it) },
-            styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: rootStyle.whiteSpace,
+            leafWs,
             genOf,
             { styles[it] },
             firstLetterOf = firstLetterOf,
         ).segments
-    val fontRuns = fontRunsOf(el, styles, rootStyle, genOf, isBlock, sharedSegs)
+    }
+    val fontRuns = fontRunsOf(root, styles, rootStyle, genOf, isBlock, sharedSegs)
     // P1-2: 行内基线位移段（sub/sup 等）：不断行几何，随段整形使量画一致。
-    val baselineShifts = baselineShiftsOf(el, styles, rootStyle, genOf, isBlock, sharedSegs)
+    val baselineShifts = baselineShiftsOf(root, styles, rootStyle, genOf, isBlock, sharedSegs)
     // 行内盒（背景/边框）：横向 `padding`/`border` **参与断行宽度** ⇒ 必须断行前算好，
     // 且断行侧（本处）与绘制侧（`ShapedGeometry.inlineBoxRuns`）**同一份**（量画同源）。
     // 样式回退同 alpha：表外祖先按懒级联取。
     val inlineBoxes = inlineBoxRunsOf(
-        el, styles, rootStyle, genOf, isBlock, sharedSegs,
-        styleOf = { styles[it] ?: ancestorStyleOf?.invoke(it) },
+        root, styles, rootStyle, genOf, isBlock, sharedSegs,
+        styleOf = lookupStyle,
     )
     // P1-2: white-space 断行单源（NOWRAP/PRE 不换行；与盒流同式）。
     // Whole-paragraph single-style break (canonical semantics): code-like mono 解析走
@@ -162,13 +191,13 @@ fun shapeGeometry(
         inlineBoxes, capFloat,
     )
     // P6-b: 叠排注音 runs（与 text 同构遍历；无注音回空表零回归）＋行高增量（与重路径同式）。
-    val rubyRuns = rubyRunsOf(el, styles, rootStyle, genOf, isBlock, sharedSegs)
+    val rubyRuns = rubyRunsOf(root, styles, rootStyle, genOf, isBlock, sharedSegs)
     val grownHeights = adjustLineHeightsForRuby(broken, broken.map { it.heightPx }, rubyRuns)
     // 行内图行高（渲染内核单源 laying/ImageLineHeights）：shape 自带终高，行窗/分页/格高同源。
     // 注音增量先合入 broken 副本再算图高，两者取高（与盒流 breakLeafLines 同口径）。
     // 图元素表与文本抽取同一遍历 → 与 U+FFFC 出现序一一对应；算一次存进 shape，绘制侧共用。
     val inlineImgs = if (text.indexOf('\uFFFC') >= 0) {
-        inlineImageEls(el, classify ?: BlockClassify(isBlock), hidden)
+        inlineImageEls(root, classify ?: BlockClassify(isBlock), hidden)
     } else {
         emptyList()
     }
@@ -177,7 +206,7 @@ fun shapeGeometry(
         broken.mapIndexed { i, b ->
             orilumn.reader.engine.laying.BrokenLine(b.range, grownHeights.getOrElse(i) { b.heightPx })
         },
-        el, styles, classify ?: BlockClassify(isBlock), hidden,
+        root, styles, classify ?: BlockClassify(isBlock), hidden,
         widthPx, imageLoader, chapterHref,
         profile.density,
         // 轻路径窗口化表缺块级子树后代（表格内图）：经级联懒算真样式，不崩。
@@ -200,7 +229,7 @@ fun shapeGeometry(
         listMarker = listMarker,
         alignment = rootStyle.textAlign,
         fontSizePx = rootStyle.fontSizePx.coerceAtLeast(1f),
-        colorRuns = colorRunsOf(el, styles, rootStyle.colorHex?.let(::cssHexToArgb), rootStyle.whiteSpace, genOf, isBlock, sharedSegs),
+        colorRuns = colorRunsOf(root, styles, rootStyle.colorHex?.let(::cssHexToArgb), rootStyle.whiteSpace, genOf, isBlock, sharedSegs),
         fontRuns = fontRuns,
         baselineShifts = baselineShifts,
         // P3-a: 行阴影（currentColor 按块墨色解）＋着重号＋祖先 opacity（回退绘制同式）。
@@ -213,7 +242,9 @@ fun shapeGeometry(
         emphasis = rootStyle.emphasisStyle,
         emphasisUnder = rootStyle.emphasisUnder,
         // 样式表命中即用；表外（匿名叶/内联表未覆盖的祖先）按根块→祖先回退。
-        alpha = effectiveOpacity(el) { styles[it] ?: ancestorStyleOf?.invoke(it) ?: rootStyle },
+        alpha = effectiveOpacity(root) { n ->
+            if (anonymous != null && n === root) null else styles[n] ?: ancestorStyleOf?.invoke(n) ?: rootStyle
+        },
         rubyRuns = rubyRuns,
         // 下划线区间（与 text 同构遍历；无下划线回空表零回归）。
         // **样式回退与 inlineBoxes/alpha 同口径**：装饰会沿祖先链**穿过块边界**传播
@@ -221,8 +252,8 @@ fun shapeGeometry(
         // （`LightPrepare.inlineStyles` 不含祖先）⇒ 不喂 `ancestorStyleOf` 就会把祖先那层装饰
         // 整个丢掉。症状：首开（临时表/增量塑形）看不到下划线，再开（磁盘表 canonical 全表）才有。
         decorationRuns = decorationRunsOf(
-            el, styles, rootStyle, genOf, isBlock, sharedSegs,
-            styleOf = { styles[it] ?: ancestorStyleOf?.invoke(it) },
+            root, styles, rootStyle, genOf, isBlock, sharedSegs,
+            styleOf = lookupStyle,
         ),
         // 行内盒（背景/边框；无装饰回空表零回归）。样式回退同 alpha：表外祖先按懒级联取。
         inlineBoxRuns = inlineBoxes,
@@ -231,11 +262,11 @@ fun shapeGeometry(
         // E10 `visibility: hidden` 覆盖区间（与叶文本同一段表；无隐藏声明的子树回空表零开销）。
         visibilityHiddenRuns = if (styles.any { it.value.visibilityHidden } || rootStyle.visibilityHidden) {
             collectVisibilityHiddenRuns(
-                el, styles, rootStyle.visibilityHidden,
-                { styles[it]?.displayNone == true }, { isBlock(it) },
-                styles[el]?.whiteSpace ?: el.parent?.let { styles[it]?.whiteSpace } ?: rootStyle.whiteSpace,
+                root, styles, rootStyle.visibilityHidden,
+                { lookupStyle(it)?.displayNone == true }, { isBlock(it) },
+                leafWs,
                 genOf, sharedSegs,
-                styleOf = { styles[it] ?: ancestorStyleOf?.invoke(it) },
+                styleOf = lookupStyle,
             )
         } else {
             emptyList()

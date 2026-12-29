@@ -58,6 +58,26 @@ class HiddenChapterSkipTest {
         assertEquals("chapter-start jump must skip the hidden chapter", 2, c.openChapterStart(1)?.first)
     }
 
+    @Test
+    fun `hidden chapter counts as zero pages in book page numbers`() = runBlocking {
+        val c = openBook()
+        val ch0 = c.ensureChapterLayout(0, 0) ?: error("no ch0 layout")
+        val hidden = c.ensureChapterLayout(1, 0) ?: error("no hidden layout")
+        val ch2 = c.ensureChapterLayout(2, 0) ?: error("no ch2 layout")
+        assertEquals("precondition: hidden chapter still has one placeholder slice", 1, hidden.pageSlices.size)
+        assertEquals(1, ch0.pageSlices.size)
+        assertEquals(1, ch2.pageSlices.size)
+
+        assertEquals("total pages must exclude the hidden chapter", 2, c.bookTotalPages())
+        val ch2Page = c.bookPageNumber(2, ch2.pageSlices.first()) ?: error("no page number for ch2")
+        assertEquals("pages after a hidden chapter must not be offset by it", 2, ch2Page.index)
+        assertEquals(2, ch2Page.total)
+
+        val paginationDir = File(temp.root, "cache/pagination/book_7")
+        val hiddenTables = paginationDir.listFiles()?.filter { it.name.startsWith("1_") }.orEmpty()
+        assertTrue("hidden zero-line chapter must not persist a pagination table", hiddenTables.isEmpty())
+    }
+
     private suspend fun openBook(): BookDocumentController {
         val book = temp.newFile("hidden-chapter.epub")
         writeEpub(book)

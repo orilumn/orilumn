@@ -263,8 +263,26 @@ class DesktopReaderHostTest {
             "book_source_links",
             "deleted_annotations",
             "imported_annotations",
+            "deleted_bookmarks",
+            "deleted_revisions",
             "font_faces",
         ).forEach { table -> setup.execute(null, "DROP TABLE IF EXISTS $table;", 0) }
+        // books 是 v5 就有的表：把 v28 加的派生谱系列退掉，否则 27.sqm 撞重复列。
+        val bookCols = setup.executeQuery(
+            null,
+            "PRAGMA table_info(books);",
+            { cursor ->
+                app.cash.sqldelight.db.QueryResult.Value(
+                    buildSet { while (cursor.next().value) add(cursor.getString(1) ?: "") },
+                )
+            },
+            0,
+        ) { }.value
+        for (col in listOf("sourceUid", "derivedFromUid", "revisionSetHash", "derivedFromBookId")) {
+            if (col in bookCols) {
+                setup.execute(null, "ALTER TABLE books DROP COLUMN $col;", 0)
+            }
+        }
         setup.execute(
             null,
             "CREATE TABLE font_faces(id INTEGER PRIMARY KEY AUTOINCREMENT, familyName TEXT NOT NULL, " +

@@ -31,7 +31,9 @@ class PerBookSettings(
     fun effectiveFor(bookId: Long?): ReaderSettings {
         val global = globalStore.load()
         if (bookId == null || bookId < 0) return global
-        return global.applyOverlay(loadTemplate()).applyOverlay(bookStore.load(bookId))
+        // 先把模板与本书合并成一层再叠加：applyOverlay 的 null 语义是「没配」，若连叠两次，
+        // 本书层 null 会把模板层已生效的 nullable 项（段间距/首行缩进/字距）冲回没配。
+        return global.applyOverlay(bookStore.load(bookId).mergeOver(loadTemplate()))
     }
 
     /**

@@ -4,6 +4,35 @@ package orilumn.reader.data.settings
  * 导入本书私有设置时合并覆盖层：**本地值优先**，只有本地没配（null）的字段才用附件值补。
  * 结果过 [normalized]（与预设相同即不落键）。
  */
+/**
+ * 把两层稀疏覆盖层合并成一层：**接收者（本书）优先**，只有接收者没配（null）的字段才用
+ * [base]（模板）补。用于生效链 全局 → 模板 → 本书：先合并模板与本书，再一次性
+ * [ReaderSettings.applyOverlay]，避免第二层 `null` 把第一层已生效的 nullable 项冲掉。
+ */
+fun BookSettings.mergeOver(base: BookSettings): BookSettings = BookSettings(
+    layoutTheme = layoutTheme ?: base.layoutTheme,
+    fontSize = fontSize ?: base.fontSize,
+    fontScale = fontScale ?: base.fontScale,
+    lineSpacing = lineSpacing ?: base.lineSpacing,
+    cjkLatinSpacing = cjkLatinSpacing ?: base.cjkLatinSpacing,
+    firstLineIndent = firstLineIndent ?: base.firstLineIndent,
+    paragraphSpacing = paragraphSpacing ?: base.paragraphSpacing,
+    paragraphGap = paragraphGap ?: base.paragraphGap,
+    letterSpacing = letterSpacing ?: base.letterSpacing,
+    marginTop = marginTop ?: base.marginTop,
+    marginBottom = marginBottom ?: base.marginBottom,
+    marginLeft = marginLeft ?: base.marginLeft,
+    marginRight = marginRight ?: base.marginRight,
+    fontBody = fontBody ?: base.fontBody,
+    fontTitle = fontTitle ?: base.fontTitle,
+    useUserScripts = useUserScripts ?: base.useUserScripts,
+    pageAnimationMode = pageAnimationMode ?: base.pageAnimationMode,
+    coverStretch = coverStretch ?: base.coverStretch,
+    reviewMode = reviewMode ?: base.reviewMode,
+    fontWeightAnchors = fontWeightAnchors ?: base.fontWeightAnchors,
+    fontWeightAnchorsBySlot = fontWeightAnchorsBySlot ?: base.fontWeightAnchorsBySlot,
+)
+
 fun mergeImportedBookSettings(local: BookSettings, incoming: BookSettings): BookSettings = BookSettings(
     layoutTheme = local.layoutTheme ?: incoming.layoutTheme,
     fontSize = local.fontSize ?: incoming.fontSize,

@@ -45,6 +45,36 @@ class DefaultSettingsTest {
     }
 
     @Test
+    fun `nullable template items inherit for book without override`() {
+        val dir = tempDir()
+        try {
+            val p = persist(dir)
+            p.saveAsDefault(
+                ReaderSettings.DEFAULT.copy(
+                    paragraphSpacing = 0.0,
+                    firstLineIndent = 2.0,
+                    letterSpacing = 0.5,
+                    fontBody = "Noto Serif SC",
+                ),
+            )
+            // 新书（无本书文件）：模板的 nullable 项必须生效，不能被空本书层冲掉。
+            val eff = p.effectiveFor(42L)
+            assertEquals(0.0, eff.paragraphSpacing ?: -1.0, 0.001)
+            assertEquals(2.0, eff.firstLineIndent ?: -1.0, 0.001)
+            assertEquals(0.5, eff.letterSpacing ?: -1.0, 0.001)
+            assertEquals("Noto Serif SC", eff.fontBody)
+            // 本书只显式改段间距，首行缩进/字距仍取模板。
+            p.persist(42L, ReaderSettings.DEFAULT.copy(paragraphSpacing = 1.0, firstLineIndent = 2.0, letterSpacing = 0.5, fontBody = "Noto Serif SC"))
+            val eff2 = p.effectiveFor(42L)
+            assertEquals(1.0, eff2.paragraphSpacing ?: -1.0, 0.001)
+            assertEquals(2.0, eff2.firstLineIndent ?: -1.0, 0.001)
+            assertEquals(0.5, eff2.letterSpacing ?: -1.0, 0.001)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `existing book null inherits template, explicit value wins`() {
         val dir = tempDir()
         try {

@@ -1,6 +1,5 @@
 package orilumn.reader.desktop
 
-import orilumn.reader.data.annotation.CalibreSyncOutcome
 import orilumn.reader.data.font.FontEntry
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.settings.ReaderSettings
@@ -225,11 +224,6 @@ fun ReaderView(
             onDispose { (snapshot.delegate as? DesktopReaderHost)?.close() }
         }
         val desktopHost = snapshot.delegate as? DesktopReaderHost
-        // 批注同步入口开关（P5-3）：这本书有身份齐备的绑定（库号 + 书号）才显示；换书/重开随宿主重判。
-        var annotationSyncAvailable by remember(desktopHost) { mutableStateOf(false) }
-        LaunchedEffect(desktopHost) {
-            annotationSyncAvailable = desktopHost?.annotationSyncAvailable() == true
-        }
         LaunchedEffect(panelPage, currentPos) {
             val pos = currentPos
             if (panelPage != ReaderPanelPage.Toc || pos == null || desktopHost == null) return@LaunchedEffect
@@ -672,17 +666,6 @@ fun ReaderView(
                     chapterTitles = panelChapterTitles,
                     currentChapter = currentPos?.chapter ?: 0,
                     onDismiss = { panelPage = null },
-                    onSync = if (annotationSyncAvailable) {
-                        {
-                            val outcome = desktopHost?.syncCalibreAnnotations()
-                                ?: CalibreSyncOutcome.Failure("阅读器未就绪")
-                            // 同步后新/变的标注要在阅读面上有装饰（epoch 重读，与删除同口径）。
-                            if (outcome is CalibreSyncOutcome.Success) annotationsEpoch++
-                            outcome
-                        }
-                    } else {
-                        null
-                    },
                 )
             },
             revisionsContent = {

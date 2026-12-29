@@ -577,20 +577,6 @@ class DesktopShelfStore(root: File) : ShelfRepository, orilumn.reader.data.revis
     suspend fun importCalibreAnnotations(bookId: Long, reader: EpubResourceReader, source: CalibreChapterSource): Int =
         orilumn.reader.data.annotation.importCalibreAnnotations(requireDb(), bookId, reader, source)
 
-    /** 批注同步目标（P5-3）：身份齐备的绑定 + 书库源配置；null = 同步入口不可用。 */
-    suspend fun annotationSyncTarget(bookId: Long): orilumn.reader.data.db.AnnotationSyncTarget? =
-        requireDb().annotationSyncTarget(bookId)
-
-    /**
-     * 批注同步（P5-3）：从内容服务器拉取批注并并入本地库（只读导入，不回写服务器）。
-     * 章定位由调用方（宿主 + 引擎侧章源）提供；结果文案直接给 UI。
-     */
-    suspend fun syncCalibreAnnotations(
-        bookId: Long,
-        chapterSource: CalibreChapterSource,
-    ): orilumn.reader.data.annotation.CalibreSyncOutcome =
-        orilumn.reader.data.annotation.syncCalibreAnnotations(requireDb(), bookId, chapterSource)
-
     /** 进章核对（P2，可行性分析 §3.2.1）：导入笔记区间与本章文本对不上时重定位写回；回 true = 区间有动。 */
     suspend fun verifyChapterAnnotationPositions(
         bookId: Long,

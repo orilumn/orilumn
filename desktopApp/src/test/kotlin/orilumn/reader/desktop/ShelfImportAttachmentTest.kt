@@ -7,6 +7,7 @@ import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.annotation.AnnotationLineStyle
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.ANNOTATION_ATTACHMENT_ENTRY
+import orilumn.reader.data.epub.CALIBRE_BOOKMARKS_ENTRY
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.data.settings.BookSettings
 import orilumn.reader.data.settings.BookSettingsStore
@@ -18,6 +19,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.Base64
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -54,7 +56,11 @@ class ShelfImportAttachmentTest {
         </html>
     """.trimIndent()
 
-    private fun makeBook(file: File, extra: Map<String, ByteArray> = emptyMap()) {
+    private fun makeBook(
+        file: File,
+        extra: Map<String, ByteArray> = emptyMap(),
+        chapterText: String = chapter,
+    ) {
         ZipOutputStream(file.outputStream()).use { zip ->
             fun put(name: String, bytes: ByteArray) {
                 zip.putNextEntry(ZipEntry(name))
@@ -64,12 +70,33 @@ class ShelfImportAttachmentTest {
             put("mimetype", "application/epub+zip".toByteArray())
             put("META-INF/container.xml", container.toByteArray())
             put("OEBPS/content.opf", opf.toByteArray())
-            put("OEBPS/ch1.xhtml", chapter.toByteArray())
+            put("OEBPS/ch1.xhtml", chapterText.toByteArray())
             for ((name, bytes) in extra) put(name, bytes)
         }
     }
 
     private fun tempRoot(): File = Files.createTempDirectory("orilumn-import-attachment").toFile()
+
+    /** 单段极简正文：CFI `/2/4/2/1:6`..`/2/4/2/1:11` 正好落在 `world`。 */
+    private val simpleChapter = "<html><body><p>Hello world</p></body></html>"
+
+    private fun calibreBytes(vararg records: String): ByteArray {
+        val json = records.joinToString(",", "[", "]")
+        val b64 = Base64.getEncoder().encodeToString(json.toByteArray()).chunked(80).joinToString("\n")
+        return ("encoding=json+base64:\n" + b64).toByteArray()
+    }
+
+    private fun calibreHighlightJson(
+        uuid: String,
+        notes: String,
+        ts: String = "2026-02-01T00:00:00Z",
+    ): String =
+        """{"type":"highlight","uuid":"$uuid","spine_index":0,""" +
+            """"start_cfi":"/2/4/2/1:6","end_cfi":"/2/4/2/1:11","highlighted_text":"world",""" +
+            """"notes":"$notes","style":{"type":"builtin","kind":"color","which":"yellow"},"timestamp":"$ts"}"""
+
+    private fun calibreTombstoneJson(uuid: String, ts: String = "2026-02-01T00:00:00Z"): String =
+        """{"type":"highlight","removed":true,"uuid":"$uuid","timestamp":"$ts"}"""
 
     @Test
     fun importMergesAttachmentImmediatelyAndReadbackStillAvailable() = runBlocking {
@@ -286,6 +313,115 @@ class ShelfImportAttachmentTest {
             assertEquals(before.filePath, after.filePath)
             assertTrue(File(after.filePath).exists())
             assertEquals(listOf("keep-note"), store.annotationsForBook(before.id).map { it.uuid })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importMergesCalibreAnnotationsImmediately() = runBlocking {
+        val root = tempRoot()
+        try {
+            val store = DesktopShelfStore(root)
+            store.load()
+            val host = DesktopShelfHost(
+                store,
+                booksDir = File(root, "books"),
+                coversDir = File(root, "covers"),
+                cacheDir = File(root, "cache"),
+                settingsDir = File(root, "settings"),
+            )
+            val file = File(root, "calibre.epub").also {
+                makeBook(
+                    it,
+                    extra = mapOf(
+                        CALIBRE_BOOKMARKS_ENTRY to calibreBytes(
+                            calibreHighlightJson(uuid = "u-cal", notes = "来自 Calibre"),
+                        ),
+                    ),
+                    chapterText = simpleChapter,
+                )
+            }
+
+            assertTrue(host.importPath(file.absolutePath))
+
+            val book = store.allBooks().single()
+            val a = store.annotationsForBook(book.id).single()
+            assertEquals("u-cal", a.uuid)
+            assertEquals(0, a.chapter)
+            assertEquals(6, a.charStart)
+            assertEquals(11, a.charEnd)
+            assertEquals("world", a.quote)
+            assertEquals("来自 Calibre", a.note)
+            assertEquals(AnnotationKind.Highlight, a.kind)
+            assertEquals(0xFFFFEB6B.toInt(), a.color)
+            assertEquals(1769904000000L, a.updatedAt)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun overwriteImportMergesCalibreAnnotationsWithLocal() = runBlocking {
+        val root = tempRoot()
+        try {
+            val store = DesktopShelfStore(root)
+            store.load()
+            val host = DesktopShelfHost(
+                store,
+                booksDir = File(root, "books"),
+                coversDir = File(root, "covers"),
+                cacheDir = File(root, "cache"),
+                settingsDir = File(root, "settings"),
+            )
+            val source = File(root, "source.epub").also {
+                makeBook(it, chapterText = simpleChapter)
+            }
+            assertTrue(host.importPath(source.absolutePath))
+            val before = store.allBooks().single()
+            store.addAnnotation(
+                Annotation(
+                    bookId = before.id, chapter = 0, charStart = 0, charEnd = 5,
+                    kind = AnnotationKind.Highlight, note = "本地旧笔记",
+                    createdAt = 1000L, updatedAt = 1000L, uuid = "u-cal",
+                ),
+            )
+            store.addAnnotation(
+                Annotation(
+                    bookId = before.id, chapter = 0, charStart = 0, charEnd = 5,
+                    kind = AnnotationKind.Highlight, note = "本地独有",
+                    createdAt = 1000L, updatedAt = 1000L, uuid = "local-note",
+                ),
+            )
+            store.addAnnotation(
+                Annotation(
+                    bookId = before.id, chapter = 0, charStart = 0, charEnd = 5,
+                    kind = AnnotationKind.Highlight, note = "将被 Calibre 删除",
+                    createdAt = 1000L, updatedAt = 1000L, uuid = "u-gone",
+                ),
+            )
+            val incoming = File(root, "incoming.epub").also {
+                makeBook(
+                    it,
+                    extra = mapOf(
+                        CALIBRE_BOOKMARKS_ENTRY to calibreBytes(
+                            calibreHighlightJson(uuid = "u-cal", notes = "来自 Calibre"),
+                            calibreTombstoneJson(uuid = "u-gone"),
+                        ),
+                    ),
+                    chapterText = simpleChapter,
+                )
+            }
+
+            assertTrue(host.import(PlatformFile(incoming), overwrite = true))
+
+            val annotations = store.annotationsForBook(before.id).associateBy { it.uuid }
+            assertEquals(setOf("u-cal", "local-note"), annotations.keys)
+            assertEquals("来自 Calibre", annotations.getValue("u-cal").note)
+            assertEquals(6, annotations.getValue("u-cal").charStart)
+            assertEquals(11, annotations.getValue("u-cal").charEnd)
+            assertEquals(1769904000000L, annotations.getValue("u-cal").updatedAt)
+            assertEquals("本地独有", annotations.getValue("local-note").note)
         } finally {
             root.deleteRecursively()
         }

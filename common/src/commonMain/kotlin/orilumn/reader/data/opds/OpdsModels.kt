@@ -105,13 +105,14 @@ val OpdsEntry.navigationHref: String?
         }?.href
 
 /**
- * 封面图链接：优先 thumbnail、退而求其次全尺寸 image（OPDS 标准 rel
- * `http://opds-spec.org/image/thumbnail` / `http://opds-spec.org/image`）；href 已由解析器
- * 解析成绝对地址。服务器没给返回 null，由调用方回退占位。
+ * 封面图链接：优先全尺寸 image、退而求其次 thumbnail（OPDS 标准 rel
+ * `http://opds-spec.org/image` / `http://opds-spec.org/image/thumbnail`）；thumbnail 往往只有
+ * 几十像素宽，放大后发糊，且调用方有自己的采样解码，所以全尺寸图优先。
+ * href 已由解析器解析成绝对地址。服务器没给返回 null，由调用方回退占位。
  */
 val OpdsEntry.coverHref: String?
-    get() = links.firstOrNull { it.rel?.contains("image/thumbnail", ignoreCase = true) == true }?.href
-        ?: links.firstOrNull { it.rel?.endsWith("image", ignoreCase = true) == true }?.href
+    get() = links.firstOrNull { it.rel?.endsWith("image", ignoreCase = true) == true }?.href
+        ?: links.firstOrNull { it.rel?.contains("image/thumbnail", ignoreCase = true) == true }?.href
 
 /** 下载类链接（OPDS acquisition 系列 rel）。 */
 val OpdsEntry.acquisitionLinks: List<OpdsLink>

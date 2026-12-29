@@ -153,13 +153,14 @@ class OpdsParserTest {
     }
 
     @Test
-    fun coverHrefPrefersThumbnailThenImage() {
+    fun coverHrefPrefersImageThenThumbnail() {
         val image = OpdsLink(rel = "http://opds-spec.org/image", href = "http://x/cover/1", type = "image/jpeg")
         val thumb = OpdsLink(rel = "http://opds-spec.org/image/thumbnail", href = "http://x/thumb/1", type = "image/jpeg")
         val download = OpdsLink(rel = "http://opds-spec.org/acquisition", href = "http://x/dl/1.epub")
         assertEquals("http://x/cover/1", OpdsEntry(title = "t", links = listOf(download, image)).coverHref)
-        assertEquals("http://x/thumb/1", OpdsEntry(title = "t", links = listOf(image, thumb)).coverHref)
-        assertEquals("http://x/thumb/1", OpdsEntry(title = "t", links = listOf(thumb, image)).coverHref)
+        assertEquals("http://x/cover/1", OpdsEntry(title = "t", links = listOf(image, thumb)).coverHref)
+        assertEquals("http://x/cover/1", OpdsEntry(title = "t", links = listOf(thumb, image)).coverHref)
+        assertEquals("http://x/thumb/1", OpdsEntry(title = "t", links = listOf(download, thumb)).coverHref)
         assertNull(OpdsEntry(title = "t", links = listOf(download)).coverHref)
         assertNull(OpdsEntry(title = "t").coverHref)
     }

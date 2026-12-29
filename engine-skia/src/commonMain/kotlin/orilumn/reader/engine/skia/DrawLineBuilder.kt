@@ -81,12 +81,21 @@ object DrawLineBuilder {
         collect(result.boxes)
         // P3：carriers 按盒叶（文档序）一次性求；marker 每叶同一 common 规则（ListMarkers.markerForLeaf）。
         val carriers = ListMarkers.firstCarrierSet(leaves.mapNotNull { it.el })
+        val anonymousOrdinals = NormalFlowLayout.anonymousLeafOrdinals(leaves.mapNotNull { it.el })
         // E10 快筛：整章有没有 `visibility: hidden` 声明（无则每叶回空表，零额外遍历）。
         val anyVisibilityHidden = styleMap.any { it.value.visibilityHidden }
         for ((leafIndex, leaf) in leaves.withIndex()) {
             if (leaf.ranges.isEmpty() || leaf.table != null || leaf.replaceableHeight != 0) continue
             val el = leaf.el ?: continue
-            val text = NormalFlowLayout.leafText(el, styleMap, classify, hidden, genOf)
+            val anonymousSource = anonymousOrdinals[el]?.let { ord ->
+                NormalFlowLayout.resolveAnonymousRunSource(
+                    el, ord, styleMap, classify, hidden, genOf, leaf.style.whiteSpace,
+                )
+            }
+            val root = anonymousSource ?: el
+            val text = NormalFlowLayout.leafText(
+                el, styleMap, classify, hidden, genOf, anonymousSource = anonymousSource,
+            )
             if (text.isEmpty()) continue
             val style = leaf.style
             val mono = style.monospace || el.tag == "pre"
@@ -96,27 +105,27 @@ object DrawLineBuilder {
             val xLeft = leaf.contentLeft + (style.border.left + style.padding.left).roundToInt()
             val marker = ListMarkers.markerForLeaf(el, carriers) { styleMap[it] }
             // 着色区间按叶一次算好（行循环内复用；无着色叶回空表零开销）。
-            val runs = NormalFlowLayout.leafColorRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf)
+            val runs = NormalFlowLayout.leafColorRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf, anonymousSource = anonymousSource)
             // 行内 face 段同样按叶一次算好（`<code>`/`<strong>` 等异 face 段；纯种叶回空表零开销）。
-            val fontRuns = NormalFlowLayout.leafFontRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf)
+            val fontRuns = NormalFlowLayout.leafFontRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf, anonymousSource = anonymousSource)
             // P1-2: 行内基线位移同样按叶一次算好（纯基线叶回空表零开销）。
-            val shifts = NormalFlowLayout.leafBaselineShifts(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf)
+            val shifts = NormalFlowLayout.leafBaselineShifts(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf, anonymousSource = anonymousSource)
             // P6-b: 叠排注音 runs 同样按叶一次算好（无注音叶回空表零开销；绘制侧按行过滤）。
-            val rubyRuns = NormalFlowLayout.leafRubyRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf)
+            val rubyRuns = NormalFlowLayout.leafRubyRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf, anonymousSource = anonymousSource)
             // 下划线区间同样按叶一次算好（无下划线叶回空表零开销）。
-            val decorationRuns = NormalFlowLayout.leafTextDecorationRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf)
+            val decorationRuns = NormalFlowLayout.leafTextDecorationRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf, anonymousSource = anonymousSource)
             // 行内盒（背景/边框）同样按叶一次算好（无装饰叶回空表零开销）。
-            val inlineBoxes = NormalFlowLayout.leafInlineBoxRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf)
+            val inlineBoxes = NormalFlowLayout.leafInlineBoxRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf, anonymousSource = anonymousSource)
             // E10 `visibility: hidden` 覆盖区间（无隐藏声明叶回空表零开销）。
             val visHidden = if (anyVisibilityHidden || style.visibilityHidden) {
-                NormalFlowLayout.leafVisibilityHiddenRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf)
+                NormalFlowLayout.leafVisibilityHiddenRuns(el, styleMap, classify, hidden, genOf, firstLetterOf = firstLetterOf, anonymousSource = anonymousSource)
             } else {
                 emptyList()
             }
             // 行内图槽位（U+FFFC）：与页面图几何同一份文档序（叶内行内 `<img>`）。
             // 只有真能贴图的槽位才把占位字形隐掉（见 [inlineImageHiddenRanges]）。
             val imgPositions = if (text.indexOf('\uFFFC') >= 0) inlineImagePositions(text) else IntArray(0)
-            val inlineImgs = if (imgPositions.isNotEmpty()) inlineImageEls(el, classify, hidden) else emptyList()
+            val inlineImgs = if (imgPositions.isNotEmpty()) inlineImageEls(root, classify, hidden) else emptyList()
             // 首行缩进只给叶首行（断行侧同值已减宽，绘制侧右移同值）。
             //
             // **有符号**（E8）：负值是悬挂缩进（CSS 2.1 §16.1）—— 首行**左移** `|indent|`，
@@ -134,7 +143,9 @@ object DrawLineBuilder {
                 val argb = sh.colorHex?.let(::cssHexToArgb) ?: style.colorHex?.let(::cssHexToArgb) ?: inkColor
                 orilumn.reader.engine.css.TextShadow(sh.dx, sh.dy, sh.blur, "#%08x".format(argb))
             }
-            val alpha = effectiveOpacity(el) { styleMap[it] }
+            val alpha = effectiveOpacity(root) { n ->
+                if (anonymousSource != null && n === root) null else styleMap[n]
+            }
             // E11：本叶内容（文本行）所受的 `overflow` 祖先裁剪（含叶自身裁剪盒；无声明即 null）。
             // 盒流后 `clipRect` 已由 `applyInheritedClips` 填好，叶内各行共用同一值。
             val contentClip = leaf.contentClip()

@@ -58,12 +58,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 
 /**
- * 匿名 run 重建时的临时包装 tag：不是真实 HTML 标签，作者 CSS 命中不了它，
- * 级联只从 `parent`（属主）继承，拆回 children 后不留痕迹。
- */
-private const val ANON_RUN_WRAPPER_TAG = "#anonrun"
-
-/**
  * How a chapter's pages are cut, and — critically — **which pagination table the result feeds**.
  * These are not interchangeable choices: each mechanism is permanently bound to one table type and the
  * binding is decided once in `BookDocumentController.buildLayout`, never re-litigated per call.
@@ -998,7 +992,7 @@ class BoxChapterLayouter(
                     // 匿名块：把源区间包成临时包装，借用叶级重建，再把新节点拆回格子。
                     if (span.first < 0 || span.last >= cell.children.size) return null
                     val wrapper = MarkupElement(
-                        tag = ANON_RUN_WRAPPER_TAG,
+                        tag = NormalFlowLayout.ANON_RUN_WRAPPER_TAG,
                         children = cell.children.subList(span.first, span.last + 1).toList(),
                     )
                     wrapper.parent = cell
@@ -1156,7 +1150,7 @@ class BoxChapterLayouter(
             return null
         }
         val wrapper = MarkupElement(
-            tag = ANON_RUN_WRAPPER_TAG,
+            tag = NormalFlowLayout.ANON_RUN_WRAPPER_TAG,
             children = owner.children.subList(span.start, span.endExclusive).toList(),
         )
         // 包装不进树，只借 parent 链做级联（继承属主的字号 / white-space / 颜色等）。
@@ -1609,6 +1603,7 @@ class BoxChapterLayouter(
         checkpoint: () -> Unit = {},
     ): ChapterLayouter.ChapterLayoutProduct {
         val carriers = firstCarrierLeaves(prepare.leaves)
+        val anonymousOrdinals = NormalFlowLayout.anonymousLeafOrdinals(prepare.leaves.mapNotNull { it.el })
         val shapes = prepare.leaves.map { leaf ->
             // P7 cancellation hook: invoked once per block between the expensive skia shapes.
             // Background canonical callers pass a ctx.ensureActive() so a mid-chapter cancel abandons
@@ -1625,7 +1620,15 @@ class BoxChapterLayouter(
                 // P3：重路径的预算已写在盒上（含量画同值）。
                 replaceableFitH = leaf.replaceableFitH,
                 letterSpacingEm = prepare.letterSpacingEm,
-                chapterHref = prepare.chapterHref)
+                chapterHref = prepare.chapterHref,
+                anonymousSource = leaf.el?.let { el ->
+                    anonymousOrdinals[el]?.let { ord ->
+                        NormalFlowLayout.resolveAnonymousRunSource(
+                            el, ord, prepare.styleMap, prepare.classify, prepare.hidden,
+                            prepare.genOf, leaf.style.whiteSpace,
+                        )
+                    }
+                })
         }
         return completeFullLayout(prepare, shapes, contentH, profile)
     }
@@ -1836,6 +1839,7 @@ class BoxChapterLayouter(
             val text = shape.text
             if (text.isEmpty()) continue
             val style = leaf.style
+            val anonymousSource = prepare.anonymousRunSourceAt(blockIdBase + i)
             // E11：本叶内容的 `overflow` 祖先裁剪（含叶自身；无声明即 null）。叶内各行共用。
             val leafClip = contentClipOf(el, clipOf)
             val mono = style.monospace || el.tag == "pre"
@@ -1933,7 +1937,9 @@ class BoxChapterLayouter(
                     },
                     emphasis = style.emphasisStyle,
                     emphasisUnder = style.emphasisUnder,
-                    alpha = orilumn.reader.engine.laying.effectiveOpacity(el) { prepare.resolveStyle(it) },
+                    alpha = orilumn.reader.engine.laying.effectiveOpacity(anonymousSource ?: el) { n ->
+                        if (anonymousSource != null && n === anonymousSource) null else prepare.resolveStyle(n)
+                    },
                     // P6-b: 叠排注音随形透传（与 canonical DrawLineBuilder 同源 shape.rubyRuns）。
                     rubyRuns = shape.rubyRuns,
                     // 下划线随形透传（与 canonical 同源 shape.decorationRuns）。
@@ -3530,6 +3536,7 @@ class BoxChapterLayouter(
         // 字间距与轻路径断行器同值（读者没配 ⇒ 按书），否则量宽与断点分叉。
         letterSpacingEm = prepare.letterSpacingEm,
         chapterHref = prepare.chapterHref,
+        anonymousSource = prepare.anonymousRunSourceAt(i),
     )
 
     /** 无 [classify] 时的块判据回退（与 [shapeLeaf] 的 `BLOCK_TAGS` 同规则）。 */
@@ -3625,6 +3632,8 @@ class BoxChapterLayouter(
         letterSpacingEm: Float = profile.letterSpacingEm ?: 0f,
         /** 本章 spine href（`<img>` 解析基准）。默认空 = 不探图（测试/无图路径）。 */
         chapterHref: String = "",
+        /** 合成匿名 run 叶的源子节点包装（见 [NormalFlowLayout.anonymousRunWrapper]）；null = 旧行为。 */
+        anonymousSource: MarkupElement? = null,
     ): ParagraphShapeRef {
         val t = leaf.table
         if (t != null) {
@@ -3638,6 +3647,7 @@ class BoxChapterLayouter(
             floatLead = floatLead, classify = classify, hidden = hidden, isBlock = { it.tag in BLOCK_TAGS },
             replaceableFitH = replaceableFitH, firstLetterOf = firstLetterOf,
             letterSpacingEm = letterSpacingEm,
+            anonymousSource = anonymousSource,
         )
     }
 
@@ -4908,6 +4918,10 @@ class LightPrepare(
     private val materialized = MutableList<LayoutBox?>(totalBlocks) { null }
     private val styleCache = HashMap<MarkupElement, orilumn.reader.engine.css.ComputedStyle>()
     private val inlineMaps = HashMap<Int, Map<MarkupElement, orilumn.reader.engine.css.ComputedStyle>>()
+    private val anonymousLeafOrdinals: Map<MarkupElement, Int> by lazy {
+        NormalFlowLayout.anonymousLeafOrdinals(markupLeaves)
+    }
+    private val anonymousSourceCache = HashMap<Int, MarkupElement?>()
     /**
      * 父元素 → **其内容宽**（= 子女 `%` 边距的解析基准，CSS 2.1 §8.3/§8.4）。
      *
@@ -5145,8 +5159,9 @@ class LightPrepare(
         val el = markupLeaves[blockIdx.coerceIn(0, totalBlocks - 1)]
         if (orilumn.reader.engine.laying.NormalFlowLayout.isReplaceable(el) || el.tag == "table") return emptyList()
         val classify = lightClassify()
+        val root = anonymousRunSourceAt(blockIdx) ?: el
         return orilumn.reader.engine.layout.LinkRanges.ofLeafStyled(
-            el,
+            root,
             wsOf = { resolveStyle(it).whiteSpace },
             isExcluded = { hidden.isHidden(it) },
             isBlock = { classify.isBlock(it) },
@@ -5154,6 +5169,31 @@ class LightPrepare(
             genOf = genOf,
             styleOf = { resolveStyle(it) },
         )
+    }
+
+    /**
+     * 匿名 run 叶（`flowChildren` 合成的游离 `#text`，不在属主 children 里）在拍平行内内容时
+     * 会把 `<a>` 等行内祖先一并抹掉 ⇒ 链接范围、着色/装饰/字体、点按锚点都只看见匿名叶或母节点。
+     * 按 [blockIdx] 在属主下的 run 序号取回源子节点 span，包成一次性包装元素（祖先链因此保留）。
+     * 逐节点归一结果与 run 整段归一不一致时不猜，回退原叶（返回 null）。
+     */
+    internal fun anonymousRunSourceAt(blockIdx: Int): MarkupElement? {
+        if (totalBlocks <= 0) return null
+        val i = blockIdx.coerceIn(0, totalBlocks - 1)
+        if (anonymousSourceCache.containsKey(i)) return anonymousSourceCache[i]
+        val el = markupLeaves[i]
+        val ordinal = anonymousLeafOrdinals[el]
+        val source = if (ordinal == null) {
+            null
+        } else {
+            val classify = lightClassify()
+            val leafWs = resolveStyle(el).whiteSpace
+            NormalFlowLayout.resolveAnonymousRunSource(
+                el, ordinal, emptyMap(), classify, hidden, genOf, leafWs,
+            ) { resolveStyle(it) }
+        }
+        anonymousSourceCache[i] = source
+        return source
     }
 
     /**
@@ -5231,8 +5271,9 @@ class LightPrepare(
         val leafEl = markupLeaves[leafIdx]
         if (leafEl === ael) return globalCharStarts[leafIdx].toInt()
         val classify = lightClassify()
+        val root = anonymousRunSourceAt(leafIdx) ?: leafEl
         val segs = orilumn.reader.engine.laying.styledSegments(
-            leafEl,
+            root,
             wsOf = { resolveStyle(it).whiteSpace },
             isExcluded = { hidden.isHidden(it) },
             isBlock = { classify.isBlock(it) },
@@ -5244,7 +5285,7 @@ class LightPrepare(
         for (s in segs) {
             // 锚点元素是段节点自身或其祖先（不越过所属叶）即命中：段首即锚点起始。
             var n: MarkupElement? = s.node
-            while (n != null && n !== leafEl) {
+            while (n != null && n !== root) {
                 if (n === ael) return globalCharStarts[leafIdx].toInt() + cursor
                 n = n.parent
             }
@@ -5565,14 +5606,27 @@ class LightPrepare(
      *  leaf has no subtree — returning an empty map matches the heavy path (the whole-chapter styleMap
      *  holds no entry for synthesized anonymous leaves), so both paths shape the same text. */
     fun inlineStyles(i: Int): Map<MarkupElement, orilumn.reader.engine.css.ComputedStyle> = inlineMaps.getOrPut(i) {
-        if (markupLeaves[i].tag == "#text") return@getOrPut emptyMap()
+        val leaf = markupLeaves[i]
+        if (leaf.isText) {
+            val source = anonymousRunSourceAt(i) ?: return@getOrPut emptyMap()
+            val map = HashMap<MarkupElement, orilumn.reader.engine.css.ComputedStyle>()
+            val engine = styleComputer()
+            fun reg(el: MarkupElement) {
+                map[el] = engine.resolve(el, styleCache)
+                for (c in el.children) if (c.tag != "br" && c.tag !in orilumn.reader.engine.html.BLOCK_TAGS) reg(c)
+            }
+            for (c in source.children) {
+                if (c.tag != "br" && c.tag !in orilumn.reader.engine.html.BLOCK_TAGS) reg(c)
+            }
+            return@getOrPut map
+        }
         val map = HashMap<MarkupElement, orilumn.reader.engine.css.ComputedStyle>()
         val engine = styleComputer()
         fun reg(el: MarkupElement) {
             map[el] = engine.resolve(el, styleCache)
             for (c in el.children) if (c.tag != "br" && c.tag !in orilumn.reader.engine.html.BLOCK_TAGS) reg(c)
         }
-        reg(markupLeaves[i])
+        reg(leaf)
         map
     }
 

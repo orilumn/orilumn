@@ -195,6 +195,18 @@ fun ReaderSettingsPanel(
         delay(ColorPoolResetFlashMs.toLong())
         colorPoolResetFlash = false
     }
+    /**
+     * 首页「保存为默认设置」的按下反馈（[ColorPoolResetFlashMs] 内按钮换成「已保存」并高亮，
+     * 与颜色池重置同口径）：模板写入没有界面变化，只靠读者分不清「按上了但没变」和「根本没按到」。
+     */
+    var defaultSaveCount by remember { mutableStateOf(0) }
+    var defaultSaveFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(defaultSaveCount) {
+        if (defaultSaveCount == 0) return@LaunchedEffect
+        defaultSaveFlash = true
+        delay(ColorPoolResetFlashMs.toLong())
+        defaultSaveFlash = false
+    }
     // 自定义主题预设（内存态）：Seed 自宿主列表；保存/删除经 onSaveTheme/onDeleteTheme 上报宿主。
     var customs by remember(customThemes) { mutableStateOf(customThemes) }
 
@@ -333,6 +345,11 @@ fun ReaderSettingsPanel(
                 // 审阅模式：不在 ReaderSettings 里（它与底栏「审阅」共用一个壳状态），按下去交给
                 // 壳的切换入口，勾选态由 reviewActive 回灌；没有这个入口的宿主就是一行灰置占位。
                 onToggleReview?.let { toggle -> ItemKey(onEnter = { toggle() }) } ?: ItemKey(enabled = false),
+                // 「保存为默认设置」是首页最后一项（动作按钮，非下钻行）：没有模板入口的宿主
+                // 留一个不可用占位，与审阅模式同口径。
+                onSaveAsDefault?.let { save ->
+                    ItemKey(onEnter = { save(); defaultSaveCount++ })
+                } ?: ItemKey(enabled = false),
             )
             Sub.Text -> {
                 val px = s.fontSize * ReaderSettings.fontScaleToRatio(s.fontScale)
@@ -868,6 +885,7 @@ fun ReaderSettingsPanel(
                                 reviewActive = reviewActive,
                                 onToggleReview = onToggleReview,
                                 onSaveAsDefault = onSaveAsDefault,
+                                saveFlash = defaultSaveFlash,
                                 showBrightness = brightnessSupported,
                             )
                             Sub.Text -> TextPage(s, keys, nav, onMove, listState, p, onPreview, onCommitTypography, fontDisplayByFamily)
@@ -1027,6 +1045,8 @@ private fun HomePage(
     /** 本宿主没有审阅视图时传 null：这一行不画（键位留一个不可用占位，其后各行不挪位）。 */
     onToggleReview: (() -> Unit)? = null,
     onSaveAsDefault: (() -> Unit)? = null,
+    /** 「保存为默认设置」按下反馈（[ColorPoolResetFlashMs] 内按钮变「已保存」并高亮）。 */
+    saveFlash: Boolean = false,
     /** 不能调亮度的平台（桌面）：不渲染「亮度」行。 */
     showBrightness: Boolean = true,
 ) {
@@ -1061,10 +1081,14 @@ private fun HomePage(
         }
         if (onSaveAsDefault != null) {
             item {
-                SetRow(
-                    "保存为默认设置",
-                    onTap = { onSaveAsDefault() },
+                // 动作按钮（PingButton），不是下钻行：点一下直接写模板，没有子页可进，
+                // 所以不用带 › 箭头的 SetRow；按下反馈照「恢复默认颜色池」的口径。
+                PingButton(
+                    label = if (saveFlash) "已保存" else "保存为默认设置",
                     p = p,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    flash = saveFlash,
+                    onClick = keys[12].onEnter,
                     nav = nav,
                     index = 12,
                 )

@@ -297,6 +297,12 @@ class Cascade(
         /** Logical shorthand that expands into a top/bottom (block) or left/right (inline) pair. */
         private data class PhysicalTwoWay(val topOrLeft: String, val bottomOrRight: String)
 
+        /** `border` 系列简写可识别的线型词（与 [StyleComputer] 的 `BORDER_STYLE_WORDS` 同表）。 */
+        private val BORDER_STYLE_WORDS = setOf("none", "hidden", "solid", "dashed", "dotted", "double")
+
+        /** 物理四边顺序（与 [StyleComputer] 的槽位口径一致：top / right / bottom / left）。 */
+        private val BORDER_SIDES = listOf("top", "right", "bottom", "left")
+
         /** `list-style` 简写能识别的 `list-style-type` 关键字（与 StyleComputer 同一张表）。 */
         private val LIST_STYLE_TYPE_KEYWORDS = setOf(
             "disc", "circle", "square",
@@ -624,9 +630,20 @@ class Cascade(
                 }
                 continue
             }
+            val borderExpanded = expandBorderShorthand(d.property, d.value, d.important)
+            if (borderExpanded != null) {
+                for (nd in borderExpanded) out += nd
+                touched = true
+                continue
+            }
             when (val action = LOGICAL_MAP[d.property]) {
                 is PhysicalAlias -> {
-                    add(Declaration(action.physical, d.value, d.important))
+                    val mapped = expandBorderShorthand(action.physical, d.value, d.important)
+                    if (mapped != null) {
+                        for (nd in mapped) out += nd
+                    } else {
+                        add(Declaration(action.physical, d.value, d.important))
+                    }
                     touched = true
                 }
                 is PhysicalTwoWay -> {
@@ -709,6 +726,103 @@ class Cascade(
             1 -> toks[0] to toks[0]
             else -> toks[0] to toks[1]  // CSS allows more tokens than we need; take first two
         }
+    }
+
+    /** 空白切分但保留括号内的空格（`rgb(0, 0, 0)` 不被拆碎），供 border 简写取词。 */
+    private fun splitCssTokens(value: String): List<String> {
+        val out = ArrayList<String>()
+        val cur = StringBuilder()
+        var depth = 0
+        for (c in value) {
+            when {
+                c == '(' -> { depth++; cur.append(c) }
+                c == ')' -> { if (depth > 0) depth--; cur.append(c) }
+                c.isWhitespace() && depth == 0 -> if (cur.isNotEmpty()) { out.add(cur.toString()); cur.clear() }
+                else -> cur.append(c)
+            }
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString())
+        return out
+    }
+
+    /**
+     * 1–4 token 槽位展开成四边（1→四边同值，2→上下/左右，3→上/左右/下，4→各边）。
+     * 超过 4 个 token 时沿用下游旧口径取前四个；空返回 null。
+     */
+    private fun boxSlots(tokens: List<String>): List<String>? {
+        if (tokens.isEmpty()) return null
+        val t = if (tokens.size > 4) tokens.subList(0, 4) else tokens
+        return when (t.size) {
+            1 -> listOf(t[0], t[0], t[0], t[0])
+            2 -> listOf(t[0], t[1], t[0], t[1])
+            3 -> listOf(t[0], t[1], t[2], t[1])
+            else -> listOf(t[0], t[1], t[2], t[3])
+        }
+    }
+
+    /**
+     * `border-color` / `border-style` / `border-width` 四槽简写、`border` 简写与 `border-{side}`
+     * 简写 → 逐边长属性（同 origin / 同特异度 / 同声明序）。
+     *
+     * 和 `margin`/`padding` 同一原因：简写不拆开就会与长属性各自留在 `w` 里，而
+     * `StyleComputer.parseBorderColors/Styles/Edges` 是「逐边长属性优先于简写」的 tier-blind
+     * 合并——UA 的 `hr { border-bottom-color: #eeeeee }` 于是压过书的 `hr { border-color: blue yellow }`
+     * （真书《汉武帝评传》扉页 `<hr class="titlepage">` 的虚线被画成浅灰）。
+     *
+     * 返回 null = 不是 border 简写（调用方原样保留声明）；空列表 = 非法简写（丢弃）。
+     * `border`/`border-{side}` 只展开值里写了的宽/线型/色；颜色缺省补 `currentcolor` 以按 CSS
+     * 复位低层逐边颜色，宽/线型缺省不补（保持本引擎既有行为：未写线型仍按实线兜底画）。
+     */
+    private fun expandBorderShorthand(prop: String, value: String, important: Boolean): List<Declaration>? {
+        when (prop) {
+            "border-color", "border-style", "border-width" -> {
+                var toks = splitCssTokens(value)
+                if (toks.isEmpty()) return null
+                if (prop == "border-style") {
+                    toks = toks.filter { it.lowercase() in BORDER_STYLE_WORDS }
+                    if (toks.isEmpty()) return emptyList()
+                }
+                val slots = boxSlots(toks) ?: return emptyList()
+                val suffix = when (prop) {
+                    "border-color" -> "color"
+                    "border-style" -> "style"
+                    else -> "width"
+                }
+                return BORDER_SIDES.mapIndexed { i, side ->
+                    Declaration("border-$side-$suffix", slots[i], important)
+                }
+            }
+        }
+        val side: String? = when (prop) {
+            "border" -> null
+            "border-top", "border-right", "border-bottom", "border-left" -> prop.removePrefix("border-")
+            else -> return null
+        }
+        val toks = splitCssTokens(value)
+        if (toks.isEmpty()) return null
+        var width: String? = null
+        var style: String? = null
+        var color: String? = null
+        for (tok in toks) {
+            val lc = tok.lowercase()
+            when {
+                lc == "inherit" || lc == "initial" || lc == "unset" || lc == "revert" -> return null
+                lc in BORDER_STYLE_WORDS -> if (style == null) style = tok
+                parseCssColor(tok) != null -> if (color == null) color = tok
+                lc == "thin" || lc == "medium" || lc == "thick" || parseLength(lc) != null ->
+                    if (width == null) width = tok
+                // 未知 token 宽容忽略（与下游简写解析一致）。
+            }
+        }
+        if (width == null && style == null && color == null) return null
+        val sides = if (side == null) BORDER_SIDES else listOf(side)
+        val out = ArrayList<Declaration>(sides.size * 3)
+        for (s in sides) {
+            width?.let { out += Declaration("border-$s-width", it, important) }
+            style?.let { out += Declaration("border-$s-style", it, important) }
+            out += Declaration("border-$s-color", color ?: "currentcolor", important)
+        }
+        return out
     }
 
     /**

@@ -2518,7 +2518,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     markup.hasVisibleContent()
                 } else {
                     markup.hasSignificantText()
-                }
+                } && unit.hasDrawableLayout()
                 Logger.w(logTag, "locateStart: try ch=$ch ${ctx(unit)} hasContent=$hasContent char=$char")
                 if (hasContent) {
                     // Anchor temp streaming: the anchor page is the current temp page.
@@ -6260,6 +6260,17 @@ fun finalizeOnLeave(chapter: Int) {
     unitAt(chapter)?.let { finalizeTempSession(it) }
 }
 
+/** 本章排版后是否真有可绘制的行（正文或插图）。
+ *
+ *  [MarkupElement.hasVisibleContent] 只看解析树，看不到本书 CSS：书里用 `display:none` 隐藏的
+ *  导航/标记页（如《克苏鲁神话》ch2 Landmarks，`.calibre5 { display: none }`）仍有文本节点，
+ *  排版后却只有空块、lineCount == 0。跳转/翻页不能停在这样一张既无内容又无纹理的空白页上。
+ *  尚未排版（无 layout / tempRenderLayout）时保守按有内容处理。 */
+private fun ChapterUnit.hasDrawableLayout(): Boolean {
+    val layout = layout ?: tempRenderLayout ?: return true
+    return layout.lineCount > 0
+}
+
 /** Cross-chapter flip landing (shared by the temp-exhausted and the normal pageSlices paths): walks
  *  [direction] from [fromChapter] to the first content-bearing chapter and returns its ENTRY page —
  *  first page forward, LAST page backward ([backwardEntryAnchorChar]). Skips chapters with neither
@@ -6283,6 +6294,7 @@ private suspend fun crossChapterLanding(fromChapter: Int, direction: Int): Pair<
         if (!markup.hasVisibleContent()) { skipped.add(next); next += direction; continue }
         val anchorChar = if (direction > 0) 0 else backwardEntryAnchorChar(unit, markup)
         ensureChapterLayout(next, anchorChar)
+        if (!unit.hasDrawableLayout()) { skipped.add(next); next += direction; continue }
         var page = if (direction > 0) unit.pageSlices.firstOrNull() ?: unit.inProgress?.currentSlice
                    else unit.pageSlices.lastOrNull() ?: unit.inProgress?.currentSlice
         // A disk-hit landing may pick the LAST table page whose slice is an UNSHAPED stub (firstLine < 0)
@@ -8493,7 +8505,7 @@ private fun finishCanonicalBackground(
             if (c !in 0 until chapters.size) return null
             val u = ensureChapterLayout(c) ?: continue
             val m = u.markup ?: continue
-            if (m.hasVisibleContent()) {
+            if (m.hasVisibleContent() && u.hasDrawableLayout()) {
                 val p = u.firstPage() ?: u.inProgress?.currentSlice ?: run {
                     Logger.w(logTag, "neighbor NULL: ch=$c no page (slices=${u.pageSlices.size} temp=${u.inProgress != null})")
                     continue
@@ -8550,7 +8562,7 @@ private fun finishCanonicalBackground(
             val m = unit?.markup
             if (unit != null && m != null) {
                 val hasText = m.hasSignificantText()
-                val hasContent = if (textOnly) hasText else m.hasVisibleContent()
+                val hasContent = unit.hasDrawableLayout() && if (textOnly) hasText else m.hasVisibleContent()
                 if (hasContent) {
                     val page = unit.inProgress?.currentSlice ?: unit.firstPage()
                     if (page != null) {
@@ -8559,7 +8571,7 @@ private fun finishCanonicalBackground(
                         return ch to page
                     }
                     Logger.w(logTag, "toc NULL: ch=$ch no page (slices=${unit.pageSlices.size} temp=${unit.inProgress != null})")
-                } else if (textOnly && imageFallback == null && m.hasVisibleContent()) {
+                } else if (textOnly && imageFallback == null && unit.hasDrawableLayout() && m.hasVisibleContent()) {
                     (unit.inProgress?.currentSlice ?: unit.firstPage())?.let { imageFallback = ch to it }
                 }
             }

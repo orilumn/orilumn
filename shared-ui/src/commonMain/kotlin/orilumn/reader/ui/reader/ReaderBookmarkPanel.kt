@@ -279,6 +279,13 @@ fun ReaderBookmarkPanel(
                     }
                 }
             }
+            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
+            PanelScrollbar(
+                listState = listState,
+                itemCount = all.size,
+                color = p.text.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
             notice?.let {
                 Text(
                     text = it,

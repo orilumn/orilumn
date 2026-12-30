@@ -68,8 +68,11 @@ import orilumn.reader.ui.theme.appPalette
  *
  * 入参只收「读 / 删 / 跳」三个动作与章标题表，加载逻辑自己管（平台壳不写）；
  * 按书内章序分组、章内按区间起点升序（与 `annotationsForChapter` 同序）。
- * 行内容 = 两行原文摘录（可空回退「（无摘录）」）+ 行尾删除；章标题分组行照旧算出来
- * （将来导出笔记时用它当分组标题），但**不在清单里显示**，清单是一条接一条的平铺列表。
+ * 行内容 = 两行原文摘录（可空回退「（无摘录）」）+ 行尾删除。
+ *
+ * 章标题分组行**可折叠**（用户定口 2026-12-30，推翻 2026-11-04「笔记里不夹章标题」）：
+ * 打开面板仅展开当前章，其余章折叠；点章标题（或左侧三角）独立展开，已展开的章不互相
+ * 隐藏；只有有笔记的章才出标题行。
  * 摘录按标注本来的颜色与线型直接画在字上（与正文同口径），不另加类别图标。
  *
  * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter）；页签切换先只做点按（D-23 §9）。
@@ -110,27 +113,29 @@ fun ReaderAnnotationPanel(
     }
 
     val visible = remember(loaded, filter) { filterAnnotations(loaded.orEmpty(), filter) }
-    // 章标题分组行照旧算出来（章序分组与章标题是将来导出笔记时的标题来源），但**不在清单里画**：
-    // 笔记按书内顺序连排，读者不该被一行行「第 N 章」打断（2026-11-04 用户定口）。
     val rows = remember(visible, chapterTitles) { buildAnnotationRows(visible, chapterTitles) }
-    val shown = remember(rows) { rows.filterIsInstance<AnnotationPanelRow.Item>() }
-    val itemCount = shown.size
+    // 有内容的章（书序）：初始折叠集合的依据。
+    val chapters = remember(rows) { rows.filterIsInstance<AnnotationPanelRow.Header>().map { it.chapter } }
+    // 打开仅展开当前章（用户定口 2026-12-30）：其余章折叠；点章标题独立展开，已展开的章
+    // 不互相隐藏。章集合或当前章变了才重算——删一条、刷新一次不打断读者的手风琴。
+    var collapsedChapters by remember(chapters, currentChapter) {
+        mutableStateOf(initialChapterCollapsed(chapters, currentChapter))
+    }
+    val shownRows = remember(rows, collapsedChapters) { collapsePanelRows(rows, collapsedChapters) }
+    val itemCount = shownRows.size
     // 打开就落在当前阅读章的第一条笔记：LazyColumn 从目标位起排，不再先排一屏第 0 条再跳
     //（那一屏白排是打开清单最主要的卡顿来源）。换筛选时下标重算，与原「筛选后重新定位」同效。
-    val firstInChapter = remember(shown, currentChapter) {
-        shown.indexOfFirst { it.annotation.chapter == currentChapter }
+    val targetVisible = remember(shownRows, currentChapter) {
+        shownRows.indexOfFirst { (it as? AnnotationPanelRow.Item)?.annotation?.chapter == currentChapter }
     }
     val listState = remember(loaded != null, filter) {
-        LazyListState(firstVisibleItemIndex = (firstInChapter - 1).coerceAtLeast(0))
+        LazyListState(firstVisibleItemIndex = (targetVisible - 1).coerceAtLeast(0))
     }
     val scope = rememberCoroutineScope()
     val nav = remember { PanelNav() }
     val bodyFr = remember { FocusRequester() }
     var positioned by remember { mutableStateOf(false) }
     var positionedFilter by remember { mutableStateOf(AnnotationFilter.All) }
-
-    fun displayIndexOfSeq(seq: Int): Int =
-        shown.indexOfFirst { it.seq == seq }
 
     fun clampActive() {
         val a = nav.activeIdx ?: return
@@ -142,7 +147,13 @@ fun ReaderAnnotationPanel(
     }
 
     fun moveActive(dir: Int) = nav.move(dir, 1, itemCount, { true }) {
-        scope.ensureListVisible(listState, displayIndexOfSeq(it), dir)
+        scope.ensureListVisible(listState, it, dir)
+    }
+
+    /** 展开 / 折叠一章（独立，不做手风琴）；可见行变了，高亮跟着收进界内。 */
+    fun toggleChapter(chapter: Int) {
+        collapsedChapters = toggleChapterCollapsed(collapsedChapters, chapter)
+        clampActive()
     }
 
     // 打开时滚到当前阅读章的第一条笔记（与目录「定位当前章」同口径）；切换筛选时重新定位一次，
@@ -152,7 +163,7 @@ fun ReaderAnnotationPanel(
         if (positioned && positionedFilter == filter) return@LaunchedEffect
         positioned = true
         positionedFilter = filter
-        nav.activeIdx = if (firstInChapter >= 0) shown[firstInChapter].seq else shown.firstOrNull()?.seq
+        nav.activeIdx = if (targetVisible >= 0) targetVisible else shownRows.indices.firstOrNull()
         nav.releaseHold()
         bodyFr.requestFocus()
     }
@@ -187,8 +198,12 @@ fun ReaderAnnotationPanel(
                 onUp = { moveActive(-1) },
                 onDown = { moveActive(1) },
                 onEnter = {
-                    val a = nav.activeIdx
-                    if (a != null) shown.firstOrNull { it.seq == a }?.let { onJump(it.annotation) }
+                    // 标题行回车 = 展开 / 折叠该章；标注行回车 = 跳转。
+                    when (val row = nav.activeIdx?.let { shownRows.getOrNull(it) }) {
+                        is AnnotationPanelRow.Header -> toggleChapter(row.chapter)
+                        is AnnotationPanelRow.Item -> onJump(row.annotation)
+                        null -> {}
+                    }
                 },
                 onEscape = onDismiss,
             )
@@ -224,25 +239,47 @@ fun ReaderAnnotationPanel(
                     state = listState,
                     modifier = Modifier.fillMaxSize().clearKbHoldOnMove { nav.releaseHold() },
                 ) {
-                    items(shown.size, key = { "a${shown[it].annotation.id}" }) { i ->
-                        val r = shown[i]
-                        AnnotationListRow(
-                            annotation = r.annotation,
-                            active = nav.activeIdx == r.seq,
-                            palette = p,
-                            nav = nav,
-                            index = r.seq,
-                            openKey = openKey,
-                            onOpenChange = { openKey = it },
-                            onJump = {
-                                openKey = null
-                                onJump(r.annotation)
-                            },
-                            onDelete = { delete(r.annotation) },
-                        )
+                    items(shownRows.size, key = { i ->
+                        when (val r = shownRows[i]) {
+                            is AnnotationPanelRow.Header -> "h${r.chapter}"
+                            is AnnotationPanelRow.Item -> "a${r.annotation.id}"
+                        }
+                    }) { i ->
+                        when (val row = shownRows[i]) {
+                            is AnnotationPanelRow.Header -> PanelChapterHeaderRow(
+                                title = row.title,
+                                expanded = row.chapter !in collapsedChapters,
+                                onToggle = { toggleChapter(row.chapter) },
+                                palette = p,
+                                nav = nav,
+                                index = i,
+                            )
+
+                            is AnnotationPanelRow.Item -> AnnotationListRow(
+                                annotation = row.annotation,
+                                active = nav.activeIdx == i,
+                                palette = p,
+                                nav = nav,
+                                index = i,
+                                openKey = openKey,
+                                onOpenChange = { openKey = it },
+                                onJump = {
+                                    openKey = null
+                                    onJump(row.annotation)
+                                },
+                                onDelete = { delete(row.annotation) },
+                            )
+                        }
                     }
                 }
             }
+            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
+            PanelScrollbar(
+                listState = listState,
+                itemCount = shownRows.size,
+                color = p.text.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
             // 底部浮层：操作失败提示。
             error?.let {
                 Text(
@@ -262,18 +299,24 @@ fun ReaderAnnotationPanel(
 }
 
 /** 一枚清单行：分组头（章）或一条标注（[seq] = 键盘导航用的标注序）。 */
-internal sealed interface AnnotationPanelRow {
-    data class Header(val chapter: Int, val title: String) : AnnotationPanelRow
-    data class Item(val annotation: Annotation, val seq: Int) : AnnotationPanelRow
+internal sealed interface AnnotationPanelRow : PanelChapterRow {
+    data class Header(override val chapter: Int, val title: String) : AnnotationPanelRow {
+        override val isHeader: Boolean get() = true
+    }
+
+    data class Item(val annotation: Annotation, val seq: Int) : AnnotationPanelRow {
+        override val chapter: Int get() = annotation.chapter
+        override val isHeader: Boolean get() = false
+    }
 }
 
 /**
  * 按书内章序把全书标注排成「分组头 + 行」的扁平表；[annotations] 已按章序、章内起点升序。
  * 章标题缺项回退「第 N 章」（章号 +1，与宿主 `unitTitle` 的回退同口径）。
  *
- * 分组头现在**不画在清单里**（2026-11-04 用户定口：笔记内容里不夹章标题），
- * 但表格仍按章分组产出：分组的章号与标题是将来导出笔记时的标题来源，
- * 清单只取其中的行（[AnnotationPanelRow.Item]），顺序与章节分组一致。
+ * 分组头画在清单里，作为**可折叠的章标题行**（2026-12-30 用户定口）：打开面板仅展开
+ * 当前章，其余折叠；只有有标注的章才产出标题行。折叠状态由面板持有（[collapsePanelRows]），
+ * 本函数只负责按章分组；分组同时是将来导出笔记时的标题来源。
  */
 internal fun buildAnnotationRows(
     annotations: List<Annotation>,
@@ -398,7 +441,8 @@ private fun AnnotationListRow(
                 .fillMaxWidth()
                 .focusProperties { canFocus = false }
                 .clickable(interactionSource = clickSrc, indication = null, onClick = onJump)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                // 条目缩进到章标题文字那条左缘（层级可读，见 [PanelEntryIndent]）。
+                .padding(start = PanelEntryIndent, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {

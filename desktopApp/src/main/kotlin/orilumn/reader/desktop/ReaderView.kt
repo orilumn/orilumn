@@ -687,6 +687,7 @@ fun ReaderView(
                             else -> false
                         }
                     },
+                    chapterTitles = panelChapterTitles,
                     currentChapter = currentPos?.chapter ?: 0,
                     onJump = { revision ->
                         panelPage = null

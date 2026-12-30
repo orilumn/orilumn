@@ -187,6 +187,19 @@ object ReviewOverlay {
             }
         }
         val ends = blockEnds.filter { it > 0 && it < old.length }.toHashSet()
+        // 原书哪些字被删掉（对齐结果一次算好）：断行要不要补 ¶ 只看它两边有没有
+        // **看得见**的被删字——换行本身没有字形，邻字是换行也不算。
+        val deletedOld = BooleanArray(old.length)
+        for (op in ops) {
+            if (op is CharDiff.Op.Delete) {
+                for (i in op.oldStart until op.oldStart + op.length) {
+                    if (i in deletedOld.indices) deletedOld[i] = true
+                }
+            }
+        }
+        fun visibleDeletedNeighbour(leftIndex: Int, rightIndex: Int): Boolean =
+            (leftIndex in deletedOld.indices && deletedOld[leftIndex] && old[leftIndex] != '\n') ||
+                (rightIndex in deletedOld.indices && deletedOld[rightIndex] && old[rightIndex] != '\n')
 
         val out = StringBuilder(old.length + new.length / 2 + 8)
         /**
@@ -277,18 +290,27 @@ object ReviewOverlay {
             open(o)
             if (after[o] < 0) after[o] = at
             if (o in ends && o !in kept) {
-                // 这个段界被删掉了：合并后的那一段在原来断行处留一个红 ¶。
-                marks[at] = false
-                pushInserted("${ChapterRevisionMap.BREAK_MARK_CHAR}", 3)
+                // 这个段界被删掉了：两边有看得见的被删字时，红字已经标出删除，
+                // 断行照旧留成真段界（重放按它拆块，删掉的段落各自成段、结构看得见），
+                // 不再用 ¶ 把它们并成一整段；两边字都保留（只删一道断行、并段）时
+                // 真段界与原书一模一样、看不出删过，才补一个红 ¶。
+                if (visibleDeletedNeighbour(o - 1, o)) {
+                    out.append(RevisionBlocks.SEPARATOR)
+                } else {
+                    marks[at] = false
+                    pushInserted("${ChapterRevisionMap.BREAK_MARK_CHAR}", 3)
+                }
             }
             if (deletedChar && old[o] == '\n') {
-                // 叶内换行（`<br>`）被删掉了：断行本身没有字形，标成红字也看不见。
-                // 与删段界同一个口径，在断行处补一个红 ¶（占一格、可点按、取文字时跳过）；
+                // 叶内换行（`<br>`）被删掉了：换行本身仍留在原处（审阅空间「原文一字不删」，
+                // 照旧把它推出去，它就是断行），两边有看得见的被删字时红字已标出删除，
+                // 不补 ¶——删多行时每行仍各成一行；两边字都保留（只删一道换行、两行并成一行）
+                // 时换行标红也看不见，才在断行处补一个红 ¶（占一格、可点按、取文字时跳过）。
                 // 任何块都一样——正文、标题、引用、代码块里都这么画。
-                // 那个换行本身仍留在原处：审阅空间「原文一字不删」，删掉的字都原地留着标红，
-                // 所以照旧把它推出去（它就是这个红 ¶ 右边那道断行）。
-                marks[at] = false
-                pushInserted("${ChapterRevisionMap.BREAK_MARK_CHAR}", 3)
+                if (!visibleDeletedNeighbour(o - 1, o + 1)) {
+                    marks[at] = false
+                    pushInserted("${ChapterRevisionMap.BREAK_MARK_CHAR}", 3)
+                }
             }
             push(old[o], if (deletedChar) 1 else 0)
             o++

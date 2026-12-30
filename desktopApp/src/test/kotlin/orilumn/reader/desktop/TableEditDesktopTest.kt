@@ -584,6 +584,47 @@ class TableEditDesktopTest {
     }
 
     /**
+     * 删掉后两段：审阅视图里被删段落仍各成一段（真段界照旧分块），不并成一整段。
+     * 只有两边字都保留的单道断行才补红 ¶——这里两道断行两边都有被删的字，
+     * 红字本身已经标出删除，不留痕迹符号。
+     */
+    @Test
+    fun deletingTrailingParagraphsKeepsBlockStructureInReview() {
+        for (review in listOf(false, true)) {
+            val root = Files.createTempDirectory("orilumn-del-paras").toFile()
+            val host = openHost(
+                writeBook(root, "<p>第一行</p><p>第二行</p><p>第三行</p>"),
+                root,
+                reviewMode = review,
+            )
+            try {
+                val pos = runBlocking { host.open() }!!
+                val chapter = pos.chapter
+                assertEquals("前置：三段照排", "第一行第二行第三行", body(host, chapter))
+                val outcome = commit(host, chapter, 0 until 9, "第一行", pos)
+                assertTrue("删后两段应成功：$outcome", outcome is TextEditOutcome.Success)
+                if (review) {
+                    // 原文一字不删：三段文字都在，被删的两段红字 + 删除线，各自成段。
+                    assertEquals("审阅空间仍是三段文字", "第一行第二行第三行", body(host, chapter))
+                    assertEquals(
+                        "被删的两段按红字区间标出",
+                        listOf(3 to 9),
+                        host.reviewMarks(chapter).map { it.start to it.endExclusive },
+                    )
+                    assertTrue("两道断行都不补 ¶ 痕迹", host.reviewBreakOffsets(chapter).isEmpty())
+                    val success = outcome as TextEditOutcome.Success
+                    val lines = success.pos?.let { host.pageLines(it) }?.size ?: 0
+                    assertEquals("三段仍排成三行", 3, lines)
+                } else {
+                    assertEquals("普通视图只剩第一段", "第一行", body(host, chapter))
+                }
+            } finally {
+                host.close()
+            }
+        }
+    }
+
+    /**
      * 审阅视图里改过一段，整段重选时卡片不能少字（真书实测：
      * `<h2><span class="sec_num">第十五章</span> 一个不愿意透露姓名的靓仔</h2>`）。
      *

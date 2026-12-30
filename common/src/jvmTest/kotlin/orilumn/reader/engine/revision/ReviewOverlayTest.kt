@@ -147,6 +147,54 @@ class ReviewOverlayTest {
     }
 
     @Test
+    fun deletingTrailingParagraphsKeepsRealBreaks() {
+        // 删掉后两段（文字都在被删区间里）：两道段界两边都有看得见的被删字，
+        // 照旧留成真段界，删掉的段落各自成段，不用 ¶ 并成一整段。
+        val plan = ReviewOverlay.plan("第一行第二行第三行", "第一行", intArrayOf(3, 6))!!
+        assertEquals("第一行${sep}第二行${sep}第三行", plan.text)
+        assertEquals(9, plan.length)
+        assertTrue(plan.marks.isEmpty())
+        assertEquals(listOf(3 until 9), pairs(plan.deleted))
+        assertTrue(plan.inserted.isEmpty())
+        assertTrue(plan.needsBlocks)
+    }
+
+    @Test
+    fun deletingMiddleParagraphKeepsRealBreaks() {
+        // 只删中间一段、首尾两段保留：两道段界各有一边是被删的字，
+        // 真段界照旧分开，中间段红字单独成段。
+        val plan = ReviewOverlay.plan("甲乙丙丁戊己", "甲乙戊己", intArrayOf(2, 4))!!
+        assertEquals("甲乙${sep}丙丁${sep}戊己", plan.text)
+        assertTrue(plan.marks.isEmpty())
+        assertEquals(listOf(2 until 4), pairs(plan.deleted))
+        assertTrue(plan.inserted.isEmpty())
+        assertTrue(plan.needsBlocks)
+    }
+
+    @Test
+    fun deletingTrailingLineBreaksKeepsRealBreaks() {
+        // 删掉后两行（`<br>` 行）：两道换行两边都有看得见的被删字，
+        // 换行照旧断行、不补 ¶，删掉的行各成一行。
+        val plan = ReviewOverlay.plan("第一行\n第二行\n第三行", "第一行", IntArray(0))!!
+        assertEquals("第一行\n第二行\n第三行", plan.text)
+        assertEquals(11, plan.length)
+        assertTrue(plan.marks.isEmpty())
+        assertEquals(listOf(3 until 11), pairs(plan.deleted))
+        assertTrue(plan.inserted.isEmpty())
+        assertFalse(plan.needsBlocks)
+    }
+
+    @Test
+    fun deletingConsecutiveLineBreaksStillNeedsMarks() {
+        // 删掉两道连着的换行（空行）：邻字都是换行、没有看得见的被删字，
+        // 两道换行标红也看不见，仍各补一个红 ¶。
+        val plan = ReviewOverlay.plan("A\n\nB", "AB", IntArray(0))!!
+        assertEquals("A${mark}\n${mark}\nB", plan.text)
+        assertEquals(mapOf(1 to false, 3 to false), plan.marks)
+        assertEquals(listOf(1 until 5), pairs(plan.deleted))
+    }
+
+    @Test
     fun insertedParagraphBreakSplitsBlock() {
         // 段内新敲一个回车：绿 ¶ 落在断行处上一行末尾，段界本身把块拆开（不占字符）。
         val plan = ReviewOverlay.plan("", sep, IntArray(0))!!

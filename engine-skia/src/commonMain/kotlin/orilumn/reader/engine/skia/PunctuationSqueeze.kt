@@ -4,7 +4,7 @@ import orilumn.reader.engine.css.FontRun
 import orilumn.reader.engine.laying.SOFT_HYPHEN
 import orilumn.reader.engine.laying.isSqueezableClosingPunct
 import orilumn.reader.engine.laying.adjacentPairPerSlotEm
-import orilumn.reader.engine.laying.isAlwaysTightAdjacentPair
+import orilumn.reader.engine.laying.isFacingEmptyPunctPair
 import orilumn.reader.engine.laying.isStackableQuestionExclamation
 import orilumn.reader.engine.laying.questionExclamationPrecedingCount
 import orilumn.reader.engine.laying.stackableQuestionExclamationCapFactor
@@ -158,19 +158,19 @@ internal object PunctuationSqueeze {
     }
 
     /**
-     * **相邻标点对的无条件挤压量**（渲染层·几何测量）：同行相邻两个全角标点
-     * 合计收到 `targetEm`（默认开关打开时 `1.0` = 单字宽度；开关关闭时 `0` = 不压缩）。
+     * **只压缩标点之间的空白**（渲染层·几何测量，无条件）：左槽是左墨标点、
+     * 右槽是非中墨标点（[isFacingEmptyPunctPair]）时，只收**左槽**的右侧空隙
+     * （上限由 `targetEm` 换算，默认开关打开 `1.0` ⇒ 0.5em；关闭 `0` ⇒ 不压缩）。
+     * 右槽不收（它与下一字之间的空白由下一对处理）。
      *
      * 与 [widths] 的区别：[widths] 是按比例、只在「不挤就会把词切坏」时才施加的
-     * 收尾类额度；本函数是**无条件**的对级调整，只减不增，墨迹 headroom 同式封顶
+     * 收尾类额度；本函数是**无条件**的，只减不增，墨迹 headroom 同式封顶
      * （`min(单槽目标, headroom)`，headroom 含下一字 `inkLeft`，缺墨迹即 0）。
      * 只在绘制侧施加（断行侧不预留 ⇒ 只会让行更窄，绝不溢出）；断行预留留待后续。
      * 对的判据用窗口 `[from, to)`（跨行切开的对不算），且两槽须在同一个
-     * `FontRun` 内（run 边界即不同格式化上下文）。只收括号/引号**内侧**
-     * 点号的常态紧排对（[isAlwaysTightAdjacentPair]：开标点＋点号、
-     * 点号＋闭括号/闭引号）；外侧点号（`， “`、`” 。`）与点号＋点号
-     * 只走 [widths] 的应急比例挤压，开＋开 / 闭＋开 / 开＋闭一律不收。
-     * `？！` 叠用 run 由 [stackableRunWidths] 无条件管。
+     * `FontRun` 内（run 边界即不同格式化上下文）。右墨左槽、中墨两侧、
+     * 标点＋文字一律不收（只走 [widths] 的应急比例挤压）。
+     * `？！` 叠用 run 由 [stackableRunWidths] 无条件管（与本函数重叠时本函数优先）。
      */
     fun adjacentWidths(
         text: CharSequence,
@@ -223,10 +223,9 @@ internal object PunctuationSqueeze {
             return minOf(perSlotEm * size, headroom).coerceAtLeast(0f)
         }
         for (i in from until to - 1) {
-            if (!isAlwaysTightAdjacentPair(text, i, from, to)) continue
+            if (!isFacingEmptyPunctPair(text, i, from, to)) continue
             if (fontRuns.any { it.start == i + 1 }) continue // run 边界 = 不同格式化上下文
-            out[i - from] = capFor(i)
-            out[i + 1 - from] = capFor(i + 1)
+            out[i - from] = capFor(i) // 只收左槽的右侧空隙，右槽不收
         }
         return out
     }

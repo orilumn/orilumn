@@ -93,45 +93,40 @@ fun stackableQuestionExclamationCapFactor(precedingCount: Int): Float =
  * 可参与相邻连排压缩的全角标点：全角开标点（`noBreakAfter` 且码点 ≥ U+2000，
  * ASCII 开括号不算）或可挤压收尾类。固定半字宽、两字宽特殊符号、ASCII/代码
  * 符号一律不算——W3C 的标点压缩针对 CJK 全角标点，不是英文标点。
- * 注意：本谓词只是**广义可调**，无条件紧排的判据另见 [isAlwaysTightAdjacentPair]。
+ * 注意：本谓词只是**广义可调**，无条件压缩的判据另见 [isFacingEmptyPunctPair]。
  */
 fun isAdjustableFullwidthPunct(c: Char): Boolean =
     !isFixedHalfWidthPunctuation(c) &&
         ((isOpenPunctuation(c) && c.code >= 0x2000) || SQUEEZABLE_CLOSING_PUNCT.indexOf(c) >= 0)
 
-/** 点号（句读标点）：`。、，．：；？！`。只有点号能作无条件紧排的**前一槽**。 */
-fun isPointPunctuation(c: Char): Boolean = c in "。，、．：；！？"
-
-/** 全角开标点（显式名单）：前引号、前括号、前方头括号、前书名号等。
- * 排除 `’`（右单引号，属闭标点）与固定半字宽 `／`；ASCII 开括号不算。 */
-fun isOpeningFullwidthPunctuation(c: Char): Boolean = c in "“‘（【『「〈《〔［｛｢"
+/** 墨迹偏向分类（实测 Source Han Sans SC 与 Noto Sans CJK 一致）：左墨标点
+ * 的墨在字位左侧、右侧留空；右墨标点墨在右侧、左侧留空；中墨标点墨贯满或居中，
+ * 无一侧空隙。偏向是字形设计属性，与开/闭语义无关（`”` 墨在左、`“` 墨在右）。 */
+fun isLeftInkPunctuation(c: Char): Boolean = c in "。，、．：；！？）］｝〕〉》」』】”’"
+fun isRightInkPunctuation(c: Char): Boolean = c in "“‘（【『「〈《〔［｛｢"
+/** 中墨：墨贯满或居中，无可收的空隙——`—…‥`、`／`、`-‐‑–`、`·・`。 */
+fun isMiddleInkPunctuation(c: Char): Boolean =
+    isTwoEmSpecial(c) || isFixedHalfWidthPunctuation(c) || isDash(c) || isMiddleDot(c)
+/** 非中墨的标点（左墨或右墨）：`？！` 叠用 run 仍由国标专门规则管。 */
+fun isFacingEmptyPunctuation(c: Char): Boolean =
+    isLeftInkPunctuation(c) || isRightInkPunctuation(c)
 
 /**
- * 闭括号/闭引号（显式名单）：`）］｝〕〉》」』】”’`，不含点号。
- */
-fun isClosingBracketOrQuote(c: Char): Boolean = c in "）］｝〕〉》」』】”’"
-
-/**
- * **常态紧排**的相邻对（括号/引号的**内侧**点号），默认就贴紧，不等齐行/空间不足：
- * - 开标点紧接点号（`“，`、`（，`、`《！`…）：点号在括号/引号**内侧**；
- * - 点号紧接闭括号/闭引号（`。”`、`。》`、`！）`…）：点号在括号/引号**内侧**。
+ * **只压缩标点之间的空白**（无条件）：左槽是左墨标点（右侧有空隙）、右槽是
+ * 非中墨标点——只收**左槽**的右侧空隙（上限 0.5em、墨迹 headroom 封顶），
+ * 右槽不收（它与下一字之间的空白由下一对处理）。
  *
- * **外侧**（点号在括号/引号之外：`， “`、`。 （`、`” 。`、`”！`、`”？`…）
- * 不无条件紧排——外侧与文字之间的空隙保留，只在齐行/空间不足时走既有
- * 比例化收尾类应急挤压（`PunctuationSqueeze.widths`）。点号＋点号亦只应急。
- * 开标点＋开标点（`（（`、`【【`、`《〈`）、闭括号＋开标点（`”（`、`）《`）、
- * 开标点＋闭标点（`（）`）永远不挤压。
- * [i] 须在窗口 `[from, to)` 内且 `i+1` 也在窗口内——跨行切开的对不算，
- * 两侧必须用同一个窗口判据。 */
-fun isAlwaysTightAdjacentPair(text: CharSequence, i: Int, from: Int, to: Int): Boolean =
+ * 不收的情形：左槽是右墨（`“，`、`（，`：无右向空隙，墨已相向）或中墨；
+ * 右槽是中墨（`，—`、`，·`）或文字（标点与文字之间的空白保留，只走应急
+ * 比例挤压）。中墨两侧都不参与无条件压缩。
+ * [i] 须在窗口 `[from, to)` 内且 `i+1` 也在窗口内——跨行切开的对不算。 */
+fun isFacingEmptyPunctPair(text: CharSequence, i: Int, from: Int, to: Int): Boolean =
     i >= from && i + 1 < to && i + 1 < text.length &&
-        ((isOpeningFullwidthPunctuation(text[i]) && isPointPunctuation(text[i + 1])) ||
-            (isPointPunctuation(text[i]) && isClosingBracketOrQuote(text[i + 1])))
+        isLeftInkPunctuation(text[i]) && isFacingEmptyPunctuation(text[i + 1])
 
 /**
- * 相邻标点对的**单槽目标挤压**（em）：合计目标 `targetEm` 时，两槽各收
- * `(2 − targetEm) / 2` em——默认 `1.0` ⇒ 每槽 0.5em、合计收到单字宽度；
- * `1.5` ⇒ 每槽 0.25em、合计 1.5em（CLREQ 原则）。`targetEm` 不在 `(0, 2)` 时为 0（关）。
+ * 左槽的**单槽目标挤压**（em）：开关打开（`targetEm = 1.0`）时左槽收 0.5em
+ * （右侧半格）；`targetEm` 不在 `(0, 2)` 时为 0（关）。只收左槽一侧，
  * 实际施加量仍受墨迹 headroom 封顶（只减不增）。
  */
 fun adjacentPairPerSlotEm(targetEm: Float): Float =

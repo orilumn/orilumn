@@ -181,7 +181,7 @@ internal class LineAligner(
          */
         ignoreLeadingFullWidthSpace: Boolean = false,
         /**
-         * 相邻标点对的合计目标宽度（em）：`1.0` = 收到单字宽度（开关默认打开），
+         * 相邻标点对的左槽挤压目标（em）：`1.0` ⇒ 左槽收 0.5em（开关默认打开），
          * `0` = 不压缩（开关关闭）。无条件施加（只减不增，断行侧不预留 ⇒ 绝不溢出）。
          * 默认 `1.0` 与开关默认打开一致；生产经 `DrawLine.adjacentPunctTargetEm` 下发。
          */
@@ -247,8 +247,8 @@ internal class LineAligner(
             text, start, endExcl, adv, start, measurer, fontSizePx, letterSpacingEm,
             tag, families, weight, italic, monospace, fontRuns, punctuationSqueezeMaxEm,
         )
-        // 相邻标点对：无条件收到合计目标宽度（默认 1.0 = 单字宽度）。已施加对的槽
-        // 不再走比例挤压（否则两套额度叠加会越过 headroom ⇒ 墨迹相接）；其余槽仍按比例。
+        // 相邻标点：只收左槽的右侧空隙（默认 1.0 ⇒ 0.5em）。已施加的槽不再走比例
+        // 挤压（否则两套额度叠加会越过 headroom ⇒ 墨迹相接）；其余槽仍按比例。
         val adjacent = PunctuationSqueeze.adjacentWidths(
             text, start, endExcl, adv, start, measurer, fontSizePx, letterSpacingEm,
             tag, families, weight, italic, monospace, fontRuns, adjacentPunctTargetEm,

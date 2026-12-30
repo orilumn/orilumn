@@ -105,47 +105,52 @@ class PunctuationClassificationTest {
     }
 
     @Test
-    fun `always-tight pairs are only inner-side points of brackets`() {
-        // 内侧：开标点＋点号、点号＋闭标点（常态紧排）
-        val tight = listOf(
-            Pair('\u201C', '，'), Pair('\u201C', '。'), Pair('（', '，'), Pair('《', '！'),
-            Pair('。', '\u201D'), Pair('。', '》'), Pair('！', '）'), Pair('，', '】'),
-            Pair('，', '\u2019'), Pair('、', '”'),
-        )
-        for ((a, b) in tight) {
-            assertTrue("内侧点号应紧排：$a$b", isAlwaysTightAdjacentPair("中文${a}${b}中文", 2, 0, 6))
+    fun `ink bias classes match measured glyph positions`() {
+        for (c in "。，、．：；！？）］｝〕〉》」』】”’") {
+            assertTrue("左墨标点：$c", isLeftInkPunctuation(c))
         }
-        // 外侧：点号＋开标点、闭标点＋点号（只应急，不无条件紧排）
-        val outer = listOf(
-            Pair('。', '\u201C'), Pair('。', '（'), Pair('，', '\u201C'), Pair('，', '（'),
-            Pair('、', '【'), Pair('；', '《'), Pair('：', '〈'), Pair('？', '\u201C'),
-            Pair('？', '（'), Pair('！', '\u201C'), Pair('！', '《'),
-            Pair('\u201D', '。'), Pair('\u201D', '！'), Pair('\u201D', '？'), Pair('\u201D', '、'),
-        )
-        for ((a, b) in outer) {
-            assertFalse("外侧点号不得无条件紧排：$a$b", isAlwaysTightAdjacentPair("中文${a}${b}中文", 2, 0, 6))
+        for (c in "“‘（【『「〈《〔［｛｢") {
+            assertTrue("右墨标点：$c", isRightInkPunctuation(c))
         }
-        // 点号＋点号（只应急）
-        val emergency = listOf(
-            Pair('，', '。'), Pair('，', '？'), Pair('，', '！'), Pair('；', '，'),
-            Pair('：', '，'), Pair('。', '？'), Pair('。', '！'), Pair('？', '！'),
-        )
-        for ((a, b) in emergency) {
-            assertFalse("点号＋点号不得无条件紧排：$a$b", isAlwaysTightAdjacentPair("中文${a}${b}中文", 2, 0, 6))
+        for (c in "—…‥／-‐‑–·・") {
+            assertTrue("中墨标点：$c", isMiddleInkPunctuation(c))
         }
-        // 永远不挤：开＋开、闭＋开、开＋闭
-        val never = listOf(
-            Pair('（', '（'), Pair('【', '【'), Pair('《', '〈'),
-            Pair('\u201D', '（'), Pair(')', '《'), Pair('】', '\u201C'),
-            Pair('（', '）'), Pair('“', '”'),
-        )
-        for ((a, b) in never) {
-            assertFalse("永远不挤的对：$a$b", isAlwaysTightAdjacentPair("中文${a}${b}中文", 2, 0, 6))
-        }
-        // 窗口切开：对的一半在窗口外 ⇒ 不算（两侧必须用同一窗口判据）
-        assertFalse("窗口切开的对不算", isAlwaysTightAdjacentPair("中文“，中文", 2, 3, 6))
+        assertFalse("文字不是左墨", isLeftInkPunctuation('中'))
+        assertFalse("左墨不是中墨", isMiddleInkPunctuation('，'))
     }
 
+    @Test
+    fun `facing-empty pairs only squeeze left slot of left-ink punctuation`() {
+        // 左槽左墨 + 右槽非中墨标点（只收左槽右侧空隙）
+        val yes = listOf(
+            Pair('，', '”'), Pair('，', '（'), Pair('。', '》'), Pair('！', '）'),
+            Pair('”', '！'), Pair('”', '，'), Pair('。', '\u201C'), Pair('”', '（'),
+            Pair('！', '\u2018'), Pair('，', '\u2019'), Pair('、', '】'),
+        )
+        for ((a, b) in yes) {
+            assertTrue("应收左槽：$a$b", isFacingEmptyPunctPair("中文${a}${b}中文", 2, 0, 6))
+        }
+        // 左槽右墨：无右向空隙（`“，`、`（，`、`《！`）
+        val noRightLeft = listOf(
+            Pair('\u201C', '，'), Pair('（', '，'), Pair('《', '！'), Pair('【', '【'),
+        )
+        for ((a, b) in noRightLeft) {
+            assertFalse("右墨左槽不得收：$a$b", isFacingEmptyPunctPair("中文${a}${b}中文", 2, 0, 6))
+        }
+        // 中墨两侧都不收：`，—`、`—，`、`，·`、`／，`
+        val noMiddle = listOf(
+            Pair('，', '—'), Pair('—', '，'), Pair('，', '·'), Pair('／', '，'),
+            Pair('，', '…'), Pair('…', '，'),
+        )
+        for ((a, b) in noMiddle) {
+            assertFalse("中墨不得收：$a$b", isFacingEmptyPunctPair("中文${a}${b}中文", 2, 0, 6))
+        }
+        // 右槽是文字：标点与文字之间的空白保留
+        assertFalse("`，中` 不得无条件收", isFacingEmptyPunctPair("中文，中文", 2, 0, 5))
+        assertFalse("`”中` 不得无条件收", isFacingEmptyPunctPair("中文”中文", 2, 0, 5))
+        // 窗口切开：对的一半在窗口外 ⇒ 不算
+        assertFalse("窗口切开的对不算", isFacingEmptyPunctPair("中文，（中文", 2, 3, 6))
+    }
     @Test
     fun `P2 contract applies ratio per slot and preserves zero`() {
         assertEquals(0f, adjustmentApplied(20f, 0f))

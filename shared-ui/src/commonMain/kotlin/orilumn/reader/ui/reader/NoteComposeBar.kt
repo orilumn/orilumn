@@ -150,7 +150,8 @@ internal fun AnnotationSheet(
      * 纠错候选（修订模式，见 [CorrectionRules]）：词典命中**当前选区整段**时非空。
      *
      * 摆在操作栏 `修订` 右边那片空白里，绿色文字；点一下就提交修订（见 [onPickCorrection]）。
-     * 长内容只显示首尾引号（`“…”`），提交的仍是完整文字（见 [CorrectionCandidate]）。
+     * 引号内内容超过 5 字时只预览前 3 字加省略号（`“这是一………”`），提交的仍是完整文字
+     * （见 [CorrectionCandidate]）。
      */
     corrections: List<CorrectionCandidate> = emptyList(),
     onPickCorrection: (String) -> Unit = {},

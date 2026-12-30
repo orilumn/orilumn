@@ -5,11 +5,11 @@ import orilumn.reader.engine.revision.CharDiff
 import orilumn.reader.io.Logger
 
 /**
- * 修订卡片的**纠错词典**（用户层数据：只给读者挑词，不进排版、不进渲染）。
+ * 修订卡片的**候选词词典**（用户层数据：只给读者挑词，不进排版、不进渲染）。
  *
- * 词条不写死在代码里：随包文本表（含网络常见错别字表）在开库时合并去重后落进数据库，
- * 候选词从数据库读；读者自定义 / 导入的词条按同一格式追加即可（见 [candidatesFor] 的
- * `extraRules`）。解析是纯文本 + 纯函数，可单测。
+ * 词条不写死在代码里：随包文本表以**易混字词**为主（几个常用写法都成立，只是容易混用）
+ * 在开库时展开落进数据库，候选词从数据库读；读者自定义 / 导入的词条按同一格式追加即可
+ * （见 [candidatesFor] 的 `extraRules`）。解析是纯文本 + 纯函数，可单测。
  *
  * 匹配口径**只有一种**：选区必须**整段**命中（字面量整词相等，或正则 `matchEntire`）。
  * 多一个字、少一个字、带标点都不算——猜错上下文会把对的字改坏，比不改更糟。所以这里
@@ -17,8 +17,8 @@ import orilumn.reader.io.Logger
  *
  * 文件格式（一行一条，空行与 `#` 开头忽略）：
  * ```
- * group 的 地 得                 同音族：组内任一词被选中，候选就是其余词
- * word  按耐 => 按捺             定向：左边是常见错写，右边是正确写法（反方向不给）
+ * group 的 地 得                 易混族：组内任一词被选中，候选就是其余词
+ * word  按耐 => 按捺             定向：左边是写法，右边是推荐写法（反方向不给）
  * regex 「([^「」]+)」 => “$1”   正则：整段匹配，$1 / ${1} 引用捕获组，$$ 表示一个 $
  * bracket 「 」                   成对符号：整段是「左 + 内容 + 右」时给三条候选
  *                                （“内容” / ‘内容’ / 内容，即换成双引号、单引号、去掉两边；
@@ -60,7 +60,7 @@ object CorrectionRules {
      * 选区对应的候选词（按词表顺序，去重，且不含选区自己）。
      *
      * 每条候选带 `value`（点下去提交的完整文字）、`label`（完整显示形态）与
-     * `collapsedLabel`（一行放不下时的显示形态：中间内容收成省略号 `……`）。
+     * `collapsedLabel`（收起时的显示形态：引号内内容超过 5 字时只留前 3 字加省略号 `……`）。
      *
      * @param extraRules 读者自定义 / 导入的词条（与随包词表同一格式，逐行）。为空时只查当前词表。
      */
@@ -82,7 +82,8 @@ object CorrectionRules {
 /** 一条纠错候选。
  *
  * [value] 是点下去真正写进正文的文字（完整、不做任何截断）；[label] 是完整显示形态；
- * [collapsedLabel] 是一行放不下时的显示形态——只把中间内容换成省略号 `……`，提交的仍是 [value]。
+ * [collapsedLabel] 是收起时的显示形态——引号内内容超过 5 字时只留前 3 字加省略号 `……`，
+ * 5 字及以下与 [label] 相同（省略号占 2 字，5 字以内收起反而更长）；提交的仍是 [value]。
  *
  * [changedRanges] / [collapsedChangedRanges] 标出**真正变了**的字：其余照常显示（黑色），
  * 只有这些区间上绿色。字面量词条本来就是整词替换，默认整段都算改后；正则 / 括号规则靠
@@ -165,20 +166,35 @@ internal data class RegexRule(val regex: Regex, val replacement: String) : Corre
         }
 }
 
+/** 引号候选收起时预览的内容字数：只留前这么多字加省略号。 */
+private const val COLLAPSED_PREVIEW_CHARS = 3
+
+/** 引号候选收起的触发字数：内容超过这个字数才收起（省略号占 2 字，5 字以内收起不省长度）。 */
+private const val COLLAPSED_TRIGGER_CHARS = 5
+
 /**
  * 成对符号规则：整段是「左符号 + 内容 + 右符号」时，换成 [open] + 内容 + [close]。
  *
  * 三条候选的差别只在引号，内容原样重复三遍既占地方又没什么信息量，所以另给一份
- * [CorrectionCandidate.collapsedLabel]：中间内容收成中文省略号（`“………”` / `‘……’` / `……`）。
- * 什么时候收由界面按**一行放不放得下**决定，规则层不猜屏幕宽度。
+ * [CorrectionCandidate.collapsedLabel]：内容超过 5 字时只留前 3 字加中文省略号
+ * （`“这是一……”` / `‘这是一……’` / `这是一……`），5 字及以下与完整形态相同。
+ * 预览切口不能切断一串重复标点（`……`、`——`、`...`）：切到一半就补全整串；预览已以
+ * 省略号结尾时不再补第二个（`“原来……如此……”` 显示为 `“原来……”`）。收起与否由界面
+ * 决定（内容超 5 字就收，不看屏幕宽度），提交的仍是完整文字。
  */
 internal data class BracketRule(val regex: Regex, val open: String, val close: String) : CorrectionRule {
     override fun apply(selection: String): CorrectionCandidate? {
         val match = regex.matchEntire(selection) ?: return null
         val content = match.groupValues.getOrNull(1) ?: return null
         val full = open + content + close
-        val collapsed = open + "……" + close
-        // 只有引号换了，中间内容是原文照搬；收成省略号后这份「没动」也仍然没动。
+        // 内容超过 5 字只预览前 3 字加省略号；5 字及以下收起形态与完整形态相同。
+        // 预览切到原文 `……` 的一半时补全整串、预览已以 `……` 结尾就不再补（见 [previewContent]）。
+        val collapsed = if (content.length > COLLAPSED_TRIGGER_CHARS) {
+            open + previewContent(content) + close
+        } else {
+            full
+        }
+        // 只有引号换了，预览的前 3 字仍是原文照搬；收起后这份「没动」也仍然没动。
         val fullRanges = quoteRanges(full, open, close)
         val collapsedRanges = quoteRanges(collapsed, open, close)
         return CorrectionCandidate(
@@ -189,6 +205,31 @@ internal data class BracketRule(val regex: Regex, val open: String, val close: S
             collapsedChangedRanges = collapsedRanges,
         )
     }
+}
+
+/**
+ * 引号候选的预览：前 [COLLAPSED_PREVIEW_CHARS] 字加省略号，但切口不能切断一串重复标点。
+ *
+ * 规律：预览末字与下一字同为重复标点（`…` / `—` / `.`）时，说明切口落在标点串中间，
+ * 就补全整串再收口；预览已以省略号结尾（`…` 串，或 `.` 串至少两个）时，原文的省略号
+ * 已在场，不再补第二个。`“原来……如此……”` 的预览是 `原来……`，不是 `原来………`。
+ */
+private fun previewContent(content: String): String {
+    var end = minOf(COLLAPSED_PREVIEW_CHARS, content.length)
+    while (end < content.length &&
+        content[end - 1] in "…—." &&
+        content[end] == content[end - 1]
+    ) {
+        end++
+    }
+    val preview = content.substring(0, end)
+    var trailingRun = 0
+    for (i in preview.length - 1 downTo 0) {
+        if (preview[i] != preview.last()) break
+        trailingRun++
+    }
+    val endsWithEllipsis = preview.endsWith('…') || (preview.endsWith('.') && trailingRun >= 2)
+    return if (endsWithEllipsis) preview else preview + "……"
 }
 
 /**

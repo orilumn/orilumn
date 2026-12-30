@@ -95,13 +95,13 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
     private val importedAnnotations = db.importedAnnotationsQueries
 
     init {
-        // 纠错词典只在首次开库时灌入；之后修订卡片一律读这张表（见 CorrectionRules）。
+        // 修订候选词典每次开库按当前随包词表刷新；之后修订卡片一律读这张表（见 CorrectionRules）。
         // 迁移测试会停在旧版本上（表还没建），此时退回随包词表，不让词典拖垮开库。
         runCatching {
             CorrectionDictionarySeed.ensureSeeded(this)
             CorrectionRules.install(CorrectionDictionarySeed.rules(this))
         }.onFailure {
-            Logger.w("Orilumn.LibraryDb", "纠错词典未就绪，使用随包词表：${it.message}")
+            Logger.w("Orilumn.LibraryDb", "修订候选词典未就绪，使用随包词表：${it.message}")
         }
     }
 
@@ -952,7 +952,7 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
             Unit
         }
 
-    // ---- 纠错词典（schema v16；随包表 + 网络常见错别字表） ----
+    // ---- 修订候选词典（schema v16；随包易混字词表） ----
 
     fun correctionDictionaryCount(): Long = corrections.countRules().executeAsOne()
 
@@ -971,6 +971,8 @@ class LibraryDb(private val db: OrilumnDb) : AnnotationStore, TextRevisionStore,
         source: String,
         sortOrder: Long,
     ) = corrections.insertRule(kind, wrong, correct, source, sortOrder)
+
+    internal fun deleteCorrectionDictionaryBySource(source: String) = corrections.deleteRulesBySource(source)
 
     // ---- 字体池（S34b；schema v5，F 系列加 hidden） ----
 

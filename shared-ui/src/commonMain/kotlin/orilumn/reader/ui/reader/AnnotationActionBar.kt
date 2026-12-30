@@ -98,7 +98,8 @@ internal fun AnnotationActionBar(
      *
      * 摆在「高亮 / 划线 / 修订」右边那片空白里（修订模式下色槽整排隐藏，那里本来就空着），
      * 真正改写的字绿色、没动的字正文黑，**点一下就提交修订**，不用再点「确定」。
-     * 长内容只显示首尾引号（`“…”`），提交的仍是完整文字（见 [CorrectionCandidate]）。
+     * 引号内内容超过 5 字时只预览前 3 字加省略号（`“这是一………”`），提交的仍是完整文字
+     * （见 [CorrectionCandidate]）。
      */
     corrections: List<CorrectionCandidate> = emptyList(),
     onPickCorrection: (String) -> Unit = {},
@@ -499,8 +500,10 @@ private val MENU_LABEL_FONT = 14.sp
  * （与审阅视图「新写进去的字」同一支绿），没动的字照常用正文黑——正则只换一部分时，
  * 一眼就能看出要改的是哪几个字；字面量整词替换则整段都是绿色。
  *
- * **一行放得下就显示完整候选；放不下才把中间内容收成中文省略号 `……`**（`“………”` / `‘……’` /
- * `……`）——提交的仍是完整文字。判定用实测文字宽度，不看字数：窄屏早收、宽屏晚收。
+ * 引号内内容超过 5 字时一律只预览前 3 字加中文省略号（`“这是一………”` / `‘这是一……’` /
+ * `这是一……`）——提交的仍是完整文字。这样长候选不会把工具栏挤成两行；5 字及以下
+ * 显示完整候选（省略号占 2 字，5 字以内收起反而更长）。没有收起形态的候选仍按实测文字
+ * 宽度判定是否放得下。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -514,8 +517,10 @@ private fun CorrectionRow(
     val textStyle = remember { TextStyle(fontSize = MENU_LABEL_FONT, fontWeight = FontWeight.Medium) }
     val changedStyle = remember { SpanStyle(color = Color(REVIEW_INSERTED_ARGB)) }
     BoxWithConstraints {
-        // 完整候选 + 各自左右留白 + 格间距，超过一行可用宽度才收省略号。
+        // 有收起形态（引号内内容超过 5 字）的候选一律收起，不看屏幕宽度——
+        // 否则长候选把工具栏挤成两行。其余候选仍按实测宽度判定是否放得下一行。
         val collapsed = remember(words, constraints.maxWidth, density) {
+            if (words.any { it.label != it.collapsedLabel }) return@remember true
             val gapPx = with(density) { CORRECTION_GAP.toPx() }
             val padPx = with(density) { CORRECTION_LABEL_PADDING.toPx() * 2 }
             var total = gapPx * (words.size - 1).coerceAtLeast(0)

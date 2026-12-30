@@ -1340,7 +1340,7 @@ class LibraryDbTest {
 
         val db = LibraryDb(OrilumnDb(driver))
         assertTrue(db.correctionDictionaryCount() > 500)
-        assertTrue(db.correctionDictionaryEntries().any { it.wrong == "爱带" && it.correct == "爱戴" })
+        assertTrue(db.correctionDictionaryEntries().any { it.wrong == "必须" && it.correct == "必需" })
     }
 
     @Test

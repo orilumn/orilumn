@@ -1,35 +1,52 @@
-# 修订卡片的纠错词典（UTF-8）
+# 修订卡片的候选词词典（UTF-8）
 #
 # 一行一条规则；空行与 # 开头的行忽略。选区必须**整段**命中才出候选，不做模糊匹配。
 #
-#   group 的 地 得                 同音族：组内任一词被选中，候选就是其余词
-#   word  按耐 => 按捺             定向：左边是常见错写，右边是正确写法（反方向不给）
+#   group 的 地 得                 易混族：组内任一词被选中，候选就是其余词
+#   word  按耐 => 按捺             定向：左边是写法，右边是推荐写法（反方向不给）
 #   regex 「([^「」]+)」 => “$1”   正则：整段匹配，候选里用 $1 / ${1} 引用捕获组，$$ 表示一个 $
 #   bracket 「 」                   成对符号：给“内容” / ‘内容’ / 内容三条候选（去引号）
 #
+# 随包词表以易混字词为主：组内都是常用且容易混用的写法，选区命中率远高于极少出现的错别字。
 # 增删词只改本文件；将来读者自定义 / 导入的词条按同一格式追加即可。
 
-# ---------- 单字同音族（几个词都成立，互为候选） ----------
-group 的 地 得
+# ---------- 单字易混 ----------
 group 在 再
 group 做 作
 group 象 像
 group 那 哪
 group 以 已
+group 己 已
 group 即 既
 group 帐 账
 group 须 需
 group 带 戴
 group 座 坐
 group 哎 唉
+group 辨 辩 辫
+group 燥 躁
+group 暴 爆
+group 度 渡
+group 叠 迭
+group 复 覆
+group 竟 竞
+group 折 拆
+group 拨 拔
+group 崇 祟
+group 弛 驰
+group 灸 炙
+group 侯 候
+group 戊 戌 戍
 
-# ---------- 双字同音 / 近音族（两个都是词，只是意思不同） ----------
-group 必需 必须
+# ---------- 常用易混词 ----------
+group 必须 必需
+group 须要 需要
 group 权利 权力
 group 反映 反应
 group 制定 制订
 group 截止 截至
 group 度过 渡过
+group 过渡 过度
 group 报到 报道
 group 以至 以致
 group 分辨 分辩
@@ -39,6 +56,8 @@ group 品味 品位
 group 树立 竖立
 group 爆发 暴发
 group 不止 不只
+group 不力 不利
+group 不齿 不耻
 group 处世 处事
 group 出生 出身
 group 侦察 侦查
@@ -47,32 +66,220 @@ group 终止 中止
 group 阻击 狙击
 group 考查 考察
 group 利害 厉害
-group 唉呀 哎呀
+group 临近 邻近
+group 质疑 置疑
+group 预定 预订
+group 定金 订金
+group 原型 原形
+group 融化 熔化 溶化
+group 退化 蜕化
+group 伏法 服法
+group 扶养 抚养
+group 牟取 谋取
+group 本义 本意
+group 工夫 功夫
+group 沟通 勾通
+group 贯穿 贯串
+group 合龙 合拢
+group 会合 汇合
+group 会聚 汇聚
+group 会集 汇集
+group 混浊 浑浊
+group 记录 纪录
+group 纪事 记事
+group 界限 界线
+group 眷恋 眷念
+group 刻画 刻划
+group 苦楚 苦处
+group 连播 联播
+group 留恋 留连
+group 蔓延 曼延 漫延
+group 弥漫 迷漫
+group 摩擦 磨擦
+group 抹杀 抹煞
+group 那么 那末
+group 拟定 拟订
+group 年青 年轻
+group 凝练 凝炼
+group 期望 企望
+group 起程 启程
+group 申明 声明
+group 神志 神智
+group 实验 试验
+group 世故 事故
+group 受权 授权
+group 踏实 塌实
+group 提防 堤防
+group 题名 提名
+group 体形 体型
+group 通信 通讯
+group 统率 统帅
+group 委曲 委屈
+group 委靡 萎靡
+group 无暇 无瑕
+group 无庸 毋庸
+group 吸取 汲取
+group 鲜明 显明
+group 现实 现时
+group 泄露 泄漏
+group 心酸 辛酸
+group 形迹 行迹
+group 形式 形势
+group 醒悟 省悟
+group 修养 休养
+group 淹没 湮没
+group 义气 意气
+group 因素 因数
+group 姻缘 因缘
+group 隐蔽 荫蔽
+group 印象 影像
+group 蕴含 蕴涵
+group 震荡 振荡
+group 震动 振动
+group 钟情 衷情
+group 衷心 忠心
+group 主持 住持
+group 做法 作法
+group 作客 做客
+group 其它 其他
+group 哎呦 唉呦
+group 哎呀 唉呀
+group 包涵 包含
+group 查看 察看
+group 差使 差事
+group 长年 常年
+group 成才 成材
+group 成型 成形
+group 传颂 传诵
+group 醇厚 淳厚
+group 纯朴 淳朴
+group 词藻 辞藻
+group 篡改 窜改
+group 大义 大意
+group 担当 担纲
+group 淡薄 淡泊
+group 遁词 遁辞
+group 繁琐 烦琐
+group 妨碍 妨害
+group 风采 丰采
+group 肤浅 浮浅
+group 付与 赋予
+group 复员 复原
+group 富裕 富余
+group 个别 各别
+group 贯注 灌注
+group 国是 国事
+group 含义 涵义
+group 合意 合议
+group 涣然 焕然
+group 嫉妒 忌妒
+group 俭朴 简朴
+group 检查 检察
+group 交会 交汇
+group 骄气 娇气
+group 骄纵 娇纵
+group 接合 结合
+group 结余 节余
+group 今昔 今夕
+group 进见 晋见
+group 惊慌 惊惶
+group 精练 精炼
+group 景仰 敬仰
+group 聚集 聚积
+group 勘察 勘查
+group 口形 口型
+group 款待 宽待
+group 宽裕 宽余
+group 连贯 联贯
+group 联络 连络
+group 连绵 联绵
+group 流泻 流泄
+group 靡费 糜费
+group 面世 面市
+group 明理 明礼
+group 内涵 内含
+group 偶尔 偶而
+group 盘踞 盘据
+group 佩带 佩戴
+group 漂泊 飘泊
+group 漂浮 飘浮
+group 漂流 飘流
+group 期间 其间
+group 启用 起用
+group 情意 情义
+group 热衷 热中
+group 人才 人材
+group 申诉 申述
+group 审订 审定
+group 思念 思恋
+group 俗语 熟语
+group 推脱 推托
+group 推诿 推委
+group 退色 褪色
+group 同人 同仁
+group 透彻 透澈
+group 违背 违反
+group 唯一 惟一
+group 侮辱 污辱
+group 希奇 稀奇
+group 洗练 洗炼
+group 询问 寻问
+group 言词 言辞
+group 演绎 演义
+group 余晖 余辉
+group 糟蹋 糟塌
+group 召集 招集
+group 照应 照映
+group 自诩 自许
+group 终身 终生
+group 身份 身分
+group 标明 表明
+group 不禁 不仅
+group 部署 布置
+group 查访 察访
+group 出于 处于
+group 抵挡 抵制
+group 调换 掉换
+group 独力 独立
+group 遏制 遏止
+group 简洁 简捷
+group 缴纳 交纳
+group 接收 接受
+group 经心 精心
+group 蒙眬 朦胧
+group 情景 情境
+group 圣地 胜地
+group 熟悉 熟习
+group 损害 损坏
+group 体裁 题材
+group 凸显 突显
+group 响应 相应
+group 缘故 原故
+group 正规 正轨
+group 自负 自付
 
-# ---------- 定向：左边是常见错写，右边才是正确写法 ----------
-word 其它 => 其他
-word 按耐 => 按捺
-word 交待 => 交代
-word 一昧 => 一味
-word 绝定 => 决定
-word 决对 => 绝对
-word 竞然 => 竟然
-word 竟争 => 竞争
-word 迫不急待 => 迫不及待
-word 再接再励 => 再接再厉
-word 一如继往 => 一如既往
-word 按步就班 => 按部就班
-word 莫明其妙 => 莫名其妙
-word 不加思索 => 不假思索
-word 走头无路 => 走投无路
-word 甘败下风 => 甘拜下风
-word 穿流不息 => 川流不息
-word 一愁莫展 => 一筹莫展
-word 天翻地复 => 天翻地覆
-word 情不自尽 => 情不自禁
-word 直接了当 => 直截了当
-word 相形见拙 => 相形见绌
-word 唉呦 => 哎呦
+# ---------- 常用易混成语 ----------
+group 不负众望 不孚众望
+group 不以为然 不以为意
+group 不胫而走 不翼而飞
+group 无微不至 无所不至
+group 休戚相关 休戚与共
+group 望文生义 顾名思义
+group 耳濡目染 耳闻目睹
+group 钩心斗角 勾心斗角
+group 流言蜚语 流言飞语
+group 名副其实 名符其实
+group 小题大做 小题大作
+group 乘人之危 趁人之危
+
+# ---------- 以「的 / 地 / 得」结尾的短词（前面 0~4 个汉字，单字也算） ----------
+# 选区整段命中时给另外两种结尾，前面的词原样不变（候选里只把结尾那个字标绿）。
+regex ^([一-鿿]{0,4})的$ => $1地
+regex ^([一-鿿]{0,4})的$ => $1得
+regex ^([一-鿿]{0,4})地$ => $1的
+regex ^([一-鿿]{0,4})地$ => $1得
+regex ^([一-鿿]{0,4})得$ => $1的
+regex ^([一-鿿]{0,4})得$ => $1地
 
 # ---------- 成对符号：整段是「左符号 + 内容 + 右符号」时，给三条候选 ----------
 # “内容” / ‘内容’ / 内容（换成双引号、换成单引号、去掉两边）。

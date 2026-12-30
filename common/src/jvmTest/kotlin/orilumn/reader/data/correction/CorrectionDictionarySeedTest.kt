@@ -9,7 +9,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 纠错词典入库：两份随包文本合并去重后落到数据库，候选规则从数据库还原。
+ * 修订候选词典入库：随包易混字词表展开去重后落到数据库，候选规则从数据库还原；
+ * 旧版随包灌入的错别字词条在开库刷新时清掉，读者自定义来源保留。
  */
 class CorrectionDictionarySeedTest {
 
@@ -20,14 +21,15 @@ class CorrectionDictionarySeedTest {
     }
 
     @Test
-    fun `bundled and web dictionaries are merged without duplicates`() {
-        val entries = CorrectionDictionarySeed.mergedEntries()
+    fun `bundled confusable entries expand without duplicates`() {
+        val entries = CorrectionDictionarySeed.bundledEntries()
 
-        assertTrue(entries.any { it.kind == "word" && it.wrong == "按耐" && it.correct == "按捺" && it.source == "bundled" })
-        assertTrue(entries.any { it.kind == "word" && it.wrong == "爱带" && it.correct == "爱戴" && it.source == "web" })
+        assertTrue(entries.any { it.kind == "word" && it.wrong == "必须" && it.correct == "必需" && it.source == "bundled" })
+        assertTrue(entries.any { it.kind == "word" && it.wrong == "必需" && it.correct == "必须" && it.source == "bundled" })
+        assertTrue(entries.any { it.kind == "regex" && it.correct == "\$1得" && it.source == "bundled" })
+        assertTrue(entries.none { it.source == "web" })
         assertTrue(entries.any { it.kind == "bracket" && it.wrong == "“" && it.correct == "”" && it.source == "bundled" })
         assertTrue(entries.any { it.kind == "bracket" && it.wrong == "‘" && it.correct == "’" && it.source == "bundled" })
-        assertEquals(1, entries.count { it.wrong == "甘败下风" && it.correct == "甘拜下风" })
 
         val keys = entries.map { "${it.kind}\u0000${it.wrong}\u0000${it.correct}" }
         assertEquals(keys.size, keys.toSet().size)
@@ -43,7 +45,8 @@ class CorrectionDictionarySeedTest {
         assertEquals(count, db.correctionDictionaryCount())
 
         val rules = CorrectionDictionarySeed.rules(db)
-        assertTrue(rules.any { it.apply("爱带")?.value == "爱戴" })
+        assertTrue(rules.any { it.apply("必须")?.value == "必需" })
+        assertTrue(rules.any { it.apply("必需")?.value == "必须" })
         assertTrue(rules.any { it.apply("的")?.value == "地" })
         assertTrue(rules.any { it.apply("「你好」")?.value == "“你好”" })
         assertTrue(rules.any { it.apply("“你好”")?.value == "‘你好’" })
@@ -56,17 +59,25 @@ class CorrectionDictionarySeedTest {
     }
 
     @Test
-    fun `new seed entries are added to an already populated database`() {
+    fun `reseed refreshes bundled entries and drops retired web typo entries`() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OrilumnDb.Schema.create(driver)
         val db = LibraryDb(OrilumnDb(driver))
-        // 模拟老库：弯引号那两行是后来才加进随包表的。
+        // 模拟老库：旧版随包灌入的错别字词条，以及读者自己加的来源。
+        db.insertCorrectionDictionaryEntry("word", "爱带", "爱戴", "web", 99999)
+        db.insertCorrectionDictionaryEntry("word", "自定义", "自定意", "user", 99998)
+        // 旧版曾收过、现已删除的随包词条。
+        db.insertCorrectionDictionaryEntry("word", "甘败下风", "甘拜下风", "bundled", 99997)
+        // 模拟随包缺了弯引号行，刷新后要补回来。
         driver.execute(null, "DELETE FROM correction_dictionary WHERE wrong IN ('“', '‘');", 0)
-        assertFalse(db.correctionDictionaryEntries().any { it.wrong == "“" || it.wrong == "‘" })
 
         CorrectionDictionarySeed.ensureSeeded(db)
 
-        assertTrue(db.correctionDictionaryEntries().any { it.wrong == "“" && it.correct == "”" })
-        assertTrue(db.correctionDictionaryEntries().any { it.wrong == "‘" && it.correct == "’" })
+        val entries = db.correctionDictionaryEntries()
+        assertFalse(entries.any { it.source == "web" })
+        assertFalse(entries.any { it.wrong == "甘败下风" })
+        assertTrue(entries.any { it.wrong == "“" && it.correct == "”" })
+        assertTrue(entries.any { it.wrong == "‘" && it.correct == "’" })
+        assertTrue(entries.any { it.wrong == "自定义" && it.correct == "自定意" && it.source == "user" })
     }
 }

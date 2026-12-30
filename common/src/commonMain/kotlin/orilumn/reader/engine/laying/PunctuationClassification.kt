@@ -90,22 +90,43 @@ fun stackableQuestionExclamationCapFactor(precedingCount: Int): Float =
     if (precedingCount >= 2) 0f else 1f
 
 /**
- * 可参与相邻连排压缩的全角标点：全角开标点（`noBreakAfter` 且码点 ≥ U+3000，
+ * 可参与相邻连排压缩的全角标点：全角开标点（`noBreakAfter` 且码点 ≥ U+2000，
  * ASCII 开括号不算）或可挤压收尾类。固定半字宽、两字宽特殊符号、ASCII/代码
- * 符号、问号／叹号叠用（§5.1.2 专门规则）一律不算——W3C 的标点压缩针对
- * CJK 全角标点，不是英文标点。
+ * 符号一律不算——W3C 的标点压缩针对 CJK 全角标点，不是英文标点。
+ * 注意：本谓词只是**广义可调**，无条件紧排的判据另见 [isAlwaysTightAdjacentPair]。
  */
 fun isAdjustableFullwidthPunct(c: Char): Boolean =
     !isFixedHalfWidthPunctuation(c) &&
-        ((isOpenPunctuation(c) && c.code >= 0x3000) || SQUEEZABLE_CLOSING_PUNCT.indexOf(c) >= 0)
+        ((isOpenPunctuation(c) && c.code >= 0x2000) || SQUEEZABLE_CLOSING_PUNCT.indexOf(c) >= 0)
 
-/** [i] 是否是窗口 `[from, to)` 内的相邻标点对成员：`i` 与 `i+1` 都在窗口内、
- * 都是可调整全角标点，且都不是问号／叹号叠用成员。窗口外（跨行切开）的对
- * 不算——断行侧与绘制侧窗口不同时，两侧必须用同一个窗口判据。 */
-fun isAdjacentPunctPairMember(text: CharSequence, i: Int, from: Int, to: Int): Boolean =
+/** 点号（句读标点）：`。、，．：；？！`。只有点号能作无条件紧排的**前一槽**。 */
+fun isPointPunctuation(c: Char): Boolean = c in "。，、．：；！？"
+
+/** 全角开标点（显式名单）：前引号、前括号、前方头括号、前书名号等。
+ * 排除 `’`（右单引号，属闭标点）与固定半字宽 `／`；ASCII 开括号不算。 */
+fun isOpeningFullwidthPunctuation(c: Char): Boolean = c in "“‘（【『「〈《〔［｛｢"
+
+/**
+ * 闭括号/闭引号（显式名单）：`）］｝〕〉》」』】”’`，不含点号。
+ */
+fun isClosingBracketOrQuote(c: Char): Boolean = c in "）］｝〕〉》」』】”’"
+
+/**
+ * **常态紧排**的相邻对（括号/引号的**内侧**点号），默认就贴紧，不等齐行/空间不足：
+ * - 开标点紧接点号（`“，`、`（，`、`《！`…）：点号在括号/引号**内侧**；
+ * - 点号紧接闭括号/闭引号（`。”`、`。》`、`！）`…）：点号在括号/引号**内侧**。
+ *
+ * **外侧**（点号在括号/引号之外：`， “`、`。 （`、`” 。`、`”！`、`”？`…）
+ * 不无条件紧排——外侧与文字之间的空隙保留，只在齐行/空间不足时走既有
+ * 比例化收尾类应急挤压（`PunctuationSqueeze.widths`）。点号＋点号亦只应急。
+ * 开标点＋开标点（`（（`、`【【`、`《〈`）、闭括号＋开标点（`”（`、`）《`）、
+ * 开标点＋闭标点（`（）`）永远不挤压。
+ * [i] 须在窗口 `[from, to)` 内且 `i+1` 也在窗口内——跨行切开的对不算，
+ * 两侧必须用同一个窗口判据。 */
+fun isAlwaysTightAdjacentPair(text: CharSequence, i: Int, from: Int, to: Int): Boolean =
     i >= from && i + 1 < to && i + 1 < text.length &&
-        isAdjustableFullwidthPunct(text[i]) && isAdjustableFullwidthPunct(text[i + 1]) &&
-        !isStackableQuestionExclamation(text[i]) && !isStackableQuestionExclamation(text[i + 1])
+        ((isOpeningFullwidthPunctuation(text[i]) && isPointPunctuation(text[i + 1])) ||
+            (isPointPunctuation(text[i]) && isClosingBracketOrQuote(text[i + 1])))
 
 /**
  * 相邻标点对的**单槽目标挤压**（em）：合计目标 `targetEm` 时，两槽各收

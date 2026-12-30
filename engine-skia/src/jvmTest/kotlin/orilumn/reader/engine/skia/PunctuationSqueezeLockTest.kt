@@ -651,22 +651,36 @@ class PunctuationSqueezeLockTest {
     // ================================================================
 
     /**
-     * **相邻全角标点对合计收到 1em**：每槽至多 0.5em、受 headroom 封顶；
-     * 开关关闭（`targetEm = 0`）全 0；跨行切开的对与 `？！` 叠用不算。
+     * **括号/引号内侧点号常态紧排**：合计收到 1em，每槽至多 0.5em、受 headroom 封顶；
+     * 开关关闭（`targetEm = 0`）全 0；外侧点号、点号＋点号、开＋开不算。
      * 落位侧逐槽窄化量必须等于独立复算的 `adjacentWidths`（量画同源、只减不增）。
      */
     @Test
-    fun `adjacent fullwidth punct pairs squeeze to one em total`() {
-        val text = "中文（（中文））中文"
+    fun `inner-side points of brackets squeeze to one em total`() {
+        val text = "中文“，中文《！中文"
         val whole = m.advances(text, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
         val got = PunctuationSqueeze.adjacentWidths(
             text, 0, text.length, whole, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
         )
-        assertTrue("开括号对应被挤：${got.contentToString()}", got[2] > 0f && got[3] > 0f)
-        assertTrue("闭括号对应被挤：${got.contentToString()}", got[6] > 0f && got[7] > 0f)
+        assertTrue("`“，` 应被挤：${got.contentToString()}", got[2] > 0f && got[3] > 0f)
+        assertTrue("`《！` 应被挤：${got.contentToString()}", got[6] > 0f && got[7] > 0f)
         assertTrue("每槽不得超过 0.5em（${0.5f * fs}px）", got.all { it <= 0.5f * fs + 1e-4f })
-        assertTrue("开括号对合计不得超过 1em", got[2] + got[3] <= fs + 1e-4f)
-        assertTrue("闭括号对合计不得超过 1em", got[6] + got[7] <= fs + 1e-4f)
+        assertTrue("`“，` 合计不得超过 1em", got[2] + got[3] <= fs + 1e-4f)
+        assertTrue("`《！` 合计不得超过 1em", got[6] + got[7] <= fs + 1e-4f)
+        // 点号＋闭标点（内侧）：`。”`、`！）` 同样无条件紧排；`”！`（外侧）不得无条件紧排
+        val closeText = "中文。”中文！）中文"
+        val closeAdv = m.advances(closeText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val closeGot = PunctuationSqueeze.adjacentWidths(
+            closeText, 0, closeText.length, closeAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+        )
+        assertTrue("`。”` 应被挤：${closeGot.contentToString()}", closeGot[2] > 0f && closeGot[3] > 0f)
+        assertTrue("`！）` 应被挤：${closeGot.contentToString()}", closeGot[6] > 0f && closeGot[7] > 0f)
+        val outerText = "中文”！中文"
+        val outerAdv = m.advances(outerText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val outer = PunctuationSqueeze.adjacentWidths(
+            outerText, 0, outerText.length, outerAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+        )
+        assertTrue("外侧 `”！` 不得无条件紧排", outer.all { it == 0f })
         // 开关关闭：全 0
         val off = PunctuationSqueeze.adjacentWidths(
             text, 0, text.length, whole, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 0f,
@@ -678,13 +692,28 @@ class PunctuationSqueezeLockTest {
             text, 3, text.length, local, 3, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
         )
         assertEquals("切开后的首槽（对的后半）不得挤", 0f, cut[0])
-        // `？！` 叠用不进相邻对
+        // 点号＋点号（`？！`）不得无条件紧排（只走应急比例挤压）
         val stackText = "中文？！中文"
         val stackAdv = m.advances(stackText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
         val stack = PunctuationSqueeze.adjacentWidths(
             stackText, 0, stackText.length, stackAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
         )
-        assertTrue("`？！` 不得走相邻对", stack.all { it == 0f })
+        assertTrue("`？！` 不得走无条件紧排", stack.all { it == 0f })
+        // 单字 `？` 接开标点是外侧：不得无条件紧排（只走应急比例挤压）
+        val qText = "中文？“中文"
+        val qAdv = m.advances(qText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val qGot = PunctuationSqueeze.adjacentWidths(
+            qText, 0, qText.length, qAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+        )
+        assertTrue("外侧 `？“` 不得无条件紧排", qGot.all { it == 0f })
+        // 开＋开、闭＋开、开＋闭永远不挤
+        for (neverText in listOf("中文（（中文", "中文”（中文", "中文（）中文")) {
+            val neverAdv = m.advances(neverText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+            val never = PunctuationSqueeze.adjacentWidths(
+                neverText, 0, neverText.length, neverAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+            )
+            assertTrue("永远不挤的对不得走无条件紧排：$neverText", never.all { it == 0f })
+        }
         // 落位侧逐槽窄化量 == 独立复算的 adjacentWidths（maxEm = 0、ratio = 0 隔离比例挤压）
         val shrunk = shrinkPerSlot(text, text.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 1.0f)
         for (k in text.indices) {
@@ -695,6 +724,49 @@ class PunctuationSqueezeLockTest {
             "相邻对只减不增：可见右缘不得变大",
             alignLeft(text, text.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 1.0f).visibleRight <=
                 alignLeft(text, text.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 0f).visibleRight,
+        )
+    }
+
+    // ================================================================
+    // 锁 10：`？！` 叠用 run 无条件压缩（GB/T §5.1.2，应条款）
+    // ================================================================
+
+    /**
+     * **两个占一字、三个占二字**：run 前两槽各至多 0.5em、第三及以后 0，
+     * 合计 ≤ 1em；单字 `？` 不算 run。无条件施加（不随相邻标点开关、不等
+     * 比例 `squeezeRatio`）——落位侧可见右缘必须等于自然宽减去 run 挤压量。
+     */
+    @Test
+    fun `question exclamation runs squeeze unconditionally`() {
+        val text = "中文！！？！中文"
+        val whole = m.advances(text, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val run = PunctuationSqueeze.stackableRunWidths(
+            text, 0, text.length, whole, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(),
+        )
+        assertTrue("run 前两槽应被挤：${run.contentToString()}", run[2] > 0f && run[3] > 0f)
+        assertEquals("run 第三槽必须为 0", 0f, run[4])
+        assertEquals("run 第四槽必须为 0", 0f, run[5])
+        assertTrue("run 合计挤压不得超过 1em", run[2] + run[3] + run[4] + run[5] <= fs + 1e-4f)
+        // 两个叠用：两槽都挤
+        val twoText = "中文？！中文"
+        val twoAdv = m.advances(twoText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val two = PunctuationSqueeze.stackableRunWidths(
+            twoText, 0, twoText.length, twoAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(),
+        )
+        assertTrue("`？！` 两槽都应被挤：${two.contentToString()}", two[2] > 0f && two[3] > 0f)
+        // 单字 `？` 不算 run
+        val singleText = "中文？中文"
+        val singleAdv = m.advances(singleText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val single = PunctuationSqueeze.stackableRunWidths(
+            singleText, 0, singleText.length, singleAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(),
+        )
+        assertTrue("单字 `？` 不得走 run 无条件挤压", single.all { it == 0f })
+        // 落位侧：maxEm = 0、ratio = 0 时 run 仍无条件施加（可见右缘 = 自然宽 − run 量）
+        val p = alignLeft(twoText, twoText.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 0f)
+        val natural = twoAdv.sum()
+        assertEquals(
+            "run 无条件施加：可见右缘必须等于自然宽减去 run 挤压量",
+            natural - (two[2] + two[3]), p.visibleRight, 0.001f,
         )
     }
 

@@ -95,20 +95,55 @@ class PunctuationClassificationTest {
     @Test
     fun `adjacent punct only counts fullwidth pairs, not fixed half width or ascii`() {
         assertTrue("全角开括号可参与", isAdjustableFullwidthPunct('（'))
+        assertTrue("前引号 `“` 可参与（码点 ≥ U+2000）", isAdjustableFullwidthPunct('“'))
+        assertTrue("前单引号 `‘` 可参与（码点 ≥ U+2000）", isAdjustableFullwidthPunct('‘'))
         assertTrue("全角收尾标点可参与", isAdjustableFullwidthPunct('，'))
         assertFalse("固定半字宽 `／` 不参与", isAdjustableFullwidthPunct('／'))
         assertFalse("固定半字宽 `·` 不参与", isAdjustableFullwidthPunct('·'))
         assertFalse("ASCII 开括号不参与", isAdjustableFullwidthPunct('('))
         assertFalse("ASCII 收尾不参与", isAdjustableFullwidthPunct(','))
-        // `？` 本身在收尾类里，但相邻对判据另以叠用成员排除（见 isAdjacentPunctPairMember）
-        assertTrue("`？` 在收尾类（相邻对另行排除叠用成员）", isAdjustableFullwidthPunct('？'))
-        assertTrue("`？` 叠用成员单独排除", !isStackableQuestionExclamation('，') && isStackableQuestionExclamation('！'))
-        val text = "中文（（中文））中文"
-        assertTrue("同窗口内开括号对是相邻对", isAdjacentPunctPairMember(text, 2, 0, text.length))
-        assertTrue("同窗口内闭括号对是相邻对", isAdjacentPunctPairMember(text, 6, 0, text.length))
+    }
+
+    @Test
+    fun `always-tight pairs are only inner-side points of brackets`() {
+        // 内侧：开标点＋点号、点号＋闭标点（常态紧排）
+        val tight = listOf(
+            Pair('\u201C', '，'), Pair('\u201C', '。'), Pair('（', '，'), Pair('《', '！'),
+            Pair('。', '\u201D'), Pair('。', '》'), Pair('！', '）'), Pair('，', '】'),
+            Pair('，', '\u2019'), Pair('、', '”'),
+        )
+        for ((a, b) in tight) {
+            assertTrue("内侧点号应紧排：$a$b", isAlwaysTightAdjacentPair("中文${a}${b}中文", 2, 0, 6))
+        }
+        // 外侧：点号＋开标点、闭标点＋点号（只应急，不无条件紧排）
+        val outer = listOf(
+            Pair('。', '\u201C'), Pair('。', '（'), Pair('，', '\u201C'), Pair('，', '（'),
+            Pair('、', '【'), Pair('；', '《'), Pair('：', '〈'), Pair('？', '\u201C'),
+            Pair('？', '（'), Pair('！', '\u201C'), Pair('！', '《'),
+            Pair('\u201D', '。'), Pair('\u201D', '！'), Pair('\u201D', '？'), Pair('\u201D', '、'),
+        )
+        for ((a, b) in outer) {
+            assertFalse("外侧点号不得无条件紧排：$a$b", isAlwaysTightAdjacentPair("中文${a}${b}中文", 2, 0, 6))
+        }
+        // 点号＋点号（只应急）
+        val emergency = listOf(
+            Pair('，', '。'), Pair('，', '？'), Pair('，', '！'), Pair('；', '，'),
+            Pair('：', '，'), Pair('。', '？'), Pair('。', '！'), Pair('？', '！'),
+        )
+        for ((a, b) in emergency) {
+            assertFalse("点号＋点号不得无条件紧排：$a$b", isAlwaysTightAdjacentPair("中文${a}${b}中文", 2, 0, 6))
+        }
+        // 永远不挤：开＋开、闭＋开、开＋闭
+        val never = listOf(
+            Pair('（', '（'), Pair('【', '【'), Pair('《', '〈'),
+            Pair('\u201D', '（'), Pair(')', '《'), Pair('】', '\u201C'),
+            Pair('（', '）'), Pair('“', '”'),
+        )
+        for ((a, b) in never) {
+            assertFalse("永远不挤的对：$a$b", isAlwaysTightAdjacentPair("中文${a}${b}中文", 2, 0, 6))
+        }
         // 窗口切开：对的一半在窗口外 ⇒ 不算（两侧必须用同一窗口判据）
-        assertFalse("窗口切开的对不算", isAdjacentPunctPairMember(text, 2, 3, text.length))
-        assertFalse("`？！` 不算相邻对", isAdjacentPunctPairMember("中文？！中文", 2, 0, 6))
+        assertFalse("窗口切开的对不算", isAlwaysTightAdjacentPair("中文“，中文", 2, 3, 6))
     }
 
     @Test

@@ -254,8 +254,18 @@ internal class LineAligner(
             tag, families, weight, italic, monospace, fontRuns, adjacentPunctTargetEm,
         )
         for (k in 0 until n) if (adjacent[k] != 0f) squeeze[k] = 0f
+        // `？！` 叠用 run：GB/T §5.1.2 无条件执行（两个占一字、三个占二字），
+        // 不随相邻标点开关；已施加的槽不再走比例挤压（与相邻对同理）。
+        val stackRun = PunctuationSqueeze.stackableRunWidths(
+            text, start, endExcl, adv, start, measurer, fontSizePx, letterSpacingEm,
+            tag, families, weight, italic, monospace, fontRuns,
+        )
+        for (k in 0 until n) if (stackRun[k] != 0f) squeeze[k] = 0f
+        // 重叠槽（如 `！！“` 的第二个 `！`）只算一次：相邻对优先，run 让位。
+        for (k in 0 until n) if (adjacent[k] != 0f) stackRun[k] = 0f
         for (k in 0 until n) if (squeeze[k] != 0f) adv[k] -= PunctuationSqueeze.slotSqueeze(squeeze[k], squeezeRatio)
         for (k in 0 until n) if (adjacent[k] != 0f) adv[k] -= adjacent[k]
+        for (k in 0 until n) if (stackRun[k] != 0f) adv[k] -= stackRun[k]
 
         // 尾随文档空白：计入 range、画（无墨无害）、但**不计入可见宽度**。
         var visEnd = endExcl

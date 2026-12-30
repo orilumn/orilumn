@@ -124,9 +124,11 @@ class KinsokuRules(
          * **按语言选择规则是将来才做的事**（多语言口子，见方案 §0.2）：本轮不加选择逻辑，
          * 选择点留在 [isBreakOpportunity] 里读 `KinsokuRules.ZH_EN` 这一处，不散进判定内部。
          */
+        // 标点压缩已定案（2026-12-30）：§5.1.7 `·`（U+00B7）补入 `noBreakBefore`（现有表只有 `・` U+30FB，
+        // 两个码点不可混写）；§5.1.9 全角 `／`（U+FF0F）两头禁则。ASCII `/` 仍只在 `breakAfter`。
         val ZH_EN: KinsokuRules = KinsokuRules(
-            noBreakBefore = ")]}!?,.:;/、。，．：；！？）】』」〉》〕］｝｣-‐‑–—・…‥ゝゞ々”‘’〞%℃",
-            noBreakAfter = "([{\"“‘’（【『「〈《〔［｛｢",
+            noBreakBefore = ")]}!?,.:;/、。，．：；！？）】』」〉》〕］｝｣-‐‑–—・…‥ゝゞ々”‘’〞%℃·／",
+            noBreakAfter = "([{\"“‘’（【『「〈《〔［｛｢／",
             breakAfter = "-‐‑…‥—–/”]",
         )
 

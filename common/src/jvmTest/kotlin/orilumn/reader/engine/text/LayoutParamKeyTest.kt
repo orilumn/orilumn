@@ -69,6 +69,15 @@ class LayoutParamKeyTest {
     }
 
     @Test
+    fun `adjacent punctuation switch changes the param hash`() {
+        // 绘制侧无条件收窄进键以重烤栅格：切换开关后旧栅格仍是未压缩落位，必须换键。
+        val on = hash(ReaderSettings.DEFAULT)
+        val off = hash(ReaderSettings.DEFAULT.copy(adjacentPunctSingleWidth = false))
+        assertNotEquals(on, off)
+        assertEquals(on, hash(ReaderSettings.DEFAULT.copy(adjacentPunctSingleWidth = true)))
+    }
+
+    @Test
     fun `generic family slots change the param hash`() {
         // 衬线/无衬线替换改的是族栈（取面与度量都变）；代码槽的族同样改族栈 ⇒ 都必须换键。
         val base = hash(ReaderSettings.DEFAULT)
@@ -140,8 +149,8 @@ class LayoutParamKeyTest {
         // 2026-10-06：`2078022158` → **`1533737463**。`paragraphSpacingPx` 退役（段间距即疏密），
         // 喂入流少 4 字节；老磁盘表对不上新键，一次性重建（与 2026-10-03 混排字距改口径同理）。
         assertEquals(
-            "cjkLatinSpacingEm = 0 的喂入流（四个 0x00 + 主题名 + 通用族两槽）必须逐字节等于金标准 3738849792",
-            3738849792L,
+            "cjkLatinSpacingEm = 0 的喂入流（四个 0x00 + 主题名 + 通用族两槽 + 相邻标点开关）必须逐字节等于金标准 600295186",
+            600295186L,
             base.hash() and 0xFFFFFFFFL,
         )
         assertEquals(
@@ -159,9 +168,9 @@ class LayoutParamKeyTest {
         // 「条件喂但喂在中间」同样满足「非 0 换键」，却会让后续字段整体左移 4 字节、
         // 与另一种键取值撞流（歧义）。钉死字节流就同时钉死了值与位置。
         assertEquals(
-            "非 0 侧的喂入流（末尾追加 4 字节）必须逐字节等于金标准 31020358；" +
+            "非 0 侧的喂入流（末尾追加 4 字节 + 相邻标点开关）必须逐字节等于金标准 2780187376；" +
                 "条件喂与非 0 无条件喂对非 0 键必须产出同一条流",
-            31020358L,
+            2780187376L,
             gap.hash() and 0xFFFFFFFFL,
         )
         // 位置敏感：与别的字段**同值**也必须换键（否则两个版面共用一份表）。
@@ -207,8 +216,8 @@ class LayoutParamKeyTest {
             useOriginalStyle = false, contentW = 1080, contentH = 1920, userCssHash = 123456789,
         )
         assertEquals(
-            "paramHash 必须等于当前喂入序的金标准（3735633499）",
-            3735633499L,
+            "paramHash 必须等于当前喂入序的金标准（2048153536，含相邻标点开关）",
+            2048153536L,
             base.hash() and 0xFFFFFFFFL,
         )
         assertEquals(
@@ -267,6 +276,13 @@ class LayoutParamKeyTest {
         k.layoutTheme.feed()
         // 通用族替换（衬线/无衬线 → 读者族）：改族栈 ⇒ 改取面与度量。
         k.fontSerif.feed(); k.fontSans.feed()
+        // 相邻标点压缩开关（新字段追加在末尾）：无条件喂 1/0。
+        (if (k.adjacentPunctSingleWidth) 1L else 0L).let { v ->
+            j.update(((v shr 24) and 0xFF).toInt())
+            j.update(((v shr 16) and 0xFF).toInt())
+            j.update(((v shr 8) and 0xFF).toInt())
+            j.update((v and 0xFF).toInt())
+        }
         return j.value
     }
 }

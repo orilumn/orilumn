@@ -1,0 +1,127 @@
+package orilumn.reader.engine.laying
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * P1 字符分类 + P2 纯契约锁（排版层·下，纯逻辑）。
+ * 期望值硬编码：若从分类表反推期望，本测试恒真。
+ */
+class PunctuationClassificationTest {
+
+    @Test
+    fun `middle dot code points are distinct`() {
+        assertTrue("`·` U+00B7 是中点号", isMiddleDot('·'))
+        assertTrue("`・` U+30FB 是中点号", isMiddleDot('・'))
+        assertTrue("`·` U+00B7 与 `・` U+30FB 码点不同", '·' != '・')
+        assertTrue("`·` 是固定半字宽", isFixedHalfWidthPunctuation('·'))
+        assertFalse("`・` 不是固定半字宽（只有 `·` 与 `／`）", isFixedHalfWidthPunctuation('・'))
+        assertTrue("`·` 在 noBreakBefore", KinsokuRules.ZH_EN.noBreakBefore.indexOf('·') >= 0)
+        assertTrue("`・` 仍在 noBreakBefore", KinsokuRules.ZH_EN.noBreakBefore.indexOf('・') >= 0)
+    }
+
+    @Test
+    fun `fullwidth slash has both-side bans, ascii slash does not`() {
+        assertTrue("`／` U+FF0F 是固定半字宽", isFixedHalfWidthPunctuation('／'))
+        assertTrue("`／` 在 noBreakBefore", KinsokuRules.ZH_EN.noBreakBefore.indexOf('／') >= 0)
+        assertTrue("`／` 在 noBreakAfter", KinsokuRules.ZH_EN.noBreakAfter.indexOf('／') >= 0)
+        assertFalse("`／` 不在 breakAfter", KinsokuRules.ZH_EN.breakAfter.indexOf('／') >= 0)
+        assertFalse("ASCII `/` 不是固定半字宽", isFixedHalfWidthPunctuation('/'))
+        assertTrue("ASCII `/` 仍在 breakAfter", KinsokuRules.ZH_EN.breakAfter.indexOf('/') >= 0)
+        assertFalse("`／` 落行首禁断", isBreakOpportunity("填／", 1))
+        assertFalse("`／` 落行尾禁断", isBreakOpportunity("／填", 1))
+        assertFalse("`·` 落行首禁断", isBreakOpportunity("填·", 1))
+    }
+
+    @Test
+    fun `tilde stays untouched`() {
+        assertFalse("`～` U+FF5E 不在任何禁则表", KinsokuRules.ZH_EN.noBreakBefore.indexOf('～') >= 0 ||
+            KinsokuRules.ZH_EN.noBreakAfter.indexOf('～') >= 0 || KinsokuRules.ZH_EN.breakAfter.indexOf('～') >= 0)
+        assertEquals(PunctuationKind.NONE, punctuationKindOf('～'))
+    }
+
+    @Test
+    fun `kind matrix`() {
+        assertEquals(PunctuationKind.OPEN, punctuationKindOf('（'))
+        assertEquals(PunctuationKind.CLOSE, punctuationKindOf('）'))
+        assertEquals(PunctuationKind.CLOSE, punctuationKindOf('。'))
+        assertEquals(PunctuationKind.TWO_EM_SPECIAL, punctuationKindOf('—'))
+        assertEquals(PunctuationKind.TWO_EM_SPECIAL, punctuationKindOf('…'))
+        assertEquals(PunctuationKind.FIXED_HALF_WIDTH, punctuationKindOf('／'))
+        assertEquals(PunctuationKind.ASCII_OR_CODE, punctuationKindOf('/'))
+        assertEquals(PunctuationKind.ASCII_OR_CODE, punctuationKindOf('!'))
+        assertEquals(PunctuationKind.NONE, punctuationKindOf('中'))
+        assertEquals(PunctuationKind.NONE, punctuationKindOf('a'))
+        // `‘`/`’` 两侧都粘：单一类别按 OPEN 归类，但两侧谓词都为真
+        assertTrue("`‘` 是开标点", isOpenPunctuation('‘'))
+        assertTrue("`‘` 也是闭标点", isClosingPunctuation('‘'))
+        assertTrue("`。` 是闭标点", isClosingPunctuation('。'))
+        assertFalse("`。` 不是开标点", isOpenPunctuation('。'))
+    }
+
+    @Test
+    fun `question exclamation run counts over the whole text`() {
+        val text = "中文！！？！中文"
+        assertEquals(0, questionExclamationPrecedingCount(text, 2))
+        assertEquals(1, questionExclamationPrecedingCount(text, 3))
+        assertEquals(2, questionExclamationPrecedingCount(text, 4))
+        assertEquals(3, questionExclamationPrecedingCount(text, 5))
+        assertEquals(0, questionExclamationPrecedingCount(text, 0))
+        assertTrue("`？` 是叠用成员", isStackableQuestionExclamation('？'))
+        assertTrue("`！` 是叠用成员", isStackableQuestionExclamation('！'))
+        assertFalse("`。` 不是叠用成员", isStackableQuestionExclamation('。'))
+    }
+
+    @Test
+    fun `stacked run cap factor keeps first two and zeroes the rest`() {
+        assertEquals(1f, stackableQuestionExclamationCapFactor(0))
+        assertEquals(1f, stackableQuestionExclamationCapFactor(1))
+        assertEquals(0f, stackableQuestionExclamationCapFactor(2))
+        assertEquals(0f, stackableQuestionExclamationCapFactor(3))
+        assertEquals(0f, stackableQuestionExclamationCapFactor(10))
+    }
+
+    @Test
+    fun `adjacent punct per-slot target is half the total squeeze`() {
+        assertEquals(0.5f, adjacentPairPerSlotEm(1.0f))
+        assertEquals(0.25f, adjacentPairPerSlotEm(1.5f))
+        assertEquals(0f, adjacentPairPerSlotEm(0f))
+        assertEquals(0f, adjacentPairPerSlotEm(2f))
+        assertEquals(0f, adjacentPairPerSlotEm(-1f))
+    }
+
+    @Test
+    fun `adjacent punct only counts fullwidth pairs, not fixed half width or ascii`() {
+        assertTrue("全角开括号可参与", isAdjustableFullwidthPunct('（'))
+        assertTrue("全角收尾标点可参与", isAdjustableFullwidthPunct('，'))
+        assertFalse("固定半字宽 `／` 不参与", isAdjustableFullwidthPunct('／'))
+        assertFalse("固定半字宽 `·` 不参与", isAdjustableFullwidthPunct('·'))
+        assertFalse("ASCII 开括号不参与", isAdjustableFullwidthPunct('('))
+        assertFalse("ASCII 收尾不参与", isAdjustableFullwidthPunct(','))
+        // `？` 本身在收尾类里，但相邻对判据另以叠用成员排除（见 isAdjacentPunctPairMember）
+        assertTrue("`？` 在收尾类（相邻对另行排除叠用成员）", isAdjustableFullwidthPunct('？'))
+        assertTrue("`？` 叠用成员单独排除", !isStackableQuestionExclamation('，') && isStackableQuestionExclamation('！'))
+        val text = "中文（（中文））中文"
+        assertTrue("同窗口内开括号对是相邻对", isAdjacentPunctPairMember(text, 2, 0, text.length))
+        assertTrue("同窗口内闭括号对是相邻对", isAdjacentPunctPairMember(text, 6, 0, text.length))
+        // 窗口切开：对的一半在窗口外 ⇒ 不算（两侧必须用同一窗口判据）
+        assertFalse("窗口切开的对不算", isAdjacentPunctPairMember(text, 2, 3, text.length))
+        assertFalse("`？！` 不算相邻对", isAdjacentPunctPairMember("中文？！中文", 2, 0, 6))
+    }
+
+    @Test
+    fun `P2 contract applies ratio per slot and preserves zero`() {
+        assertEquals(0f, adjustmentApplied(20f, 0f))
+        assertEquals(10f, adjustmentApplied(20f, 0.5f))
+        assertEquals(20f, adjustmentApplied(20f, 1f))
+        val kinds = listOf(PunctuationKind.CLOSE, PunctuationKind.CLOSE, PunctuationKind.NONE)
+        val adjustments = adjustmentsForCaps(floatArrayOf(20f, 0f, 10f), kinds, 0.5f, baseIndex = 5)
+        assertEquals(2, adjustments.size)
+        assertEquals(PunctuationAdjustment(5, PunctuationKind.CLOSE, 20f, 10f), adjustments[0])
+        assertEquals(PunctuationAdjustment(7, PunctuationKind.NONE, 10f, 5f), adjustments[1])
+        assertEquals(15f, totalAppliedPx(adjustments))
+        assertTrue("空调整总量为 0", totalAppliedPx(emptyList()) == 0f)
+    }
+}

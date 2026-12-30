@@ -199,6 +199,11 @@ data class DrawLine(
      */
     val cjkLatinSpacingEm: Float = 0f,
     /**
+     * 相邻标点对的合计目标宽度（em）：`1.0` = 收到单字宽度（开关默认打开），
+     * `0` = 不压缩（开关关闭）。绘制侧无条件施加（只减不增）；断行侧不预留。
+     */
+    val adjacentPunctTargetEm: Float = 1.0f,
+    /**
      * E11：本行内容所受的**祖先链 `overflow` 裁剪**（null = 不裁），与 [yTop] 同一坐标系。
      *
      * 渲染层按行 `save/clipRect/restore`（X 相对内容区原点，与 [xLeft] 同口径）。行切片/离屏换算
@@ -2534,6 +2539,7 @@ internal fun linePlacement(
     inlineBoxRuns = line.inlineBoxRuns,
     // 行首全角空格：排版层随行下发的判定（现代/传统开、原书关），与断行侧同一个值。
     ignoreLeadingFullWidthSpace = line.ignoreLeadingFullWidthSpace,
+    adjacentPunctTargetEm = line.adjacentPunctTargetEm,
 )
 
 

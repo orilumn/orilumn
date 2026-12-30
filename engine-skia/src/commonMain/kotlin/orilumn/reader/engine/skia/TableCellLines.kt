@@ -65,13 +65,15 @@ object TableCellLines {
         density: Float = 1f,
         /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
+        /** 相邻标点压缩开关（默认打开 ⇒ 合计 1em；关闭 ⇒ 不压缩）。 */
+        adjacentPunctSingleWidth: Boolean = true,
     ): CellWindow {
         val lines = ArrayList<DrawLine>()
         val borders = ArrayList<PageBackground>()
         val images = ArrayList<PageImage>()
         var acc = 0
         for (cell in table.cells) {
-            acc = emitCell(cell, rowTop, rowTop + rowHeight.coerceAtLeast(1), rowCharBase + acc, table.emptyCellsHide, styleOf, fallback, letterSpacingEm, inkColor, lines, borders, images, imageLoader, chapterHref, acc, cjkLatinSpacingEm, density, ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace)
+            acc = emitCell(cell, rowTop, rowTop + rowHeight.coerceAtLeast(1), rowCharBase + acc, table.emptyCellsHide, styleOf, fallback, letterSpacingEm, inkColor, lines, borders, images, imageLoader, chapterHref, acc, cjkLatinSpacingEm, density, ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace, adjacentPunctSingleWidth = adjacentPunctSingleWidth)
         }
         return CellWindow(lines, borders, images)
     }
@@ -93,6 +95,8 @@ object TableCellLines {
         density: Float = 1f,
         /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
+        /** 相邻标点压缩开关（默认打开 ⇒ 合计 1em；关闭 ⇒ 不压缩）。 */
+        adjacentPunctSingleWidth: Boolean = true,
     ): TableWindow {
         val byLine = HashMap<Int, List<DrawLine>>()
         val borders = ArrayList<PageBackground>()
@@ -112,7 +116,7 @@ object TableCellLines {
                     // E12：跨行格底取**所跨末行**自己的偏移（`tr{position:relative}` 时不串行）。
                     val spanBottom = frames[spanLast].rowTop + frames[spanLast].offY +
                         frames[spanLast].rowHeight.coerceAtLeast(1)
-                    acc = emitCell(cell, f.rowTop + f.offY, spanBottom, f.rowCharBase + acc, f.table.emptyCellsHide, styleOf, f.fallbackStyle, letterSpacingEm, inkColor, lines, borders, frameImages, imageLoader, chapterHref, acc, cjkLatinSpacingEm, density, f.clip, f.offX, ignoreLeadingFullWidthSpace)
+                    acc = emitCell(cell, f.rowTop + f.offY, spanBottom, f.rowCharBase + acc, f.table.emptyCellsHide, styleOf, f.fallbackStyle, letterSpacingEm, inkColor, lines, borders, frameImages, imageLoader, chapterHref, acc, cjkLatinSpacingEm, density, f.clip, f.offX, ignoreLeadingFullWidthSpace, adjacentPunctSingleWidth)
                 }
                 if (lines.isNotEmpty()) byLine[f.lineIdx] = lines
                 if (frameImages.isNotEmpty()) imagesByLine[f.lineIdx] = frameImages
@@ -202,6 +206,8 @@ object TableCellLines {
         offX: Int = 0,
         /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
+        /** 相邻标点压缩开关（默认打开 ⇒ 合计 1em；关闭 ⇒ 不压缩）。 */
+        adjacentPunctSingleWidth: Boolean = true,
     ): Int {
         val blocks = cell.blocks
         if (blocks.isEmpty()) return acc
@@ -314,6 +320,7 @@ object TableCellLines {
                         clip = clip,
                         // 行首全角空格零宽：与断行侧（shapeGeometry）同一个排版策略。
                         ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
+                        adjacentPunctTargetEm = if (adjacentPunctSingleWidth) 1.0f else 0f,
                     ),
                 )
             }

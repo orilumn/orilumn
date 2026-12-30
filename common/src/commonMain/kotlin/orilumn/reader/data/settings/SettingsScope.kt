@@ -72,7 +72,7 @@ object SettingsScope {
         // 首行缩进（`null` = 没配 = 不声明；`0` = 明确不缩进；N = N em）。
         "firstLineIndent",
         // 段间距 / 疏密 / 字距 / 混排字距。
-        "paragraphSpacing", "paragraphGap", "letterSpacing", "cjkLatinSpacing",
+        "paragraphSpacing", "paragraphGap", "letterSpacing", "cjkLatinSpacing", "adjacentPunctSingleWidth",
         // 页边距四向。
         "marginTop", "marginBottom", "marginLeft", "marginRight",
         // 字体族两槽与正文 / 标题的按槽字重锚点（按书私有；三个全局字体槽见 GLOBAL，只挑字族）。
@@ -125,6 +125,7 @@ fun ReaderSettings.onlyGlobal(): ReaderSettings {
         paragraphGap = d.paragraphGap,
         letterSpacing = d.letterSpacing,
         cjkLatinSpacing = d.cjkLatinSpacing,
+        adjacentPunctSingleWidth = d.adjacentPunctSingleWidth,
         marginTop = d.marginTop,
         marginBottom = d.marginBottom,
         marginLeft = d.marginLeft,
@@ -215,6 +216,7 @@ fun BookSettings.normalized(baseline: ReaderSettings = ReaderSettings.DEFAULT): 
         fontScale = fontScale.takeIf { it != d.fontScale },
         lineSpacing = lineSpacing.takeIf { it != d.lineSpacing },
         cjkLatinSpacing = cjkLatinSpacing.takeIf { it != d.cjkLatinSpacing },
+        adjacentPunctSingleWidth = adjacentPunctSingleWidth.takeIf { it != d.adjacentPunctSingleWidth },
         firstLineIndent = firstLineIndent.takeIf { it != d.firstLineIndent },
         paragraphSpacing = paragraphSpacing.takeIf { it != d.paragraphSpacing },
         paragraphGap = paragraphGap.takeIf { it != d.paragraphGap },

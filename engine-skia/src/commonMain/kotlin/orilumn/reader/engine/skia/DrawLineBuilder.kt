@@ -72,6 +72,11 @@ object DrawLineBuilder {
          * 本投影只把判定写进每行 [DrawLine]；断行侧必须用同一个值（否则量画失配）。
          */
         ignoreLeadingFullWidthSpace: Boolean = false,
+        /**
+         * 相邻标点压缩开关（默认打开）：打开 ⇒ 相邻全角标点对收到合计 1em；
+         * 关闭 ⇒ 不压缩。逐行写进 [DrawLine.adjacentPunctTargetEm]。
+         */
+        adjacentPunctSingleWidth: Boolean = true,
     ): Map<Int, DrawLine> {
         val out = HashMap<Int, DrawLine>()
         val leaves = ArrayList<LayoutBox>()
@@ -190,6 +195,7 @@ object DrawLineBuilder {
                     monospace = mono,
                     letterSpacingEm = letterSpacingEm,
                     cjkLatinSpacingEm = cjkLatinSpacingEm,
+                    adjacentPunctTargetEm = if (adjacentPunctSingleWidth) 1.0f else 0f,
                     lineWidthPx = lineW,
                     xLeft = lineX + leaf.relOffsetX,
                     capFloat = leaf.capFloat,

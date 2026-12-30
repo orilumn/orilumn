@@ -835,19 +835,22 @@ object NormalFlowLayout {
             // P6-a: 文本悬浮（floatSide != NONE）按悬浮宽塑形 + 右对齐 + 注册跨度，自身不环绕；
             // 其余吃 pending（首叶 lead + 后叶延续；clear 按剩余侧收窄；匿名恒空），塑形高度回记账。
             // 断行/几何/绘制三方同吃这一份，重轻双路经同一 helper 恒一致。
-            val text = absorbStyled(el, styles, classify, hidden, genOf).text
+            val segs = absorbStyled(el, styles, classify, hidden, genOf)
+            val text = segs.text
+            val notePlan = NoteParagraphPlan.fromSegments(segs.segments)
             val contentW = widthPx.coerceAtLeast(1)
             val styleOf: (MarkupElement) -> ComputedStyle = { styles.getValue(it) }
             val runs = leafFontRuns(el, styles, classify, hidden, genOf, firstLetterOf)
             val shifts = leafBaselineShifts(el, styles, classify, hidden, genOf, firstLetterOf)
             // 行内盒（横向 padding/border 参与断行宽度）：与绘制侧同一份，量画同源。
             val boxes = leafInlineBoxRuns(el, styles, classify, hidden, genOf, firstLetterOf)
+            val leafLeadInset = inlineBoxLeadInsetPx(boxes)
             val side = style.floatSide
             if (side != FloatSide.NONE) {
                 // E24：`floatTextWidth` 给内容宽；盒宽 / 排位 / 环绕一律 border-box（+ 自身横边）。
                 val floatW = floatBorderBoxWidth(style, floatTextWidth(style, text, contentW, breaker, runs, boxes))
                 val breakWf = innerBreakWidth(style, floatW)
-                val brokenF = breakWrappedLines(breaker, text, style, breakWf, null, el.tag, runs, style.textIndentPx, shifts, boxes)
+                val brokenF = breakWrappedLines(breaker, text, style, breakWf, null, el.tag, runs, style.textIndentPx, shifts, boxes, null, notePlan)
                 val heightsF = adjustLineHeightsForInlineImages(text, brokenF, el, styles, classify, hidden, breakWf, imageLoader, chapterHref, density = density)
                     .map { it.coerceAtLeast(1) }
                 // P6-b: 叠排注音行增高（与行内图抬升同式；无注音零回归）。
@@ -877,6 +880,7 @@ object NormalFlowLayout {
                         childBoxes = emptyList(),
                         floatLead = null,
                         floatNewRow = pending.lastNewRow,
+                        lineIndents = lineIndentsFor(brokenF, notePlan, style.textIndentPx, leafLeadInset),
                     ),
                 )
             } else {
@@ -891,7 +895,7 @@ object NormalFlowLayout {
                     )
                 }
                 val breakW = innerBreakWidth(style, contentW)
-                val broken = breakWrappedLines(breaker, text, style, breakW, lead, el.tag, runs, style.textIndentPx, shifts, boxes, capF)
+                val broken = breakWrappedLines(breaker, text, style, breakW, lead, el.tag, runs, style.textIndentPx, shifts, boxes, capF, notePlan)
                 val lineHeights = adjustLineHeightsForInlineImages(text, broken, el, styles, classify, hidden, breakW, imageLoader, chapterHref, density = density)
                     .map { it.coerceAtLeast(1) }
                 // P6-b: 叠排注音行增高（与行内图抬升同式；无注音零回归）。
@@ -909,6 +913,7 @@ object NormalFlowLayout {
                         childBoxes = emptyList(),
                         floatLead = lead,
                         capFloat = capF,
+                        lineIndents = lineIndentsFor(broken, notePlan, style.textIndentPx, leafLeadInset),
                     ),
                 )
             }
@@ -1649,6 +1654,8 @@ object NormalFlowLayout {
                         // E15：行内盒横向 padding/border 也占断行宽 —— 与塑形侧 `shapeGeometry`
                         // 自收的同源 runs 同账（否则重路径格内行数比实排少，行高预算偏小）。
                         b.inlineBoxRuns,
+                        null,
+                        NoteParagraphPlan.fromSegments(b.segments.segments),
                     )
                     // Same §10.8 image-line adjustment as text leaves (cell images share the bug).
                     val adjHeights = adjustLineHeightsForInlineImages(b.text, lines, b.imageRoot, styles, bCls, hidden, blockBreak, imageLoader, chapterHref, density = density)
@@ -3117,7 +3124,7 @@ object NormalFlowLayout {
                 val w = (avail - b.edgeH).coerceAtLeast(1)
                 val ranges = breakLeafLines(
                     breaker, b.text, b.style, w, b.el.tag, b.runs, b.style.textIndentPx,
-                    emptyList(), b.inlineBoxRuns,
+                    emptyList(), b.inlineBoxRuns, null, NoteParagraphPlan.fromSegments(b.segments.segments),
                 ).map { it.range }
                 if (ranges.isEmpty()) continue
                 val widths = FloatArray(ranges.size) { k ->
@@ -3322,7 +3329,7 @@ object NormalFlowLayout {
             val w = (avail - b.edgeH).coerceAtLeast(1)
             lines += breakLeafLines(
                 breaker, b.text, b.style, w, b.el.tag, b.runs, b.style.textIndentPx,
-                emptyList(), b.inlineBoxRuns,
+                emptyList(), b.inlineBoxRuns, null, NoteParagraphPlan.fromSegments(b.segments.segments),
             ).size
         }
         return lines

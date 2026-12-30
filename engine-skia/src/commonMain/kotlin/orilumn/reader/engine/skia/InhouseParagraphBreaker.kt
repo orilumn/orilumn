@@ -367,6 +367,27 @@ class InhouseParagraphBreaker(
         fontRuns: List<FontRun>,
         baselineShifts: List<BaselineShift>,
         inlineBoxEdges: List<InlineBoxEdge>,
+    ): List<BrokenLine> = breakLines(
+        text, fontSizePx, lineHeightRatio, widthPx, alignment, tag, families, weight, italic, monospace,
+        firstLineIndentPx, fontRuns, baselineShifts, inlineBoxEdges, emptyMap(),
+    )
+
+    override fun breakLines(
+        text: CharSequence,
+        fontSizePx: Float,
+        lineHeightRatio: Float,
+        widthPx: Int,
+        alignment: TextAlign,
+        tag: String?,
+        families: List<String>,
+        weight: Int,
+        italic: Boolean,
+        monospace: Boolean,
+        firstLineIndentPx: Float,
+        fontRuns: List<FontRun>,
+        baselineShifts: List<BaselineShift>,
+        inlineBoxEdges: List<InlineBoxEdge>,
+        lineIndents: Map<Int, Float>,
     ): List<BrokenLine> {
         val n = text.length
         if (n == 0) return emptyList()
@@ -413,6 +434,8 @@ class InhouseParagraphBreaker(
             hyphenW = hyphenW,
             squeezeW = squeezeW,
             targetLh = lineHeightPx(fontSizePx, lineHeightRatio),
+            widthPx = widthPx,
+            lineIndents = lineIndents,
         )
     }
 
@@ -550,6 +573,10 @@ class InhouseParagraphBreaker(
          */
         squeezeW: FloatArray,
         targetLh: Int,
+        /** 版心宽（逐行缩进表按 `widthPx − 缩进` 算可用宽）。 */
+        widthPx: Int,
+        /** 逐行缩进表（行首偏移 → 缩进；键 0 覆盖首行，缺省 = 首行用 headPx、余行用 restPx）。 */
+        lineIndents: Map<Int, Float> = emptyMap(),
     ): List<BrokenLine> {
         val out = ArrayList<BrokenLine>(8)
         // 断点历史缓冲（整趟共用，逐行只重置计数）。定长：回退深度需求见 KDoc（2 就够，取 4 留抖动余量）。
@@ -587,7 +614,9 @@ class InhouseParagraphBreaker(
                 s++
                 continue
             }
-            val avail = if (first) headPx else restPx
+            // 逐行缩进表优先：段首行（硬换行后的行首）按表里的换算缩进减宽；
+            // 首行用 headPx（已含行内盒左内缩），余行用 restPx。
+            val avail = lineIndents[s]?.let { widthPx - it } ?: if (first) headPx else restPx
             first = false
             // ---- 挤压比例（产品裁决 2026-10-03 第 2、3 条）：0 = 完全不挤 ----
             //

@@ -184,11 +184,19 @@ fun shapeGeometry(
             )
         }
     }
+    // 多行嵌入批注的段落计划：与重路径同份段表（sharedSegs / 匿名段表）导出。
+    val notePlan = orilumn.reader.engine.laying.NoteParagraphPlan.fromSegments(
+        sharedSegs ?: anonymous?.second.orEmpty(),
+    )
     val broken = breakWrappedLines(
         bodyBreaker,
         text, rootStyle, widthPx.coerceAtLeast(1),
         floatLead, pairTag, fontRuns, rootStyle.textIndentPx, baselineShifts,
-        inlineBoxes, capFloat,
+        inlineBoxes, capFloat, notePlan,
+    )
+    val lineIndents = orilumn.reader.engine.laying.lineIndentsFor(
+        broken, notePlan, rootStyle.textIndentPx,
+        orilumn.reader.engine.laying.inlineBoxLeadInsetPx(inlineBoxes),
     )
     // P6-b: 叠排注音 runs（与 text 同构遍历；无注音回空表零回归）＋行高增量（与重路径同式）。
     val rubyRuns = rubyRunsOf(root, styles, rootStyle, genOf, isBlock, sharedSegs)
@@ -226,6 +234,7 @@ fun shapeGeometry(
         // 标点挤压比例随行搬进 shape（同 Q20 理由，见
         // [orilumn.reader.engine.laying.ParagraphShapeRef.shapeLineSqueezeRatio]）。
         lineSqueezeRatio = broken.map { it.squeezeRatio },
+        lineIndents = lineIndents,
         listMarker = listMarker,
         alignment = rootStyle.textAlign,
         fontSizePx = rootStyle.fontSizePx.coerceAtLeast(1f),

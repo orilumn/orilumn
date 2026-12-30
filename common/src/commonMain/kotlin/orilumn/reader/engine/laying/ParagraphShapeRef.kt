@@ -55,6 +55,13 @@ interface ParagraphShapeRef {
      * 宽度不是一个数，省行与右溢会互相掩盖。
      */
     fun shapeLineSqueezeRatio(k: Int): Float = 0f
+    /**
+     * 行 [k] 的**缩进**（px，默认 0）。断行侧按此减宽、绘制侧按此右移（量画同源）；
+     * 多行嵌入批注的硬换行段首行按换算缩进（方案 §8.5），首行含行内盒左内缩折入值。
+     */
+    fun shapeLineIndent(k: Int): Float = 0f
+    /** 是否带逐行缩进表（`shapeGeometry` 恒带；哑实现/旧桩默认 false，绘制侧回退旧首行口径）。 */
+    fun shapeHasLineIndents(): Boolean = false
     /** Block font size (draw paint size; ≤0 when absent — caller falls back to the cell style). */
     val shapeFontSizePx: Float
     /** Block alignment (the cell style's `text-align` the shape was broken with). */

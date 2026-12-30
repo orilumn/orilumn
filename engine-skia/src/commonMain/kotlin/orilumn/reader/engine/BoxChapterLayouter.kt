@@ -1918,7 +1918,11 @@ class BoxChapterLayouter(
                     // **行内盒的「起始于叶首字符」左边内边距折在首行缩进里**（与 canonical
                     // DrawLineBuilder 同式：断行侧 breakWrappedLines 已按同一份 inlineBoxes 减宽，
                     // 绘制侧首行右移同值 ⇒ 量画同源。漏加 ⇒ 行内盒左 padding 被文字压住）。
-                    firstLineIndentPx = if (k == 0) {
+                    // 逐行缩进表优先（多行嵌入批注的段首行按换算缩进，断行侧已按此减宽）；
+                    // 无表时回退旧口径：只首行带叶缩进（+ 行内盒左内缩）。
+                    firstLineIndentPx = if (shape.shapeHasLineIndents()) {
+                        shape.shapeLineIndent(k)
+                    } else if (k == 0) {
                         leaf.style.textIndentPx +
                             orilumn.reader.engine.laying.inlineBoxLeadInsetPx(shape.inlineBoxRuns)
                     } else 0f,
@@ -5086,7 +5090,9 @@ class LightPrepare(
             }
             reg(el)
             if (style.floatSide != orilumn.reader.engine.css.FloatSide.NONE) {
-                val text = NormalFlowLayout.absorbStyled(el, sub, classify, hidden, genOf).text
+                val segs = NormalFlowLayout.absorbStyled(el, sub, classify, hidden, genOf)
+                val text = segs.text
+                val notePlan = orilumn.reader.engine.laying.NoteParagraphPlan.fromSegments(segs.segments)
                 val runs = NormalFlowLayout.leafFontRuns(el, sub, classify, hidden, genOf, firstLetterOf = firstLetterOf)
                 val floatW = NormalFlowLayout.floatBorderBoxWidth(
                     style,
@@ -5101,6 +5107,7 @@ class LightPrepare(
                     style.textIndentPx,
                     NormalFlowLayout.leafBaselineShifts(el, sub, classify, hidden, genOf, firstLetterOf = firstLetterOf),
                     NormalFlowLayout.leafInlineBoxRuns(el, sub, classify, hidden, genOf, firstLetterOf = firstLetterOf),
+                    null, notePlan,
                 )
                 val baseH = adjustLineHeightsForInlineImages(
                     text, shaped, el, sub, classify, hidden, breakWf, imageLoader, chapterHref, profile.density,
@@ -5133,13 +5140,16 @@ class LightPrepare(
             widths.add(null)
             xOffs.add(0)
             newRows.add(true)
-            val text = NormalFlowLayout.absorbStyled(el, sub, classify, hidden, genOf).text
+            val segs = NormalFlowLayout.absorbStyled(el, sub, classify, hidden, genOf)
+            val text = segs.text
+            val notePlan = orilumn.reader.engine.laying.NoteParagraphPlan.fromSegments(segs.segments)
             val runs = NormalFlowLayout.leafFontRuns(el, sub, classify, hidden, genOf, firstLetterOf = firstLetterOf)
             val shaped = breakWrappedLines(
                 breaker, text, style, NormalFlowLayout.innerBreakWidth(style, cw), lead, el.tag, runs,
                 style.textIndentPx,
                 NormalFlowLayout.leafBaselineShifts(el, sub, classify, hidden, genOf, firstLetterOf = firstLetterOf),
                 NormalFlowLayout.leafInlineBoxRuns(el, sub, classify, hidden, genOf, firstLetterOf = firstLetterOf),
+                null, notePlan,
             )
             val baseH = adjustLineHeightsForInlineImages(
                 text, shaped, el, sub, classify, hidden, NormalFlowLayout.innerBreakWidth(style, cw), imageLoader, chapterHref, profile.density,

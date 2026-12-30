@@ -324,6 +324,44 @@ class NoteEmbedPaginationTest {
         )
     }
 
+    @Test
+    fun `多行批注的纯批注行降高且段间加到前行`() = runBlocking {
+        // 默认主题为原书：p 上下边距取 UA 的 1em（18px），批注字号 12 → 段间换算为 12px。
+        // 纯批注行按批注字号 × 行高倍率（12×倍率）排，不按正文 18×倍率。
+        val c = openBook(paragraphs = 8)
+        c.ensureChapterLayout(0, 0) ?: error("no layout")
+        c.setNoteEmbedEnabled(true)
+        assertEquals(
+            NotePush.RELAYOUT,
+            c.setChapterNotes(
+                0,
+                listOf(
+                    NoteSpec(
+                        key = 1, text = "\n首行\n第二行\n", charStart = 0, charEnd = 5,
+                        style = NoteEmbedStyle(fontPx = 12f),
+                    ),
+                ),
+            ),
+        )
+        val landed = c.relayoutAfterNoteChange(0, 0) ?: error("no landing")
+        val lines = c.pageLines(0, landed.second).orEmpty()
+        val shown = lines.map { it.text.substring(it.range) }
+        val bodyLine = lines.first { it.text.substring(it.range).contains("这里是") }
+        val bodyH = bodyLine.yBottom - bodyLine.yTop
+        // 最后一纯批注行（尾换行不产生段间）按批注字号排，低于正文行高；
+        // 前面的纯批注行还带下一段的段间，故不拿它断言。
+        val lastNote = lines.first { it.text.substring(it.range).contains("第二行") }
+        assertTrue(
+            "纯批注行必须按批注字号排（低于正文行高），实际 noteH=${lastNote.yBottom - lastNote.yTop} bodyH=$bodyH",
+            lastNote.yBottom - lastNote.yTop < bodyH,
+        )
+        val prefix = lines.first { it.text.substring(it.range).contains("第") && !it.text.substring(it.range).contains("首行") }
+        assertTrue(
+            "段间距离必须加到前一行（高于正文行高），实际 prefixH=${prefix.yBottom - prefix.yTop} bodyH=$bodyH",
+            prefix.yBottom - prefix.yTop > bodyH,
+        )
+    }
+
     private suspend fun openBook(paragraphs: Int): BookDocumentController {
         val book = temp.newFile("note-embed-$paragraphs.epub")
         writeEpub(book, paragraphs)

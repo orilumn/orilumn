@@ -221,7 +221,7 @@ fun buildNoteInjections(
             InlineInject(
                 localOffset = rn.localOffset,
                 text = rn.text,
-                style = noteComputedStyle(base, rn.style, profile),
+                style = noteComputedStyle(base, rn.style, profile, multiLine = '\n' in rn.text),
                 key = rn.key,
             )
         }
@@ -254,6 +254,8 @@ fun noteComputedStyle(
     base: ComputedStyle?,
     style: NoteEmbedStyle,
     profile: TypographicProfile,
+    /** 批注文字含换行（方案 §8.5）：段首缩进与段间距按锚点叶已解析值换算；单行批注仍归零。 */
+    multiLine: Boolean = false,
 ): ComputedStyle {
     val fontPx = style.fontPx.coerceAtLeast(1f)
     val pad = style.padPx.coerceAtLeast(0f)
@@ -261,14 +263,19 @@ fun noteComputedStyle(
     val hasBorder = style.borderHex != null && bw > 0f
     val radius = style.radiusPx.coerceAtLeast(0f)
     val src = base ?: ComputedStyle(fontSizePx = profile.bodyPx, lineHeightRatio = 1f)
+    // 多行批注的段落距离：锚点叶的已解析值 ×（批注字号 ÷ 叶字号）。
+    // `paragraphSpacing` 为 null 只表示“不覆盖”，叶的 `margin` 仍已解析为生效值（§8.5），
+    // 故一律取 `base.margin.top`，不把 null 当 0。`lineHeightRatio` 继承 `src`（相对值），
+    // 纯批注行高由断行出口按 `fontPx × lineHeightRatio` 算（见 `NoteParagraphPlan`）。
+    val ratio = if (multiLine && base != null && base.fontSizePx > 0f) fontPx / base.fontSizePx else 0f
     return src.copy(
         fontSizePx = fontPx,
         colorHex = style.colorHex ?: src.colorHex,
         bold = if (style.weight > 0) style.weight >= 600 else src.bold,
         italic = false,
         decoration = TextDecoration.NONE,
-        textIndentPx = 0f,
-        margin = Edges(),
+        textIndentPx = if (ratio > 0f) (base?.textIndentPx ?: 0f) * ratio else 0f,
+        margin = if (ratio > 0f) Edges(top = (base?.margin?.top ?: 0f) * ratio, bottom = (base?.margin?.top ?: 0f) * ratio) else Edges(),
         marginLeftAuto = false,
         marginRightAuto = false,
         marginPct = null,

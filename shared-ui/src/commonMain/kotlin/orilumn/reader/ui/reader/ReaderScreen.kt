@@ -220,6 +220,14 @@ fun ReaderScreen(
      * 的值相等不会触发 effect，页面就停在原处；序号每次推送都变，保证重新认领。
      */
     externalEpoch: Int = 0,
+    /**
+     * 宿主清单跳转（目录/书签/标注/修订）点击→推送在途：阅读面据此点亮等待动画——
+     * 真等待在宿主 IO 解析（开章排页），发生在 external 推送**之前**，漏斗钩子赶不上；
+     * 推送后显隐交给 [externalInFlight] 结算，宿主经结算回调收回本旗（见 ReaderActivity 的 launchJump）。
+     */
+    hostJumpResolving: Boolean = false,
+    /** 宿主清单跳转结算回调：externalInFlight 由真变假时调，宿主收回 [hostJumpResolving]。 */
+    onJumpSettled: () -> Unit = {},
     /** openPos 丢失时的回退定位（activity 侧 currentPos，每次落位更新）。
      *  Screen 重进 composition 会清空 remember，而 host 稳定时 LaunchedEffect 不重跑 open()，
      *  openPos 将永久为 null——此前 flip/jump/seek 静默吞动作（"点了没反应"）。
@@ -345,23 +353,6 @@ fun ReaderScreen(
     // 锚页事件串行漏斗：显示状态的唯一写入通道（见 AnchorFunnel）。所有改锚页位置的动作
     // （翻页/跳转/开书/外部落位/开链接）走它串行，后到按落定后的最新位置重取源，不再各算各的。
     val anchorFunnel = remember { AnchorFunnel() }
-    // 跳转等待画面（用户层唯一入口）：漏斗起停钩子只给跳转类 action 点亮，翻页/封面/
-    // 文字编辑各有自己的画面或不预期等待，不点。点亮后再等 [JumpLoadingDelayMs] 才真显示：
-    // 同章瞬落（几十毫秒）不闪屏，远章重排（秒级）才盖出来。
-    var jumpNavInFlight by remember { mutableStateOf(false) }
-    var jumpLoadingVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(jumpNavInFlight) {
-        if (jumpNavInFlight) {
-            kotlinx.coroutines.delay(JumpLoadingDelayMs)
-            jumpLoadingVisible = true
-        } else {
-            jumpLoadingVisible = false
-        }
-    }
-    anchorFunnel.onNavStart = { action ->
-        if (action in JumpLoadingActions) jumpNavInFlight = true
-    }
-    anchorFunnel.onNavEnd = { jumpNavInFlight = false }
     val currentHost by rememberUpdatedState(host)
     // 右上角书签图案的落点：固定在屏幕上沿，不随标题栏/状态栏显隐上下移动；
     // 页首越过图案下沿即算「拉过图案」。
@@ -1019,6 +1010,31 @@ fun ReaderScreen(
     // 不在途时随手跟上最新（同值不触发重组，且不在途分支不读它 ⇒ 无额外重组）；在途时不动。
     SideEffect { if (!externalInFlight) heldRevision = effectiveRevision }
     val displayRevision = if (externalInFlight) heldRevision else effectiveRevision
+
+    // 跳转等待画面（用户层唯一入口）：三个点亮源 OR——①宿主清单跳转点击→推送
+    // （hostJumpResolving，真等待在宿主 IO 解析）；②推送→结算（externalInFlight，与①无缝接力）；
+    // ③shared-ui 自己的跳转（进度条/链接/章跳），漏斗起停钩子点亮。点亮后再等
+    // [JumpLoadingDelayMs] 才真显示：同章瞬落（几十毫秒）不闪屏，秒级重排才盖出来；
+    // 翻页/封面/文字编辑各有自己的画面或不预期等待，不点亮。
+    var jumpNavInFlight by remember { mutableStateOf(false) }
+    var jumpLoadingVisible by remember { mutableStateOf(false) }
+    val jumpWaiting = hostJumpResolving || externalInFlight || jumpNavInFlight
+    LaunchedEffect(jumpWaiting) {
+        if (jumpWaiting) {
+            kotlinx.coroutines.delay(JumpLoadingDelayMs)
+            jumpLoadingVisible = true
+        } else {
+            jumpLoadingVisible = false
+        }
+    }
+    // 结算回调：external 推送落定即让宿主收回 hostJumpResolving，①→② 接力不留缝。
+    LaunchedEffect(externalInFlight) {
+        if (!externalInFlight) onJumpSettled()
+    }
+    anchorFunnel.onNavStart = { action ->
+        if (action in JumpLoadingActions) jumpNavInFlight = true
+    }
+    anchorFunnel.onNavEnd = { jumpNavInFlight = false }
 
     // Q1-b：外部推送落位（键 = externalPos + 序号；同值重复推送也要重新认领）。
     // 经锚页漏斗：与在途导航互斥。外部落位是用户明确的目的地，**不丢**——漏斗被翻页/开书
@@ -3277,6 +3293,10 @@ fun ReaderScreen(
             .pointerInput(touchSlop) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    // 开书等待画面期间整手势吞掉：此刻 openPos 还是 null，切栏/翻页若拿
+                    // fallbackPos 抢跑，书没开完就把阅读面画到动画上（真机：点了一下动画、
+                    // 阅读器 UI 叠出来）。落位后 openPos 非 null，手势自然恢复。
+                    if (openPos == null && !openFailed) return@awaitEachGesture
                     // 新手势按下即打断上一次的惯性滚动（抬手后页面还在滑，读者又按下去）。
                     pageFling.job?.cancel()
                     // 上一个手势要是没结算就消失了（抬起被吞 / 指针丢失 / 手势协程异常），
@@ -5174,12 +5194,13 @@ fun ReaderScreen(
 }
 
 /**
- * 点亮开书舞蹈动画的跳转 action（唯一判定点，见 ReaderScreen 的漏斗钩子接线）：
- * external = 目录/书签/笔记/修订/版式重排的落位，seek = 进度条，open-link = 链接，
- * jump-chapter = 上一章/下一章。翻页、封面翻进翻出有自己的翻页动画，text-edit 不预期
- * 等待，open 由 `openPos == null` 分支自己画——都不在列。
+ * 点亮开书舞蹈动画的跳转 action（漏斗钩子判定点，见 ReaderScreen 的接线）：seek = 进度条，
+ * open-link = 链接，jump-chapter = 上一章/下一章。清单类跳转（目录/书签/标注/修订）的真等待
+ * 在宿主推送之前，走 [ReaderScreen] 的 hostJumpResolving/externalInFlight 两源，不在这份名单里。
+ * 翻页、封面翻进翻出有自己的翻页动画，text-edit 不预期等待，open 由 `openPos == null`
+ * 分支自己画——都不在列。
  */
-private val JumpLoadingActions = setOf("external", "seek", "open-link", "jump-chapter")
+private val JumpLoadingActions = setOf("seek", "open-link", "jump-chapter")
 
 /** 跳转在途多久才点亮舞蹈动画（ms）：滤掉同章瞬落，避免闪一下。 */
 private const val JumpLoadingDelayMs = 250L

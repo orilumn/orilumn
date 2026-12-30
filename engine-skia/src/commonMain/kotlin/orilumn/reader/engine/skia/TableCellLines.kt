@@ -295,7 +295,9 @@ object TableCellLines {
                         // 首行缩进：断行侧已按 `bs.textIndentPx` 预留（`shapeGeometry` 单源），
                         // 绘制侧必须同一值，否则「缩进占了位置却没画」= 首行白白短一截
                         // （真书单元格里书自己写的 `text-indent` 即此例）。
-                        firstLineIndentPx = if (k == 0) bs.textIndentPx else 0f,
+                        // 逐行缩进表优先（多行嵌入批注的段首行按换算缩进）；无表回退旧首行口径。
+                        firstLineIndentPx = if (shape.shapeHasLineIndents()) shape.shapeLineIndent(k)
+                            else if (k == 0) bs.textIndentPx else 0f,
                         nowrap = nowrap,
                         baselineShifts = shape.shapeBaselineShifts,
                         textShadow = shape.shapeTextShadow,

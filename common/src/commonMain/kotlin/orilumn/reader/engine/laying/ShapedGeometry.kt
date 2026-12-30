@@ -30,6 +30,8 @@ data class ShapedGeometry(
      * 才定下断点的，漏传 = 画比量宽 ⇒ 右溢被裁。
      */
     val lineSqueezeRatio: List<Float> = emptyList(),
+    /** 与 [lineRanges] 同长同序：逐行缩进（首行含行内盒左内缩折入值，见 [ParagraphShapeRef.shapeLineIndent]）。 */
+    val lineIndents: List<Float> = emptyList(),
     override val isReplaceable: Boolean = false,
     /** Mutable: the light path's rowspan redistribution resolves table-row heights after shaping. */
     override var replaceableBottom: Int = 0,
@@ -69,6 +71,9 @@ data class ShapedGeometry(
         if (isReplaceable) false else lineHyphenAtEnd.getOrElse(k) { false }
     override fun shapeLineSqueezeRatio(k: Int): Float =
         if (isReplaceable) 0f else lineSqueezeRatio.getOrElse(k) { 0f }
+    override fun shapeLineIndent(k: Int): Float =
+        if (isReplaceable) 0f else lineIndents.getOrElse(k) { 0f }
+    override fun shapeHasLineIndents(): Boolean = !isReplaceable && lineIndents.isNotEmpty()
     override val shapeFontSizePx: Float get() = fontSizePx
     override val shapeAlignment: TextAlign get() = alignment
     override val shapeColorRuns: List<ColorRun> get() = colorRuns

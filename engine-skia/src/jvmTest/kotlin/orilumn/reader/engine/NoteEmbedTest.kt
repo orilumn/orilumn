@@ -189,6 +189,25 @@ class NoteEmbedTest {
     }
 
     @Test
+    fun `多行批注按锚点叶已解析值换算缩进与段间距，单行归零`() {
+        // 锚点叶：字号 20、缩进 40（2em）、上下边距 20（1em）。批注字号 10 → 比例 0.5。
+        val base = ComputedStyle(
+            fontSizePx = 20f,
+            lineHeightRatio = 1.6f,
+            textIndentPx = 40f,
+            margin = orilumn.reader.engine.css.Edges(top = 20f, bottom = 20f),
+        )
+        val multi = noteComputedStyle(base, NoteEmbedStyle(fontPx = 10f), profile, multiLine = true)
+        assertEquals("缩进按字号比例换算（40×0.5）", 20f, multi.textIndentPx, 0.001f)
+        assertEquals("段间距按字号比例换算（20×0.5）", 10f, multi.margin.top, 0.001f)
+        // 行高倍率继承锚点叶（相对值，纯批注行高 = 10×1.6 由计划出口算）。
+        assertEquals(1.6f, multi.lineHeightRatio, 0.001f)
+        val single = noteComputedStyle(base, NoteEmbedStyle(fontPx = 10f), profile, multiLine = false)
+        assertEquals("单行批注仍归零", 0f, single.textIndentPx, 0.001f)
+        assertEquals(0f, single.margin.top, 0.001f)
+    }
+
+    @Test
     fun `同起点嵌套批注按锚点排序`() {
         // [0,100] 与 [0,5]：原书起点相同、终点不同（嵌套标注）。插入表必须按**锚点**升序，
         // 否则展示区间重叠，toDisplay/toRender 的前缀和会把后一条算错位置。

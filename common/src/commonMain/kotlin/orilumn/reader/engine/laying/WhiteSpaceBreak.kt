@@ -33,6 +33,8 @@ fun breakLeafLines(
      * 不撑首行行框（出流）。null = 无（零回归）。
      */
     capFloat: CapFloat? = null,
+    /** 多行嵌入批注的段落计划（空 = 旧行为）；缩进表与纯批注行高 / 段间距都在出口调整。 */
+    notePlan: NoteParagraphPlan = NoteParagraphPlan(emptyList()),
 ): List<BrokenLine> {
     val edges = inlineBoxEdges(text.length, inlineBoxRuns)
     val lead = inlineBoxLeadInsetPx(inlineBoxRuns)
@@ -40,13 +42,20 @@ fun breakLeafLines(
     // 实测「首行行高不变、首字压住下面几行」相反）；基线账同理由绘制侧剔。
     val growRuns = withoutCapRuns(fontRuns, capFloat)
     if (WhiteSpaceNormalize.wraps(style.whiteSpace)) {
-        return growLineHeightsForInlineFontSize(
-            breaker.breakLines(
-                text, style.fontSizePx, style.lineHeightRatio, widthPx, style.textAlign, tag,
-                style.fontFamilies, style.fontWeight, style.italic, style.monospace || tag == "pre",
-                firstLineIndentPx + lead, fontRuns, baselineShifts, edges,
+        val indents = notePlan.indents()
+        val breakerIndents = if (indents.containsKey(0)) {
+            LinkedHashMap<Int, Float>(indents).apply { put(0, indents.getValue(0) + lead) }
+        } else indents
+        return adjustNoteParagraphHeights(
+            growLineHeightsForInlineFontSize(
+                breaker.breakLines(
+                    text, style.fontSizePx, style.lineHeightRatio, widthPx, style.textAlign, tag,
+                    style.fontFamilies, style.fontWeight, style.italic, style.monospace || tag == "pre",
+                    firstLineIndentPx + lead, fontRuns, baselineShifts, edges, breakerIndents,
+                ),
+                growRuns, style.fontSizePx, style.lineHeightRatio,
             ),
-            growRuns, style.fontSizePx, style.lineHeightRatio,
+            notePlan,
         )
     }
     if (text.isEmpty()) return emptyList()
@@ -69,7 +78,10 @@ fun breakLeafLines(
         i++
     }
     // 窄体/平面文本同吃 E9：不换行段的行框同样由行内字号撑。
-    return growLineHeightsForInlineFontSize(out, growRuns, style.fontSizePx, style.lineHeightRatio)
+    return adjustNoteParagraphHeights(
+        growLineHeightsForInlineFontSize(out, growRuns, style.fontSizePx, style.lineHeightRatio),
+        notePlan,
+    )
 }
 
 /**
@@ -108,10 +120,12 @@ fun breakWrappedLines(
     inlineBoxRuns: List<InlineBoxRun> = emptyList(),
     /** `::first-letter{float:left}` 首字下沉盒：首行之后的 [CapFloat.lines] 行收窄右移。null = 无。 */
     capFloat: CapFloat? = null,
+    /** 多行嵌入批注的段落计划（空 = 旧行为）；逐轮把叶坐标缩进表切到子串坐标。 */
+    notePlan: NoteParagraphPlan = NoteParagraphPlan(emptyList()),
 ): List<BrokenLine> {
     if ((lead == null && capFloat == null) || text.isEmpty() || !WhiteSpaceNormalize.wraps(style.whiteSpace)) {
         return breakLeafLines(
-            breaker, text, style, widthPx, tag, fontRuns, firstLineIndentPx, baselineShifts, inlineBoxRuns, capFloat,
+            breaker, text, style, widthPx, tag, fontRuns, firstLineIndentPx, baselineShifts, inlineBoxRuns, capFloat, notePlan,
         )
     }
     // 推进量按**叶坐标**算一次，逐轮切到子串坐标（切出 `slice` 语义：续片段无左边框/内边距）。
@@ -129,14 +143,25 @@ fun breakWrappedLines(
             else -> widthPx
         }.coerceAtLeast(1)
         val sub = text.subSequence(consumed, text.length)
+        // 逐轮把叶坐标缩进表切到子串坐标：本轮首行（consumed）走 firstLineIndentPx
+        // （i == 0 时另加行内盒左内缩；后续轮若 consumed 是段首，用计划缩进）；
+        // 子串内部的硬换行段首行走切片表（键减 consumed）。
+        val firstIndent = when {
+            i == 0 -> (notePlan.indents()[0] ?: firstLineIndentPx) + leadInset
+            else -> notePlan.indents()[consumed] ?: 0f
+        }
+        val slicedIndents = LinkedHashMap<Int, Float>()
+        for ((offset, indent) in notePlan.indents()) {
+            if (offset > consumed) slicedIndents[offset - consumed] = indent
+        }
         val lines = breaker.breakLines(
             sub, style.fontSizePx, style.lineHeightRatio, w, style.textAlign, tag,
             style.fontFamilies, style.fontWeight, style.italic, mono,
-            // 盒起始于叶首字符的左边内边距只作用于**首行**（i == 0 ⟺ consumed == 0）。
-            (if (i == 0) firstLineIndentPx + leadInset else 0f),
+            firstIndent,
             sliceRuns(fontRuns, consumed, sub.length),
             sliceShifts(baselineShifts, consumed, sub.length),
             sliceInlineBoxEdges(allEdges, consumed, sub.length),
+            slicedIndents,
         )
         if (lines.isEmpty()) break
         val first = lines[0]
@@ -147,7 +172,10 @@ fun breakWrappedLines(
         i++
     }
     // E9：悬浮环绕逐行重断走的也是断行器（不经 [breakLeafLines]），抬升在此收口。
-    return growLineHeightsForInlineFontSize(out, withoutCapRuns(fontRuns, capFloat), style.fontSizePx, style.lineHeightRatio)
+    return adjustNoteParagraphHeights(
+        growLineHeightsForInlineFontSize(out, withoutCapRuns(fontRuns, capFloat), style.fontSizePx, style.lineHeightRatio),
+        notePlan,
+    )
 }
 
 /** 把叶坐标系 run 切到子串坐标系（越界裁剪，无交集丢弃）。 */

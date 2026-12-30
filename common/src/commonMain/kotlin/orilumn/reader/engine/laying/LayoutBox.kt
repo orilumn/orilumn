@@ -251,6 +251,12 @@ class LayoutBox(
      */
     val squeezeRatios: List<Float> = emptyList(),
     /**
+     * **逐行缩进**（与 [ranges] 同长同序；默认空表 = 旧行为：首行用叶 `textIndentPx`，
+     * 余行 0）。多行嵌入批注的硬换行段首行按换算缩进（方案 §8.5），断行侧已按此
+     * 减宽，绘制侧靠此字段右移 ⇒ 量画同源。放在参数表末尾（理由同 [squeezeRatios]）。
+     */
+    val lineIndents: List<Float> = emptyList(),
+    /**
      * P3：**提升叶的宿主块样式**（独图提升：叶是 `<img>`，布局地位却是宿主 `<p>`/`<div>`）。
      *
      * CSS 的 `break-*` 挂在**块**上，不在 img 上：真书 `.fm-figure { page-break-after: avoid }`

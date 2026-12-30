@@ -205,7 +205,11 @@ object DrawLineBuilder {
                     inkColor = inkColor,
                     colorRuns = runs,
                     fontRuns = fontRuns,
-                    firstLineIndentPx = if (lineIdx == leaf.firstLineIndex) indent else 0f,
+                    // 逐行缩进表优先（多行嵌入批注的段首行按换算缩进，断行侧已按此减宽）；
+                    // 无表时回退旧口径：只首行带叶缩进（+ 行内盒左内缩）。
+                    firstLineIndentPx = if (leaf.lineIndents.isNotEmpty()) {
+                        leaf.lineIndents.getOrElse(i) { 0f }
+                    } else if (lineIdx == leaf.firstLineIndex) indent else 0f,
                     nowrap = nowrap,
                     // **下标必须是 `i`（叶内行序），不是 `lineIdx`（章内全局行序）**。
                     //

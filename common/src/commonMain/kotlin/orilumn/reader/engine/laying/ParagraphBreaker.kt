@@ -114,6 +114,30 @@ interface ParagraphBreaker {
         breakLines(text, fontSizePx, lineHeightRatio, widthPx, alignment, tag, families, weight, italic, monospace, firstLineIndentPx, fontRuns, baselineShifts)
 
     /**
+     * 再加一路**逐行缩进表**（与 [text] 同坐标系；[lineIndents] 的键是行首偏移）：
+     * 多行嵌入批注的硬换行段首行按换算缩进（方案 §8.5），其余行仍按 [firstLineIndentPx]
+     * 只作用首行。键 `0` 覆盖首行（已含行内盒左内缩的折入值）；缺省空表 = 旧行为。
+     */
+    fun breakLines(
+        text: CharSequence,
+        fontSizePx: Float,
+        lineHeightRatio: Float,
+        widthPx: Int,
+        alignment: TextAlign,
+        tag: String?,
+        families: List<String>,
+        weight: Int,
+        italic: Boolean,
+        monospace: Boolean,
+        firstLineIndentPx: Float,
+        fontRuns: List<FontRun>,
+        baselineShifts: List<BaselineShift>,
+        inlineBoxEdges: List<InlineBoxEdge> = emptyList(),
+        lineIndents: Map<Int, Float> = emptyMap(),
+    ): List<BrokenLine> =
+        breakLines(text, fontSizePx, lineHeightRatio, widthPx, alignment, tag, families, weight, italic, monospace, firstLineIndentPx, fontRuns, baselineShifts, inlineBoxEdges)
+
+    /**
      * P6-a: 不换行时的首选宽度（px，shrink-to-fit 依据）。生产 Skia 实现真测字形宽度；
      * 默认实现按 1em/char 保守估计（CJK 精确、拉丁偏宽——永不窄于实需，双路恒一致）。
      *

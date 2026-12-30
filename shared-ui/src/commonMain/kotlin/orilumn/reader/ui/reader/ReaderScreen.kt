@@ -5125,16 +5125,21 @@ fun ReaderScreen(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 56.dp + navigationBarInset),
             )
+        } else if (!openFailed) {
+            // 打开中：中央月光翻页动画（落位后分支切换即停）。
+            OpeningLoading(
+                bgColor = Color(profile.bgColor),
+                inkColor = Color(profile.fgColor),
+                modifier = Modifier.fillMaxSize(),
+            )
         } else {
-            // 打开中/失败：只显示背页（打开由宿主 suspend 解析，通常瞬时）。
-            if (openFailed) {
-                Text(
-                    text = "无法打开书籍",
-                    color = Color(profile.fgColor),
-                    fontSize = 14.sp,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
+            // 打开失败：只显示提示（打开由宿主 suspend 解析，通常瞬时）。
+            Text(
+                text = "无法打开书籍",
+                color = Color(profile.fgColor),
+                fontSize = 14.sp,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
 
         } // 键盘入口内层盒

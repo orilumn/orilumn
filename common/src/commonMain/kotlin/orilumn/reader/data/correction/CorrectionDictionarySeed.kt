@@ -5,46 +5,43 @@ import orilumn.reader.data.db.LibraryDb
 import orilumn.reader.io.Logger
 
 /**
- * 纠错词典的种子：把随包词表与网络常见错别字表**合并去重**后写进数据库。
+ * 修订候选词典的种子：把随包易混字词表展开后写进数据库。
  *
- * 两份表都是同一格式（见 [CorrectionRules] 的文件格式说明）：随包表在前、网络表在后，
- * 同一条规则只留第一次出现的；`group` 展开成多条 `word` 规则，`bracket` 在规则层再扩成三条候选。
- * 只在表为空时灌入，读者以后导入 / 自定义的词条不会被覆盖。
+ * 词表是 [CorrectionRules] 的文件格式：`group` 展开成多条 `word` 规则，`bracket` 在规则层再扩成
+ * 三条候选。每次开库按当前随包词表**整体刷新** `bundled` 来源（旧版误收的 `web` 错别字表一并清掉），
+ * 读者以后导入 / 自定义的其他来源词条不会被覆盖。
  */
 object CorrectionDictionarySeed {
 
-    /** 网络常见错别字表文件名（`resources/text/` 下）。 */
-    const val WEB_FILE_NAME = "corrections_web.txt"
-
     private const val SOURCE_BUNDLED = "bundled"
-    private const val SOURCE_WEB = "web"
 
-    /** 合并去重后的词条（按词表顺序；随包表优先）。 */
-    fun mergedEntries(): List<CorrectionDictionaryEntry> {
+    /** 历史版本随包灌过、现已退役的来源：留着不删会让旧错别字词条继续命中。 */
+    private const val LEGACY_SOURCE_WEB = "web"
+
+    /** 随包词表展开去重后的词条（按词表顺序）。 */
+    fun bundledEntries(): List<CorrectionDictionaryEntry> {
         val out = ArrayList<CorrectionDictionaryEntry>()
         val seen = HashSet<String>()
-        listOf(
-            SOURCE_BUNDLED to BundledAssets.text(CorrectionRules.FILE_NAME),
-            SOURCE_WEB to BundledAssets.text(WEB_FILE_NAME),
-        ).forEach { (source, text) ->
-            if (text == null) {
-                Logger.w(LOG_TAG, "$source 词表缺失，跳过")
-                return@forEach
-            }
-            for (line in text.lineSequence()) addLine(line, source, out, seen)
+        val text = BundledAssets.text(CorrectionRules.FILE_NAME)
+        if (text == null) {
+            Logger.w(LOG_TAG, "bundled 词表缺失，跳过")
+            return out
         }
+        for (line in text.lineSequence()) addLine(line, SOURCE_BUNDLED, out, seen)
         return out
     }
 
     /**
-     * 把种子并进表里（重复词条直接忽略）。
+     * 用当前随包词表刷新种子。
      *
-     * 不能只在空表时灌：随包词表以后再加新条目（例如新增一对括号），老用户升级后也得拿到。
-     * 已存在的行不动，读者自己加的词条不会被覆盖。
+     * 不能只在空表时灌：随包词表会增删词条（例如从错别字表改为易混字词表），老用户升级后
+     * 既要拿到新条目，也要去掉已经从随包表删除的旧条目。只替换随包来源，读者自己加的词条不动。
      */
     fun ensureSeeded(db: LibraryDb) {
-        val entries = mergedEntries()
+        val entries = bundledEntries()
         db.withDbTransaction {
+            db.deleteCorrectionDictionaryBySource(SOURCE_BUNDLED)
+            db.deleteCorrectionDictionaryBySource(LEGACY_SOURCE_WEB)
             for (entry in entries) {
                 db.insertCorrectionDictionaryEntry(
                     kind = entry.kind,
@@ -55,7 +52,7 @@ object CorrectionDictionarySeed {
                 )
             }
         }
-        Logger.i(LOG_TAG, "纠错词典种子 ${entries.size} 条已并入")
+        Logger.i(LOG_TAG, "修订候选词典种子 ${entries.size} 条已刷新")
     }
 
     /** 从数据库词条还原规则；坏正则跳过，不让一条写错拖垮整张词表。 */

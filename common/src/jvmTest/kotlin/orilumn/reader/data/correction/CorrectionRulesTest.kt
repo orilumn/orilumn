@@ -27,23 +27,26 @@ class CorrectionRulesTest {
     }
 
     @Test
-    fun `group is symmetric but directional rule is not`() {
+    fun `group is symmetric and directional rule stays one-way`() {
         assertEquals(listOf("的", "得"), values("地"))
-        // 定向规则只认错写那一侧：正确写法不该反过来推荐错写。
-        assertTrue(values("其他").isEmpty())
-        assertTrue(values("按捺").isEmpty())
-        assertEquals(listOf("按捺"), values("按耐"))
+        // 随包表是易混字词，两边都成立：选中任一个都给另一个。
+        assertEquals(listOf("必需"), values("必须"))
+        assertEquals(listOf("必须"), values("必需"))
+        assertEquals(listOf("其他"), values("其它"))
+        // 定向规则仍只认错写那一侧：正确写法不该反过来推荐错写（留给自定义 / 导入词条）。
+        val directional = listOf("word 按耐 => 按捺")
+        assertTrue(values("按捺", directional).isEmpty())
+        assertEquals(listOf("按捺"), values("按耐", directional))
     }
 
     @Test
-    fun `ai interjections follow the requested directions`() {
+    fun `ai interjections are symmetric confusables`() {
         assertEquals(listOf("唉"), values("哎"))
         assertEquals(listOf("哎"), values("唉"))
         assertEquals(listOf("哎呀"), values("唉呀"))
         assertEquals(listOf("唉呀"), values("哎呀"))
-        // “唉呦”只指向“哎呦”；反过来不推荐错写。
         assertEquals(listOf("哎呦"), values("唉呦"))
-        assertTrue(values("哎呦").isEmpty())
+        assertEquals(listOf("唉呦"), values("哎呦"))
     }
 
     @Test
@@ -155,11 +158,34 @@ class CorrectionRulesTest {
     }
 
     @Test
+    fun `short word ending with de di de swaps only the last character`() {
+        assertEquals(listOf("慢慢的", "慢慢得"), values("慢慢地"))
+        assertEquals(listOf("慢慢地", "慢慢得"), values("慢慢的"))
+        assertEquals(listOf("慢慢的", "慢慢地"), values("慢慢得"))
+
+        // 前面 0~4 个汉字都命中（单字也算）；5 个汉字或混入非汉字不给候选。
+        assertEquals(listOf("地", "得"), values("的"))
+        assertEquals(listOf("的", "得"), values("地"))
+        assertEquals(listOf("的", "地"), values("得"))
+        assertEquals(listOf("好地", "好得"), values("好的"))
+        assertEquals(listOf("一二三四地", "一二三四得"), values("一二三四的"))
+        assertTrue(values("一二三四五的").isEmpty())
+        assertTrue(values("abc的").isEmpty())
+        assertTrue(values("一2的").isEmpty())
+
+        // 只把结尾那个字标绿，前面的词保持原样（黑色）。
+        val candidates = CorrectionRules.candidatesFor("慢慢地")
+        assertEquals(listOf(2 until 3), candidates.first().changedRanges)
+        assertEquals(listOf(2 until 3), candidates.last().changedRanges)
+        assertEquals(listOf(0 until 1), CorrectionRules.candidatesFor("的").first().changedRanges)
+    }
+
+    @Test
     fun `whole selection only`() {
         assertTrue(values("").isEmpty())
         assertTrue(values("「你好」。").isEmpty())
         assertTrue(values("你好").isEmpty())
-        assertTrue(values("的的").isEmpty())
+        assertTrue(values("的的。").isEmpty())
         assertTrue(values("地 得").isEmpty())
     }
 

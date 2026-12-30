@@ -345,6 +345,23 @@ fun ReaderScreen(
     // 锚页事件串行漏斗：显示状态的唯一写入通道（见 AnchorFunnel）。所有改锚页位置的动作
     // （翻页/跳转/开书/外部落位/开链接）走它串行，后到按落定后的最新位置重取源，不再各算各的。
     val anchorFunnel = remember { AnchorFunnel() }
+    // 跳转等待画面（用户层唯一入口）：漏斗起停钩子只给跳转类 action 点亮，翻页/封面/
+    // 文字编辑各有自己的画面或不预期等待，不点。点亮后再等 [JumpLoadingDelayMs] 才真显示：
+    // 同章瞬落（几十毫秒）不闪屏，远章重排（秒级）才盖出来。
+    var jumpNavInFlight by remember { mutableStateOf(false) }
+    var jumpLoadingVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(jumpNavInFlight) {
+        if (jumpNavInFlight) {
+            kotlinx.coroutines.delay(JumpLoadingDelayMs)
+            jumpLoadingVisible = true
+        } else {
+            jumpLoadingVisible = false
+        }
+    }
+    anchorFunnel.onNavStart = { action ->
+        if (action in JumpLoadingActions) jumpNavInFlight = true
+    }
+    anchorFunnel.onNavEnd = { jumpNavInFlight = false }
     val currentHost by rememberUpdatedState(host)
     // 右上角书签图案的落点：固定在屏幕上沿，不随标题栏/状态栏显隐上下移动；
     // 页首越过图案下沿即算「拉过图案」。
@@ -5142,9 +5159,30 @@ fun ReaderScreen(
             )
         }
 
+        // 跳转在途：同一套舞蹈动画盖满全屏（页面与底栏一起盖住），漏斗解锁即停。
+        // 开书那一路不走这里：openPos 还是 null，上面的分支已经在画它了。
+        if (jumpLoadingVisible) {
+            OpeningLoading(
+                bgColor = Color(profile.bgColor),
+                inkColor = Color(profile.fgColor),
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
         } // 键盘入口内层盒
     }
 }
+
+/**
+ * 点亮开书舞蹈动画的跳转 action（唯一判定点，见 ReaderScreen 的漏斗钩子接线）：
+ * external = 目录/书签/笔记/修订/版式重排的落位，seek = 进度条，open-link = 链接，
+ * jump-chapter = 上一章/下一章。翻页、封面翻进翻出有自己的翻页动画，text-edit 不预期
+ * 等待，open 由 `openPos == null` 分支自己画——都不在列。
+ */
+private val JumpLoadingActions = setOf("external", "seek", "open-link", "jump-chapter")
+
+/** 跳转在途多久才点亮舞蹈动画（ms）：滤掉同章瞬落，避免闪一下。 */
+private const val JumpLoadingDelayMs = 250L
 
 /**
  * 单个 Job 的持有壳（手势协程间共享）：不参与组合状态，写它不该触发重组。

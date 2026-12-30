@@ -364,7 +364,11 @@ class ChapterUnit(
         laidOut = false
         hasTextRevisions = false
         revisionReplayTried = false
-        structureCache.reset()
+        // 结构清必须与 `prepareLight` 的 check-build-read 同锁：锁外清会穿插在
+        // `prepareLight` 已读 `key`/已写 `key` 之后、`parsedAuthorSheets` 尚未落定之前，
+        // 把它正在用的结构组撕成 key 新、sheets null（真机 2026-12-30 开书崩溃，
+        // `prepareLight` 第 522 行空指针）。已持锁的调用点嵌套 `synchronized` 可重入。
+        structureCache.lock.withLock { structureCache.reset() }
     }
 }
 

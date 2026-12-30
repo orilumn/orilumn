@@ -507,8 +507,13 @@ class BoxChapterLayouter(
         val boundHit = structure.structureBound && structure.boundCssHash == cssHash &&
             (structure.boundViewportKey == 0L || structure.boundViewportKey == viewportKey)
         val tSheets = orilumn.reader.time.platformNowMs()
+        // 防御：`parsedAuthorSheets` 仍为空时当场重解析（不再 `!!`），锁内写回。
+        val sheets = structure.parsedAuthorSheets ?: parseAuthorSheets(
+            cssBundle,
+            orilumn.reader.engine.css.CssViewport(contentW.coerceAtLeast(1), contentH.coerceAtLeast(1)),
+        ).also { structure.parsedAuthorSheets = it }
         if (!boundHit && keyChanged) {
-            computeStructure(markup, styleComputerFor(cssBundle, profile, structure.parsedAuthorSheets!!), structure)
+            computeStructure(markup, styleComputerFor(cssBundle, profile, sheets), structure)
             structure.boundCssHash = cssHash
             structure.structureBound = true
             // 没有视口相关媒体查询 ⇒ 结构与视口无关，记 0（跨旋转/改版心仍可复用、
@@ -519,7 +524,7 @@ class BoxChapterLayouter(
         }
         val tStruct = orilumn.reader.time.platformNowMs()
         // styleComputerFor reuses the cached parsed author sheets on a hit, so no CSS re-tokenize.
-        val engine = styleComputerFor(cssBundle, profile, structure.parsedAuthorSheets!!)
+        val engine = styleComputerFor(cssBundle, profile, sheets)
         // `hidden` is a cheap closure; it is only exercised later, lazily, during per-block materialization
         // and its display decisions are typography-invariant, so the cached leaf set stays valid.
         val hidden = hiddenCheckFor(engine)

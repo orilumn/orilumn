@@ -141,4 +141,51 @@ class AnchorFunnelTest {
         assertEquals(false, committed)
         assertEquals(3, cur.slice.charStart)
     }
+
+    @Test
+    fun `nav hooks bracket an in-flight navigate and stay dark on busy-drop`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        funnel.onNavStart = { events.add("start:$it") }
+        funnel.onNavEnd = { events.add("end") }
+        var cur = pos(0)
+        val first = async {
+            funnel.navigate("jump", { cur }, { cur = it }) { src ->
+                gate.await()
+                pos(src.slice.charStart + 1)
+            }
+        }
+        repeat(20) { kotlinx.coroutines.delay(5) }
+        // 在途：start 已亮；后到的 BUSY-DROP 没拿锁，不该再点亮一次。
+        assertNull(funnel.navigate("flip", { cur }, { cur = it }) { pos(1) })
+        assertEquals(listOf("start:jump"), events)
+        gate.complete(Unit)
+        first.await()
+        assertEquals(listOf("start:jump", "end"), events)
+    }
+
+    @Test
+    fun `waiting push starts only after it takes the lock`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        funnel.onNavStart = { events.add("start:$it") }
+        funnel.onNavEnd = { events.add("end") }
+        var cur = pos(0)
+        val first = async {
+            funnel.push("external", { cur = it }) {
+                gate.await()
+                pos(9)
+            }
+        }
+        repeat(20) { kotlinx.coroutines.delay(5) }
+        val second = async {
+            funnel.push("external", { cur = it }, wait = true) { pos(7) }
+        }
+        // 排队中：锁还在第一件手里，第二件没亮。
+        assertEquals(listOf("start:external"), events)
+        gate.complete(Unit)
+        first.await()
+        second.await()
+        assertEquals(listOf("start:external", "end", "start:external", "end"), events)
+    }
 }

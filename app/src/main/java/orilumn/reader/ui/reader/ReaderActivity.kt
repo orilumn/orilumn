@@ -171,6 +171,14 @@ class ReaderActivity : ComponentActivity() {
     }
 
     /**
+     * 宿主清单跳转（目录/书签/标注/修订）点击→推送在途：阅读面据此点亮等待画面——
+     * 真等待在 [launchJump] 的 IO 解析（开章排页），发生在推送**之前**，漏斗钩子赶不上。
+     * 推送后显隐交给阅读面的 externalInFlight 结算，本旗经 onJumpSettled 回调收回；
+     * 解析失败由 launchJump 直接收回。
+     */
+    private var hostJumpResolving by mutableStateOf(false)
+
+    /**
      * 版式版本号：每次重排绑定（整章/锚点临时）+1。字体等“只换字形不断行”的变更分页不变、
      * 新旧 pos 相等，[ReaderScreen] 的 `remember(pos)` 行缓存不会重取，必须用本号强制刷新。
      */
@@ -511,6 +519,8 @@ class ReaderActivity : ComponentActivity() {
                     },
                     externalPos = externalPos,
                     externalEpoch = externalEpoch,
+                    hostJumpResolving = hostJumpResolving,
+                    onJumpSettled = { hostJumpResolving = false },
                     fallbackPos = currentPos,
                     contentRevision = layoutRevision,
                     annotationsEpoch = annotationsEpoch,
@@ -915,61 +925,55 @@ class ReaderActivity : ComponentActivity() {
         }
     }
 
-    /** 标注清单跳转：落到包含该标注起点的页（与目录跳转同口径），落位后保存进度并关面板。 */
-    private fun annotationJump(annotation: Annotation) {
-        panelPage = null
-        applySystemBars()
+    /**
+     * 清单跳转统一入口（目录/书签/标注/修订共用）：等待画面从**点击**就点亮——解析
+     * （host.jumpTo*）在 IO 上跑，这段时间阅读面按 [hostJumpResolving] 盖画面；解析成功
+     * 推送给阅读面后显隐交给它的 externalInFlight 结算、本旗经结算回调收回（两段接力不留缝），
+     * 解析失败直接收回。改参锚点作废的语义各跳转一致，收在这里不再各写一遍。
+     */
+    private fun launchJump(resolve: suspend (TabletReaderHost) -> ReaderPos?) {
         val host = tabletHost ?: return
+        hostJumpResolving = true
         lifecycleScope.launch(Dispatchers.IO) {
-            val target = host.jumpToChar(annotation.chapter, annotation.charStart)
-            withContext(Dispatchers.Main) {
-                if (target != null) {
-                    // 标注跳转是导航：改参锚点作废，下一次改参按新的当前页首取。
-                    relayoutAnchor.release()
-                    currentPos = target
-                    pushExternalPos(target)
-                }
-            }
-        }
-    }
-
-    /** 修订清单跳转：落到包含该修订起点的页（与标注清单同一跳转口径，原书→渲染由宿主换算）。 */
-    private fun revisionJump(revision: TextRevision) {
-        panelPage = null
-        applySystemBars()
-        val host = tabletHost ?: return
-        lifecycleScope.launch(Dispatchers.IO) {
-            val target = host.jumpToChar(revision.chapter, revision.charStart)
+            val target = runCatching { resolve(host) }.getOrNull()
             withContext(Dispatchers.Main) {
                 if (target != null) {
                     // 清单跳转是导航：改参锚点作废，下一次改参按新的当前页首取。
                     relayoutAnchor.release()
                     currentPos = target
                     pushExternalPos(target)
+                } else {
+                    hostJumpResolving = false
                 }
             }
         }
+    }
+
+    /** 标注清单跳转：落到包含该标注起点的页（与目录跳转同口径），落位后保存进度并关面板。 */
+    private fun annotationJump(annotation: Annotation) {
+        panelPage = null
+        applySystemBars()
+        launchJump { host -> host.jumpToChar(annotation.chapter, annotation.charStart) }
+    }
+
+    /** 修订清单跳转：落到包含该修订起点的页（与标注清单同一跳转口径，原书→渲染由宿主换算）。 */
+    private fun revisionJump(revision: TextRevision) {
+        panelPage = null
+        applySystemBars()
+        launchJump { host -> host.jumpToChar(revision.chapter, revision.charStart) }
     }
 
     /** 书签跳转：落到该书签页首（与标注 / 修订清单同一跳转口径，原书→渲染由宿主换算）。 */
     private fun bookmarkJump(bookmark: Bookmark) {
         panelPage = null
         applySystemBars()
-        val host = tabletHost ?: return
-        lifecycleScope.launch(Dispatchers.IO) {
-            val target = host.jumpToChar(bookmark.chapter, bookmark.charStart)
-            Logger.d(
-                TAG,
-                "bookmark jump id=${bookmark.id} ch=${bookmark.chapter} char=${bookmark.charStart} " +
-                    "-> ${target?.chapter}/${target?.slice?.charStart}",
-            )
-            withContext(Dispatchers.Main) {
-                if (target != null) {
-                    // 书签跳转是导航：改参锚点作废，下一次改参按新的当前页首取。
-                    relayoutAnchor.release()
-                    currentPos = target
-                    pushExternalPos(target)
-                }
+        launchJump { host ->
+            host.jumpToChar(bookmark.chapter, bookmark.charStart).also { target ->
+                Logger.d(
+                    TAG,
+                    "bookmark jump id=${bookmark.id} ch=${bookmark.chapter} char=${bookmark.charStart} " +
+                        "-> ${target?.chapter}/${target?.slice?.charStart}",
+                )
             }
         }
     }
@@ -978,18 +982,7 @@ class ReaderActivity : ComponentActivity() {
     private fun tocJump(item: TocItem) {
         closePanel()
         val idx = item.index ?: return
-        val host = tabletHost ?: return
-        lifecycleScope.launch(Dispatchers.IO) {
-            val target = host.jumpToToc(idx, item.fragment)
-            withContext(Dispatchers.Main) {
-                if (target != null) {
-                    // 目录跳转是导航：改参锚点作废，下一次改参按新的当前页首取。
-                    relayoutAnchor.release()
-                    currentPos = target
-                    pushExternalPos(target)
-                }
-            }
-        }
+        launchJump { host -> host.jumpToToc(idx, item.fragment) }
     }
 
     // ---- Settings commit / preview ----

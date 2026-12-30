@@ -36,6 +36,17 @@ class AnchorFunnel(private val logTag: String = "Orilumn.TAP") {
     var beforeCommit: (suspend (ReaderPos) -> Unit)? = null
 
     /**
+     * 导航起/停钩子（由 [ReaderScreen] 注入，供等待画面点亮）：拿到锁即调 [onNavStart]
+     * （带 action 名），[finally] 里解锁后调 [onNavEnd]。BUSY-DROP 没拿锁，两者都不调；
+     * 排队等待（[push] 的 `wait = true`）在拿到锁之前也不调，排队期间画面不归本动作管。
+     *
+     * 漏斗自身不持状态：哪些 action 点亮什么画面由注入方按名字决定（见 ReaderScreen 的
+     * `jumpLoadingActions`），新增落位路径传对 action 名即自动继承等待画面。
+     */
+    var onNavStart: ((String) -> Unit)? = null
+    var onNavEnd: (() -> Unit)? = null
+
+    /**
      * 需要源的导航（翻页/跳章/seek/开链接）：有锁直接放弃；无锁则取最新源 → 执行 → 提交。
      * 无源（首次打开前）不执行直接回 null；[run] 回 null（到边界/失败）则不提交。
      */
@@ -49,6 +60,7 @@ class AnchorFunnel(private val logTag: String = "Orilumn.TAP") {
             Logger.d(logTag, "$action BUSY-DROP (another anchor event in flight)")
             return null
         }
+        onNavStart?.invoke(action)
         try {
             val src = read()
             if (src == null) {
@@ -69,6 +81,7 @@ class AnchorFunnel(private val logTag: String = "Orilumn.TAP") {
             return dst
         } finally {
             mutex.unlock()
+            onNavEnd?.invoke()
         }
     }
 
@@ -91,6 +104,7 @@ class AnchorFunnel(private val logTag: String = "Orilumn.TAP") {
             Logger.d(logTag, "$action BUSY-DROP (another anchor event in flight)")
             return null
         }
+        onNavStart?.invoke(action)
         try {
             val dst = run()
             if (dst == null) {
@@ -103,6 +117,7 @@ class AnchorFunnel(private val logTag: String = "Orilumn.TAP") {
             return dst
         } finally {
             mutex.unlock()
+            onNavEnd?.invoke()
         }
     }
 }

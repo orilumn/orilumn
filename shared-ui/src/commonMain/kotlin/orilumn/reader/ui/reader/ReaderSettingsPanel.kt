@@ -1202,7 +1202,8 @@ private fun SpacingPage(
             { preview(s.copy(lineSpacing = it)) }, { commit(s.copy(lineSpacing = it)) }, p, labelWidth = labelW,
             nav = nav, index = 1) }
         // 段间距：**绝对值 em**（0..2）。读者没配（null）时滑条显示原书实测段距（含 UA 基线 1em）；
-        // 现代主题的实际段距由主题层 p,li{margin:1em 0} 决定，传统主题切主题时显式写 0。
+        // 现代主题切主题时显式写 paragraphSpacing=1.0（滑块即生效值，与主题层
+        // p,li{margin:1em 0} 同值），传统主题切主题时显式写 0。
         // 拖动即写本书显式值，p/li 的上下外边距从此固定为该 em。
         // 2026-10-29 由百分比乘算改回绝对值：百分比会让同一条滑块在不同书上代表不同物理间距。
         item { UiSliderRow("段间距", 0.0, 2.0, 0.1, s.paragraphSpacing ?: s.probeParagraphSpacing ?: 0.0,

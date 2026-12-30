@@ -38,9 +38,9 @@ class TypographicProfileThemeTest {
         val s = TypographicProfile.withLayoutTheme(d, "modern")
         assertEquals("modern", s.layoutTheme)
         assertEquals(d.firstLineIndent, s.firstLineIndent)
-        // 现代主题默认行距 1.4。
+        // 现代主题默认行距 1.4、段间距 1.0（显式值，滑块即生效值，不用 null 表示「不改变」）。
         assertEquals(TypographicProfile.MODERN_LINE_SPACING, s.lineSpacing!!, 1e-9)
-        assertEquals(d.paragraphSpacing, s.paragraphSpacing)
+        assertEquals(TypographicProfile.MODERN_PARAGRAPH_SPACING, s.paragraphSpacing!!, 1e-9)
         assertEquals(100.0, s.paragraphGap, 1e-9)
         assertEquals("", s.fontBody)
         assertEquals("", s.fontTitle)
@@ -82,7 +82,7 @@ class TypographicProfileThemeTest {
         assertEquals(base.fontSize, modern.fontSize)
         assertEquals(base.fontScale, modern.fontScale, 1e-9)
         assertEquals(TypographicProfile.MODERN_LINE_SPACING, modern.lineSpacing!!, 1e-9)
-        assertEquals(base.paragraphSpacing, modern.paragraphSpacing)
+        assertEquals(TypographicProfile.MODERN_PARAGRAPH_SPACING, modern.paragraphSpacing!!, 1e-9)
         assertEquals(base.paragraphGap, modern.paragraphGap, 1e-9)
         assertEquals(base.firstLineIndent, modern.firstLineIndent)
         assertEquals(base.letterSpacing, modern.letterSpacing)
@@ -179,10 +179,13 @@ class TypographicProfileThemeTest {
             TypographicProfile.withLayoutTheme(ReaderSettings.DEFAULT, "modern"),
         )
         assertEquals(1.4f, modern.lineSpacing!!, 1e-9f)
+        // 现代段间距显式 1.0（与主题层 p,li{margin:1em 0} 同值），滑块不再显示 0。
+        assertEquals(1.0f, modern.paragraphSpacingEm!!, 1e-9f)
         val traditional = TypographicProfile.build(
             TypographicProfile.withLayoutTheme(ReaderSettings.DEFAULT, "traditional"),
         )
         assertEquals(1.5f, traditional.lineSpacing!!, 1e-9f)
+        assertEquals(0.0f, traditional.paragraphSpacingEm!!, 1e-9f)
         // 原书设置回到「不声明」，书自己的行高生效。
         assertTrue(
             TypographicProfile.build(

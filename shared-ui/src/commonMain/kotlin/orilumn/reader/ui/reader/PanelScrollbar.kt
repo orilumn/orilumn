@@ -38,8 +38,8 @@ import kotlinx.coroutines.launch
  *   鼠标悬停到滚动条列上露出并加宽滑块——不然空闲隐藏态根本抓不住它。
  *
  * 滑块可以抓住拖动（用户定口 2026-12-31）：方向跟手（指针往下 = 内容往下），
- * 拖动量直接换算成列表滚动量（浮点像素，亚像素由滚动通道内部自攒），
- * 拖动期间滚动条保持可见。
+ * 且滑块与指针 1:1 同行——滚动量按「可滚长度 / 滑块行程」换算，否则滑块行程短、
+ * 永远慢鼠标半拍；拖动期间滚动条保持可见。
  *
  * 清单是懒列表，总高度不直接可得：可滚长度按「可见行平均高 × 总行数」估算，
  * 滚动量按「首个可见行号 × 平均高 + 它的行内偏移」估算。估算只影响滑块的位置与
@@ -76,6 +76,22 @@ internal fun PanelScrollbar(
     )
     val scope = rememberCoroutineScope()
     val minThumb = with(LocalDensity.current) { ScrollbarMinThumb.toPx() }
+    // 滚动条几何一帧，画与拖共用（实时读 layoutInfo）：总高按可见行平均高 × 总行数估算。
+    fun geometry(): PanelScrollbarGeom? {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty() || itemCount <= 0) return null
+        val viewport = listState.layoutInfo.viewportSize.height.toFloat()
+        if (viewport <= 0f) return null
+        val avg = visible.sumOf { it.size.toDouble() } / visible.size
+        val total = (avg * itemCount).toFloat()
+        if (total <= viewport) return null
+        val maxScroll = total - viewport
+        val thumbH = (viewport * viewport / total).coerceAtLeast(minThumb).coerceAtMost(viewport)
+        val scrolled = (listState.firstVisibleItemIndex * avg + listState.firstVisibleItemScrollOffset)
+            .toFloat()
+            .coerceIn(0f, maxScroll)
+        return PanelScrollbarGeom(viewport, maxScroll, thumbH, scrolled)
+    }
     // 悬停或拖动时滑块加宽（用户定口 2026-12-31）：移上去变宽才抓得住、看得住；
     // 安卓拖动同理。常显态不悬停时保持细条。
     val thumbW by animateDpAsState(
@@ -97,35 +113,40 @@ internal fun PanelScrollbar(
                     onDragCancel = { dragging = false },
                 ) { change, dragAmount ->
                     change.consume()
-                    // 跟手：指针往下 = 内容往下（往回看）。ScrollScope.scrollBy 的正号
-                    // 与指针位移同向（真机定口 2026-12-31：反号会感觉方向反了）。
-                    scope.launch { listState.scroll { scrollBy(dragAmount.y) } }
+                    // 跟手且 1:1：滑块行程（视口 − 滑块高）比可滚长度短，滚动量 =
+                    // 指针位移 × (可滚长度 / 滑块行程)，否则滑块永远慢鼠标半拍；
+                    // 方向与指针位移同向（真机定口 2026-12-31：反号会感觉方向反了）。
+                    val g = geometry()
+                    if (g != null && g.travel > 0f) {
+                        scope.launch {
+                            listState.scroll { scrollBy(dragAmount.y * (g.maxScroll / g.travel)) }
+                        }
+                    }
                 }
             },
     ) {
-        val visible = listState.layoutInfo.visibleItemsInfo
-        if (visible.isEmpty() || itemCount <= 0) return@Canvas
-        val viewport = listState.layoutInfo.viewportSize.height.toFloat()
-        if (viewport <= 0f) return@Canvas
-        // 总高估算：可见行平均高 × 总行数（行高不齐时取可见窗口的平均，指示器口径）。
-        val avg = visible.sumOf { it.size.toDouble() } / visible.size
-        val total = (avg * itemCount).toFloat()
-        if (total <= viewport) return@Canvas
-        val maxScroll = total - viewport
-        val scrolled = (listState.firstVisibleItemIndex * avg + listState.firstVisibleItemScrollOffset)
-            .toFloat()
-            .coerceIn(0f, maxScroll)
-        val thumbH = (viewport * viewport / total).coerceAtLeast(minThumb).coerceAtMost(viewport)
-        val thumbTop = (viewport - thumbH) * (scrolled / maxScroll)
+        val g = geometry() ?: return@Canvas
         if (alpha <= 0f) return@Canvas
+        val thumbTop = (g.viewport - g.thumbH) * (g.scrolled / g.maxScroll)
         val thumbWpx = thumbW.toPx()
         drawRoundRect(
             color = color.copy(alpha = color.alpha * alpha),
             topLeft = Offset(size.width - thumbWpx, thumbTop),
-            size = Size(thumbWpx, thumbH),
+            size = Size(thumbWpx, g.thumbH),
             cornerRadius = CornerRadius(thumbWpx / 2f, thumbWpx / 2f),
         )
     }
+}
+
+/** 滚动条几何一帧（px）：视口高、可滚长度、滑块高、当前滚动量。 */
+private class PanelScrollbarGeom(
+    val viewport: Float,
+    val maxScroll: Float,
+    val thumbH: Float,
+    val scrolled: Float,
+) {
+    /** 滑块行程：指针与滑块 1:1 跟手时，滚动量要除以这个比例换算。 */
+    val travel: Float get() = viewport - thumbH
 }
 
 /** 滚动条命中列宽（抓取用）与视觉滑块宽：细条看得清、宽列抓得住；悬停/拖动加宽。 */

@@ -152,36 +152,45 @@ fun ReaderTocBody(
         if (rows.isEmpty()) {
             Text("暂无目录", color = p.muted2, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxWidth().fillMaxSize()
-                    .clearKbHoldOnMove { nav.releaseHold() },
-            ) {
-                items(visibleRows.size, key = { visibleRows[it] }) { i ->
-                    val rowIndex = visibleRows[i]
-                    val row = rows[rowIndex]
-                    // 每行按自己的扁平行号取页码：章首、章内子项各有各的落页（同章同页时
-                    // 数字相同也是各自的真实页码），引擎算不出来才留白。
-                    val pageNo = itemStarts.getOrNull(row.idx) ?: 0
-                    TocRow(
-                        // 当前项 = 打开时定位到的那一行（章内优先当页子标题，
-                        // 无命中回退章首——比逐行 fragment 比对覆盖更全）。
-                        row = row,
-                        current = rowIndex == targetRow,
-                        palette = p,
-                        pageNumber = pageNo,
-                        hasChildren = row.item.children.isNotEmpty(),
-                        expanded = row.idx !in collapsed,
-                        onToggle = {
-                            // 目录项2（用户层）：顶层展开手风琴式折叠其余章。
-                            collapsed = toggleTocCollapsed(collapsed, rows, row.idx)
-                            clampActive()
-                        },
-                        onSelect = { onSelect(row.item) },
-                        nav = nav,
-                        index = i,
-                    )
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().fillMaxSize()
+                        .clearKbHoldOnMove { nav.releaseHold() },
+                ) {
+                    items(visibleRows.size, key = { visibleRows[it] }) { i ->
+                        val rowIndex = visibleRows[i]
+                        val row = rows[rowIndex]
+                        // 每行按自己的扁平行号取页码：章首、章内子项各有各的落页（同章同页时
+                        // 数字相同也是各自的真实页码），引擎算不出来才留白。
+                        val pageNo = itemStarts.getOrNull(row.idx) ?: 0
+                        TocRow(
+                            // 当前项 = 打开时定位到的那一行（章内优先当页子标题，
+                            // 无命中回退章首——比逐行 fragment 比对覆盖更全）。
+                            row = row,
+                            current = rowIndex == targetRow,
+                            palette = p,
+                            pageNumber = pageNo,
+                            hasChildren = row.item.children.isNotEmpty(),
+                            expanded = row.idx !in collapsed,
+                            onToggle = {
+                                // 目录项2（用户层）：顶层展开手风琴式折叠其余章。
+                                collapsed = toggleTocCollapsed(collapsed, rows, row.idx)
+                                clampActive()
+                            },
+                            onSelect = { onSelect(row.item) },
+                            nav = nav,
+                            index = i,
+                        )
+                    }
                 }
+                // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
+                PanelScrollbar(
+                    listState = listState,
+                    itemCount = visibleRows.size,
+                    color = p.text.copy(alpha = 0.30f),
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                )
             }
         }
     }

@@ -48,7 +48,9 @@ import orilumn.reader.ui.theme.appPalette
  * 修订清单的列表体（用户层，v3.2 的清单形态）：由 [ReaderSidePanel] 的抽屉壳承载，
  * 与目录 / 笔记同一个抽屉的第三页「修订」。
  *
- * 按书内章序、章内起点升序平铺（不画章标题）：一条修订**一行**，就是它在正文审阅视图里
+ * 按书内章序分组、章内起点升序，章标题行**可折叠**（用户定口 2026-12-30）：打开面板仅
+ * 展开当前章，其余章折叠；点章标题（或左侧三角）独立展开，已展开的章不互相隐藏；
+ * 只有有修订的章才出标题行。一条修订**一行**，就是它在正文审阅视图里
  * 长的那一段——原文照排，删掉的字红字 + 删除线，新写的字绿字，中间没动的字照常。
  * 一行排不下就折到第二行，再多用省略号收住。
  * 文字取提交时存下的整段原文 / 新文字，与内部「最小修订」无关：就算只加了几个字，
@@ -65,6 +67,8 @@ fun ReaderRevisionPanel(
     /** 读全书修订：**null = 读取失败**（与「真没有修改」必须分开显示）。 */
     load: suspend () -> List<TextRevision>?,
     onDelete: suspend (TextRevision) -> Boolean,
+    /** 章标题表（与笔记 / 书签清单同一份）：分组头用，缺项回退「第 N 章」。 */
+    chapterTitles: Map<Int, String>,
     currentChapter: Int,
     onJump: (TextRevision) -> Unit,
     onDismiss: () -> Unit,
@@ -110,14 +114,23 @@ fun ReaderRevisionPanel(
     }
 
     val all = loaded.orEmpty()
-    val itemCount = all.size
-    // 打开就落在当前阅读章的第一条：LazyColumn 直接从目标位起排，不再先排一屏第 0 条、
-    // 再 scrollToItem 跳过去——那屏白排是打开清单最主要的卡顿来源（行高固定，跳过完全等价）。
-    val firstInChapter = remember(all, currentChapter) {
-        all.indexOfFirst { it.chapter == currentChapter }
+    val rows = remember(all, chapterTitles) { buildRevisionRows(all, chapterTitles) }
+    // 有内容的章（书序）：初始折叠集合的依据；没有修订的章本来就不进清单。
+    val chapters = remember(rows) { rows.filterIsInstance<RevisionPanelRow.Header>().map { it.chapter } }
+    // 打开仅展开当前章（用户定口 2026-12-30）：其余章折叠；点章标题独立展开，已展开的章
+    // 不互相隐藏。章集合或当前章变了才重算——删一条、刷新一次不打断读者的手风琴。
+    var collapsedChapters by remember(chapters, currentChapter) {
+        mutableStateOf(initialChapterCollapsed(chapters, currentChapter))
+    }
+    val shownRows = remember(rows, collapsedChapters) { collapsePanelRows(rows, collapsedChapters) }
+    val itemCount = shownRows.size
+    // 打开就落在当前阅读章的第一条修改：LazyColumn 直接从目标位起排，不再先排一屏第 0 条、
+    // 再 scrollToItem 跳过去——那屏白排是打开清单最主要的卡顿来源（跳过完全等价）。
+    val targetVisible = remember(shownRows, currentChapter) {
+        shownRows.indexOfFirst { (it as? RevisionPanelRow.Item)?.revision?.chapter == currentChapter }
     }
     val listState = remember(loaded != null) {
-        LazyListState(firstVisibleItemIndex = (firstInChapter - 1).coerceAtLeast(0))
+        LazyListState(firstVisibleItemIndex = (targetVisible - 1).coerceAtLeast(0))
     }
     val scope = rememberCoroutineScope()
     val nav = remember { PanelNav() }
@@ -128,7 +141,20 @@ fun ReaderRevisionPanel(
         scope.ensureListVisible(listState, it, dir)
     }
 
-    fun activeRevision(): TextRevision? = nav.activeIdx?.let { all.getOrNull(it) }
+    fun clampActive() {
+        val a = nav.activeIdx ?: return
+        nav.activeIdx = when {
+            itemCount == 0 -> null
+            a !in 0 until itemCount -> a.coerceIn(0, itemCount - 1)
+            else -> a
+        }
+    }
+
+    /** 展开 / 折叠一章（独立，不做手风琴）；可见行变了，高亮跟着收进界内。 */
+    fun toggleChapter(chapter: Int) {
+        collapsedChapters = toggleChapterCollapsed(collapsedChapters, chapter)
+        clampActive()
+    }
 
     /**
      * 删一条修订：宿主删库并重排后，清单里同步移除；失败就地提示（行不消失）。
@@ -145,15 +171,8 @@ fun ReaderRevisionPanel(
                 false
             }
             if (ok) {
-                val next = loaded.orEmpty().filterNot { it.id == revision.id }
-                loaded = next
-                val a = nav.activeIdx
-                nav.activeIdx = when {
-                    next.isEmpty() -> null
-                    a == null -> null
-                    a !in next.indices -> a.coerceIn(0, next.lastIndex)
-                    else -> a
-                }
+                loaded = loaded.orEmpty().filterNot { it.id == revision.id }
+                clampActive()
                 if (openKey == "rev:${revision.id}") openKey = null
                 bodyFr.requestFocus()
             } else {
@@ -166,7 +185,7 @@ fun ReaderRevisionPanel(
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
         positioned = true
-        nav.activeIdx = if (firstInChapter >= 0) firstInChapter else all.indices.firstOrNull()
+        nav.activeIdx = if (targetVisible >= 0) targetVisible else shownRows.indices.firstOrNull()
         nav.releaseHold()
         bodyFr.requestFocus()
     }
@@ -179,7 +198,14 @@ fun ReaderRevisionPanel(
             .panelKeyEvents(
                 onUp = { moveActive(-1) },
                 onDown = { moveActive(1) },
-                onEnter = { activeRevision()?.let(onJump) },
+                onEnter = {
+                    // 标题行回车 = 展开 / 折叠该章；修订行回车 = 跳转。
+                    when (val row = nav.activeIdx?.let { shownRows.getOrNull(it) }) {
+                        is RevisionPanelRow.Header -> toggleChapter(row.chapter)
+                        is RevisionPanelRow.Item -> onJump(row.revision)
+                        null -> {}
+                    }
+                },
                 onEscape = onDismiss,
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
@@ -214,26 +240,51 @@ fun ReaderRevisionPanel(
                     state = listState,
                     modifier = Modifier.fillMaxSize().clearKbHoldOnMove { nav.releaseHold() },
                 ) {
-                    items(all.size, key = { "r${all[it].id}" }) { i ->
-                        val revision = all[i]
-                        RevisionListRow(
-                            revision = revision,
-                            excerpt = excerptOf?.let { of -> remember(revision) { of(revision) } },
-                            active = nav.activeIdx == i,
-                            palette = p,
-                            nav = nav,
-                            index = i,
-                            openKey = openKey,
-                            onOpenChange = { openKey = it },
-                            onJump = {
-                                openKey = null
-                                onJump(revision)
-                            },
-                            onDelete = { delete(revision) },
-                        )
+                    items(shownRows.size, key = { i ->
+                        when (val r = shownRows[i]) {
+                            is RevisionPanelRow.Header -> "h${r.chapter}"
+                            is RevisionPanelRow.Item -> "r${r.revision.id}"
+                        }
+                    }) { i ->
+                        when (val row = shownRows[i]) {
+                            is RevisionPanelRow.Header -> PanelChapterHeaderRow(
+                                title = row.title,
+                                expanded = row.chapter !in collapsedChapters,
+                                onToggle = { toggleChapter(row.chapter) },
+                                palette = p,
+                                nav = nav,
+                                index = i,
+                            )
+
+                            is RevisionPanelRow.Item -> {
+                                val revision = row.revision
+                                RevisionListRow(
+                                    revision = revision,
+                                    excerpt = excerptOf?.let { of -> remember(revision) { of(revision) } },
+                                    active = nav.activeIdx == i,
+                                    palette = p,
+                                    nav = nav,
+                                    index = i,
+                                    openKey = openKey,
+                                    onOpenChange = { openKey = it },
+                                    onJump = {
+                                        openKey = null
+                                        onJump(revision)
+                                    },
+                                    onDelete = { delete(revision) },
+                                )
+                            }
+                        }
                     }
                 }
             }
+            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
+            PanelScrollbar(
+                listState = listState,
+                itemCount = shownRows.size,
+                color = p.text.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
             error?.let {
                 Text(
                     text = it,
@@ -249,6 +300,39 @@ fun ReaderRevisionPanel(
             }
         }
     }
+}
+
+/** 清单里的一行：章分组头或一条修订。 */
+internal sealed interface RevisionPanelRow : PanelChapterRow {
+    data class Header(override val chapter: Int, val title: String) : RevisionPanelRow {
+        override val isHeader: Boolean get() = true
+    }
+
+    data class Item(val revision: TextRevision) : RevisionPanelRow {
+        override val chapter: Int get() = revision.chapter
+        override val isHeader: Boolean get() = false
+    }
+}
+
+/**
+ * 按书内章序把全书修订排成「分组头 + 行」的扁平表；[revisions] 已按章序、章内起点升序。
+ * 只有有修订的章才产出标题行（用户定口 2026-12-30）；标题缺项回退「第 N 章」
+ * （[chapterTitleOrFallback]，与笔记清单同口径）。
+ */
+internal fun buildRevisionRows(
+    revisions: List<TextRevision>,
+    chapterTitles: Map<Int, String>,
+): List<RevisionPanelRow> {
+    val out = ArrayList<RevisionPanelRow>(revisions.size + 8)
+    var lastChapter = Int.MIN_VALUE
+    for (r in revisions) {
+        if (r.chapter != lastChapter) {
+            lastChapter = r.chapter
+            out += RevisionPanelRow.Header(r.chapter, chapterTitleOrFallback(r.chapter, chapterTitles))
+        }
+        out += RevisionPanelRow.Item(r)
+    }
+    return out
 }
 
 /**
@@ -473,7 +557,8 @@ private fun RevisionListRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(interactionSource = clickSrc, indication = null, onClick = onJump)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                // 条目缩进到章标题文字那条左缘（层级可读，见 [PanelEntryIndent]）。
+                .padding(start = PanelEntryIndent, end = 12.dp, top = 10.dp, bottom = 10.dp),
         )
     }
 }

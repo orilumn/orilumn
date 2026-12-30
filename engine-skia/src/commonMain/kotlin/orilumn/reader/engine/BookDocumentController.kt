@@ -1959,6 +1959,9 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     /** True when [startChapter] came from saved progress (not the chapter-0 default). */
     private var startFromSaved = false
 
+    /** Saved locator's original-space char, converted only after the chapter is replayed. */
+    private var savedOriginalChar: Int? = null
+
     private var viewW = 0
     private var viewH = 0
 
@@ -2372,9 +2375,12 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             startFromSaved = true
             // 存档的锚点是**原书空间**；排版 / 落位要的是应用修订后的渲染空间
             // （审阅视图下这份空间还要再换一次，由 renderedOffset 一并处理）。
+            // 换算必须等章树重放（`originalTexts` 补齐）后再做：裸修订表下 `toReview`
+            // 对区间内的原文字退回不含插入的兜底，页首会少几字、落到上一页。
             val original = char.coerceAtLeast(0)
-            startChar = renderedOffset(startChapter, original).coerceAtLeast(0)
-            Logger.w(logTag, "open: restore -> startCh=$startChapter char=$startChar ${ctx(startChapter)}")
+            savedOriginalChar = original
+            startChar = original
+            Logger.w(logTag, "open: restore -> startCh=$startChapter originalChar=$original ${ctx(startChapter)}")
         }
         // R28：A/B 的可比性第一要件——把本次开书的锚点钉在日志里。
         // 续读位置会因采样途中翻页而漂移，跨锚点的 openT 不可比（R31 自己就走过
@@ -2521,6 +2527,14 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             // R5/S3: open restores the SAVED position — never head-lift a mid-chapter anchor
             // (rotation → new viewport → disk miss used to rebase block≤100 anchors to 0 and the
             // head page got persisted as progress, losing the position permanently).
+            // Saved char is still original-space here: replay the chapter first, then convert,
+            // otherwise review-space offsets inside a revision fall back without insertions.
+            if (ch == startChapter && savedOriginalChar != null) {
+                ensureMarkup(ch)
+                char = renderedOffset(ch, savedOriginalChar!!).coerceAtLeast(0)
+                startChar = char
+                Logger.w(logTag, "locateStart: converted saved original=${savedOriginalChar} -> char=$char ch=$ch")
+            }
             val unit = ensureChapterLayout(ch, char, headLift = false)
             val markup = unit?.markup
             if (unit != null && markup != null) {

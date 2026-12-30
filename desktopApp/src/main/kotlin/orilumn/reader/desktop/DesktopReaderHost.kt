@@ -84,6 +84,8 @@ class DesktopReaderHost(
     private val fontLibrary: orilumn.reader.data.font.FontLibrary,
     /** 本书私有设置存储（附件 settings 导入合并用）；null = 不导入设置。 */
     private val bookSettingsStore: BookSettingsStore? = null,
+    /** 磁盘表落盘后定死本次生效排版；null = 不写全量快照。 */
+    private val onPaginationTableWritten: ((Long) -> Unit)? = null,
 ) : ReaderHost {
 
     private var profile: TypographicProfile = TypographicProfile.build(settings, density)
@@ -119,6 +121,7 @@ class DesktopReaderHost(
         it.onBookFonts = { fonts -> syncBookFonts(fonts) }
         // 全书页码代际（见 [pageNumberRevision]）：引擎后台补齐章页数时推一拍。
         it.onPageCountsChanged = { pageNumberTick++ }
+        it.onPaginationTableWritten = onPaginationTableWritten
     }
 
     private var opened = false

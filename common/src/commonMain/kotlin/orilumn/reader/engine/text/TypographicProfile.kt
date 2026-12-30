@@ -167,6 +167,16 @@ data class TypographicProfile(
          */
         const val MODERN_LINE_SPACING = 1.4
 
+        /**
+         * 现代主题的默认段间距（绝对值 em）。
+         *
+         * 段间距有滑块（读者可调）⇒ 切主题时必须写成本书的**显式值**，滑块读数即生效值；
+         * 用 `null` 表示「听主题层」会让面板回落到原书实测或 `0`，滑块不再反映实际段距
+         * （现代主题实际是 `p,li{margin:1em 0}` 的 1em）。引擎 `paragraphEm = 1.0` 直接把
+         * `p`/`li` 上下外边距定为 1em，与主题层同值；书当作标题用的段落例外照旧不接管。
+         */
+        const val MODERN_PARAGRAPH_SPACING = 1.0
+
         /** 传统主题的默认行距（口径同 [MODERN_LINE_SPACING]）。 */
         const val TRADITIONAL_LINE_SPACING = 1.5
 
@@ -242,8 +252,10 @@ data class TypographicProfile(
          * 各模式自己的预设：
          * - 传统：行距 [TRADITIONAL_LINE_SPACING]，段间距 0（p/li 边距清零，靠主题层缩进分
          *   段落），疏密 100；缩进 / 字族仍由主题层 `traditional.css` 声明，读者层不钉显式值。
-         * - 现代：行距 [MODERN_LINE_SPACING]，段间距不声明（听主题层的 `p,li{margin:1em 0}`），
-         *   疏密 100；缩进 / 字族由 `modern.css` 声明。
+         * - 现代：行距 [MODERN_LINE_SPACING]，段间距 [MODERN_PARAGRAPH_SPACING]（1.0，
+         *   `p`/`li` 上下 1em，与主题层的 `p,li{margin:1em 0}` 同值；显式写入使滑块
+         *   显示生效值，不用 `null` 表示「不改变」），疏密 100；缩进 / 字族由
+         *   `modern.css` 声明。
          * - 原书设置：排版项回到「不声明」，书的 CSS 重新说了算；页边距仍保持读者的现值。
          *
          * **全局项不碰（唯一例外：切回原书时阅读主题也回到原书）**：`fontSerif` / `fontSans` /
@@ -260,7 +272,7 @@ data class TypographicProfile(
             val base = ReaderSettings.DEFAULT
             val (lineSpacing, paragraphSpacing) = when (theme) {
                 "traditional" -> TRADITIONAL_LINE_SPACING to 0.0
-                "modern" -> MODERN_LINE_SPACING to base.paragraphSpacing
+                "modern" -> MODERN_LINE_SPACING to MODERN_PARAGRAPH_SPACING
                 else -> base.lineSpacing to base.paragraphSpacing
             }
             return s.copy(

@@ -70,6 +70,8 @@ data class BookSettings(
     val fontWeightAnchors: Map<String, Int>? = null,
     /** 同上但按槽位隔离（key = "slot|family"）。 */
     val fontWeightAnchorsBySlot: Map<String, Int>? = null,
+    /** 分页表落盘后定死的全量私有排版快照；true 表示不再跟随默认模板变化。 */
+    val layoutFrozen: Boolean? = null,
 ) {
     /** Serialize to JSON (only non-null fields output); `indentFactor > 0` produces indented output. */
     @JvmOverloads
@@ -169,6 +171,9 @@ data class BookSettings(
                     fontWeightAnchorsBySlot = if (o.containsKey("fontWeightAnchorsBySlot")) {
                         SettingsJson.optWeightAnchorsMap(o, "fontWeightAnchorsBySlot", emptyMap())
                     } else null,
+                    layoutFrozen = if (o.containsKey("layoutFrozen")) {
+                        SettingsJson.optBoolean(o, "layoutFrozen", false)
+                    } else null,
                 )
             } catch (_: Exception) {
                 EMPTY
@@ -182,28 +187,36 @@ data class BookSettings(
          * 全局项（亮度、阅读主题、笔记族、开关…）一个都不取 —— 私有项永不写全局，反之亦然。
          */
         @JvmStatic
-        fun fromReaderSettings(rs: ReaderSettings): BookSettings = BookSettings(
-            layoutTheme = rs.layoutTheme,
-            fontSize = rs.fontSize,
-            fontScale = rs.fontScale,
-            lineSpacing = rs.lineSpacing,
-            cjkLatinSpacing = rs.cjkLatinSpacing,
-            firstLineIndent = rs.firstLineIndent,
-            paragraphSpacing = rs.paragraphSpacing,
-            paragraphGap = rs.paragraphGap,
-            letterSpacing = rs.letterSpacing,
-            marginTop = rs.marginTop,
-            marginBottom = rs.marginBottom,
-            marginLeft = rs.marginLeft,
-            marginRight = rs.marginRight,
-            fontBody = rs.fontBody,
-            fontTitle = rs.fontTitle,
-            useUserScripts = rs.useUserScripts,
-            pageAnimationMode = rs.pageAnimationMode,
-            coverStretch = rs.coverStretch,
-            reviewMode = rs.reviewMode,
-            fontWeightAnchors = rs.fontWeightAnchors,
-            fontWeightAnchorsBySlot = rs.fontWeightAnchorsBySlot,
-        ).normalized()
+        fun fromReaderSettings(
+            rs: ReaderSettings,
+            baseline: ReaderSettings = ReaderSettings.DEFAULT,
+            frozen: Boolean = false,
+        ): BookSettings {
+            val overlay = BookSettings(
+                layoutTheme = rs.layoutTheme,
+                fontSize = rs.fontSize,
+                fontScale = rs.fontScale,
+                lineSpacing = rs.lineSpacing,
+                cjkLatinSpacing = rs.cjkLatinSpacing,
+                firstLineIndent = rs.firstLineIndent,
+                paragraphSpacing = rs.paragraphSpacing,
+                paragraphGap = rs.paragraphGap,
+                letterSpacing = rs.letterSpacing,
+                marginTop = rs.marginTop,
+                marginBottom = rs.marginBottom,
+                marginLeft = rs.marginLeft,
+                marginRight = rs.marginRight,
+                fontBody = rs.fontBody,
+                fontTitle = rs.fontTitle,
+                useUserScripts = rs.useUserScripts,
+                pageAnimationMode = rs.pageAnimationMode,
+                coverStretch = rs.coverStretch,
+                reviewMode = rs.reviewMode,
+                fontWeightAnchors = rs.fontWeightAnchors,
+                fontWeightAnchorsBySlot = rs.fontWeightAnchorsBySlot,
+                layoutFrozen = if (frozen) true else null,
+            )
+            return if (frozen) overlay else overlay.normalized(baseline)
+        }
     }
 }

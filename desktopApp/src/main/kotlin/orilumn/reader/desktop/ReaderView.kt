@@ -76,6 +76,8 @@ fun ReaderView(
     customs: List<ThemePreset>,
     onBack: () -> Unit,
     onSettingsChange: (ReaderSettings) -> Unit,
+    onPaginationTableWritten: ((Long) -> Unit)? = null,
+    onSaveAsDefault: ((ReaderSettings) -> Unit)? = null,
     onSaveTheme: (ThemePreset) -> Unit,
     onDeleteTheme: (ThemePreset) -> Unit,
     fileManagerHost: FileManagerHost,
@@ -216,6 +218,7 @@ fun ReaderView(
                 bookSettingsStore = orilumn.reader.data.settings.BookSettingsStore(
                     DesktopPaths.settingsDir.absolutePath,
                 ),
+                onPaginationTableWritten = onPaginationTableWritten,
             )
             // 用户真的换了位置才松开改参锚点（翻页/跳章/进度条/开书）：重排落位与保存不算。
             SnapshotReaderHost(delegate, { currentPos = it }, { relayoutAnchor.release() })
@@ -564,6 +567,7 @@ fun ReaderView(
             // 面板本地状态先跟上（滑块/读数同源），再走壳的提交；两者合流到 Main.persistSettings。
             onPreview = { panelSettings = it; onSettingsChange(it) },
             onCommitTypography = { panelSettings = it; commit(it) },
+            onSaveAsDefault = onSaveAsDefault?.let { cb -> { cb(panelSettings ?: settings) } },
             onCommitLight = { panelSettings = it; commit(it) },
             // 设置首页「审阅模式」：与底栏「审阅」同一状态、同一切换入口（平板同调）。
             reviewActive = reviewActive,

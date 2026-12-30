@@ -950,7 +950,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             val cache = cacheStore()
             if (cache != null && bookId >= 0) {
                 val file = cache.file("book_$bookId", unit.chapterIndex, paramHash, shifted.contentRev)
-                runCatching { cache.write(shifted, file) }
+                runCatching { writePaginationTable(cache, shifted, file) }
                     .onFailure { Logger.e(logTag, "content-change write FAIL ch=${unit.chapterIndex} ${it.message}") }
             }
             notePageCountKnown(unit.chapterIndex, paramHash, shifted.totalPages)
@@ -2196,6 +2196,18 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
      *  （见 [chapterContentRev]），写进去的表只有同一空间的同一版本才认领。 */
     private fun cacheStore(): PaginationCacheStore? =
         cacheRoot?.let { PaginationCacheStore(okio.FileSystem.SYSTEM, it, diskCacheVersion) }
+
+    /** 磁盘表成功落盘后的宿主回调；只用于定死本次分页所用的全套私有排版。 */
+    var onPaginationTableWritten: ((Long) -> Unit)? = null
+
+    /** 写表并通知宿主；写失败时不触发定死。 */
+    private fun writePaginationTable(cache: PaginationCacheStore, table: ChapterPaginationTable, file: okio.Path) {
+        cache.write(table, file)
+        if (bookId >= 0) {
+            runCatching { onPaginationTableWritten?.invoke(bookId) }
+                .onFailure { Logger.w(logTag, "pagination table written callback FAIL ${it.message}") }
+        }
+    }
 
     /** Shared okio chapter-structure store over [cacheRoot] (import-built, open-relinked).
      *  Null = structure persistence disabled (compute every time, as before). */
@@ -4214,7 +4226,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                         totalChars = totalChars,
                         contentRev = contentRev,
                     )
-                    runCatching { cache.write(table, cacheFile) }
+                    runCatching { writePaginationTable(cache, table, cacheFile) }
                         .onFailure { Logger.e(logTag, "cache write FAIL ch=${unit.chapterIndex} ${it.message}") }
                     unit.bindPaginationTable(table)
                     Logger.w(logTag, "layout ${ctx(unit)} DISK-WRITE pages=${table.totalPages} totalChars=$totalChars")
@@ -6390,7 +6402,7 @@ private fun finishCanonicalBackground(
             totalChars = totalChars,
             contentRev = rev,
         )
-        runCatching { cache.write(table, cacheFile) }
+        runCatching { writePaginationTable(cache, table, cacheFile) }
             .onFailure { Logger.e(logTag, "canonical WRITE FAIL ch=${unit.chapterIndex} ${it.message}") }
         unit.bindPaginationTable(table)
         Logger.w(logTag, "layout ${ctx(unit)} CANONICAL-DISK-WRITE pages=${table.totalPages} totalChars=$totalChars")
@@ -6628,7 +6640,7 @@ private fun finishCanonicalBackground(
             return
         }
         val file = cache.file("book_$bookId", unit.chapterIndex, paramHash, table.contentRev)
-        runCatching { cache.write(table, file) }
+        runCatching { writePaginationTable(cache, table, file) }
             .onFailure { Logger.e(logTag, "small-table write FAIL ch=${unit.chapterIndex} ${it.message}") }
         Logger.w(logTag, "layout ${ctx(unit)} SMALL-TABLE-WRITE pages=${table.totalPages} totalChars=${table.totalChars}")
     }
@@ -7036,7 +7048,7 @@ private fun finishCanonicalBackground(
                 val cache = cacheStore()
                 if (cache != null && bookId >= 0) {
                     val file = cache.file("book_$bookId", index, paramHash, table.contentRev)
-                    runCatching { cache.write(table, file) }
+                    runCatching { writePaginationTable(cache, table, file) }
                         .onSuccess { Logger.w(logTag, "layout ${ctx(u)} FULL-PRELIM-BACKFILL pages=${table.totalPages}") }
                         .onFailure { Logger.e(logTag, "full prelim backfill WRITE FAIL ch=$index ${it.message}") }
                 }
@@ -7485,7 +7497,7 @@ private fun finishCanonicalBackground(
                 totalChars = slices.last().charEnd,
                 contentRev = rev,
             )
-            runCatching { cache.write(table, cacheFile) }
+            runCatching { writePaginationTable(cache, table, cacheFile) }
                 .onFailure { Logger.e(logTag, "full prelim WRITE FAIL ch=${unit.chapterIndex} ${it.message}") }
             unit.bindPaginationTable(table)
             Logger.w(logTag, "layout ${ctx(unit)} FULL-PRELIM pages=${table.totalPages} blocks=${slices.maxOf { it.blockEndExclusive }}")

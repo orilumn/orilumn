@@ -381,6 +381,14 @@ class ReaderActivity : ComponentActivity() {
                 c.fontPoolSignature = lastPoolFaceSig
                 // 磁盘分页表构建号：发版即 versionCode 递增 → 旧构建的表统一失效（见 PaginationCacheCodec）。
                 c.diskCacheVersion = orilumn.reader.BuildConfig.VERSION_CODE
+                c.onPaginationTableWritten = { id ->
+                    val next = effective
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        settingsPersistMutex.withLock {
+                            settingsPersist.freezeLayout(id, next)
+                        }
+                    }
+                }
                 c.setViewport(w, h)
                 // 章字体需求回调：整形前把本章命中的导入面追装进池（首绘即对，无跳变）。
                 c.onDemandFonts = { demand -> topUpSkiaFonts(demand) }
@@ -617,6 +625,7 @@ class ReaderActivity : ComponentActivity() {
                 onDismiss = { closeSettingsPanel() },
                 onPreview = { previewLive(it) },
                 onCommitTypography = { commitSettings(it, typographyChanged = true) },
+                onSaveAsDefault = { settingsPersist.saveAsDefault(panelSettings) },
                 onCommitLight = { commitSettings(it, typographyChanged = false) },
                 // 颜色滑条拖动中只应用不落盘：色槽与正文墨迹随手实时变，松手才写设置。
                 onPreviewLight = { liveApply(it) },
@@ -1097,7 +1106,11 @@ class ReaderActivity : ComponentActivity() {
      * （全局项只写全局、私有项只写本书，两侧零交叉；私有项永不写全局）。
      */
     private val settingsPersist by lazy {
-        orilumn.reader.data.settings.PerBookSettings(settingsStore, bookSettingsStore)
+        orilumn.reader.data.settings.PerBookSettings(
+            settingsStore,
+            bookSettingsStore,
+            orilumn.reader.data.settings.DefaultSettingsStore(File(filesDir, "settings").absolutePath),
+        )
     }
 
     /**

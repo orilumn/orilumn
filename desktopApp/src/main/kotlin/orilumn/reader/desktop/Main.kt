@@ -5,6 +5,7 @@ package orilumn.reader.desktop
 import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.data.settings.ReaderSettingsStore
 import orilumn.reader.data.settings.BookSettingsStore
+import orilumn.reader.data.settings.DefaultSettingsStore
 import orilumn.reader.data.settings.PerBookSettings
 import orilumn.reader.ui.App
 import orilumn.reader.ui.reader.ThemePreset
@@ -604,7 +605,11 @@ private fun DesktopRoot(
 ) {
     // 双层设置（与平板同规则，共享实现）：全局 + 每书 overlay。
     val settingsPersist = remember {
-        PerBookSettings(settingsStore, BookSettingsStore(DesktopPaths.settingsDir.absolutePath))
+        PerBookSettings(
+            settingsStore,
+            BookSettingsStore(DesktopPaths.settingsDir.absolutePath),
+            DefaultSettingsStore(DesktopPaths.settingsDir.absolutePath),
+        )
     }
     // 设置写入串行锁（与平板同口径）：并发写会互相覆盖，后落盘的旧快照把新改动顶掉。
     val settingsPersistMutex = remember { Mutex() }
@@ -779,6 +784,15 @@ private fun DesktopRoot(
                         }
                     },
                     onSettingsChange = { persistSettings(it) },
+                    onPaginationTableWritten = { id ->
+                        val next = settings
+                        scope.launch(Dispatchers.IO) {
+                            settingsPersistMutex.withLock {
+                                settingsPersist.freezeLayout(id, next)
+                            }
+                        }
+                    },
+                    onSaveAsDefault = { settingsPersist.saveAsDefault(it) },
                     fileManagerHost = fileManagerHost,
                     onSaveTheme = { preset ->
                         scope.launch {

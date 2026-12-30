@@ -111,8 +111,8 @@ private data class CharSpec(
     val rainbow: Boolean,
 )
 
-/** 「美」字的彩虹色带：红橙黄绿蓝紫。 */
-private val rainbowColors = listOf(
+/** 「美」字彩虹锚色：红橙黄绿蓝紫。 */
+private val rainbowAnchors = listOf(
     Color(0xFFE4573D),
     Color(0xFFEF9A3C),
     Color(0xFFE8D44D),
@@ -120,6 +120,26 @@ private val rainbowColors = listOf(
     Color(0xFF4D9DE0),
     Color(0xFF9B5DE5),
 )
+
+/** 彩虹色带：锚色之间线性插值出 24 带，带够密才看不出阶梯。 */
+private val rainbowColors: List<Color> = rainbow(24)
+
+private fun rainbow(bands: Int): List<Color> {
+    val segs = rainbowAnchors.size - 1
+    return List(bands) { i ->
+        val t = i.toFloat() / (bands - 1) * segs
+        val s = t.toInt().coerceAtMost(segs - 1)
+        val f = t - s
+        val a = rainbowAnchors[s]
+        val b = rainbowAnchors[s + 1]
+        Color(
+            red = a.red + (b.red - a.red) * f,
+            green = a.green + (b.green - a.green) * f,
+            blue = a.blue + (b.blue - a.blue) * f,
+            alpha = 1f,
+        )
+    }
+}
 
 /** 彩虹字：整字副本按横带裁切、逐带着色，六带叠出整字渐变。 */
 @Composable

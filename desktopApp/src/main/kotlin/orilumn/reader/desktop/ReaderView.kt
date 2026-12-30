@@ -76,6 +76,7 @@ fun ReaderView(
     customs: List<ThemePreset>,
     onBack: () -> Unit,
     onSettingsChange: (ReaderSettings) -> Unit,
+    onPaginationTableWritten: ((Long) -> Unit)? = null,
     onSaveAsDefault: ((ReaderSettings) -> Unit)? = null,
     onSaveTheme: (ThemePreset) -> Unit,
     onDeleteTheme: (ThemePreset) -> Unit,
@@ -217,6 +218,7 @@ fun ReaderView(
                 bookSettingsStore = orilumn.reader.data.settings.BookSettingsStore(
                     DesktopPaths.settingsDir.absolutePath,
                 ),
+                onPaginationTableWritten = onPaginationTableWritten,
             )
             // 用户真的换了位置才松开改参锚点（翻页/跳章/进度条/开书）：重排落位与保存不算。
             SnapshotReaderHost(delegate, { currentPos = it }, { relayoutAnchor.release() })

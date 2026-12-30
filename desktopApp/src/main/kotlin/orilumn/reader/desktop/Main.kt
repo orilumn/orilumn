@@ -784,6 +784,14 @@ private fun DesktopRoot(
                         }
                     },
                     onSettingsChange = { persistSettings(it) },
+                    onPaginationTableWritten = { id ->
+                        val next = settings
+                        scope.launch(Dispatchers.IO) {
+                            settingsPersistMutex.withLock {
+                                settingsPersist.freezeLayout(id, next)
+                            }
+                        }
+                    },
                     onSaveAsDefault = { settingsPersist.saveAsDefault(it) },
                     fileManagerHost = fileManagerHost,
                     onSaveTheme = { preset ->

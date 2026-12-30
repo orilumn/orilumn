@@ -31,9 +31,12 @@ class PerBookSettings(
     fun effectiveFor(bookId: Long?): ReaderSettings {
         val global = globalStore.load()
         if (bookId == null || bookId < 0) return global
+        val overlay = bookStore.load(bookId)
+        // 落盘后已定死的书是全量快照：直接叠到全局记忆，不再借模板。
+        if (overlay.layoutFrozen == true) return global.applyOverlay(overlay)
         // 先把模板与本书合并成一层再叠加：applyOverlay 的 null 语义是「没配」，若连叠两次，
         // 本书层 null 会把模板层已生效的 nullable 项（段间距/首行缩进/字距）冲回没配。
-        return global.applyOverlay(bookStore.load(bookId).mergeOver(loadTemplate()))
+        return global.applyOverlay(overlay.mergeOver(loadTemplate()))
     }
 
     /**
@@ -54,10 +57,25 @@ class PerBookSettings(
 
         if (bookId != null && bookId >= 0) {
             val o0 = bookStore.load(bookId)
-            val o1 = BookSettings.fromReaderSettings(next, baseline = g0.applyOverlay(loadTemplate()))
+            val o1 = if (o0.layoutFrozen == true) {
+                // 已定死：后续编辑仍写全量私有快照，不按新模板重新稀疏化。
+                BookSettings.fromReaderSettings(next, frozen = true)
+            } else {
+                BookSettings.fromReaderSettings(next, baseline = g0.applyOverlay(loadTemplate()))
+            }
             if (o1 != o0) bookStore.save(bookId, o1)
         }
         return g1
+    }
+
+    /**
+     * 磁盘表分页完成后，把 [next] 的**全量私有排版项**定死进本书文件。
+     * 已定死则不重复写，避免后台旧表回调覆盖读者刚改过的设置。
+     */
+    fun freezeLayout(bookId: Long?, next: ReaderSettings) {
+        if (bookId == null || bookId < 0) return
+        if (bookStore.load(bookId).layoutFrozen == true) return
+        bookStore.save(bookId, BookSettings.fromReaderSettings(next, frozen = true))
     }
 
     /**

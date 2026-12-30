@@ -141,6 +141,79 @@ class DefaultSettingsTest {
     }
 
     @Test
+    fun `frozen book keeps its full layout after template changes`() {
+        val dir = tempDir()
+        try {
+            val p = persist(dir)
+            p.saveAsDefault(ReaderSettings.DEFAULT.copy(fontSize = 22, lineSpacing = 1.6))
+            val paginated = p.effectiveFor(5L)
+            p.freezeLayout(5L, paginated)
+
+            val frozen = BookSettingsStore(dir.absolutePath).load(5L)
+            assertEquals(true, frozen.layoutFrozen)
+            assertEquals(22, frozen.fontSize)
+            assertEquals(1.6, frozen.lineSpacing ?: -1.0, 0.001)
+
+            // 别的书改默认模板：已分页的书仍用原来的全套值。
+            p.saveAsDefault(ReaderSettings.DEFAULT.copy(fontSize = 30, lineSpacing = 2.0))
+            val effective = p.effectiveFor(5L)
+            assertEquals(22, effective.fontSize)
+            assertEquals(1.6, effective.lineSpacing ?: -1.0, 0.001)
+            assertEquals(30, p.effectiveFor(99L).fontSize)
+            assertEquals(2.0, p.effectiveFor(99L).lineSpacing ?: -1.0, 0.001)
+
+            // 定死后继续编辑，仍保持全量快照，不被模板稀疏化。
+            p.persist(5L, effective.copy(fontSize = 26))
+            val edited = p.effectiveFor(5L)
+            assertEquals(26, edited.fontSize)
+            assertEquals(1.6, edited.lineSpacing ?: -1.0, 0.001)
+            assertEquals(true, BookSettingsStore(dir.absolutePath).load(5L).layoutFrozen)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `frozen nullable items stay book-owned instead of following template`() {
+        val dir = tempDir()
+        try {
+            val p = persist(dir)
+            p.saveAsDefault(ReaderSettings.DEFAULT.copy(firstLineIndent = 2.0, letterSpacing = 0.5))
+            val paginated = p.effectiveFor(5L).copy(firstLineIndent = null, letterSpacing = null)
+            p.freezeLayout(5L, paginated)
+            p.saveAsDefault(ReaderSettings.DEFAULT.copy(firstLineIndent = 4.0, letterSpacing = 1.0))
+
+            val effective = p.effectiveFor(5L)
+            assertEquals(null, effective.firstLineIndent)
+            assertEquals(null, effective.letterSpacing)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `freezeLayout ignores invalid ids and is idempotent`() {
+        val dir = tempDir()
+        try {
+            val p = persist(dir)
+            p.freezeLayout(null, ReaderSettings.DEFAULT.copy(fontSize = 22))
+            p.freezeLayout(-1L, ReaderSettings.DEFAULT.copy(fontSize = 22))
+            assertTrue(!File(dir, "books").exists())
+            p.freezeLayout(5L, ReaderSettings.DEFAULT.copy(fontSize = 22))
+            val first = BookSettingsStore(dir.absolutePath).load(5L)
+            // 已定死后第二次调用不覆盖已编辑的新值。
+            p.persist(5L, ReaderSettings.DEFAULT.copy(fontSize = 26))
+            p.freezeLayout(5L, ReaderSettings.DEFAULT.copy(fontSize = 30))
+            val second = BookSettingsStore(dir.absolutePath).load(5L)
+            assertEquals(22, first.fontSize)
+            assertEquals(26, second.fontSize)
+            assertEquals(true, second.layoutFrozen)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `saveAsDefault with preset values deletes template file`() {
         val dir = tempDir()
         try {

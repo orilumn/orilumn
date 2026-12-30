@@ -381,6 +381,14 @@ class ReaderActivity : ComponentActivity() {
                 c.fontPoolSignature = lastPoolFaceSig
                 // 磁盘分页表构建号：发版即 versionCode 递增 → 旧构建的表统一失效（见 PaginationCacheCodec）。
                 c.diskCacheVersion = orilumn.reader.BuildConfig.VERSION_CODE
+                c.onPaginationTableWritten = { id ->
+                    val next = effective
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        settingsPersistMutex.withLock {
+                            settingsPersist.freezeLayout(id, next)
+                        }
+                    }
+                }
                 c.setViewport(w, h)
                 // 章字体需求回调：整形前把本章命中的导入面追装进池（首绘即对，无跳变）。
                 c.onDemandFonts = { demand -> topUpSkiaFonts(demand) }

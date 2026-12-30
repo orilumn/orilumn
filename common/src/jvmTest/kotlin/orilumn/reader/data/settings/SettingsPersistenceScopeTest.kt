@@ -47,10 +47,12 @@ class SettingsPersistenceScopeTest {
 
     @Test
     fun `BookSettings 字段恰好等于私有集合`() {
+        // layoutFrozen 是“已定死全量快照”的控制元数据，不是读者可调设置项。
+        val settingsFields = declaredValFields("BookSettings.kt") - "layoutFrozen"
         assertEquals(
             "本书覆盖层只能有私有字段；多一个 = 全局项被本书钉死，少一个 = 私有项无处落盘",
             SettingsScope.PRIVATE,
-            declaredValFields("BookSettings.kt"),
+            settingsFields,
         )
     }
 

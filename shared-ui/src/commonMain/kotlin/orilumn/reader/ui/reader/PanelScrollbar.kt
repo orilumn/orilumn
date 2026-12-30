@@ -1,5 +1,6 @@
 package orilumn.reader.ui.reader
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -34,10 +35,11 @@ import kotlinx.coroutines.launch
  * 平台口径两分（用户定口 2026-12-30）：
  * - 安卓：内容超过一页就常显（读者始终知道清单能滚）；
  * - 桌面：只在滚动时显示，停手片刻后淡出（平时隐藏，不占清单右缘）；
- *   鼠标悬停到滚动条列上也露出——不然空闲隐藏态根本抓不住它。
+ *   鼠标悬停到滚动条列上露出并加宽滑块——不然空闲隐藏态根本抓不住它。
  *
- * 滑块可以抓住拖动（用户定口 2026-12-31）：拖动量直接换算成列表滚动量（浮点像素，
- * 亚像素由滚动通道内部自攒），拖动期间滚动条保持可见。
+ * 滑块可以抓住拖动（用户定口 2026-12-31）：方向跟手（指针往下 = 内容往下），
+ * 拖动量直接换算成列表滚动量（浮点像素，亚像素由滚动通道内部自攒），
+ * 拖动期间滚动条保持可见。
  *
  * 清单是懒列表，总高度不直接可得：可滚长度按「可见行平均高 × 总行数」估算，
  * 滚动量按「首个可见行号 × 平均高 + 它的行内偏移」估算。估算只影响滑块的位置与
@@ -74,6 +76,13 @@ internal fun PanelScrollbar(
     )
     val scope = rememberCoroutineScope()
     val minThumb = with(LocalDensity.current) { ScrollbarMinThumb.toPx() }
+    // 悬停或拖动时滑块加宽（用户定口 2026-12-31）：移上去变宽才抓得住、看得住；
+    // 安卓拖动同理。常显态不悬停时保持细条。
+    val thumbW by animateDpAsState(
+        targetValue = if (hovered || dragging) ScrollbarThumbHoverWidth else ScrollbarThumbWidth,
+        animationSpec = tween(120),
+        label = "panelScrollbarThumb",
+    )
     // 命中列比视觉滑块宽：细条看得清、也抓得住。列常驻（哪怕 alpha 为 0），
     // 悬停与拖动才进得来；空闲态只不画，不拦列表以外的手势。
     Canvas(
@@ -88,10 +97,9 @@ internal fun PanelScrollbar(
                     onDragCancel = { dragging = false },
                 ) { change, dragAmount ->
                     change.consume()
-                    // 往下拖 = 往上看：滚动量与指针位移反号。像素级滚动走 LazyListState
-                    // 的 scroll 块（ScrollScope.scrollBy 收浮点、内部自攒亚像素），
-                    // 与拖动手势同一条物理通道，不截断出顿挫。
-                    scope.launch { listState.scroll { scrollBy(-dragAmount.y) } }
+                    // 跟手：指针往下 = 内容往下（往回看）。ScrollScope.scrollBy 的正号
+                    // 与指针位移同向（真机定口 2026-12-31：反号会感觉方向反了）。
+                    scope.launch { listState.scroll { scrollBy(dragAmount.y) } }
                 }
             },
     ) {
@@ -110,19 +118,20 @@ internal fun PanelScrollbar(
         val thumbH = (viewport * viewport / total).coerceAtLeast(minThumb).coerceAtMost(viewport)
         val thumbTop = (viewport - thumbH) * (scrolled / maxScroll)
         if (alpha <= 0f) return@Canvas
-        val thumbW = ScrollbarThumbWidth.toPx()
+        val thumbWpx = thumbW.toPx()
         drawRoundRect(
             color = color.copy(alpha = color.alpha * alpha),
-            topLeft = Offset(size.width - thumbW, thumbTop),
-            size = Size(thumbW, thumbH),
-            cornerRadius = CornerRadius(thumbW / 2f, thumbW / 2f),
+            topLeft = Offset(size.width - thumbWpx, thumbTop),
+            size = Size(thumbWpx, thumbH),
+            cornerRadius = CornerRadius(thumbWpx / 2f, thumbWpx / 2f),
         )
     }
 }
 
-/** 滚动条命中列宽（抓取用）与视觉滑块宽：细条看得清、宽列抓得住。 */
+/** 滚动条命中列宽（抓取用）与视觉滑块宽：细条看得清、宽列抓得住；悬停/拖动加宽。 */
 private val ScrollbarHitWidth = 12.dp
 private val ScrollbarThumbWidth = 3.dp
+private val ScrollbarThumbHoverWidth = 6.dp
 private val ScrollbarMinThumb = 24.dp
 
 /** 桌面滚动停止后等多久淡出滚动条（毫秒）。 */

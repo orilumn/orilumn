@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,9 +31,8 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * 开书等待画面（用户层）：屏幕中央一排平排的美术字「阅读是美的」——阅/读大、是收小、美最大，
- * 每个字逐个起跳连成一道波（跳幅随字放大，「美」跳得最高）；「美」字用彩虹色渐变填充点睛；
- * 字下面一行小字「正在打开书籍」。
+ * 开书等待画面（用户层）：屏幕中央一排平排的美术字「阅读是美的」——阅/读大、是/的收小、美最大，
+ * 每个字逐个起跳连成一道波（跳幅随字放大，「美」跳得最高）；「美」字用彩虹色渐变填充点睛。
  *
  * 只在 [ReaderScreen] 的 `openPos == null` 且未失败时出现；落位后分支切换、动画随之停。
  * 不读宿主、不进排版/渲染层；颜色只取传入的底色/墨色，日夜底色自动适配。
@@ -92,12 +90,6 @@ fun OpeningLoading(
                     }
                 }
             }
-            Text(
-                text = "正在打开书籍",
-                color = inkColor,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(top = 18.dp),
-            )
         }
     }
 }

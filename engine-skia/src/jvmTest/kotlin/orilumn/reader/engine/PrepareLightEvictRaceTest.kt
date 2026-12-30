@@ -34,15 +34,18 @@ class PrepareLightEvictRaceTest {
         val failure = AtomicReference<Throwable>()
         val threads = listOf(
             thread(name = "prepare") {
-                repeat(40) {
+                repeat(200) {
                     try {
-                        val light = layouter.prepareLight(root, bundle, profile, 720, structure, 1280)
+                        // 交替版心：key 每次都变，逼 `prepareLight` 重解析 + 重算结构，
+                        // 把 check-build-read 窗口拉长，锁外清才穿得进来。
+                        val light = layouter.prepareLight(root, bundle, profile, if (it % 2 == 0) 720 else 721, structure, 1280)
                         if (light.totalBlocks <= 0) fail("prepareLight 返回零块")
+                        if (light.globalCharStarts.size != light.totalBlocks) fail("叶集与起点撕裂：blocks=${light.totalBlocks} starts=${light.globalCharStarts.size}")
                     } catch (e: Throwable) { failure.compareAndSet(null, e) }
                 }
             },
             thread(name = "evict") {
-                repeat(40) {
+                repeat(200) {
                     try { unit.evictParsedState() } catch (e: Throwable) { failure.compareAndSet(null, e) }
                 }
             },

@@ -185,6 +185,35 @@ class ReviewOverlayTest {
     }
 
     @Test
+    fun joiningParagraphsBySwappingBoundaryPunctuationStillNeedsMark() {
+        // 平板报的原例：两段「就好比。」「眼前有一根弹簧。」并成一段，删掉「。」和
+        // 段界、改成「，」。左边段只删了边界上的一个标点、其余字都保留，不算整段全删，
+        // 真段界与原书一模一样、看不出删过——段界处仍要补红 ¶。
+        val plan = ReviewOverlay.plan(
+            "就好比。眼前有一根弹簧。",
+            "就好比，眼前有一根弹簧。",
+            intArrayOf(4),
+        )!!
+        assertEquals("就好比。，${mark}眼前有一根弹簧。", plan.text)
+        assertEquals(mapOf(5 to false), plan.marks)
+        // 被删的「。」与红 ¶ 各成一段（中间绿「，」隔开）。
+        assertEquals(listOf(3 until 4, 5 until 6), pairs(plan.deleted))
+        assertEquals(listOf(4 until 5), pairs(plan.inserted))
+        assertTrue(plan.needsBlocks)
+    }
+
+    @Test
+    fun joiningLinesBySwappingBoundarySymbolStillNeedsMark() {
+        // 换行版同样：左边行只删了边界上的一个符号并换成另一个，整行没全删，
+        // 删掉的换行仍要补红 ¶（邻字是符号不例外）。
+        val plan = ReviewOverlay.plan("甲乙。\n丙丁", "甲乙，丙丁", IntArray(0))!!
+        assertEquals("甲乙。${mark}\n，丙丁", plan.text)
+        assertEquals(mapOf(3 to false), plan.marks)
+        assertEquals(listOf(2 until 5), pairs(plan.deleted))
+        assertEquals(listOf(5 until 6), pairs(plan.inserted))
+    }
+
+    @Test
     fun deletingConsecutiveLineBreaksStillNeedsMarks() {
         // 删掉两道连着的换行（空行）：邻字都是换行、没有看得见的被删字，
         // 两道换行标红也看不见，仍各补一个红 ¶。

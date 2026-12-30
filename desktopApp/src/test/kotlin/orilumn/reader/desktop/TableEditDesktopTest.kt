@@ -625,6 +625,39 @@ class TableEditDesktopTest {
     }
 
     /**
+     * 两段并成一段时只换边界标点（平板原例）：删掉「。」和段界、改成「，」。
+     * 左边段只删了边界上的一个字、其余字都保留，不算整段全删，
+     * 审阅里段界处仍要补红 ¶，不能仍显示为两段。
+     */
+    @Test
+    fun joiningParagraphsBySwappingBoundaryPunctuationLeavesRedMark() {
+        for (review in listOf(false, true)) {
+            val root = Files.createTempDirectory("orilumn-join-paras").toFile()
+            val host = openHost(
+                writeBook(root, "<p>就好比。</p><p>眼前有一根弹簧。</p>"),
+                root,
+                reviewMode = review,
+            )
+            try {
+                val pos = runBlocking { host.open() }!!
+                val chapter = pos.chapter
+                assertEquals("前置：两段照排", "就好比。眼前有一根弹簧。", body(host, chapter))
+                val outcome = commit(host, chapter, 0 until 12, "就好比，眼前有一根弹簧。", pos)
+                assertTrue("两段并成一段应成功：$outcome", outcome is TextEditOutcome.Success)
+                if (review) {
+                    // 原文一字不删：红「。」、绿「，」、红 ¶ 都在，仍是一段文字。
+                    assertEquals("段界处补红 ¶", "就好比。，¶眼前有一根弹簧。", body(host, chapter))
+                    assertTrue("红 ¶ 痕迹要给得出来", host.reviewBreakOffsets(chapter).isNotEmpty())
+                } else {
+                    assertEquals("普通视图并成一段", "就好比，眼前有一根弹簧。", body(host, chapter))
+                }
+            } finally {
+                host.close()
+            }
+        }
+    }
+
+    /**
      * 审阅视图里改过一段，整段重选时卡片不能少字（真书实测：
      * `<h2><span class="sec_num">第十五章</span> 一个不愿意透露姓名的靓仔</h2>`）。
      *

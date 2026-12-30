@@ -186,9 +186,12 @@ object ReviewOverlay {
                 if (c == RevisionBlocks.SEPARATOR) seps += p else p++
             }
         }
-        val ends = blockEnds.filter { it > 0 && it < old.length }.toHashSet()
-        // 原书哪些字被删掉（对齐结果一次算好）：断行要不要补 ¶ 只看它两边有没有
-        // **看得见**的被删字——换行本身没有字形，邻字是换行也不算。
+        val endList = blockEnds.filter { it > 0 && it < old.length }.sorted()
+        val ends = endList.toHashSet()
+        val newlinePositions = old.indices.filter { old[it] == '\n' }
+        // 原书哪些字被删掉（对齐结果一次算好）：断行要不要补 ¶ 只看它两边
+        // **整段 / 整行**是否全删——只删边界上的一个字（汉字、标点、任何符号都一样）
+        // 并换成另一个字时，那边仍是保留的段 / 行，断行看不出删过，仍要补 ¶。
         val deletedOld = BooleanArray(old.length)
         for (op in ops) {
             if (op is CharDiff.Op.Delete) {
@@ -197,9 +200,24 @@ object ReviewOverlay {
                 }
             }
         }
-        fun visibleDeletedNeighbour(leftIndex: Int, rightIndex: Int): Boolean =
-            (leftIndex in deletedOld.indices && deletedOld[leftIndex] && old[leftIndex] != '\n') ||
-                (rightIndex in deletedOld.indices && deletedOld[rightIndex] && old[rightIndex] != '\n')
+        /** [from, toExclusive) 非空且全删（空段不算：没有看得见的被删字）。 */
+        fun segmentEntirelyDeleted(from: Int, toExclusive: Int): Boolean {
+            if (toExclusive <= from) return false
+            for (i in from until toExclusive) if (!deletedOld[i]) return false
+            return true
+        }
+        /** 段界在 [o] 处：左边段是上一段界到 [o]，右边段是 [o] 到下一段界。 */
+        fun blockNeighbourEntirelyDeleted(o: Int): Boolean {
+            val leftFrom = endList.lastOrNull { it < o } ?: 0
+            val rightTo = endList.firstOrNull { it > o } ?: old.length
+            return segmentEntirelyDeleted(leftFrom, o) || segmentEntirelyDeleted(o, rightTo)
+        }
+        /** 换行在 [o] 处：左边行是上一换行之后到 [o]，右边行是 [o] 之后到下一换行。 */
+        fun lineNeighbourEntirelyDeleted(o: Int): Boolean {
+            val leftFrom = (newlinePositions.lastOrNull { it < o } ?: -1) + 1
+            val rightTo = newlinePositions.firstOrNull { it > o } ?: old.length
+            return segmentEntirelyDeleted(leftFrom, o) || segmentEntirelyDeleted(o + 1, rightTo)
+        }
 
         val out = StringBuilder(old.length + new.length / 2 + 8)
         /**
@@ -290,11 +308,12 @@ object ReviewOverlay {
             open(o)
             if (after[o] < 0) after[o] = at
             if (o in ends && o !in kept) {
-                // 这个段界被删掉了：两边有看得见的被删字时，红字已经标出删除，
+                // 这个段界被删掉了：两边有一边**整段全删**时，红段已经标出删除，
                 // 断行照旧留成真段界（重放按它拆块，删掉的段落各自成段、结构看得见），
-                // 不再用 ¶ 把它们并成一整段；两边字都保留（只删一道断行、并段）时
-                // 真段界与原书一模一样、看不出删过，才补一个红 ¶。
-                if (visibleDeletedNeighbour(o - 1, o)) {
+                // 不再用 ¶ 把它们并成一整段；两边都只是部分保留（只删边界上的一个字
+                // 并换成另一个字、或只删一道断行）时真段界与原书一模一样、看不出
+                // 删过，才补一个红 ¶。
+                if (blockNeighbourEntirelyDeleted(o)) {
                     out.append(RevisionBlocks.SEPARATOR)
                 } else {
                     marks[at] = false
@@ -303,11 +322,12 @@ object ReviewOverlay {
             }
             if (deletedChar && old[o] == '\n') {
                 // 叶内换行（`<br>`）被删掉了：换行本身仍留在原处（审阅空间「原文一字不删」，
-                // 照旧把它推出去，它就是断行），两边有看得见的被删字时红字已标出删除，
-                // 不补 ¶——删多行时每行仍各成一行；两边字都保留（只删一道换行、两行并成一行）
-                // 时换行标红也看不见，才在断行处补一个红 ¶（占一格、可点按、取文字时跳过）。
+                // 照旧把它推出去，它就是断行），两边有一边**整行全删**时红行已标出删除，
+                // 不补 ¶——删多行时每行仍各成一行；两边都只是部分保留（只删边界上的
+                // 一个字并换成另一个字、或只删一道换行）时换行标红也看不见，
+                // 才在断行处补一个红 ¶（占一格、可点按、取文字时跳过）。
                 // 任何块都一样——正文、标题、引用、代码块里都这么画。
-                if (!visibleDeletedNeighbour(o - 1, o + 1)) {
+                if (!lineNeighbourEntirelyDeleted(o)) {
                     marks[at] = false
                     pushInserted("${ChapterRevisionMap.BREAK_MARK_CHAR}", 3)
                 }

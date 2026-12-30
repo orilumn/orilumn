@@ -36,6 +36,8 @@ data class BookSettings(
     val lineSpacing: Double? = null,
     /** 混排字距（0..100 → 0..1.0em）：影响断行与版面，属于本书私有的排版设置。 */
     val cjkLatinSpacing: Double? = null,
+    /** 相邻标点空白压缩开关（本书私有，默认打开）：`null` = 与预设相同（打开）。 */
+    val adjacentPunctSingleWidth: Boolean? = null,
     /** 首行缩进（em，0..10）：`null` = 没配（不声明，书的缩进原样）；`0` = 明确不缩进；N = N em。 */
     val firstLineIndent: Double? = null,
     /** 段间距（**绝对值 em，0..2**）：`null` = 没配（引擎不覆盖，书自己的段距生效）；
@@ -133,6 +135,7 @@ data class BookSettings(
                             ?.takeIf { !legacy || it != 1.5 }
                     } else null,
                     cjkLatinSpacing = if (o.containsKey("cjkLatinSpacing")) SettingsJson.optDouble(o, "cjkLatinSpacing", 0.0) else null,
+                    adjacentPunctSingleWidth = if (o.containsKey("adjacentPunctSingleWidth")) SettingsJson.optBoolean(o, "adjacentPunctSingleWidth", true) else null,
                     firstLineIndent = if (o.containsKey("firstLineIndent")) {
                         // 同上：旧档（[legacy]）默认 0 → 没配；迁移之后 0 是「明确不缩进」的真值。
                         SettingsJson.optDoubleOrNull(o, "firstLineIndent")
@@ -198,6 +201,7 @@ data class BookSettings(
                 fontScale = rs.fontScale,
                 lineSpacing = rs.lineSpacing,
                 cjkLatinSpacing = rs.cjkLatinSpacing,
+                adjacentPunctSingleWidth = rs.adjacentPunctSingleWidth,
                 firstLineIndent = rs.firstLineIndent,
                 paragraphSpacing = rs.paragraphSpacing,
                 paragraphGap = rs.paragraphGap,

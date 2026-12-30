@@ -237,6 +237,7 @@ class SettingsPersistenceScopeTest {
         "fontScale" -> s.copy(fontScale = s.fontScale + 3.0)
         "lineSpacing" -> s.copy(lineSpacing = (s.lineSpacing ?: 1.5) + 0.13)
         "cjkLatinSpacing" -> s.copy(cjkLatinSpacing = s.cjkLatinSpacing + 1.0)
+        "adjacentPunctSingleWidth" -> s.copy(adjacentPunctSingleWidth = !s.adjacentPunctSingleWidth)
         "firstLineIndent" -> s.copy(firstLineIndent = (s.firstLineIndent ?: 0.0) + 2.0)
         "paragraphSpacing" -> s.copy(paragraphSpacing = (s.paragraphSpacing ?: 0.0) + 0.7)
         "paragraphGap" -> s.copy(paragraphGap = s.paragraphGap + 19.0)

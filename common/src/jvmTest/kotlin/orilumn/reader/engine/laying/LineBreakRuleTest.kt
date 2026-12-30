@@ -100,6 +100,19 @@ class LineBreakRuleTest {
     }
 
     @Test
+    fun `middle dot U+00B7 is no-break-before and fullwidth slash is both-side`() {
+        // §5.1.7：国标 `·`（U+00B7）补入 noBreakBefore（现有表只有 `・` U+30FB，码点不同）。
+        assertFalse("`填|·` 禁断（`·` 不得落行首）", canBreakIn("填·", 1))
+        assertTrue("`・` 仍禁断", canBreakIn("填・", 1).not())
+        // §5.1.9：全角 `／` 两头禁则；ASCII `/` 行尾禁则已定放弃，仍在 breakAfter。
+        assertFalse("`填|／` 禁断（`／` 不得落行首）", canBreakIn("填／", 1))
+        assertFalse("`／|填` 禁断（`／` 不得落行尾）", canBreakIn("／填", 1))
+        assertTrue("ASCII `/` 之后仍可断", canBreakIn("/a", 1))
+        assertTrue("`～` 未入任何禁则表", KinsokuRules.ZH_EN.noBreakBefore.indexOf('～') < 0 &&
+            KinsokuRules.ZH_EN.noBreakAfter.indexOf('～') < 0 && KinsokuRules.ZH_EN.breakAfter.indexOf('～') < 0)
+    }
+
+    @Test
     fun `em dash stays in no-break-before on purpose`() {
         // T2c 已否决把「—」移出：Skia 的 LB21b（—|— 禁断）与「— 前后可断」冲突，
         // 移出反而放行 `—|—` 制造**假阴性**。代价是 `填|—` 上我们比 Skia 严（假阳性），有意接受。

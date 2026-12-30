@@ -84,6 +84,12 @@ data class TypographicProfile(
     /** CJK–Latin automatic spacing in em (0..1.0)：中英之间的那道缝。 */
     val cjkLatinSpacingEm: Float = 0f,
     /**
+     * 相邻标点空白压缩开关（默认打开）：打开后才允许压缩相邻标点之间的空白
+     * （左墨左槽收右侧空隙，上限 0.5em）；关闭 ⇒ 不压缩。只在绘制侧无条件
+     * 施加（只减不增），不进断行预留。
+     */
+    val adjacentPunctSingleWidth: Boolean = true,
+    /**
      * 平台层实测的 dp→物理像素倍率（口径见 [build]）。
      *
      * 引擎画布恒为物理像素，读者设置（dp）已在 [build] 里乘过它；书里**图片资源自身的像素
@@ -230,6 +236,7 @@ data class TypographicProfile(
                 paragraphGapScale = (s.paragraphGap / 100f).toFloat(),
                 letterSpacingEm = s.letterSpacing?.let { Math.round(it.coerceIn(-100.0, 100.0)) / 500f },
                 cjkLatinSpacingEm = (s.cjkLatinSpacing.coerceIn(0.0, 100.0) / 100f).toFloat(),
+                adjacentPunctSingleWidth = s.adjacentPunctSingleWidth,
                 density = density,
                 // 阅读主题 = 原书才听书的 body 底色；夜间是显式选择，一律让位。
                 useBookPageColor = s.readingThemeOriginal && s.scheme != "night",
@@ -301,6 +308,7 @@ data class TypographicProfile(
                 // 文字页。
                 letterSpacing = base.letterSpacing,
                 cjkLatinSpacing = base.cjkLatinSpacing,
+                adjacentPunctSingleWidth = base.adjacentPunctSingleWidth,
             )
         }
 

@@ -3,6 +3,11 @@ package orilumn.reader.engine.skia
 import orilumn.reader.engine.css.FontRun
 import orilumn.reader.engine.laying.SOFT_HYPHEN
 import orilumn.reader.engine.laying.isSqueezableClosingPunct
+import orilumn.reader.engine.laying.adjacentPairPerSlotEm
+import orilumn.reader.engine.laying.isFacingEmptyPunctPair
+import orilumn.reader.engine.laying.isStackableQuestionExclamation
+import orilumn.reader.engine.laying.questionExclamationPrecedingCount
+import orilumn.reader.engine.laying.stackableQuestionExclamationCapFactor
 
 /**
  * **标点挤压**（渲染层·几何测量）：把全角收尾标点的字位**收窄**，换出版心宽度。
@@ -110,6 +115,11 @@ internal object PunctuationSqueeze {
         val cache = HashMap<String, GlyphInkBox?>()
         for (i in from until to) {
             if (!isSqueezableClosingPunct(text, i)) continue
+            // §5.1.2 问号／叹号叠用按 run 处理（已定案）：前两槽各至多 0.5em ⇒ run 合计 ≤ 1em，
+            // 第三及以后额度为 0（三个占两个字位置）。前序计数用整段文本，行切开时两侧一致。
+            if (isStackableQuestionExclamation(text[i]) &&
+                stackableQuestionExclamationCapFactor(questionExclamationPrecedingCount(text, i)) == 0f
+            ) continue
             val local = i - advBase
             if (local < 0 || local >= adv.size) continue
             val r = fontRuns.firstOrNull { it.start <= i && i < it.endExclusive }
@@ -143,6 +153,80 @@ internal object PunctuationSqueeze {
             val nextInk = inkOf(cpNext, i + 1)
             val headroom = (adv[local] - lsPx - own.right) + (nextInk?.left ?: 0f)
             out[i - from] = minOf(maxEm * size, headroom).coerceAtLeast(0f)
+        }
+        return out
+    }
+
+    /**
+     * **只压缩标点之间的空白**（渲染层·几何测量，无条件）：左槽是左墨标点、
+     * 右槽是非中墨标点（[isFacingEmptyPunctPair]）时，只收**左槽**的右侧空隙
+     * （上限由 `targetEm` 换算，默认开关打开 `1.0` ⇒ 0.5em；关闭 `0` ⇒ 不压缩）。
+     * 右槽不收（它与下一字之间的空白由下一对处理）。
+     *
+     * 与 [widths] 的区别：[widths] 是按比例、只在「不挤就会把词切坏」时才施加的
+     * 收尾类额度；本函数是**无条件**的，只减不增，墨迹 headroom 同式封顶
+     * （`min(单槽目标, headroom)`，headroom 含下一字 `inkLeft`，缺墨迹即 0）。
+     * 只在绘制侧施加（断行侧不预留 ⇒ 只会让行更窄，绝不溢出）；断行预留留待后续。
+     * 对的判据用窗口 `[from, to)`（跨行切开的对不算），且两槽须在同一个
+     * `FontRun` 内（run 边界即不同格式化上下文）。右墨左槽、中墨两侧、
+     * 标点＋文字一律不收（只走 [widths] 的应急比例挤压）。
+     * `？！`/`！！`/`！？`/`？？` 叠用对同样走本函数：只收左槽的内部空白，
+     * 受相邻标点空白压缩开关控制（`targetEm = 0` ⇒ 全 0）。
+     */
+    fun adjacentWidths(
+        text: CharSequence,
+        from: Int,
+        to: Int,
+        adv: FloatArray,
+        advBase: Int,
+        measurer: SkiaRunMeasurer,
+        fontSizePx: Float,
+        letterSpacingEm: Float,
+        tag: String?,
+        families: List<String>,
+        weight: Int,
+        italic: Boolean,
+        monospace: Boolean,
+        fontRuns: List<FontRun>,
+        targetEm: Float,
+    ): FloatArray {
+        val out = FloatArray((to - from).coerceAtLeast(0))
+        val perSlotEm = adjacentPairPerSlotEm(targetEm)
+        if (perSlotEm <= 0f) return out
+        val cache = HashMap<String, GlyphInkBox?>()
+        fun inkOf(which: Int, at: Int, r: FontRun?): GlyphInkBox? {
+            if (which < 0) return null
+            val key = buildString {
+                append(which).append('\u0001')
+                append((r?.fontPxOr(fontSizePx) ?: fontSizePx).toRawBits()).append('\u0001')
+                append(r?.tag ?: tag).append('\u0001')
+                append(r?.families ?: families).append('\u0001')
+                append(r?.weight ?: weight).append('\u0001')
+                append(r?.italic ?: italic).append('\u0001')
+                append(r?.monospace ?: monospace)
+            }
+            return cache.getOrPut(key) {
+                measurer.glyphInkBoxPx(
+                    which, fontSizePx, letterSpacingEm, r?.tag ?: tag, r?.families ?: families,
+                    r?.weight ?: weight, r?.italic ?: italic, r?.monospace ?: monospace, fontRuns, at,
+                )
+            }
+        }
+        fun capFor(i: Int): Float {
+            val local = i - advBase
+            if (local < 0 || local >= adv.size) return 0f
+            val r = fontRuns.firstOrNull { it.start <= i && i < it.endExclusive }
+            val size = r?.fontPxOr(fontSizePx) ?: fontSizePx
+            val own = inkOf(text[i].code, i, r) ?: return 0f
+            val nextCp = if (i + 1 < text.length && text[i + 1] != SOFT_HYPHEN) codePointAt(text, i + 1).cp else -1
+            val nextInk = inkOf(nextCp, i + 1, fontRuns.firstOrNull { it.start <= i + 1 && i + 1 < it.endExclusive })
+            val headroom = (adv[local] - letterSpacingEm * size - own.right) + (nextInk?.left ?: 0f)
+            return minOf(perSlotEm * size, headroom).coerceAtLeast(0f)
+        }
+        for (i in from until to - 1) {
+            if (!isFacingEmptyPunctPair(text, i, from, to)) continue
+            if (fontRuns.any { it.start == i + 1 }) continue // run 边界 = 不同格式化上下文
+            out[i - from] = capFor(i) // 只收左槽的右侧空隙，右槽不收
         }
         return out
     }

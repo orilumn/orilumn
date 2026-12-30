@@ -107,6 +107,12 @@ data class ReaderSettings(
      * 详细口径见 [orilumn.reader.engine.text.preprocess.CjkLatinSpacing] 类 KDoc。
      */
     val cjkLatinSpacing: Double = 25.0,
+    /**
+     * 相邻标点空白压缩开关（本书私有，**默认打开**）：打开后才允许压缩相邻标点
+     * 之间的空白（左墨左槽收右侧空隙，上限 0.5em）；关闭 ⇒ 不压缩。只在绘制侧
+     * 无条件施加（只减不增），不进断行预留；进 [LayoutParamKey] 换键以重烤栅格。
+     */
+    val adjacentPunctSingleWidth: Boolean = true,
 
     /** Page margins: four directions independent (px). */
     val marginTop: Int = 100,
@@ -413,6 +419,7 @@ data class ReaderSettings(
         fontScale = overlay.fontScale ?: fontScale,
         lineSpacing = overlay.lineSpacing ?: lineSpacing,
         cjkLatinSpacing = overlay.cjkLatinSpacing ?: cjkLatinSpacing,
+        adjacentPunctSingleWidth = overlay.adjacentPunctSingleWidth ?: adjacentPunctSingleWidth,
         // 首行缩进是**本书私有**：全局里即使有旧值也不参与（书没设过 = 不发声明，书自己生效）。
         firstLineIndent = overlay.firstLineIndent,
         paragraphSpacing = overlay.paragraphSpacing,
@@ -820,6 +827,7 @@ data class ReaderSettings(
                         SettingsJson.optDouble(o, "cjkLatinSpacing", d.cjkLatinSpacing),
                         SettingsJson.optInt(o, "schemaVersion", 0),
                     ),
+                    adjacentPunctSingleWidth = SettingsJson.optBoolean(o, "adjacentPunctSingleWidth", d.adjacentPunctSingleWidth),
                     schemaVersion = CURRENT_SCHEMA_VERSION,
                 )
             } catch (_: Exception) {

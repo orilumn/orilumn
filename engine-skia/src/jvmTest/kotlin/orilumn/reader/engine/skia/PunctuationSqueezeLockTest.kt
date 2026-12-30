@@ -109,12 +109,12 @@ class PunctuationSqueezeLockTest {
      *   所以默认取满额，得到的账与改口径前一字不差。
      *   生产值恒来自 [orilumn.reader.engine.laying.BrokenLine.squeezeRatio]，绝大多数行是 0。
      */
-    private fun alignLeft(text: String, range: IntRange, ls: Float, maxEm: Float, ratio: Float = 1f) =
+    private fun alignLeft(text: String, range: IntRange, ls: Float, maxEm: Float, ratio: Float = 1f, adjacentPunctTargetEm: Float = 0f) =
         LineAligner().align(
             text, range, fs, 1e7f, ls, "p", fam, 400, false, false, emptyList(),
             TextAlign.LEFT, 0f, false, hyphenAtEnd = false,
             cjkLatinSpacingEm = 0f, punctuationSqueezeMaxEm = maxEm,
-            squeezeRatio = ratio,
+            squeezeRatio = ratio, adjacentPunctTargetEm = adjacentPunctTargetEm,
         )
 
     /** 末字那份不可见的 `lsPx`（[LineAligner] 从 `natural` 里减掉的那一份，反解时加回来）。 */
@@ -126,12 +126,12 @@ class PunctuationSqueezeLockTest {
      * @param range 行区间（**段级绝对下标**）。跨行语料用它来指定切在哪。
      */
     private fun shrinkPerSlot(
-        text: String, range: IntRange, ls: Float, maxEm: Float, ratio: Float = 1f,
+        text: String, range: IntRange, ls: Float, maxEm: Float, ratio: Float = 1f, adjacentPunctTargetEm: Float = 0f,
     ): FloatArray {
         val n = range.count()
         require(n >= 1)
-        val base = alignLeft(text, range, ls, 0f, 0f)
-        val sq = alignLeft(text, range, ls, maxEm, ratio)
+        val base = alignLeft(text, range, ls, 0f, 0f, adjacentPunctTargetEm = 0f)
+        val sq = alignLeft(text, range, ls, maxEm, ratio, adjacentPunctTargetEm = adjacentPunctTargetEm)
         val out = FloatArray(n)
         for (k in 0 until n - 1) {
             out[k] = (base.xs[k + 1] - base.xs[k]) - (sq.xs[k + 1] - sq.xs[k])
@@ -603,6 +603,155 @@ class PunctuationSqueezeLockTest {
         assertEquals(
             "行 3（末行）：`squeezeRatio=1` 仍要把额度挤满（200 → 180）",
             180f, place(2, prodEm, 1f).visibleRight, 0.001f,
+        )
+    }
+
+    // ================================================================
+    // 锁 8：`？！` 叠用按 run 封顶（GB/T §5.1.2，已定案）
+    // ================================================================
+
+    /**
+     * **run 的第三个及以后额度必须为 0**：前两槽各至多 0.5em ⇒ run 合计 ≤ 1em
+     * （两个占一个字位置；三个占两个字位置：自然 3em → 目标 2em，总挤压 1em）。
+     * 逐槽独立挤压（旧行为）会让三个各压 0.5em，合计 1.5em，违反定案。
+     * 计数用整段文本：从 run 中间切窗口时第三个仍必须为 0（断行侧整段与画侧行内一致）。
+     */
+    @Test
+    fun `question exclamation runs are capped as a run not per slot`() {
+        val text = "中文！！？！中文"
+        val whole = m.advances(text, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val caps = PunctuationSqueeze.widths(
+            text, 0, text.length, whole, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), prodEm,
+        )
+        // 前两槽保留额度（>0），第三及以后恒 0
+        assertTrue("run 前两槽应保留额度：${caps.contentToString()}", caps[2] > 0f && caps[3] > 0f)
+        assertEquals("run 第三槽额度必须为 0", 0f, caps[4])
+        assertEquals("run 第四槽额度必须为 0", 0f, caps[5])
+        assertTrue(
+            "run 合计额度不得超过 1em（${prodEm * fs} × 2 = ${2 * prodEm * fs}）",
+            caps[2] + caps[3] + caps[4] + caps[5] <= 2 * prodEm * fs + 1e-4f,
+        )
+        // 从 run 中间切窗口：第三槽仍为 0（前序计数走整段文本，不限窗口）
+        val local = whole.copyOfRange(4, text.length)
+        val sub = PunctuationSqueeze.widths(
+            text, 4, text.length, local, 4, m, fs, 0f, "p", fam, 400, false, false, emptyList(), prodEm,
+        )
+        assertEquals("窗口切开后 run 第三槽仍为 0", 0f, sub[0])
+        // 单字 `？` 不受 run 封顶（§5.1.10 未定案，保留原有收尾类额度）
+        val single = "中文？中文"
+        val singleAdv = m.advances(single, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val singleCaps = PunctuationSqueeze.widths(
+            single, 0, single.length, singleAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), prodEm,
+        )
+        assertTrue("单字 `？` 应保留原有额度", singleCaps[2] > 0f)
+    }
+
+    // ================================================================
+    // 锁 9：只压缩标点之间的空白——只收左槽（左墨）的右侧空隙
+    // ================================================================
+
+    /**
+     * **左墨左槽无条件收**：只收左槽（上限 0.5em、受 headroom 封顶），右槽不收；
+     * 开关关闭（`targetEm = 0`）全 0；右墨左槽、中墨两侧、标点＋文字不算。
+     * 落位侧逐槽窄化量必须等于独立复算的 `adjacentWidths`（量画同源、只减不增）。
+     */
+    @Test
+    fun `facing-empty pairs squeeze only left slot`() {
+        val text = "中文，（中文。”中文"
+        val whole = m.advances(text, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val got = PunctuationSqueeze.adjacentWidths(
+            text, 0, text.length, whole, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+        )
+        assertTrue("`，（` 左槽应被挤：${got.contentToString()}", got[2] > 0f)
+        assertTrue("`，（` 右槽不得收：${got.contentToString()}", got[3] == 0f)
+        assertTrue("`。”` 左槽应被挤：${got.contentToString()}", got[6] > 0f)
+        assertTrue("`。”` 右槽不得收：${got.contentToString()}", got[7] == 0f)
+        assertTrue("每槽不得超过 0.5em（${0.5f * fs}px）", got.all { it <= 0.5f * fs + 1e-4f })
+        // `”！`：`”` 墨在左（实测），左槽可收；`“，`：左槽右墨，不得收
+        val qText = "中文”！中文“，中文"
+        val qAdv = m.advances(qText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val qGot = PunctuationSqueeze.adjacentWidths(
+            qText, 0, qText.length, qAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+        )
+        assertTrue("`”！` 左槽应被挤：${qGot.contentToString()}", qGot[2] > 0f)
+        assertTrue("`“，` 不得无条件收", qGot[6] == 0f && qGot[7] == 0f)
+        // 中墨两侧、标点＋文字都不收
+        for (neverText in listOf("中文，—中文", "中文—，中文", "中文，·中文", "中文，中文")) {
+            val neverAdv = m.advances(neverText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+            val never = PunctuationSqueeze.adjacentWidths(
+                neverText, 0, neverText.length, neverAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+            )
+            assertTrue("不得无条件收：$neverText", never.all { it == 0f })
+        }
+        // 开关关闭：全 0
+        val off = PunctuationSqueeze.adjacentWidths(
+            text, 0, text.length, whole, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 0f,
+        )
+        assertTrue("targetEm = 0 必须全 0", off.all { it == 0f })
+        // 窗口切开：`，（` 的左槽在窗口外 ⇒ 首槽（`（`）不得挤；`。”` 在窗口内完整 ⇒ 左槽仍挤
+        val local = whole.copyOfRange(3, text.length)
+        val cut = PunctuationSqueeze.adjacentWidths(
+            text, 3, text.length, local, 3, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+        )
+        assertEquals("切开的对首槽不得挤", 0f, cut[0])
+        assertTrue("窗口内完整的对左槽仍应挤：${cut.contentToString()}", cut[3] > 0f)
+        // 落位侧逐槽窄化量 == 独立复算的 adjacentWidths（maxEm = 0、ratio = 0 隔离比例挤压）
+        val shrunk = shrinkPerSlot(text, text.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 1.0f)
+        for (k in text.indices) {
+            assertEquals("第 $k 槽落位窄化量必须等于 adjacentWidths", got[k], shrunk[k], 0.001f)
+        }
+        // 只减不增：可见右缘只会更小或相等
+        assertTrue(
+            "相邻对只减不增：可见右缘不得变大",
+            alignLeft(text, text.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 1.0f).visibleRight <=
+                alignLeft(text, text.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 0f).visibleRight,
+        )
+    }
+
+    // ================================================================
+    // 锁 10：`？！` 叠用只收内部空白（受开关控制）
+    // ================================================================
+
+    /**
+     * **四种组合只收左槽**：`？！`/`！！`/`！？`/`？？` 的左槽（左墨）收右侧
+     * 内部空白（≤0.5em、headroom 封顶），右侧标点的右侧不收；开关关闭
+     * （`targetEm = 0`）全 0。run 三个时，中间槽亦只收其右侧内部空白。
+     */
+    @Test
+    fun `question exclamation pairs squeeze only internal blank`() {
+        for (pairText in listOf("中文？！中文", "中文！！中文", "中文！？中文", "中文？？中文")) {
+            val adv = m.advances(pairText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+            val got = PunctuationSqueeze.adjacentWidths(
+                pairText, 0, pairText.length, adv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+            )
+            assertTrue("左槽应被挤：$pairText ${got.contentToString()}", got[2] > 0f)
+            assertTrue("右侧标点的右侧不得收：$pairText", got[3] == 0f)
+            assertTrue("左槽不得超过 0.5em", got[2] <= 0.5f * fs + 1e-4f)
+            // 开关关闭：全 0
+            val off = PunctuationSqueeze.adjacentWidths(
+                pairText, 0, pairText.length, adv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 0f,
+            )
+            assertTrue("开关关闭必须全 0：$pairText", off.all { it == 0f })
+        }
+        // run 三个：前两槽收内部空白，第三槽右侧不收
+        val threeText = "中文！！！中文"
+        val threeAdv = m.advances(threeText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val three = PunctuationSqueeze.adjacentWidths(
+            threeText, 0, threeText.length, threeAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+        )
+        assertTrue("run 前两槽应被挤：${three.contentToString()}", three[2] > 0f && three[3] > 0f)
+        assertTrue("run 第三槽右侧不得收", three[4] == 0f)
+        // 落位侧：开关关闭时可见右缘等于自然宽（无 run 挤压）
+        val natural = threeAdv.sum()
+        assertEquals(
+            "开关关闭：可见右缘必须等于自然宽",
+            natural, alignLeft(threeText, threeText.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 0f).visibleRight, 0.001f,
+        )
+        // 开关打开：可见右缘 = 自然宽 − 左槽内部空白挤压量
+        assertEquals(
+            "开关打开：可见右缘 = 自然宽 − 前两槽挤压量",
+            natural - (three[2] + three[3]),
+            alignLeft(threeText, threeText.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 1.0f).visibleRight, 0.001f,
         )
     }
 

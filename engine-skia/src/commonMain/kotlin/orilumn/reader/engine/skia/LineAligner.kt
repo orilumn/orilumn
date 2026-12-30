@@ -180,6 +180,12 @@ internal class LineAligner(
          * 必须与断行侧同一个值（[InhouseParagraphBreaker]）：断行按零宽预留、这里照宽落墨会右溢。
          */
         ignoreLeadingFullWidthSpace: Boolean = false,
+        /**
+         * 相邻标点对的左槽挤压目标（em）：`1.0` ⇒ 左槽收 0.5em（开关默认打开），
+         * `0` = 不压缩（开关关闭）。无条件施加（只减不增，断行侧不预留 ⇒ 绝不溢出）。
+         * 默认 `1.0` 与开关默认打开一致；生产经 `DrawLine.adjacentPunctTargetEm` 下发。
+         */
+        adjacentPunctTargetEm: Float = 1.0f,
     ): Placement {
         val start = range.first.coerceIn(0, text.length)
         val endExcl = (range.last + 1).coerceIn(start, text.length)
@@ -241,7 +247,15 @@ internal class LineAligner(
             text, start, endExcl, adv, start, measurer, fontSizePx, letterSpacingEm,
             tag, families, weight, italic, monospace, fontRuns, punctuationSqueezeMaxEm,
         )
+        // 相邻标点：只收左槽的右侧空隙（默认 1.0 ⇒ 0.5em）。已施加的槽不再走比例
+        // 挤压（否则两套额度叠加会越过 headroom ⇒ 墨迹相接）；其余槽仍按比例。
+        val adjacent = PunctuationSqueeze.adjacentWidths(
+            text, start, endExcl, adv, start, measurer, fontSizePx, letterSpacingEm,
+            tag, families, weight, italic, monospace, fontRuns, adjacentPunctTargetEm,
+        )
+        for (k in 0 until n) if (adjacent[k] != 0f) squeeze[k] = 0f
         for (k in 0 until n) if (squeeze[k] != 0f) adv[k] -= PunctuationSqueeze.slotSqueeze(squeeze[k], squeezeRatio)
+        for (k in 0 until n) if (adjacent[k] != 0f) adv[k] -= adjacent[k]
 
         // 尾随文档空白：计入 range、画（无墨无害）、但**不计入可见宽度**。
         var visEnd = endExcl

@@ -1662,6 +1662,7 @@ class BoxChapterLayouter(
             chapterHref = prepare.chapterHref,
             // 排版策略随行下发（现代 / 传统吃掉行首全角空格，原书保留）。
             ignoreLeadingFullWidthSpace = profile.ignoreLeadingFullWidthSpace,
+            adjacentPunctSingleWidth = profile.adjacentPunctSingleWidth,
         )
         val drawable = run {
             // 表格行展开进窗口（Compose 面随行窗绘制单元格文本 + 边框；legacy drawTableRow 不动）。
@@ -1686,7 +1687,7 @@ class BoxChapterLayouter(
             val tableWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
                 frames, { prepare.styleMap[it] }, prepare.letterSpacingEm, profile.fgColor,
                 imageLoader, prepare.chapterHref, profile.cjkLatinSpacingEm, profile.density,
-                profile.ignoreLeadingFullWidthSpace,
+                profile.ignoreLeadingFullWidthSpace, profile.adjacentPunctSingleWidth,
             )
             BoxDrawableLayout(
                 BoxLayoutResult(lines, prepare.structure.boxes), shapes,
@@ -1822,6 +1823,8 @@ class BoxChapterLayouter(
         deviceScale: Float = 1f,
         /** 行首全角空格零宽（排版策略：现代 / 传统开、原书关；见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
+        /** 相邻标点空白压缩开关（默认打开 ⇒ 左槽收右侧空隙 0.5em；关闭 ⇒ 不压缩）。 */
+        adjacentPunctSingleWidth: Boolean = true,
         /**
          * 块号基址：窗口首叶的**全局块序号**（即调用方 `prepare.blocks(lo, hi)` 的 `lo`）。
          * 每行块号 = 基址 + 叶的窗口内序号：一叶即一块、同叶同号、异叶异号（与 canonical
@@ -1968,6 +1971,7 @@ class BoxChapterLayouter(
                     clip = leafClip,
                     // 行首全角空格零宽：与断行侧（shapeGeometry）同一个排版策略。
                     ignoreLeadingFullWidthSpace = ignoreLeadingFullWidthSpace,
+                    adjacentPunctTargetEm = if (adjacentPunctSingleWidth) 1.0f else 0f,
                     // 一叶即一块的全局块号（与 canonical DrawLineBuilder 的 leafIndex 同口径）。
                     blockId = blockIdBase + i,
                 )
@@ -2141,6 +2145,7 @@ class BoxChapterLayouter(
             prepare.letterSpacingEm, profile.cjkLatinSpacingEm, profile.fgColor, clipOf,
             deviceScale = profile.density,
             ignoreLeadingFullWidthSpace = profile.ignoreLeadingFullWidthSpace,
+            adjacentPunctSingleWidth = profile.adjacentPunctSingleWidth,
             blockIdBase = blockLo,
         )
         val tSkia1 = orilumn.reader.time.platformNowMs()
@@ -2170,7 +2175,7 @@ class BoxChapterLayouter(
         val incrWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
             incrFrames, prepare::resolveStyle, prepare.letterSpacingEm, profile.fgColor,
             imageLoader, prepare.chapterHref, profile.cjkLatinSpacingEm, profile.density,
-            profile.ignoreLeadingFullWidthSpace,
+            profile.ignoreLeadingFullWidthSpace, profile.adjacentPunctSingleWidth,
         )
         val tTbl1 = orilumn.reader.time.platformNowMs()
         val frameLeadTop = windowLeadTop(prepare, blockLo, localShapes)
@@ -3760,6 +3765,7 @@ class BoxChapterLayouter(
             prepare.letterSpacingEm, prepare.profile.cjkLatinSpacingEm, prepare.profile.fgColor, clipOf,
             deviceScale = prepare.profile.density,
             ignoreLeadingFullWidthSpace = prepare.profile.ignoreLeadingFullWidthSpace,
+            adjacentPunctSingleWidth = prepare.profile.adjacentPunctSingleWidth,
             blockIdBase = blockStart,
         )
         // 表格行展开进窗口（与 canonical 同源 helper；行顶/行首取本窗 FlowedLine，char 章内；
@@ -3786,7 +3792,7 @@ class BoxChapterLayouter(
         val tempWin = orilumn.reader.engine.skia.TableCellLines.expandTable(
             tempFrames, prepare::resolveStyle, prepare.letterSpacingEm, prepare.profile.fgColor,
             imageLoader, prepare.chapterHref, prepare.profile.cjkLatinSpacingEm, prepare.profile.density,
-            prepare.profile.ignoreLeadingFullWidthSpace,
+            prepare.profile.ignoreLeadingFullWidthSpace, prepare.profile.adjacentPunctSingleWidth,
         )
         val tempEdgeGaps = windowLeadTop(prepare, blockStart, shapes)
         val layout = PartialDrawableLayout(

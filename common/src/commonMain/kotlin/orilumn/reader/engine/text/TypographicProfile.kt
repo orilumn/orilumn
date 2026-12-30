@@ -84,8 +84,9 @@ data class TypographicProfile(
     /** CJK–Latin automatic spacing in em (0..1.0)：中英之间的那道缝。 */
     val cjkLatinSpacingEm: Float = 0f,
     /**
-     * 相邻标点压缩开关（默认打开）：打开 ⇒ 同行点号接开标点的相邻对合计收到 1em；
-     * 关闭 ⇒ 不压缩。只在绘制侧无条件施加（只减不增），不进断行预留。
+     * 相邻标点空白压缩开关（默认打开）：打开后才允许压缩相邻标点之间的空白
+     * （左墨左槽收右侧空隙，上限 0.5em）；关闭 ⇒ 不压缩。只在绘制侧无条件
+     * 施加（只减不增），不进断行预留。
      */
     val adjacentPunctSingleWidth: Boolean = true,
     /**

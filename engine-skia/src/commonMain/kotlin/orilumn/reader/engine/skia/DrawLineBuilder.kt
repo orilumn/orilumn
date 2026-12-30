@@ -73,8 +73,9 @@ object DrawLineBuilder {
          */
         ignoreLeadingFullWidthSpace: Boolean = false,
         /**
-         * 相邻标点压缩开关（默认打开）：打开 ⇒ 相邻全角标点对收到合计 1em；
-         * 关闭 ⇒ 不压缩。逐行写进 [DrawLine.adjacentPunctTargetEm]。
+         * 相邻标点空白压缩开关（默认打开）：打开后才允许压缩相邻标点之间的空白
+         * （左墨左槽收右侧空隙，上限 0.5em）；关闭 ⇒ 不压缩。逐行写进
+         * [DrawLine.adjacentPunctTargetEm]。
          */
         adjacentPunctSingleWidth: Boolean = true,
     ): Map<Int, DrawLine> {

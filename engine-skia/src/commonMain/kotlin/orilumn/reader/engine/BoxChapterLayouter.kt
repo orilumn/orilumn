@@ -1823,7 +1823,7 @@ class BoxChapterLayouter(
         deviceScale: Float = 1f,
         /** 行首全角空格零宽（排版策略：现代 / 传统开、原书关；见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
-        /** 相邻标点压缩开关（默认打开 ⇒ 合计 1em；关闭 ⇒ 不压缩）。 */
+        /** 相邻标点空白压缩开关（默认打开 ⇒ 左槽收右侧空隙 0.5em；关闭 ⇒ 不压缩）。 */
         adjacentPunctSingleWidth: Boolean = true,
         /**
          * 块号基址：窗口首叶的**全局块序号**（即调用方 `prepare.blocks(lo, hi)` 的 `lo`）。

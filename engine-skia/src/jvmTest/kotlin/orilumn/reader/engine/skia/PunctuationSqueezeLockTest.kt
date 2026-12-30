@@ -709,45 +709,49 @@ class PunctuationSqueezeLockTest {
     }
 
     // ================================================================
-    // 锁 10：`？！` 叠用 run 无条件压缩（GB/T §5.1.2，应条款）
+    // 锁 10：`？！` 叠用只收内部空白（受开关控制）
     // ================================================================
 
     /**
-     * **两个占一字、三个占二字**：run 前两槽各至多 0.5em、第三及以后 0，
-     * 合计 ≤ 1em；单字 `？` 不算 run。无条件施加（不随相邻标点开关、不等
-     * 比例 `squeezeRatio`）——落位侧可见右缘必须等于自然宽减去 run 挤压量。
+     * **四种组合只收左槽**：`？！`/`！！`/`！？`/`？？` 的左槽（左墨）收右侧
+     * 内部空白（≤0.5em、headroom 封顶），右侧标点的右侧不收；开关关闭
+     * （`targetEm = 0`）全 0。run 三个时，中间槽亦只收其右侧内部空白。
      */
     @Test
-    fun `question exclamation runs squeeze unconditionally`() {
-        val text = "中文！！？！中文"
-        val whole = m.advances(text, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
-        val run = PunctuationSqueeze.stackableRunWidths(
-            text, 0, text.length, whole, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(),
+    fun `question exclamation pairs squeeze only internal blank`() {
+        for (pairText in listOf("中文？！中文", "中文！！中文", "中文！？中文", "中文？？中文")) {
+            val adv = m.advances(pairText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+            val got = PunctuationSqueeze.adjacentWidths(
+                pairText, 0, pairText.length, adv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
+            )
+            assertTrue("左槽应被挤：$pairText ${got.contentToString()}", got[2] > 0f)
+            assertTrue("右侧标点的右侧不得收：$pairText", got[3] == 0f)
+            assertTrue("左槽不得超过 0.5em", got[2] <= 0.5f * fs + 1e-4f)
+            // 开关关闭：全 0
+            val off = PunctuationSqueeze.adjacentWidths(
+                pairText, 0, pairText.length, adv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 0f,
+            )
+            assertTrue("开关关闭必须全 0：$pairText", off.all { it == 0f })
+        }
+        // run 三个：前两槽收内部空白，第三槽右侧不收
+        val threeText = "中文！！！中文"
+        val threeAdv = m.advances(threeText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
+        val three = PunctuationSqueeze.adjacentWidths(
+            threeText, 0, threeText.length, threeAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(), 1.0f,
         )
-        assertTrue("run 前两槽应被挤：${run.contentToString()}", run[2] > 0f && run[3] > 0f)
-        assertEquals("run 第三槽必须为 0", 0f, run[4])
-        assertEquals("run 第四槽必须为 0", 0f, run[5])
-        assertTrue("run 合计挤压不得超过 1em", run[2] + run[3] + run[4] + run[5] <= fs + 1e-4f)
-        // 两个叠用：两槽都挤
-        val twoText = "中文？！中文"
-        val twoAdv = m.advances(twoText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
-        val two = PunctuationSqueeze.stackableRunWidths(
-            twoText, 0, twoText.length, twoAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(),
-        )
-        assertTrue("`？！` 两槽都应被挤：${two.contentToString()}", two[2] > 0f && two[3] > 0f)
-        // 单字 `？` 不算 run
-        val singleText = "中文？中文"
-        val singleAdv = m.advances(singleText, fs, 0f, "p", fam, 400, false, false, emptyList(), emptyList())
-        val single = PunctuationSqueeze.stackableRunWidths(
-            singleText, 0, singleText.length, singleAdv, 0, m, fs, 0f, "p", fam, 400, false, false, emptyList(),
-        )
-        assertTrue("单字 `？` 不得走 run 无条件挤压", single.all { it == 0f })
-        // 落位侧：maxEm = 0、ratio = 0 时 run 仍无条件施加（可见右缘 = 自然宽 − run 量）
-        val p = alignLeft(twoText, twoText.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 0f)
-        val natural = twoAdv.sum()
+        assertTrue("run 前两槽应被挤：${three.contentToString()}", three[2] > 0f && three[3] > 0f)
+        assertTrue("run 第三槽右侧不得收", three[4] == 0f)
+        // 落位侧：开关关闭时可见右缘等于自然宽（无 run 挤压）
+        val natural = threeAdv.sum()
         assertEquals(
-            "run 无条件施加：可见右缘必须等于自然宽减去 run 挤压量",
-            natural - (two[2] + two[3]), p.visibleRight, 0.001f,
+            "开关关闭：可见右缘必须等于自然宽",
+            natural, alignLeft(threeText, threeText.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 0f).visibleRight, 0.001f,
+        )
+        // 开关打开：可见右缘 = 自然宽 − 左槽内部空白挤压量
+        assertEquals(
+            "开关打开：可见右缘 = 自然宽 − 前两槽挤压量",
+            natural - (three[2] + three[3]),
+            alignLeft(threeText, threeText.indices, 0f, 0f, 0f, adjacentPunctTargetEm = 1.0f).visibleRight, 0.001f,
         )
     }
 

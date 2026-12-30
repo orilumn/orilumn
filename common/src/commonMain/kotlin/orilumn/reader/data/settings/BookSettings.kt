@@ -36,7 +36,7 @@ data class BookSettings(
     val lineSpacing: Double? = null,
     /** 混排字距（0..100 → 0..1.0em）：影响断行与版面，属于本书私有的排版设置。 */
     val cjkLatinSpacing: Double? = null,
-    /** 相邻标点压缩开关（本书私有，默认打开）：`null` = 与预设相同（打开）。 */
+    /** 相邻标点空白压缩开关（本书私有，默认打开）：`null` = 与预设相同（打开）。 */
     val adjacentPunctSingleWidth: Boolean? = null,
     /** 首行缩进（em，0..10）：`null` = 没配（不声明，书的缩进原样）；`0` = 明确不缩进；N = N em。 */
     val firstLineIndent: Double? = null,

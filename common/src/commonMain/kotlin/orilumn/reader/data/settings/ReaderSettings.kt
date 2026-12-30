@@ -108,9 +108,9 @@ data class ReaderSettings(
      */
     val cjkLatinSpacing: Double = 25.0,
     /**
-     * 相邻标点压缩开关（本书私有，**默认打开**）：打开 ⇒ 同行点号接开标点的相邻对
-     * 合计收到单字宽度（1em）；关闭 ⇒ 不压缩（自然 2em）。只在绘制侧无条件施加
-     * （只减不增），不进断行预留；进 [LayoutParamKey] 换键以重烤栅格。
+     * 相邻标点空白压缩开关（本书私有，**默认打开**）：打开后才允许压缩相邻标点
+     * 之间的空白（左墨左槽收右侧空隙，上限 0.5em）；关闭 ⇒ 不压缩。只在绘制侧
+     * 无条件施加（只减不增），不进断行预留；进 [LayoutParamKey] 换键以重烤栅格。
      */
     val adjacentPunctSingleWidth: Boolean = true,
 

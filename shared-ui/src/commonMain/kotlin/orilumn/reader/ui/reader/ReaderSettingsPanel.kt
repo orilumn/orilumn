@@ -1168,9 +1168,10 @@ private fun TextPage(
             { it.roundToInt().toString() },
             { preview(s.copy(cjkLatinSpacing = it)) }, { commit(s.copy(cjkLatinSpacing = it)) }, p, labelWidth = labelW,
             nav = nav, index = 7) }
-        // 相邻标点压缩（默认打开）：同行相邻全角标点对合计收到单字宽度（1em）；
-        // 关闭则不压缩。只在绘制侧无条件施加（只减不增），进版式指纹 ⇒ 走排版提交。
-        item { SetSwitch("相邻标点压缩到单字宽度", s.adjacentPunctSingleWidth, { commit(s.copy(adjacentPunctSingleWidth = it)) }, p, nav = nav, index = 8) }
+        // 相邻标点空白压缩（默认打开）：打开后才允许压缩相邻标点之间的空白
+        // （左墨左槽收右侧空隙，上限 0.5em）；关闭则不压缩。只在绘制侧无条件
+        // 施加（只减不增），进版式指纹 ⇒ 走排版提交。
+        item { SetSwitch("相邻标点空白压缩", s.adjacentPunctSingleWidth, { commit(s.copy(adjacentPunctSingleWidth = it)) }, p, nav = nav, index = 8) }
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
 }

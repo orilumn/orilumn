@@ -50,7 +50,7 @@ data class LayoutParamKey(
     val fontSerif: String = "",
     val fontSans: String = "",
     /**
-     * 相邻标点压缩开关（默认打开）：绘制侧无条件收窄，但进键以重烤栅格——
+     * 相邻标点空白压缩开关（默认打开）：绘制侧无条件收窄，但进键以重烤栅格——
      * 切换开关后旧栅格里仍是未压缩的落位，必须换键作废。
      */
     val adjacentPunctSingleWidth: Boolean = true,

@@ -65,7 +65,7 @@ object TableCellLines {
         density: Float = 1f,
         /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
-        /** 相邻标点压缩开关（默认打开 ⇒ 合计 1em；关闭 ⇒ 不压缩）。 */
+        /** 相邻标点空白压缩开关（默认打开 ⇒ 左槽收右侧空隙 0.5em；关闭 ⇒ 不压缩）。 */
         adjacentPunctSingleWidth: Boolean = true,
     ): CellWindow {
         val lines = ArrayList<DrawLine>()
@@ -95,7 +95,7 @@ object TableCellLines {
         density: Float = 1f,
         /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
-        /** 相邻标点压缩开关（默认打开 ⇒ 合计 1em；关闭 ⇒ 不压缩）。 */
+        /** 相邻标点空白压缩开关（默认打开 ⇒ 左槽收右侧空隙 0.5em；关闭 ⇒ 不压缩）。 */
         adjacentPunctSingleWidth: Boolean = true,
     ): TableWindow {
         val byLine = HashMap<Int, List<DrawLine>>()
@@ -206,7 +206,7 @@ object TableCellLines {
         offX: Int = 0,
         /** 行首全角空格零宽（排版策略；与正文断行侧同一个值，见 `TypographicProfile`）。 */
         ignoreLeadingFullWidthSpace: Boolean = false,
-        /** 相邻标点压缩开关（默认打开 ⇒ 合计 1em；关闭 ⇒ 不压缩）。 */
+        /** 相邻标点空白压缩开关（默认打开 ⇒ 左槽收右侧空隙 0.5em；关闭 ⇒ 不压缩）。 */
         adjacentPunctSingleWidth: Boolean = true,
     ): Int {
         val blocks = cell.blocks

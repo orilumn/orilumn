@@ -170,7 +170,8 @@ internal object PunctuationSqueeze {
      * 对的判据用窗口 `[from, to)`（跨行切开的对不算），且两槽须在同一个
      * `FontRun` 内（run 边界即不同格式化上下文）。右墨左槽、中墨两侧、
      * 标点＋文字一律不收（只走 [widths] 的应急比例挤压）。
-     * `？！` 叠用 run 由 [stackableRunWidths] 无条件管（与本函数重叠时本函数优先）。
+     * `？！`/`！！`/`！？`/`？？` 叠用对同样走本函数：只收左槽的内部空白，
+     * 受相邻标点空白压缩开关控制（`targetEm = 0` ⇒ 全 0）。
      */
     fun adjacentWidths(
         text: CharSequence,
@@ -226,78 +227,6 @@ internal object PunctuationSqueeze {
             if (!isFacingEmptyPunctPair(text, i, from, to)) continue
             if (fontRuns.any { it.start == i + 1 }) continue // run 边界 = 不同格式化上下文
             out[i - from] = capFor(i) // 只收左槽的右侧空隙，右槽不收
-        }
-        return out
-    }
-
-    /**
-     * **`？`/`！` 叠用 run 的无条件挤压量**（GB/T §5.1.2，**应**条款，无条件执行）：
-     * 两个叠用占一个字位置、三个叠用占两个字位置——run 前两槽各至多 0.5em，
-     * 第三及以后 0，run 合计挤压 ≤ 1em（与 [widths] 的 run 封顶同一口径）。
-     *
-     * 与普通点号＋点号不同：`？！`/`！！`/`！？`/`？？` 是国标专门宽度规则，
-     * 不等齐行/空间不足；本函数无条件施加（只减不增，墨迹 headroom 同式封顶），
-     * **不随相邻标点开关**（开关管的是 CLREQ 风格的点号＋开标点紧排）。
-     * 单字 `？`/`！`（前后不接叠用）不在本函数：接开标点走 [adjacentWidths]，
-     * 其余走 [widths] 的比例化额度。计数用整段文本（[questionExclamationPrecedingCount]），
-     * 行切开时两侧一致；首槽须有同窗口内的叠用后继（跨行切开不算）。
-     */
-    fun stackableRunWidths(
-        text: CharSequence,
-        from: Int,
-        to: Int,
-        adv: FloatArray,
-        advBase: Int,
-        measurer: SkiaRunMeasurer,
-        fontSizePx: Float,
-        letterSpacingEm: Float,
-        tag: String?,
-        families: List<String>,
-        weight: Int,
-        italic: Boolean,
-        monospace: Boolean,
-        fontRuns: List<FontRun>,
-    ): FloatArray {
-        val out = FloatArray((to - from).coerceAtLeast(0))
-        val cache = HashMap<String, GlyphInkBox?>()
-        fun inkOf(which: Int, at: Int, r: FontRun?): GlyphInkBox? {
-            if (which < 0) return null
-            val key = buildString {
-                append(which).append('\u0001')
-                append((r?.fontPxOr(fontSizePx) ?: fontSizePx).toRawBits()).append('\u0001')
-                append(r?.tag ?: tag).append('\u0001')
-                append(r?.families ?: families).append('\u0001')
-                append(r?.weight ?: weight).append('\u0001')
-                append(r?.italic ?: italic).append('\u0001')
-                append(r?.monospace ?: monospace)
-            }
-            return cache.getOrPut(key) {
-                measurer.glyphInkBoxPx(
-                    which, fontSizePx, letterSpacingEm, r?.tag ?: tag, r?.families ?: families,
-                    r?.weight ?: weight, r?.italic ?: italic, r?.monospace ?: monospace, fontRuns, at,
-                )
-            }
-        }
-        fun capFor(i: Int): Float {
-            val local = i - advBase
-            if (local < 0 || local >= adv.size) return 0f
-            val r = fontRuns.firstOrNull { it.start <= i && i < it.endExclusive }
-            val size = r?.fontPxOr(fontSizePx) ?: fontSizePx
-            val own = inkOf(text[i].code, i, r) ?: return 0f
-            val nextCp = if (i + 1 < text.length && text[i + 1] != SOFT_HYPHEN) codePointAt(text, i + 1).cp else -1
-            val nextInk = inkOf(nextCp, i + 1, fontRuns.firstOrNull { it.start <= i + 1 && i + 1 < it.endExclusive })
-            val headroom = (adv[local] - letterSpacingEm * size - own.right) + (nextInk?.left ?: 0f)
-            return minOf(0.5f * size, headroom).coerceAtLeast(0f)
-        }
-        for (i in from until to) {
-            if (!isStackableQuestionExclamation(text[i])) continue
-            val preceding = questionExclamationPrecedingCount(text, i)
-            if (preceding >= 2) continue // 第三及以后一律 0（三个占两个字位置）
-            if (preceding == 0 && !(i + 1 < to && i + 1 < text.length && isStackableQuestionExclamation(text[i + 1]))) {
-                continue // 首槽须有同窗口内的叠用后继（单字不算 run）
-            }
-            if (fontRuns.any { it.start == i + 1 }) continue // run 边界 = 不同格式化上下文
-            out[i - from] = capFor(i)
         }
         return out
     }

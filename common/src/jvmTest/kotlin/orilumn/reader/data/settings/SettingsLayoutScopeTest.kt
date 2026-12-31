@@ -61,7 +61,7 @@ class SettingsLayoutScopeTest {
         "lineSpacing", "firstLineIndent", "paragraphSpacing", "paragraphGap",
         "letterSpacing", "cjkLatinSpacing", "adjacentPunctSingleWidth",
         "marginTop", "marginBottom", "marginLeft", "marginRight",
-        "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans", "useUserScripts",
+        "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans", "fontKaiti", "fontFangsong", "useUserScripts",
         "fontScale", "layoutTheme", "fontSize",
         "fontWeightAnchors", "fontWeightAnchorsBySlot",
     )
@@ -151,6 +151,8 @@ class SettingsLayoutScopeTest {
         "fontCode" -> s.copy(fontCode = if (s.fontCode.isEmpty()) "ZZProbe" else "")
         "fontSerif" -> s.copy(fontSerif = if (s.fontSerif.isEmpty()) "ZZProbe" else "")
         "fontSans" -> s.copy(fontSans = if (s.fontSans.isEmpty()) "ZZProbe" else "")
+        "fontKaiti" -> s.copy(fontKaiti = if (s.fontKaiti.isEmpty()) "ZZProbe" else "")
+        "fontFangsong" -> s.copy(fontFangsong = if (s.fontFangsong.isEmpty()) "ZZProbe" else "")
         "useUserScripts" -> s.copy(useUserScripts = !s.useUserScripts)
         "fontScale" -> s.copy(fontScale = s.fontScale + 3.0)
         "fontSize" -> s.copy(fontSize = s.fontSize + 3)

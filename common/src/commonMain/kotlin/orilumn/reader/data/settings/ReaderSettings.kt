@@ -24,10 +24,10 @@ import kotlinx.serialization.json.jsonObject
  *  - **One-tap reset**: delete the user file → fall back to [Companion.DEFAULT].
  *
  * Font replacement is gated by "element type": `fontBody` body / `fontTitle` headings are **per book**
- * (正文/标题按书私有), while `fontCode` code plus the reader-wide generic aliases `fontSerif` /
- * `fontSans` are **global**（换书沿用，与「读者偏好」同口径）. A slot stores a font alias — all text
- * of the corresponding type uses the selected local font; empty string = that type is not replaced
- * and keeps the original book. All layout themes apply uniformly.
+ * (正文/标题按书私有), while `fontCode` code plus the reader-wide aliases `fontSerif` / `fontSans`
+ * (generic families) and `fontKaiti` / `fontFangsong` (book-origin KaiTi/FangSong role mapping) are
+ * **global**（换书沿用，与「读者偏好」同口径）. A slot stores a font alias — empty string = that
+ * type is not replaced and keeps the original book. All layout themes apply uniformly.
  */
 @Serializable
 data class ReaderSettings(
@@ -141,6 +141,17 @@ data class ReaderSettings(
      */
     val fontSerif: String = "",
     val fontSans: String = "",
+    /**
+     * 楷体 / 仿宋角色族映射（纯全局，空串 = 不接管 = 系统默认）。
+     *
+     * 只映射**书本来源**（作者样式 / 内联样式，含 important）的 `font-family` 栈里被识别为楷体 /
+     * 仿宋的族名：命中项前插入读者选定族并保留原族名作逐字形回退；读者正文/标题/批注槽、
+     * 主题层、UI 层与自定义样式胜出的族栈不二次改写。识别规则见
+     * `orilumn.reader.data.font.fontFamilyRoleOf`。键名用新键 `fontKaiti`（不沿用已退役的
+     * 临时槽 `fontKai`），旧档残留不会被误读。
+     */
+    val fontKaiti: String = "",
+    val fontFangsong: String = "",
     /** L2 user-imported stylesheet switch (M2). */
     val useUserScripts: Boolean = false,
     /**
@@ -232,8 +243,8 @@ data class ReaderSettings(
      * 同名字族在标题/正文两个槽各选各的字重，互不串（`FontSlots.slotNameOf` 出这个前缀）。
      *
      * 本表**按书私有**，只服务 [fontBody] / [fontTitle] 这两个按书私有的槽。
-     * 三个全局槽（[fontCode] / [fontSerif] / [fontSans]）**不提供字重选择**：它们只挑字族，
-     * 字重由排版主题（原书设置下由书）按角色决定。
+     * 五个全局槽（[fontCode] / [fontSerif] / [fontSans] / [fontKaiti] / [fontFangsong]）
+     * **不提供字重选择**：它们只挑字族，字重由排版主题（原书设置下由书）按角色决定。
      */
     val fontWeightAnchorsBySlot: Map<String, Int> = emptyMap(),
 
@@ -751,6 +762,8 @@ data class ReaderSettings(
                     fontCode = SettingsJson.optString(o, "fontCode", d.fontCode),
                     fontSerif = SettingsJson.optString(o, "fontSerif", d.fontSerif),
                     fontSans = SettingsJson.optString(o, "fontSans", d.fontSans),
+                    fontKaiti = SettingsJson.optString(o, "fontKaiti", d.fontKaiti),
+                    fontFangsong = SettingsJson.optString(o, "fontFangsong", d.fontFangsong),
                     useUserScripts = SettingsJson.optBoolean(o, "useUserScripts", d.useUserScripts),
                     // 旧档的「翻页动画」总开关只有开/关两态：关掉的那份迁成「无动画」，
                     // 开着的（或从没写过这个键的）照它存的模式读。旧面板允许「关掉动画」与

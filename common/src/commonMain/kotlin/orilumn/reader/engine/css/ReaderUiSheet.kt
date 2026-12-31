@@ -62,7 +62,7 @@ object ReaderUiSheet {
      * `font-weight`；没选就不写，书自己的 `font-weight`（UA `h1{bold}`、作者 `.fm-head{bold}`）
      * 原样生效。
      *
-     * **三个全局字体槽（衬线 / 无衬线 / 等宽）只挑字族，不发任何 `font-weight`**：字重属于
+     * **全局字体槽（衬线 / 无衬线 / 等宽 / 楷体 / 仿宋）只挑字族，不发任何 `font-weight`**：字重属于
      * 角色而非字族，由排版主题决定（正文常规、标题粗体；原书设置下随书），读者不再能给它们
      * 单独挑字重。等宽槽因此只写 `pre/code/kbd/samp` 的族，字重返回到书的声明 / UA 基线。
      *
@@ -88,7 +88,7 @@ object ReaderUiSheet {
      * 正文 / 标题槽的用户字重：只读按书私有的按槽表（旧按族表兜底），非法值（不在 100..900）
      * 丢弃 ⇒ 视为"没选"，不写 `font-weight`。键的族名口径与 UI 层写锚点处一致（去空白原样）。
      *
-     * 三个全局字体槽（代码 / 衬线 / 无衬线）不提供字重选择，字重由排版主题按角色决定；
+     * 全局字体槽（代码 / 衬线 / 无衬线 / 楷体 / 仿宋）不提供字重选择，字重由排版主题按角色决定；
      * 衬线 / 无衬线两槽本来就是 CSS 通用族的替换，没有自己的选择器表。
      */
     private fun weightFor(profile: TypographicProfile, slot: String, family: String): Int? {

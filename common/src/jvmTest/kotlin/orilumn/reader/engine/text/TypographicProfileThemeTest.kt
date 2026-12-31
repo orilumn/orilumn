@@ -69,6 +69,7 @@ class TypographicProfileThemeTest {
             letterSpacing = 3.0, cjkLatinSpacing = 60.0, firstLineIndent = 3.0,
             marginTop = 180, marginBottom = 140, marginLeft = 120, marginRight = 110,
             fontSerif = "GlobalSerif", fontSans = "GlobalSans", fontCode = "GlobalMono",
+            fontKaiti = "GlobalKaiti", fontFangsong = "GlobalFangsong",
         )
         val base = ReaderSettings.DEFAULT
         val modern = TypographicProfile.withLayoutTheme(dirty, "modern")
@@ -95,6 +96,8 @@ class TypographicProfileThemeTest {
         assertEquals("GlobalSerif", modern.fontSerif)
         assertEquals("GlobalSans", modern.fontSans)
         assertEquals("GlobalMono", modern.fontCode)
+        assertEquals("GlobalKaiti", modern.fontKaiti)
+        assertEquals("GlobalFangsong", modern.fontFangsong)
 
         val traditional = TypographicProfile.withLayoutTheme(dirty, "traditional")
         assertEquals(TypographicProfile.TRADITIONAL_LINE_SPACING, traditional.lineSpacing!!, 1e-9)
@@ -221,6 +224,7 @@ class TypographicProfileThemeTest {
             showHiddenFonts = true,
             // 代码槽 + 通用族替换（衬线/无衬线）也是全局项：切主题一律不碰。
             fontCode = "Mono", fontSerif = "ReaderSerif", fontSans = "ReaderSans",
+            fontKaiti = "ReaderKaiti", fontFangsong = "ReaderFangsong",
         )
         for (theme in listOf("modern", "traditional")) {
             val s = TypographicProfile.withLayoutTheme(dirty, theme)

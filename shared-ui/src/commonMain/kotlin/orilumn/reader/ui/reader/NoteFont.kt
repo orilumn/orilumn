@@ -40,7 +40,7 @@ internal fun noteFontStackOf(settings: ReaderSettings, profile: TypographicProfi
 internal fun noteFontWeightIntOf(settings: ReaderSettings, profile: TypographicProfile): Int =
     noteFontWeightOf(settings, profile)?.weight ?: 400
 
-/** 主题给正文声明的角色字重（正文常规）：三个全局字体槽只挑字族，字重由排版主题决定。 */
+/** 主题给正文声明的角色字重（正文常规）：全局字体槽只挑字族，字重由排版主题决定。 */
 private const val THEME_BODY_WEIGHT = 400
 
 /**

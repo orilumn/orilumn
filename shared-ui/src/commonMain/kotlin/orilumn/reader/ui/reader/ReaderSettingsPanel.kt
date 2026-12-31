@@ -286,8 +286,8 @@ fun ReaderSettingsPanel(
          * 字体行进入：多字重档下钻字重页，单一下钻直接写入槽位（渲染点按与键盘共用）。
          *
          * 批注字体与正文 / 标题两槽走同一套下钻口径：该族有多档字重就进字重页，选完族 + 字重
-         * 一起落盘。**三个全局字体槽（衬线 / 无衬线 / 等宽）只挑字族**：不论该族有几档面都直接
-         * 写入槽位，字重交给排版主题（原书设置下随书）。
+         * 一起落盘。**全局字体槽（衬线 / 无衬线 / 等宽 / 楷体 / 仿宋）只挑字族**：不论该族有
+         * 几档面都直接写入槽位，字重交给排版主题（原书设置下随书）。
          */
         fun enterFontRow(family: String) {
             val multi = !isGlobalFontSlot(slotKey) &&
@@ -354,10 +354,12 @@ fun ReaderSettingsPanel(
             Sub.Text -> {
                 val px = s.fontSize * ReaderSettings.fontScaleToRatio(s.fontScale)
                 listOf(
-                    // 字体行与 [FONT_FIELDS] 逐项同序：三个全局槽在上，标题/正文在下。
+                    // 字体行与 [FONT_FIELDS] 逐项同序：五个全局槽在上，标题/正文在下。
                     ItemKey(onEnter = { pickSlot = "fontSerif"; stack.add(Sub.TextFont) }),
                     ItemKey(onEnter = { pickSlot = "fontSans"; stack.add(Sub.TextFont) }),
                     ItemKey(onEnter = { pickSlot = "fontCode"; stack.add(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontKaiti"; stack.add(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontFangsong"; stack.add(Sub.TextFont) }),
                     ItemKey(onEnter = { pickSlot = "fontTitle"; stack.add(Sub.TextFont) }),
                     ItemKey(onEnter = { pickSlot = "fontBody"; stack.add(Sub.TextFont) }),
                     sliderKey(px, 9.0, 36.0, 0.1,
@@ -366,13 +368,13 @@ fun ReaderSettingsPanel(
                     sliderKey(s.letterSpacingSlot(), -100.0, 100.0, 1.0,
                         apply = { v -> onPreview(s.copy(letterSpacing = v)); onCommitTypography(s.copy(letterSpacing = v)) },
                         fmt = { it.roundToInt().toString() }),
-                    // 第 8 个键 = 混排字距（正文页渲染在 index 7，见同函数下方的行构造）。
+                    // 第 10 个键 = 混排字距（正文页渲染在 index 9，见同函数下方的行构造）。
                     // ⚠ 漏了这一项**不崩**（下游一律 `getOrNull`），但键盘/手柄**够不到那一行** ——
                     //   症状是「鼠标能拖、键盘翻不到」，极难归因。故键表必须与行序逐项对齐。
                     sliderKey(s.cjkLatinSpacing, 0.0, 100.0, 1.0,
                         apply = { v -> onPreview(s.copy(cjkLatinSpacing = v)); onCommitTypography(s.copy(cjkLatinSpacing = v)) },
                         fmt = { it.roundToInt().toString() }),
-                    // 第 9 个键 = 相邻标点压缩开关（正文页渲染在 index 8）：进版式指纹，
+                    // 第 11 个键 = 相邻标点压缩开关（正文页渲染在 index 10）：进版式指纹，
                     // 走排版提交（与混排字距同口径），不走无重排提交。
                     ItemKey(onEnter = { onCommitTypography(s.copy(adjacentPunctSingleWidth = !s.adjacentPunctSingleWidth)) }),
                 )
@@ -902,7 +904,7 @@ fun ReaderSettingsPanel(
                                 onDelete = onFontDelete,
                                 onImport = onFontImport,
                                 // 多字重行点按下钻字重页（与键盘共用 enterFontRow 口径）；
-                                // 批注字体与正文 / 标题进字重页，三个全局字体槽只挑字族、直接写入。
+                                // 批注字体与正文 / 标题进字重页，全局字体槽只挑字族、直接写入。
                                 onPickWeight = { family ->
                                     if (isGlobalFontSlot(slotKey)) {
                                         commitSlot(setField(s, slotKey, family))
@@ -922,7 +924,7 @@ fun ReaderSettingsPanel(
                                 scanProgress = fontScanProgress,
                                 // 批注字体槽位的「跟随」是采用正文字体（旁注不在书的级联里，由
                                 // 渲染层按正文槽 / 主题层解析；原书设置下退回系统默认）；
-                                // 等宽/衬线/无衬线三个全局槽跟的是系统候选链；
+                                // 衬线/无衬线/等宽/楷体/仿宋五个全局槽跟的是系统默认；
                                 // 正文 / 标题槽跟的是排版主题（现代 / 传统由主题层声明字体，原书设置听书）。
                                 followLabel = followLabelOf(slotKey),
                                 followSubtitle = followSubtitleOf(slotKey),
@@ -1144,7 +1146,7 @@ private fun TextPage(
 ) {
     val labelW = sliderLabelWidth(listOf("字号", "字间距", "混排字距"), p)
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
-        // 五个字体槽（衬线/无衬线/等宽全局；标题/正文按书私有）；每行下钻字体面板。
+        // 七个字体槽（衬线/无衬线/等宽/楷体/仿宋全局；标题/正文按书私有）；每行下钻字体面板。
         FONT_FIELDS.forEachIndexed { i, (label, key) ->
             item { SetRow(label, fieldOf(s, key).let { if (it.isEmpty()) followLabelOf(key) else fontDisplayByFamily[it] ?: genericFamilyLabel(it) }, keys[i].onEnter, p, nav = nav, index = i) }
         }
@@ -1153,13 +1155,13 @@ private fun TextPage(
             { String.format("%.1f", it) },
             { px -> preview(s.copy(fontScale = ReaderThemeMath.pxToScale(px))) },
             { px -> commit(s.copy(fontScale = ReaderThemeMath.pxToScale(px))) }, p, labelWidth = labelW,
-            nav = nav, index = 5) }
+            nav = nav, index = 7) }
         // Letter spacing: UI value range -100..100 (step 1), internally mapped to -0.2em..0.2em.
         // 字间距：**em 语义**（-100..100 档 = -0.2em..0.2em）。读者没配（null）时滑条显示
         // 原书正文实测字距（引擎就是按它排的，见 `BoxChapterLayouter.chapterLetterSpacingEm`）。
         item { UiSliderRow("字间距", -100.0, 100.0, 1.0, s.letterSpacingSlot(), { it.roundToInt().toString() },
             { preview(s.copy(letterSpacing = it)) }, { commit(s.copy(letterSpacing = it)) }, p, labelWidth = labelW,
-            nav = nav, index = 6) }
+            nav = nav, index = 8) }
         // 混排字距（用户可见名 2026-10-03 由「中西字距」改名；内部标识符与 JSON 键仍是
         // `cjkLatinSpacing`，改名会改掉持久化键、作废刚写好的 schemaVersion 迁移）：
         // 0..100 映射到 0..1.0em，**默认 25**（= 0.25em，CLREQ 值）；0 是合法档位 = 关掉间隙，
@@ -1167,11 +1169,11 @@ private fun TextPage(
         item { UiSliderRow("混排字距", 0.0, 100.0, 1.0, s.cjkLatinSpacing,
             { it.roundToInt().toString() },
             { preview(s.copy(cjkLatinSpacing = it)) }, { commit(s.copy(cjkLatinSpacing = it)) }, p, labelWidth = labelW,
-            nav = nav, index = 7) }
+            nav = nav, index = 9) }
         // 相邻标点空白压缩（默认打开）：打开后才允许压缩相邻标点之间的空白
         // （左墨左槽收右侧空隙，上限 0.5em）；关闭则不压缩。只在绘制侧无条件
         // 施加（只减不增），进版式指纹 ⇒ 走排版提交。
-        item { SetSwitch("相邻标点空白压缩", s.adjacentPunctSingleWidth, { commit(s.copy(adjacentPunctSingleWidth = it)) }, p, nav = nav, index = 8) }
+        item { SetSwitch("相邻标点空白压缩", s.adjacentPunctSingleWidth, { commit(s.copy(adjacentPunctSingleWidth = it)) }, p, nav = nav, index = 10) }
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
 }
@@ -1263,31 +1265,35 @@ private fun ThemePage(
     }
 }
 
-// 文字页的字体行（自上而下与 `Sub.Text` 的键表逐项对齐）：衬线/无衬线/等宽是**全局**
-// （换书沿用），标题/正文是**本书私有**。衬线/无衬线两行不是「给正文加一条覆盖声明」，
+// 文字页的字体行（自上而下与 `Sub.Text` 的键表逐项对齐）：衬线/无衬线/等宽/楷体/仿宋是
+// **全局**（换书沿用），标题/正文是**本书私有**。衬线/无衬线两行不是「给正文加一条覆盖声明」，
 // 而是 CSS 通用族 `serif`/`sans-serif` 的替换：书或主题写通用名时用读者选的族渲染
 // （原书设置下书的具名字体照旧生效，现代 / 传统主题下主题层接管字族，见
-// `ReaderSettings.fontSerif`）。等宽同理，替换的是 `monospace`。
-// 行序：三个通用族替换在上（全局项，改一处全书都变），书私有的标题/正文在下——
-// 通用的先定基调、再到本书这两槽的个性化。键表 [Sub.Text] 必须同序（逐项对齐）。
+// `ReaderSettings.fontSerif`）。等宽同理，替换的是 `monospace`；楷体/仿宋则把书本来源
+// 族栈里识别出的楷体/仿宋族名统一接管到所选族（保留原族名作回退）。
+// 行序：五个全局槽在上（全局项，改一处全书都变），书私有的标题/正文在下——
+// 全局先定基调、再到本书这两槽的个性化。键表 [Sub.Text] 必须同序（逐项对齐）。
 private val FONT_FIELDS = listOf(
     "衬线字体（全局）" to "fontSerif",
     "无衬线字体（全局）" to "fontSans",
     "等宽字体（全局）" to "fontCode",
+    "楷体（全局）" to "fontKaiti",
+    "仿宋（全局）" to "fontFangsong",
     "标题" to "fontTitle",
     "正文" to "fontBody",
 )
 
-/** 全局字体槽（等宽/衬线/无衬线）：只挑字族，换书沿用。 */
+/** 全局字体槽（等宽/衬线/无衬线/楷体/仿宋）：只挑字族，换书沿用。 */
 private fun isGlobalFontSlot(key: String): Boolean =
-    key == "fontCode" || key == "fontSerif" || key == "fontSans"
+    key == "fontCode" || key == "fontSerif" || key == "fontSans" ||
+        key == "fontKaiti" || key == "fontFangsong"
 
 /**
- * 槽位空值文案：三个全局槽（等宽/衬线/无衬线）都是「系统默认」，批注槽采用正文字体，
+ * 槽位空值文案：五个全局槽（等宽/衬线/无衬线/楷体/仿宋）都是「系统默认」，批注槽采用正文字体，
  * 正文 / 标题槽跟排版主题（现代 / 传统由主题层声明字体，原书设置则听书）。
  */
 private fun followLabelOf(key: String): String = when (key) {
-    "fontSerif", "fontSans", "fontCode" -> "系统默认"
+    "fontSerif", "fontSans", "fontCode", "fontKaiti", "fontFangsong" -> "系统默认"
     "noteFont" -> "采用正文字体"
     else -> "采用主题设置"
 }
@@ -1297,13 +1303,15 @@ private fun followSubtitleOf(key: String): String = when (key) {
     "fontSerif" -> "使用系统衬线候选字体"
     "fontSans" -> "使用系统无衬线候选字体"
     "fontCode" -> "使用系统等宽候选字体"
+    "fontKaiti" -> "书内楷体使用系统楷体字体"
+    "fontFangsong" -> "书内仿宋使用系统仿宋字体"
     "noteFont" -> "采用正文当前字体（原书时用系统默认）"
     else -> "跟随当前阅读主题（原书时随书）"
 }
 
 /**
- * 字体槽位读写：正文 / 标题 / 代码三槽 + 衬线 / 无衬线两槽，笔记页的「批注字体」也复用
- * 同一套字体下钻页（[FontLibraryPanel]），槽位键 `noteFont`。它的提交走无重排路径（见 `commitSlot`）。
+ * 字体槽位读写：正文 / 标题 / 代码 / 衬线 / 无衬线 / 楷体 / 仿宋各槽，笔记页的「批注字体」
+ * 也复用同一套字体下钻页（[FontLibraryPanel]），槽位键 `noteFont`。它的提交走无重排路径（见 `commitSlot`）。
  *
  * 批注换族时一并清掉旧字重：字重没按族记账（独立字段），留着上一个族的粗档会让新族
  * 莫名其妙地变粗。字重页写入时是「先 setField 再填字重」，清掉不碍事。
@@ -1313,6 +1321,8 @@ private fun fieldOf(s: ReaderSettings, key: String) = when (key) {
     "fontCode" -> s.fontCode
     "fontSerif" -> s.fontSerif
     "fontSans" -> s.fontSans
+    "fontKaiti" -> s.fontKaiti
+    "fontFangsong" -> s.fontFangsong
     "noteFont" -> s.noteFont
     else -> s.fontBody
 }
@@ -1321,13 +1331,15 @@ private fun setField(s: ReaderSettings, key: String, v: String) = when (key) {
     "fontCode" -> s.copy(fontCode = v)
     "fontSerif" -> s.copy(fontSerif = v)
     "fontSans" -> s.copy(fontSans = v)
+    "fontKaiti" -> s.copy(fontKaiti = v)
+    "fontFangsong" -> s.copy(fontFangsong = v)
     "noteFont" -> s.copy(noteFont = v, noteFontWeight = 0)
     else -> s.copy(fontBody = v)
 }
 
 /**
  * 槽位当前字重：正文 / 标题读按书私有的按槽锚点（旧按族表兜底），批注字体读自己的独立字段。
- * 三个全局字体槽不提供字重选择，恒为 `null`。
+ * 全局字体槽不提供字重选择，恒为 `null`。
  *
  * 批注不是书本排版的一部分，不能把锚点塞进 `fontWeightAnchorsBySlot`：那张表按书私有
  * 且进 [orilumn.reader.engine.text.LayoutParamKey]，会让旁注换字重误作废分页表。

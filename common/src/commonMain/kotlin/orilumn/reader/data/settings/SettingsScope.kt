@@ -51,9 +51,9 @@ object SettingsScope {
         "highlightDefaultSlot", "underlineDefaultSlot",
         "annotationLastKind", "annotationLastLineStyle",
         "noteFont", "noteFontWeight", "noteFontScale",
-        // 字体：代码槽 + 通用族（衬线 / 无衬线）替换（2026-11 起全局）。
-        // 三个全局槽只挑字族，字重由排版主题按角色决定；正文 / 标题两槽仍按书私有，见 [PRIVATE]。
-        "fontCode", "fontSerif", "fontSans",
+        // 字体：代码槽 + 通用族（衬线 / 无衬线）替换 + 书内楷体/仿宋角色映射（全局）。
+        // 全局槽只挑字族，字重由排版主题按角色决定；正文 / 标题两槽仍按书私有，见 [PRIVATE]。
+        "fontCode", "fontSerif", "fontSans", "fontKaiti", "fontFangsong",
         // 旁注画法（折叠 / 描边 / 底色 / 文字用色）：只改覆盖层怎么画（嵌入激活时折叠态进版式）。
         // 批注嵌入开关本身是全局读者偏好（换书沿用）；是否进版式见 `withoutNonLayout`。
         "noteEmbed", "noteCollapseAll", "noteBorder", "noteBackground", "noteTextSameColor",
@@ -75,7 +75,7 @@ object SettingsScope {
         "paragraphSpacing", "paragraphGap", "letterSpacing", "cjkLatinSpacing", "adjacentPunctSingleWidth",
         // 页边距四向。
         "marginTop", "marginBottom", "marginLeft", "marginRight",
-        // 字体族两槽与正文 / 标题的按槽字重锚点（按书私有；三个全局字体槽见 GLOBAL，只挑字族）。
+        // 字体族两槽与正文 / 标题的按槽字重锚点（按书私有；全局字体槽见 GLOBAL，只挑字族）。
         "fontBody", "fontTitle",
         "fontWeightAnchors", "fontWeightAnchorsBySlot",
         // 用户自定义样式表开关（当前无消费者，保留字段）。
@@ -132,7 +132,7 @@ fun ReaderSettings.onlyGlobal(): ReaderSettings {
         marginRight = d.marginRight,
         fontBody = d.fontBody,
         fontTitle = d.fontTitle,
-        // 代码槽与通用族（衬线/无衬线）已是全局项：只抹掉按书私有的正文/标题两槽。
+        // 代码槽、通用族（衬线/无衬线）与楷体/仿宋映射已是全局项：只抹掉按书私有的正文/标题两槽。
         useUserScripts = d.useUserScripts,
         pageAnimationMode = d.pageAnimationMode,
         coverStretch = d.coverStretch,
@@ -179,10 +179,12 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     noteFont = next.noteFont,
     noteFontWeight = next.noteFontWeight,
     noteFontScale = next.noteFontScale,
-    // 字体：代码槽 + 通用族替换（纯全局）。
+    // 字体：代码槽 + 通用族替换 + 楷体/仿宋角色映射（纯全局）。
     fontCode = next.fontCode,
     fontSerif = next.fontSerif,
     fontSans = next.fontSans,
+    fontKaiti = next.fontKaiti,
+    fontFangsong = next.fontFangsong,
     noteEmbed = next.noteEmbed,
     noteCollapseAll = next.noteCollapseAll,
     noteBorder = next.noteBorder,

@@ -1,5 +1,6 @@
 package orilumn.reader.engine.text
 
+import orilumn.reader.data.font.FontFamilyRole
 import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.io.Logger
 import kotlin.math.roundToInt
@@ -46,7 +47,8 @@ data class TypographicProfile(
     val marginBottom: Int,
     /**
      * 字体替换槽（空 = 不替换，跟随系统/原书）。正文/标题按书私有（换书不沿用），
-     * [fontCode] 与 [fontSerif]/[fontSans] 是全局项（换书沿用，见 ReaderSettings）。
+     * [fontCode]、[fontSerif]/[fontSans] 与 [fontKaiti]/[fontFangsong] 是全局项（换书沿用，
+     * 见 ReaderSettings）。
      */
     val fontBody: String,
     val fontTitle: String,
@@ -59,11 +61,14 @@ data class TypographicProfile(
      */
     val fontSerif: String = "",
     val fontSans: String = "",
+    /** 书内楷体 / 仿宋族名的全局接管目标族（空 = 不接管；只作用于书本来源的族栈）。 */
+    val fontKaiti: String = "",
+    val fontFangsong: String = "",
     /** 用户在该族选的字重（族名 → CSS 字重）：UI 层发 `font-weight` 声明（`ReaderUiSheet.fontRules`）。
      *  `FontPoolSync` 用它决定预装哪几档面。 */
     val fontWeightAnchors: Map<String, Int> = emptyMap(),
     /** 同上但**按槽位隔离**：key = "fontTitle|族名"。
-     *  只服务正文 / 标题两个按书私有的槽；三个全局字体槽只挑字族，字重由排版主题决定。 */
+     *  只服务正文 / 标题两个按书私有的槽；全局字体槽只挑字族，字重由排版主题决定。 */
     val fontWeightAnchorsBySlot: Map<String, Int> = emptyMap(),
     /** Master switch to follow the original book styles. */
     val useOriginalStyle: Boolean,
@@ -141,6 +146,21 @@ data class TypographicProfile(
             if (fontSerif.isNotBlank()) out["serif"] = fontSerif.trim()
             if (fontSans.isNotBlank()) out["sans-serif"] = fontSans.trim()
             if (fontCode.isNotBlank()) out["monospace"] = fontCode.trim()
+            return out
+        }
+
+    /**
+     * 排印角色族映射表（楷体 / 仿宋角色 → 读者选定的族），只含非空槽。
+     *
+     * 与 [genericFontAliases] 同属「级联后族名替换」通道，但只作用于**书本来源**的族栈：
+     * 书里写 `KaiTi` / `楷体` / `FangSong` 等已知名称时，由 `StyleComputer` 在该项前插入读者
+     * 选定族并保留原族名作逐字形回退。空表 = 不接管。
+     */
+    val fontRoleAliases: Map<FontFamilyRole, String>
+        get() {
+            val out = LinkedHashMap<FontFamilyRole, String>(2)
+            if (fontKaiti.isNotBlank()) out[FontFamilyRole.KAITI] = fontKaiti.trim()
+            if (fontFangsong.isNotBlank()) out[FontFamilyRole.FANGSONG] = fontFangsong.trim()
             return out
         }
 
@@ -223,9 +243,12 @@ data class TypographicProfile(
                 fontBody = s.fontBody,
                 fontTitle = s.fontTitle,
                 fontCode = s.fontCode,
-                // 通用族替换（衬线/无衬线）：纯全局项，换书沿用（只挑字族，字重由主题 / 书按角色决定）。
+                // 通用族替换（衬线/无衬线）与楷体/仿宋角色映射：纯全局项，换书沿用
+                // （只挑字族，字重由主题 / 书按角色决定）。
                 fontSerif = s.fontSerif,
                 fontSans = s.fontSans,
+                fontKaiti = s.fontKaiti,
+                fontFangsong = s.fontFangsong,
                 fontWeightAnchors = s.fontWeightAnchors,
                 fontWeightAnchorsBySlot = s.fontWeightAnchorsBySlot,
                 useOriginalStyle = original,
@@ -248,7 +271,7 @@ data class TypographicProfile(
          * 详见 `docs/设置模型整改计划.md` §3.5。
          *
          * 重置范围（全部是本书私有项）：
-         * - 字体：正文 / 标题字族与它们的按槽字重（全局的衬线 / 无衬线 / 等宽三槽不动）；
+         * - 字体：正文 / 标题字族与它们的按槽字重（全局的衬线 / 无衬线 / 等宽 / 楷体 / 仿宋槽不动）；
          * - 字号：`fontSize` / `fontScale`；
          * - 间距页：首行缩进、行距、段间距、疏密；
          * - 文字页：字间距、混排字距。
@@ -266,9 +289,10 @@ data class TypographicProfile(
          * - 原书设置：排版项回到「不声明」，书的 CSS 重新说了算；页边距仍保持读者的现值。
          *
          * **全局项不碰（唯一例外：切回原书时阅读主题也回到原书）**：`fontSerif` / `fontSans` /
-         * `fontCode`、亮度、笔记族、开关族都不在此范围；阅读主题只有 `readingThemeOriginal`
+         * `fontCode` / `fontKaiti` / `fontFangsong`、亮度、笔记族、开关族都不在此范围；
+         * 阅读主题只有 `readingThemeOriginal`
          * 在切到原书时置真（现代 / 传统不动它），读者上一次选的底色 / 墨色原样保留给具体主题。
-         * 三个全局槽只挑字族，字重由排版主题决定。
+         * 全局字体槽只挑字族，字重由排版主题决定。
          *
          * 重新点击当前模式直接返回原设置（不重置、不提交），见调用方同一判断。
          */

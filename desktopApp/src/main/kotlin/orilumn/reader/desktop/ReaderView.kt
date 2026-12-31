@@ -131,7 +131,8 @@ fun ReaderView(
     /** 隐藏/删除的族若正被槽位引用 → 回退跟随原书（系统/导入同查，与平板同口径）。 */
     fun fallBackFontSlots(family: String, s: ReaderSettings) {
         if (family != s.fontBody && family != s.fontTitle && family != s.fontCode &&
-            family != s.fontSerif && family != s.fontSans
+            family != s.fontSerif && family != s.fontSans &&
+            family != s.fontKaiti && family != s.fontFangsong
         ) return
         commit(s.copy(
             fontBody = s.fontBody.takeUnless { it == family } ?: "",
@@ -139,6 +140,8 @@ fun ReaderView(
             fontCode = s.fontCode.takeUnless { it == family } ?: "",
             fontSerif = s.fontSerif.takeUnless { it == family } ?: "",
             fontSans = s.fontSans.takeUnless { it == family } ?: "",
+            fontKaiti = s.fontKaiti.takeUnless { it == family } ?: "",
+            fontFangsong = s.fontFangsong.takeUnless { it == family } ?: "",
         ))
     }
     fun familyOfFontIds(ids: List<Long>): String? =
@@ -534,7 +537,7 @@ fun ReaderView(
                     // 隐藏正被槽位引用 → 回退跟随原书（沿删除口径），回退经设置提交走原位重排追装。
                     if (family != null) {
                         val s = settings
-                        if (family in setOf(s.fontBody, s.fontTitle, s.fontCode, s.fontSerif, s.fontSans)) {
+                        if (family in setOf(s.fontBody, s.fontTitle, s.fontCode, s.fontSerif, s.fontSans, s.fontKaiti, s.fontFangsong)) {
                             fallBackFontSlots(family, s)
                         }
                     }

@@ -815,7 +815,8 @@ class ReaderActivity : ComponentActivity() {
     private fun fallBackFontSlots(family: String) {
         val s = panelSettings
         if (family != s.fontBody && family != s.fontTitle && family != s.fontCode &&
-            family != s.fontSerif && family != s.fontSans
+            family != s.fontSerif && family != s.fontSans &&
+            family != s.fontKaiti && family != s.fontFangsong
         ) return
         commitSettings(
             s.copy(
@@ -824,6 +825,8 @@ class ReaderActivity : ComponentActivity() {
                 fontCode = s.fontCode.takeUnless { it == family } ?: "",
                 fontSerif = s.fontSerif.takeUnless { it == family } ?: "",
                 fontSans = s.fontSans.takeUnless { it == family } ?: "",
+                fontKaiti = s.fontKaiti.takeUnless { it == family } ?: "",
+                fontFangsong = s.fontFangsong.takeUnless { it == family } ?: "",
             ),
             typographyChanged = true,
         )

@@ -55,6 +55,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -68,6 +69,7 @@ import orilumn.reader.data.correction.CorrectionCandidate
 import orilumn.reader.data.correction.CorrectionRules
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.settings.ReaderSettings
+import orilumn.reader.engine.LinkTarget
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -355,6 +357,10 @@ fun ReaderScreen(
     val curlEnabled = light.pageAnimationMode == "curl"
 
     val scope = rememberCoroutineScope()
+    // S29：Toast → CMP Snackbar；书签/笔记占位动作未接线（null）时给出提示。
+    val snackbar = rememberReaderSnackbar()
+    // 站外链接交给平台打开（Android 走 ACTION_VIEW，桌面走系统浏览器）。
+    val uriHandler = LocalUriHandler.current
     // 锚页事件串行漏斗：显示状态的唯一写入通道（见 AnchorFunnel）。所有改锚页位置的动作
     // （翻页/跳转/开书/外部落位/开链接）走它串行，后到按落定后的最新位置重取源，不再各算各的。
     val anchorFunnel = remember { AnchorFunnel() }
@@ -1708,17 +1714,23 @@ fun ReaderScreen(
         return true
     }
 
-    /** 点按 (xPx, yPx)（屏坐标 px）→ 命中链接即导航并返回 true；miss 回 false。 */
+    /** 点按 (xPx, yPx)（屏坐标 px）→ 命中链接即导航/打开外链并返回 true；miss 回 false。 */
     fun tryOpenLinkAt(xPx: Float, yPx: Float): Boolean {
         val p = openPos ?: return false
         val offset = charOffsetAt(p, xPx, yPx) ?: return false
         val target = currentHost.linkTargetAt(p.chapter, offset) ?: return false
-        scope.launch {
-            anchorFunnel.navigate(
-                action = "open-link",
-                read = { resolveNavPos("open-link") },
-                commit = ::markPositionChanged,
-            ) { currentHost.openLink(target) }
+        when (target) {
+            is LinkTarget.InBook -> scope.launch {
+                anchorFunnel.navigate(
+                    action = "open-link",
+                    read = { resolveNavPos("open-link") },
+                    commit = ::markPositionChanged,
+                ) { currentHost.openLink(target) }
+            }
+            is LinkTarget.External -> runCatching { uriHandler.openUri(target.url) }.onFailure {
+                Logger.w("Orilumn.TAP", "open external link failed: ${target.url}: ${it.message}")
+                snackbar.show("无法打开链接")
+            }
         }
         return true
     }
@@ -2261,9 +2273,6 @@ fun ReaderScreen(
     // 点按/方向键翻页同样走动画，必须经引用读：否则设置里刚打开「翻页动画」，
     // 键盘那侧还按旧的瞬切走（与 pointerInput 的坑同源，见上方注释）。
     val currentFlipWithAnimation by rememberUpdatedState<(Int) -> Unit> { flipWithAnimation(it) }
-
-    // S29：Toast → CMP Snackbar；书签/笔记占位动作未接线（null）时给出提示。
-    val snackbar = rememberReaderSnackbar()
 
     /** 删除已有标注：先移出内存（立即消失），再异步落库；成功不弹提示，失败回滚并提示。 */
     fun deleteAnnotation(annotation: Annotation) {

@@ -96,6 +96,7 @@
 ### P2-D a 超链接/锚点导航（依赖 P0-B 的 href + tap 命中）
 - 解析已保留 `<a>` 为 inline，P0-B 补 `href` → 渲染可着色/下划线（已由计算样式支持）；
   tap 命中（`getOffsetForPosition`/`getLineForOffset`）+ href→目标章节锚点（`PageAnchor`）导航。独立实现。
+- 已落地：同章/跨章内链跳转；`http(s):`、`mailto:`、`tel:` 站外链接交给系统打开，其余协议保持惰性。
 
 ---
 
@@ -118,6 +119,6 @@
 - [x] P2-A text-align 应用
 - [x] P2-B 等宽 font-family
 - [x] P2-C 表格 2D
-- [ ] P2-D a 链接/锚点导航
+- [x] P2-D a 链接/锚点导航
 
 > 顶优先建议顺序：P0 一批 → P1-A → P1-B(img) → P2-A(text-align) / P2-B(monospace)。

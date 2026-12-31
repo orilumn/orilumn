@@ -431,14 +431,15 @@ interface ReaderHost {
 
     /**
      * P4-c2u: 章内字符处的 `<a href>` 目标（点按命中的查表口；同步廉价，默认 null = 宿主未实现，
-     * 阅读面点按退回三区行为）。
+     * 阅读面点按退回三区行为）。书内目标走 [LinkTarget.InBook]，站外地址走 [LinkTarget.External]。
      */
     fun linkTargetAt(chapter: Int, charOffset: Int): LinkTarget? = null
 
     /**
-     * P4-c2u: 跟随链接目标（页内锚重锚 / 跨章跳转；失败回 null）。默认 null。
+     * P4-c2u: 跟随书内链接目标（页内锚重锚 / 跨章跳转；失败回 null）。默认 null。
+     * 站外链接不经宿主，由阅读面交系统打开。
      */
-    suspend fun openLink(target: LinkTarget): ReaderPos? = null
+    suspend fun openLink(target: LinkTarget.InBook): ReaderPos? = null
 
     /**
      * 当前页可视窗口的 `<img>` 插图几何（章节绝对 Y，与 pageLines 同一切片）。

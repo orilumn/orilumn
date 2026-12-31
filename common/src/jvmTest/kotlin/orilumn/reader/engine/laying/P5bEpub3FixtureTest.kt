@@ -1,5 +1,6 @@
 package orilumn.reader.engine.laying
 
+import orilumn.reader.engine.LinkTarget
 import orilumn.reader.engine.LinkTargets
 import orilumn.reader.engine.css.BackgroundRepeat
 import orilumn.reader.engine.css.BoxShadow
@@ -253,13 +254,16 @@ class P5bEpub3FixtureTest {
     @Test
     fun `link targets resolve intra and cross chapter`() {
         val idx = mapOf("oebps/ch1.xhtml" to 0, "oebps/ch2.xhtml" to 1)
-        val self = LinkTargets.resolveLinkTarget("#p1", 0, "OEBPS/ch1.xhtml", idx)!!
+        val self = LinkTargets.resolveLinkTarget("#p1", 0, "OEBPS/ch1.xhtml", idx) as LinkTarget.InBook
         assertEquals(0, self.chapterIndex)
         assertEquals("p1", self.fragment)
-        val cross = LinkTargets.resolveLinkTarget("ch2.xhtml#s2", 0, "OEBPS/ch1.xhtml", idx)!!
+        val cross = LinkTargets.resolveLinkTarget("ch2.xhtml#s2", 0, "OEBPS/ch1.xhtml", idx) as LinkTarget.InBook
         assertEquals(1, cross.chapterIndex)
         assertEquals("s2", cross.fragment)
-        assertNull(LinkTargets.resolveLinkTarget("https://x/y", 0, "OEBPS/ch1.xhtml", idx))
+        assertEquals(
+            LinkTarget.External("https://x/y"),
+            LinkTargets.resolveLinkTarget("https://x/y", 0, "OEBPS/ch1.xhtml", idx),
+        )
         assertNull(LinkTargets.resolveLinkTarget("nope.xhtml", 0, "OEBPS/ch1.xhtml", idx))
     }
 

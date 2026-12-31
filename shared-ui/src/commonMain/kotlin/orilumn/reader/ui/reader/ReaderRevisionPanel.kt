@@ -136,6 +136,12 @@ fun ReaderRevisionPanel(
     val nav = remember { PanelNav() }
     val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
+    var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(shownRows) {
+        val target = pendingFocusScroll ?: return@LaunchedEffect
+        runCatching { listState.scrollToItem(target) }
+        pendingFocusScroll = null
+    }
     var positioned by remember { mutableStateOf(false) }
 
     fun moveActive(dir: Int) = nav.move(dir, 1, itemCount, { true }) {
@@ -160,9 +166,9 @@ fun ReaderRevisionPanel(
         val after = collapsePanelRows(rows, nextCollapsed)
         collapsedChapters = nextCollapsed
         nav.activeIdx = chapterToggleFocusIndex(before, after, oldActive, chapter)
-        // 当前项被折叠隐藏、焦点回到父级章标题时，保证它在视口内可见。
+        // 当前项被折叠隐藏、焦点回到父级章标题时，等新表重排后把它滚进视口。
         if (activeRow != null && after.none { it === activeRow }) {
-            nav.activeIdx?.let { scope.ensureListVisible(listState, it, -1) }
+            nav.activeIdx?.let { pendingFocusScroll = it }
         }
     }
 

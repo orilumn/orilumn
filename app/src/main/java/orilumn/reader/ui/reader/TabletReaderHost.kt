@@ -482,8 +482,10 @@ class TabletReaderHost(
     override fun linkTargetAt(chapter: Int, charOffset: Int): orilumn.reader.engine.LinkTarget? =
         controller.linkTargetAt(chapter, charOffset)
 
-    /** P4-c2u: 跟随链接（离开当前章先 finalizeOnLeave，与目录跳转同口径）。 */
-    override suspend fun openLink(target: orilumn.reader.engine.LinkTarget): ReaderPos? = withContext(Dispatchers.IO) {
+    /** P4-c2u: 跟随书内链接（离开当前章先 finalizeOnLeave，与目录跳转同口径）。 */
+    override suspend fun openLink(
+        target: orilumn.reader.engine.LinkTarget.InBook,
+    ): ReaderPos? = withContext(Dispatchers.IO) {
         val from = controller.locateStart()?.first ?: target.chapterIndex
         controller.finalizeOnLeave(from)
         controller.openLinkTarget(target)?.let { ReaderPos(it.first, it.second, atCover = false) }

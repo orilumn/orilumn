@@ -107,7 +107,7 @@ class P4cInternallinksReproTest {
         val target: LinkTarget? = LinkTargets.resolveLinkTarget(
             href, 0, "OEBPS/0001.xhtml", mapOf("oebps/0001.xhtml" to 0),
         )
-        assertEquals(LinkTarget(0, frag), target)
+        assertEquals(LinkTarget.InBook(0, frag), target)
     }
 
     @Test
@@ -178,7 +178,7 @@ class P4cInternallinksReproTest {
         assertEquals("[1]", text.substring(ranges[0].start, ranges[0].endExclusive))
         // 跨章解析：0001 → xnotes。
         assertEquals(
-            LinkTarget(4, "n.0001.1.r"),
+            LinkTarget.InBook(4, "n.0001.1.r"),
             LinkTargets.resolveLinkTarget(
                 ranges[0].href, 1, "OEBPS/0001.xhtml",
                 mapOf("oebps/0001.xhtml" to 1, "oebps/xnotes.xhtml" to 4),

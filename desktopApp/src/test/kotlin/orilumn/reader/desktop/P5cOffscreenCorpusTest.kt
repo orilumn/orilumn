@@ -3,6 +3,7 @@ package orilumn.reader.desktop
 import orilumn.reader.data.epub.EpubParser
 import orilumn.reader.data.epub.ZipEpubResourceReader
 import orilumn.reader.data.settings.ReaderSettings
+import orilumn.reader.engine.LinkTarget
 import orilumn.reader.engine.LinkTargets
 import orilumn.reader.engine.html.HtmlTreeConverter
 import orilumn.reader.engine.html.MarkupElement
@@ -247,7 +248,8 @@ class P5cOffscreenCorpusTest {
                 }
                 walk(tree)
                 for (h in hrefs) {
-                    val t = LinkTargets.resolveLinkTarget(h, sp.index, sp.href, indexByHref) ?: continue
+                    val t = LinkTargets.resolveLinkTarget(h, sp.index, sp.href, indexByHref) as? LinkTarget.InBook
+                        ?: continue
                     val pos = runBlocking { host.openLink(t) }
                     assertNotNull("链接 $h 应可导航", pos)
                     assertEquals("跨章落位", t.chapterIndex, pos!!.chapter)

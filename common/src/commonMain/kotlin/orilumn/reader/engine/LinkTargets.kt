@@ -1,18 +1,24 @@
 package orilumn.reader.engine
 
 /**
- * P4-c1: in-book link target resolution (pure JVM).
+ * P4-c1: link target resolution (pure JVM).
  *
- * Resolves a raw `<a href>` value to a ([chapterIndex], [fragment]) pair using the same
- * path semantics the EPUB parser uses ([normalizePath]/[joinPath]/`..` collapse), so link
- * navigation and TOC jumps agree on chapter identity. Fragment (the `#id` part) is
- * case-sensitive and never lowercased — only the *path* part is normalized.
- *
- * Out of scope (P4-c2, platform wiring): tap hit-testing and the actual navigation call.
+ * An `<a href>` resolves to either an in-book ([InBook]) target — a (chapterIndex, fragment)
+ * pair using the same path semantics the EPUB parser uses ([LinkTargets.normalizePath]/
+ * [LinkTargets.resolveRelative]/`..` collapse), so link navigation and TOC jumps agree on
+ * chapter identity — or a safe external URL ([External]) such as `http(s):`, `mailto:` or
+ * `tel:`. Fragment (the `#id` part) is case-sensitive and never lowercased — only the *path*
+ * part is normalized.
  */
-data class LinkTarget(val chapterIndex: Int, val fragment: String?)
+sealed interface LinkTarget {
+    data class InBook(val chapterIndex: Int, val fragment: String?) : LinkTarget
+    data class External(val url: String) : LinkTarget
+}
 
 object LinkTargets {
+
+    /** Schemes an EPUB external link may hand to the OS; script/data/file links stay inert. */
+    private val EXTERNAL_SCHEMES = setOf("http", "https", "mailto", "tel")
 
     /**
      * Resolves [href] against the current chapter.
@@ -22,8 +28,8 @@ object LinkTargets {
      * @param currentSpineHref spine href of that chapter (e.g. `OEBPS/ch1.xhtml`).
      * @param indexByNormalizedHref normalized spine-href → chapter index (same normalization
      *   as [normalizePath]; build once per book).
-     * @return the target, or null when [href] is blank, external (any `scheme:` URL), or points
-     *   at an unknown resource.
+     * @return the in-book or external target; null when [href] is blank, uses a non-openable
+     *   scheme (e.g. `javascript:`, `data:`, `file:`), or points at an unknown resource.
      */
     fun resolveLinkTarget(
         href: String,
@@ -33,12 +39,15 @@ object LinkTargets {
     ): LinkTarget? {
         val h = href.trim()
         if (h.isEmpty()) return null
-        if (hasUrlScheme(h)) return null
+        val scheme = urlScheme(h)
+        if (scheme != null) {
+            return if (scheme in EXTERNAL_SCHEMES) LinkTarget.External(h) else null
+        }
         val (pathPart, fragment) = splitFragment(h)
-        if (pathPart.isEmpty()) return LinkTarget(currentChapterIndex, fragment)
+        if (pathPart.isEmpty()) return LinkTarget.InBook(currentChapterIndex, fragment)
         val resolved = normalizePath(resolveRelative(currentSpineHref, pathPart))
         val idx = indexByNormalizedHref[resolved] ?: return null
-        return LinkTarget(idx, fragment)
+        return LinkTarget.InBook(idx, fragment)
     }
 
     /** Split `a#b` → (a, b); fragment is null when there is no `#` or it is empty. */
@@ -75,15 +84,14 @@ object LinkTargets {
         return parts.joinToString("/")
     }
 
-    /** True when [href] carries a URL scheme (`xxx:` before any `/`, `?` or `#`) — i.e. it is an
-     *  external link (http/https/mailto/data/…) rather than an in-book path. */
-    private fun hasUrlScheme(href: String): Boolean {
+    /** Lowercased scheme when [href] starts with `xxx:` before any `/`, `?` or `#`, else null. */
+    private fun urlScheme(href: String): String? {
         var i = 0
         if (i < href.length && href[i].isLetter()) {
             i++
             while (i < href.length && (href[i].isLetterOrDigit() || href[i] == '+' || href[i] == '-' || href[i] == '.')) i++
-            if (i < href.length && href[i] == ':') return true
+            if (i < href.length && href[i] == ':') return href.substring(0, i).lowercase()
         }
-        return false
+        return null
     }
 }

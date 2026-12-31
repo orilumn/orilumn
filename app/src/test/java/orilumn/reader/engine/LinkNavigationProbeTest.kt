@@ -59,19 +59,26 @@ class LinkNavigationProbeTest {
         assertNotNull(ch0.pageSlices.firstOrNull())
         val len = ch0.markup!!.textLength.toInt()
 
-        // 1. Distinct link targets across the whole chapter: exactly the two in-book links
-        //    (the https link resolves to null and never surfaces).
+        // 1. Distinct link targets across the whole chapter: the two in-book links plus the
+        //    external https link (resolved as External, not silently dropped).
         val found = LinkedHashSet<LinkTarget?>()
         for (c in 0 until len) found.add(controller.linkTargetAt(0, c))
         found.remove(null)
-        assertEquals(setOf(LinkTarget(1, "target"), LinkTarget(0, "local")), found)
+        assertEquals(
+            setOf(
+                LinkTarget.InBook(1, "target"),
+                LinkTarget.InBook(0, "local"),
+                LinkTarget.External("https://example.com/"),
+            ),
+            found,
+        )
 
         // Plain heading text carries no link.
         assertNull("chapter title must not be a link", controller.linkTargetAt(0, 0))
 
         // 2. Cross-chapter: the first link char lands ch1 with the fragment's char on the page.
-        val crossChar = (0 until len).first { controller.linkTargetAt(0, it) == LinkTarget(1, "target") }
-        val cross = controller.openLinkTarget(LinkTarget(1, "target"))
+        val crossChar = (0 until len).first { controller.linkTargetAt(0, it) == LinkTarget.InBook(1, "target") }
+        val cross = controller.openLinkTarget(LinkTarget.InBook(1, "target"))
         assertNotNull("cross-chapter open must land", cross)
         assertEquals(1, cross!!.first)
         val fragChar = contentFragmentIdCharStart(controller.unitAt(1)!!.markup!!, "target")!!
@@ -82,7 +89,7 @@ class LinkNavigationProbeTest {
         assertTrue("used link char must be inside the clicked page", crossChar >= 0)
 
         // 3. Same-chapter anchor re-anchors within ch0.
-        val self = controller.openLinkTarget(LinkTarget(0, "local"))
+        val self = controller.openLinkTarget(LinkTarget.InBook(0, "local"))
         assertNotNull("same-chapter open must land", self)
         assertEquals(0, self!!.first)
         val localChar = contentFragmentIdCharStart(controller.unitAt(0)!!.markup!!, "local")!!
@@ -92,7 +99,7 @@ class LinkNavigationProbeTest {
         )
 
         // 4. Out-of-range chapter refuses.
-        assertNull(controller.openLinkTarget(LinkTarget(99, null)))
+        assertNull(controller.openLinkTarget(LinkTarget.InBook(99, null)))
     }
 
     private fun epubFiles(): Map<String, ByteArray> {

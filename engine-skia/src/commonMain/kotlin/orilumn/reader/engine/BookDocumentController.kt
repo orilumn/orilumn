@@ -8869,9 +8869,10 @@ private fun finishCanonicalBackground(
 
     /**
      * P4-c2: `<a href>` target at chapter-wide [charOffset] (tap hit-testing entry), or null when
-     * the position carries no link. Ranges come from the chapter's light prepare
-     * ([BoxChapterLayouter.linkRangesAt] — same styled inputs the shaper used), the href resolves
-     * via [LinkTargets] against the spine. Null also when the viewport isn't set yet.
+     * the position carries no link or the href is unsupported. Ranges come from the chapter's
+     * light prepare ([BoxChapterLayouter.linkRangesAt] — same styled inputs the shaper used);
+     * in-book hrefs resolve via [LinkTargets] against the spine, external schemes become
+     * [LinkTarget.External]. Null also when the viewport isn't set yet.
      */
     fun linkTargetAt(chapter: Int, charOffset: Int): LinkTarget? {
         val href = linkHrefAt(chapter, charOffset) ?: return null
@@ -8921,7 +8922,7 @@ private fun finishCanonicalBackground(
      * fragment lands on the chapter head, otherwise pagination re-anchors at the fragment's char
      * (falling back to the head when unresolvable). Mirrors [openTocItem]'s fallback chain.
      */
-    suspend fun openLinkTarget(target: LinkTarget): Pair<Int, PageSlice>? {
+    suspend fun openLinkTarget(target: LinkTarget.InBook): Pair<Int, PageSlice>? {
         clearFlipDir("link-target")
         preemptForNavigation()
         if (target.chapterIndex !in chapters.indices) return null

@@ -151,10 +151,19 @@ fun ReaderRevisionPanel(
         }
     }
 
-    /** 展开 / 折叠一章（独立，不做手风琴）；可见行变了，高亮跟着收进界内。 */
+    /** 展开 / 折叠一章（独立，不做手风琴）；焦点跟着原行，原行被折叠时回到章标题行。 */
     fun toggleChapter(chapter: Int) {
-        collapsedChapters = toggleChapterCollapsed(collapsedChapters, chapter)
-        clampActive()
+        val before = shownRows
+        val oldActive = nav.activeIdx
+        val activeRow = oldActive?.let { before.getOrNull(it) }
+        val nextCollapsed = toggleChapterCollapsed(collapsedChapters, chapter)
+        val after = collapsePanelRows(rows, nextCollapsed)
+        collapsedChapters = nextCollapsed
+        nav.activeIdx = chapterToggleFocusIndex(before, after, oldActive, chapter)
+        // 当前项被折叠隐藏、焦点回到父级章标题时，保证它在视口内可见。
+        if (activeRow != null && after.none { it === activeRow }) {
+            nav.activeIdx?.let { scope.ensureListVisible(listState, it, -1) }
+        }
     }
 
     /**

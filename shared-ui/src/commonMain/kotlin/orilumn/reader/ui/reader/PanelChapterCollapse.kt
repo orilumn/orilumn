@@ -59,6 +59,29 @@ internal fun toggleChapterCollapsed(collapsed: Set<Int>, chapter: Int): Set<Int>
 internal fun <T : PanelChapterRow> collapsePanelRows(rows: List<T>, collapsed: Set<Int>): List<T> =
     if (collapsed.isEmpty()) rows else rows.filter { it.isHeader || it.chapter !in collapsed }
 
+/**
+ * 章节折叠/展开后的焦点下标（用户层·共享纯逻辑，笔记 / 修订同口径）：
+ * - 原高亮行仍可见 → 跟着原行到新表里的下标；
+ * - 原高亮行被折叠隐藏 → 回到它所属章的标题行（当前项的父项目）；
+ * - 原来没有高亮 → 保持 null。
+ *
+ * [before] / [after] 是同源行的两张可见表（折叠切换前后），行对象沿用同一批实例。
+ */
+internal fun <T : PanelChapterRow> chapterToggleFocusIndex(
+    before: List<T>,
+    after: List<T>,
+    activeIdx: Int?,
+    collapsedChapter: Int,
+): Int? {
+    if (activeIdx == null) return null
+    val active = before.getOrNull(activeIdx) ?: return null
+    val same = after.indexOfFirst { it === active }
+    if (same >= 0) return same
+    after.indexOfFirst { it.isHeader && it.chapter == active.chapter }.let { if (it >= 0) return it }
+    after.indexOfFirst { it.isHeader && it.chapter == collapsedChapter }.let { if (it >= 0) return it }
+    return if (after.isEmpty()) null else activeIdx.coerceIn(0, after.lastIndex)
+}
+
 /** 章标题行的左右留白、三角按钮宽与标题间距：条目缩进要对齐标题文字，三个量共用。 */
 private val HeaderSidePadding = 12.dp
 private val HeaderCaretWidth = 36.dp

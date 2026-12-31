@@ -91,18 +91,9 @@ fun ReaderTocBody(
     // 这里不做任何估算；还没轮到的章留白。
     val pageRev = pageNumberRevision()
     val itemStarts = remember(rows, pageRev) { tocItemStartPages() }
-    fun isVisible(rowIndex: Int): Boolean {
-        var a = rows[rowIndex].parentIndex
-        while (a >= 0) {
-            if (a in collapsed) return false
-            a = rows[a].parentIndex
-        }
-        return true
-    }
-
     // 列表只装当前可见的行（其余章首帧已折叠）。初始索引必须用**可见下标**：
     // 用扁平行号会让 LazyColumn 仍去数前面几百个被隐藏的槽位，白等一场测量。
-    val visibleRows = remember(rows, collapsed) { rows.indices.filter(::isVisible) }
+    val visibleRows = remember(rows, collapsed) { tocVisibleRows(rows, collapsed) }
     val targetVisible = visibleRows.indexOf(targetRow)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (targetVisible - 2).coerceAtLeast(0),
@@ -116,23 +107,22 @@ fun ReaderTocBody(
     fun moveActive(dir: Int) = nav.move(dir, 1, visibleRows.size, { true }) {
         scope.ensureListVisible(listState, it, dir)
     }
-    fun clampActive() {
-        val a = nav.activeIdx ?: return
-        if (a !in visibleRows.indices) {
-            nav.activeIdx = PanelNav.resolve(a, 1, 1, visibleRows.size, { true })
-                ?: PanelNav.resolve(a, -1, 1, visibleRows.size, { true })
-                ?: visibleRows.indices.firstOrNull()
-        }
-    }
     /** 展开 / 折叠当前可见行（仅对含子项的目录项生效）；点三角与空格共用。 */
     fun toggleVisibleRow(i: Int) {
         val rowIndex = visibleRows.getOrNull(i) ?: return
         val row = rows[rowIndex]
         if (row.item.children.isEmpty()) return
+        val beforeVisible = visibleRows
+        val oldActive = nav.activeIdx
         // 目录项2（用户层）：顶层展开手风琴式折叠其余章。
         userToggled = true
-        collapsed = toggleTocCollapsed(collapsed, rows, row.idx)
-        clampActive()
+        val nextCollapsed = toggleTocCollapsed(collapsed, rows, row.idx)
+        val nextVisible = tocVisibleRows(rows, nextCollapsed)
+        val activeHidden = oldActive?.let { beforeVisible.getOrNull(it) }?.let { it !in nextVisible } == true
+        collapsed = nextCollapsed
+        nav.activeIdx = tocFocusAfterToggle(rows, beforeVisible, nextVisible, oldActive)
+        // 当前项被折叠隐藏、焦点回到祖先目录项时，保证它在视口内可见。
+        if (activeHidden) nav.activeIdx?.let { scope.ensureListVisible(listState, it, -1) }
     }
 
     // 焦点落列表体只做按键捕获：移动是纯状态驱动（activeIdx），不需要焦点几何。
@@ -278,6 +268,45 @@ fun resolveTocCurrentRow(
     if (nearestIndex == Int.MIN_VALUE) return -1
     val atNearest = rows.indices.filter { rows[it].item.index == nearestIndex }
     return atNearest.lastOrNull { rows[it].item.fragment == null } ?: atNearest.first()
+}
+
+/** 一行目录项在当前折叠状态下是否可见（祖先链上没有折叠节点）。 */
+internal fun tocRowVisible(rows: List<TocRowData>, collapsed: Set<Int>, rowIndex: Int): Boolean {
+    if (rowIndex !in rows.indices) return false
+    var a = rows[rowIndex].parentIndex
+    while (a >= 0) {
+        if (a in collapsed) return false
+        a = rows[a].parentIndex
+    }
+    return true
+}
+
+/** 当前折叠状态下的可见行（值为扁平行号，顺序即文档序）。 */
+internal fun tocVisibleRows(rows: List<TocRowData>, collapsed: Set<Int>): List<Int> =
+    rows.indices.filter { tocRowVisible(rows, collapsed, it) }
+
+/**
+ * 目录折叠/展开后的焦点下标（用户层·共享纯逻辑）：
+ * - 原高亮行仍可见 → 跟着原目录项到新可见表里的下标；
+ * - 原高亮行被折叠隐藏 → 沿父链回到最近的仍可见祖先目录项（当前项的父项目）；
+ * - 原来没有高亮 → 保持 null。
+ */
+internal fun tocFocusAfterToggle(
+    rows: List<TocRowData>,
+    beforeVisible: List<Int>,
+    afterVisible: List<Int>,
+    activeVisibleIdx: Int?,
+): Int? {
+    if (activeVisibleIdx == null) return null
+    val activeRow = beforeVisible.getOrNull(activeVisibleIdx) ?: return null
+    afterVisible.indexOf(activeRow).let { if (it >= 0) return it }
+    val visible = afterVisible.toHashSet()
+    var p = rows.getOrNull(activeRow)?.parentIndex ?: -1
+    while (p >= 0) {
+        if (p in visible) return afterVisible.indexOf(p)
+        p = rows.getOrNull(p)?.parentIndex ?: -1
+    }
+    return if (afterVisible.isEmpty()) null else activeVisibleIdx.coerceIn(0, afterVisible.lastIndex)
 }
 
 /**

@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,7 +75,9 @@ fun ReaderTocBody(
     // scheme 保留在签名里兼容调用方；目录配色只跟界面外壳主题。
     val p = readerPanelPalette(appPalette().dark)
         .let { if (hasKeyboard) it else it.copy(rowActive = Color.Transparent) }
-    val rows = remember(toc) { flattenToc(toc) }
+    // 按键回调可能沿用较早组合的闭包；行表与可见行用 rememberUpdatedState 包一层，
+    // 回调每次读取 .value 都是当前折叠状态对应的表。
+    val rows by rememberUpdatedState(remember(toc) { flattenToc(toc) })
     // 目录项1（用户层）：打开定位到当前阅读位置对应的目录项（章内优先最末命中的子标题）。
     val targetRow = remember(rows, currentChapter, currentFragments) {
         resolveTocCurrentRow(rows, currentChapter, currentFragments)
@@ -93,7 +96,7 @@ fun ReaderTocBody(
     val itemStarts = remember(rows, pageRev) { tocItemStartPages() }
     // 列表只装当前可见的行（其余章首帧已折叠）。初始索引必须用**可见下标**：
     // 用扁平行号会让 LazyColumn 仍去数前面几百个被隐藏的槽位，白等一场测量。
-    val visibleRows = remember(rows, collapsed) { tocVisibleRows(rows, collapsed) }
+    val visibleRows by rememberUpdatedState(remember(rows, collapsed) { tocVisibleRows(rows, collapsed) })
     val targetVisible = visibleRows.indexOf(targetRow)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (targetVisible - 2).coerceAtLeast(0),

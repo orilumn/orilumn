@@ -4,7 +4,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 
 /**
@@ -14,6 +14,9 @@ import androidx.compose.ui.input.key.type
  * activeIdx 共享高亮 + kbHold 悬停仲裁 + 按方向找有效行 + 跟随滚动 + 悬停认领）。
  * 两面板的差异只在条目模型（目录：折叠可见性；设置：disabled + 网格跨步 + 滑块调值），
  * 以 lambda 传入共享原语，不各写一套。
+ * 用 [onPreviewKeyEvent] 而非冒泡阶段：鼠标点过面板内的可点击行/三角后，Compose 会把焦点
+ * 落到那个 clickable 上，冒泡阶段空格会先触发它（例如把刚点过的旧卷再折叠/展开一次），
+ * 面板自己的按键路由收不到；预览阶段由面板容器先截获，保证空格/方向键始终作用于高亮行。
  */
 fun Modifier.panelKeyEvents(
     onUp: () -> Unit,
@@ -28,8 +31,8 @@ fun Modifier.panelKeyEvents(
     onHome: () -> Unit = {},
     onEnd: () -> Unit = {},
     onSpace: (() -> Unit)? = null,
-): Modifier = this.onKeyEvent { event ->
-    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+): Modifier = this.onPreviewKeyEvent { event ->
+    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
     when (event.key) {
         Key.Escape -> { onEscape(); true }
         Key.DirectionUp -> { onUp(); true }

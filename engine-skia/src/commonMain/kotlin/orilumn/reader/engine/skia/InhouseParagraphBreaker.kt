@@ -20,6 +20,7 @@ import orilumn.reader.engine.laying.ParagraphBreaker
 import orilumn.reader.engine.laying.RegionScopedBreakSource
 import orilumn.reader.engine.laying.isDocumentSpace
 import orilumn.reader.engine.laying.lineHeightPx
+import orilumn.reader.engine.laying.superscriptCharMask
 import orilumn.reader.engine.text.preprocess.CjkLatinSpacing
 
 /**
@@ -172,14 +173,26 @@ class InhouseParagraphBreaker(
      * 已知缺口（不在本轮）：`class="highlight"` 的代码块 tag 仍是 `p`，靠 tag 判不出来 ——
      * 要读 `class`/`style`，登记在 docs 29g。
      */
-    private fun breakOpportunities(text: CharSequence, tag: String?, fontRuns: List<FontRun>): BreakOpportunitySet {
-        if (tag != null && tag in CODE_TAGS) return BreakOpportunitySet.of(text, codeSources())
-        val mask = codeInteriorMask(text.length, fontRuns)
-            ?: return BreakOpportunitySet.of(text, proseSources())
-        return BreakOpportunitySet.of(
-            text,
-            listOf(RegionScopedBreakSource(mask, inner = inlineCodeSources(), outer = proseSources())),
-        )
+    private fun breakOpportunities(
+        text: CharSequence,
+        tag: String?,
+        fontRuns: List<FontRun>,
+        forbidden: BooleanArray?,
+    ): BreakOpportunitySet {
+        val base = if (tag != null && tag in CODE_TAGS) {
+            BreakOpportunitySet.of(text, codeSources())
+        } else {
+            val mask = codeInteriorMask(text.length, fontRuns)
+            if (mask == null) {
+                BreakOpportunitySet.of(text, proseSources())
+            } else {
+                BreakOpportunitySet.of(
+                    text,
+                    listOf(RegionScopedBreakSource(mask, inner = inlineCodeSources(), outer = proseSources())),
+                )
+            }
+        }
+        return if (forbidden != null) base.withoutForbidden(forbidden) else base
     }
 
     private companion object {
@@ -395,10 +408,8 @@ class InhouseParagraphBreaker(
             // 退化路径：与旧 SkParagraph 实现同口径 —— 整段一行（零宽/非法版心护栏）。
             return listOf(BrokenLine(0 until n, lineHeightPx(fontSizePx, lineHeightRatio)))
         }
-        // 基线位移不改宽度/断行（探针锁定，与旧 SkParagraph 实现同一口径）：形参收下不参与，
-        // 保证 S1-2 的 forceStrut 语义在自建侧天然成立（行盒基线由 S4/S5 侧固定）。
-        @Suppress("UNUSED_EXPRESSION")
-        baselineShifts
+        // 基线位移不改宽度；但上标字符不得落下一行开头（断点禁则，见 superscriptCharMask）。
+        val superscript = superscriptCharMask(n, baselineShifts)
 
         // 混排字距的间隙与行内盒横向推进都在这里被算进 `adv`（[SkiaRunMeasurer] 的出口单点）——
         // **不在别处**：断行要预留版心、绘制要落在同一批字位上，两者必须走同一个取宽口（量画同源，教训 ⑩）。
@@ -415,7 +426,7 @@ class InhouseParagraphBreaker(
             // 缩进已吃满版心：整段一行（再细分只会每行都放不下一个字符）。
             return listOf(BrokenLine(0 until n, lineHeightPx(fontSizePx, lineHeightRatio)))
         }
-        val opp = breakOpportunities(text, tag, fontRuns)
+        val opp = breakOpportunities(text, tag, fontRuns, superscript)
         val hyphenW = hyphenWidths(
             n, opp, fontSizePx, letterSpacingEm, tag, families, weight, italic, monospace, fontRuns,
         )
@@ -435,6 +446,7 @@ class InhouseParagraphBreaker(
             squeezeW = squeezeW,
             targetLh = lineHeightPx(fontSizePx, lineHeightRatio),
             widthPx = widthPx,
+            superscript = superscript,
             lineIndents = lineIndents,
         )
     }
@@ -575,6 +587,8 @@ class InhouseParagraphBreaker(
         targetLh: Int,
         /** 版心宽（逐行缩进表按 `widthPx − 缩进` 算可用宽）。 */
         widthPx: Int,
+        /** 上标字符掩码（非 null 时强制上标不落行首：禁断已过滤，R1 兜底回退到前一个正文一字）。 */
+        superscript: BooleanArray? = null,
         /** 逐行缩进表（行首偏移 → 缩进；键 0 覆盖首行，缺省 = 首行用 headPx、余行用 restPx）。 */
         lineIndents: Map<Int, Float> = emptyMap(),
     ): List<BrokenLine> {
@@ -749,6 +763,16 @@ class InhouseParagraphBreaker(
                     }
                 }
                 break
+            }
+            // 上标禁则：不允许把上标甩到下一行开头。正常断点已在 [breakOpportunities] 里过滤，
+            // 这里兜住 R1 兜底与硬溢出的情况：把断点前移到上标之前的正文一字，让上标跟着它走。
+            if (superscript != null && brk < n && superscript[brk]) {
+                var b = brk - 1
+                while (b > s && superscript[b]) b--
+                if (b > s) {
+                    brk = b
+                    brkIsOpp = false
+                }
             }
             // 反自旋护栏（正常路径不可达：`brk > s` 由上面的 `i > s` 前置条件保证）。
             // 留着是因为一旦未来某个 source 标出 0 号断点，这里就是死循环而不是一次错行。

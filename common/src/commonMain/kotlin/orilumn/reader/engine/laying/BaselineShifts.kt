@@ -38,6 +38,29 @@ fun VerticalAlign.shiftEm(): Float = when (this) {
     VerticalAlign.TEXT_TOP, VerticalAlign.TEXT_BOTTOM -> 0f
 }
 
+/** 本段是否是上标位移（`vertical-align: super`，含 UA `<sup>` 与 ruby `rt`）。 */
+fun BaselineShift.isSuperscript(): Boolean = shiftEm == VerticalAlign.SUPER.shiftEm()
+
+/**
+ * 上标字符掩码（长度 = `n`）：逐字符标出落在上标位移区间内的位置；无上标返回 `null`
+ * （普通段落热路径零分配）。
+ *
+ * 断行侧据此禁止「上标落下一行开头」—— 位置 `i` 的前一字符与 `text[i]` 之间不许断。
+ */
+fun superscriptCharMask(n: Int, shifts: List<BaselineShift>): BooleanArray? {
+    if (n <= 0 || shifts.isEmpty()) return null
+    var mask: BooleanArray? = null
+    for (shift in shifts) {
+        if (!shift.isSuperscript()) continue
+        val start = shift.start.coerceAtLeast(0)
+        val end = shift.endExclusive.coerceAtMost(n)
+        if (end <= start) continue
+        val m = mask ?: BooleanArray(n).also { mask = it }
+        for (i in start until end) m[i] = true
+    }
+    return mask
+}
+
 /**
  * 收集 [root] 叶内的基线偏移区间。
  *

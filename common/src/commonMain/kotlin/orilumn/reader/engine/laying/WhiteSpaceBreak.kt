@@ -21,7 +21,7 @@ fun breakLeafLines(
     tag: String?,
     fontRuns: List<FontRun> = emptyList(),
     firstLineIndentPx: Float = 0f,
-    /** P1-2 行内基线位移（不断行几何，只随段整形使量画一致；不换行段忽略）。 */
+    /** P1-2 行内基线位移（不改宽度；上标不得落下一行开头；不换行段忽略）。 */
     baselineShifts: List<BaselineShift> = emptyList(),
     /**
      * 行内盒（叶文本坐标系）：横向 `padding`/`border` 参与断行宽度，起始于叶首字符的左边内边距

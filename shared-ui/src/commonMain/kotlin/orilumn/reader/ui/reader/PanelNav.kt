@@ -1,6 +1,7 @@
 package orilumn.reader.ui.reader
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -19,6 +20,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * 面板键盘导航共享状态机：目录与设置共用**同一套**（不是各搞一套）。
@@ -143,6 +148,87 @@ fun CoroutineScope.ensureListVisible(listState: LazyListState, pos: Int, dir: In
     }
     val first = if (dir > 0) (pos - vis.size + 2).coerceIn(0, pos) else pos
     launch { runCatching { listState.scrollToItem(first) } }
+}
+
+/**
+ * 面板整页翻页落点：下翻焦点落到下一页首行并从它起排；上翻焦点落到上一页末行，
+ * 视口再往前退一页（与下翻对称）。[visibleIndices] 是当前可见行下标（乱序/越界容忍）。
+ */
+internal data class PanelPageTarget(val focus: Int, val top: Int)
+
+/** 按可见行算整页翻页落点（纯逻辑，便于单测）。 */
+internal fun panelPageTarget(visibleIndices: List<Int>, count: Int, dir: Int): PanelPageTarget? {
+    if (count <= 0 || dir == 0) return null
+    val vis = visibleIndices.filter { it in 0 until count }
+    if (vis.isEmpty()) return null
+    val first = vis.minOrNull() ?: return null
+    val last = vis.maxOrNull() ?: return null
+    return if (dir > 0) {
+        val focus = (last + 1).coerceAtMost(count - 1)
+        PanelPageTarget(focus, focus)
+    } else {
+        val focus = (first - 1).coerceAtLeast(0)
+        val page = vis.size.coerceAtLeast(1)
+        val top = (focus - page + 1).coerceAtLeast(0)
+        PanelPageTarget(focus, top)
+    }
+}
+
+/** 面板整页翻页连发节流（桌面按住 PgUp/PgDn 会连发，一次按压只认一次）。 */
+internal class PanelPageThrottle(
+    private val interval: Duration = 300.milliseconds,
+) {
+    private var last: TimeMark? = null
+
+    fun take(): Boolean {
+        val prev = last
+        if (prev != null && prev.elapsedNow() < interval) return false
+        last = TimeSource.Monotonic.markNow()
+        return true
+    }
+}
+
+/**
+ * 跳到翻页落点（目录 / 书签 / 笔记 / 修订清单共用，与设置字体页同一套口径）：
+ * 先滚到视口首行，焦点行不在顶时再保证它完整可见（上翻取末行、行高不等时不被裁掉）。
+ */
+internal fun CoroutineScope.jumpPanelTo(
+    listState: LazyListState,
+    nav: PanelNav,
+    focus: Int,
+    top: Int,
+) {
+    nav.land(focus)
+    launch {
+        runCatching {
+            listState.scrollToItem(top)
+            if (focus != top) {
+                val info = listState.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.index == focus }
+                if (item != null) {
+                    val overflow = item.offset + item.size - info.viewportEndOffset
+                    if (overflow > 0) listState.scrollBy(overflow.toFloat())
+                } else {
+                    listState.scrollToItem(focus)
+                }
+            }
+        }
+    }
+}
+
+/** 清单整页翻页：读当前可见行，算落点并节流，供四个清单面板共用。 */
+internal fun CoroutineScope.pagePanelList(
+    listState: LazyListState,
+    nav: PanelNav,
+    count: Int,
+    dir: Int,
+    throttle: PanelPageThrottle,
+) {
+    if (count <= 0) return
+    val visible = listState.layoutInfo.visibleItemsInfo.map { it.index }
+    val target = panelPageTarget(visible, count, dir) ?: return
+    if (!throttle.take()) return
+    jumpPanelTo(listState, nav, target.focus, target.top)
 }
 
 /**

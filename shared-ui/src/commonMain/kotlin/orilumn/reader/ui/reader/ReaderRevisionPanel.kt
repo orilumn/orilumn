@@ -59,7 +59,7 @@ import orilumn.reader.ui.theme.appPalette
  * 点行跳到该修订的起点（宿主负责原书→渲染换算）；每行左滑露出「删除」按钮，删掉的
  * 是那一条修订本身，该区间随即恢复原书文字（与笔记清单同一套手势物理）。
  *
- * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter），与目录 / 笔记同口径。
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn），与目录 / 笔记同口径。
  */
 @Composable
 fun ReaderRevisionPanel(
@@ -134,6 +134,7 @@ fun ReaderRevisionPanel(
     }
     val scope = rememberCoroutineScope()
     val nav = remember { PanelNav() }
+    val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
     var positioned by remember { mutableStateOf(false) }
 
@@ -209,6 +210,8 @@ fun ReaderRevisionPanel(
                     }
                 },
                 onEscape = onDismiss,
+                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
+                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },

@@ -45,6 +45,7 @@ import orilumn.reader.ui.theme.appPalette
  * 与标注清单共用遮罩 + 滑入动画 + 顶部两页控件（D-23）。
  *
  * 列出书本层级（缩进/当前项金字/逐节点折叠展开），选中经 [onSelect] 跳转；
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn）；
  * 返回键不在 commonMain 承载（桌面无返回键，平板由 `ReaderActivity` 接）。
  */
 @Composable
@@ -111,6 +112,7 @@ fun ReaderTocBody(
     // 与设置共用同一套面板导航状态机（PanelNav）：activeIdx 共享高亮，kbHold 仲裁悬停。
     // 列表里都是可见行，导航直接用可见下标；移动/跟随滚动/悬停认领全部走共享实现。
     val nav = remember { PanelNav() }
+    val pageThrottle = remember { PanelPageThrottle() }
     fun moveActive(dir: Int) = nav.move(dir, 1, visibleRows.size, { true }) {
         scope.ensureListVisible(listState, it, dir)
     }
@@ -150,6 +152,12 @@ fun ReaderTocBody(
                         ?.let { onSelect(rows[visibleRows[it]].item) }
                 },
                 onEscape = onDismiss,
+                onPgUp = {
+                    scope.pagePanelList(listState, nav, visibleRows.size, -1, pageThrottle)
+                },
+                onPgDn = {
+                    scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
+                },
             )
             // 点按消费（不抢焦点）：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },

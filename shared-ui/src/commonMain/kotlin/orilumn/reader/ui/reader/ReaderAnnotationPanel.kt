@@ -75,7 +75,8 @@ import orilumn.reader.ui.theme.appPalette
  * 隐藏；只有有笔记的章才出标题行。
  * 摘录按标注本来的颜色与线型直接画在字上（与正文同口径），不另加类别图标。
  *
- * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter）；侧边抽屉四页页签由 Tab / Shift+Tab 循环切换。
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn）；侧边抽屉四页页签由 Tab / Shift+Tab
+ * 循环切换，←→ 在「全部 / 高亮 / 划线 / 批注」四格筛选间循环切换。
  */
 @Composable
 fun ReaderAnnotationPanel(
@@ -133,6 +134,7 @@ fun ReaderAnnotationPanel(
     }
     val scope = rememberCoroutineScope()
     val nav = remember { PanelNav() }
+    val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
     var positioned by remember { mutableStateOf(false) }
     var positionedFilter by remember { mutableStateOf(AnnotationFilter.All) }
@@ -154,6 +156,15 @@ fun ReaderAnnotationPanel(
     fun toggleChapter(chapter: Int) {
         collapsedChapters = toggleChapterCollapsed(collapsedChapters, chapter)
         clampActive()
+    }
+
+    /** 切换类型筛选：清掉旧筛选下的高亮，由定位效应落到新清单的当前章首条。 */
+    fun selectFilter(next: AnnotationFilter) {
+        if (next == filter) return
+        filter = next
+        nav.activeIdx = null
+        nav.releaseHold()
+        bodyFr.requestFocus()
     }
 
     // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
@@ -208,6 +219,14 @@ fun ReaderAnnotationPanel(
                     }
                 },
                 onEscape = onDismiss,
+                onLeft = {
+                    if (loaded != null) selectFilter(stepAnnotationFilter(filter, forward = false))
+                },
+                onRight = {
+                    if (loaded != null) selectFilter(stepAnnotationFilter(filter, forward = true))
+                },
+                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
+                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -216,12 +235,7 @@ fun ReaderAnnotationPanel(
             AnnotationFilterRow(
                 selected = filter,
                 palette = p,
-                onSelect = { next ->
-                    filter = next
-                    nav.activeIdx = null
-                    nav.releaseHold()
-                    bodyFr.requestFocus()
-                },
+                onSelect = ::selectFilter,
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -365,7 +379,15 @@ internal fun filterAnnotations(annotations: List<Annotation>, filter: Annotation
         AnnotationFilter.Underline -> annotations.filter { it.kind == AnnotationKind.Underline }
     }
 
-/** 筛选行的四格，顺序固定（点按切换，不进键盘焦点链——与页签同口径，见 D-23 §9）。 */
+/** 左右方向键在四格筛选间循环：→ 向后、← 向前，首尾回绕（纯逻辑）。 */
+internal fun stepAnnotationFilter(current: AnnotationFilter, forward: Boolean): AnnotationFilter {
+    val filters = AnnotationFilter.entries
+    val index = filters.indexOf(current).let { if (it >= 0) it else 0 }
+    val step = if (forward) 1 else -1
+    return filters[(index + step + filters.size) % filters.size]
+}
+
+/** 筛选行的四格，顺序固定（点按或左右方向键切换）。 */
 private val ANNOTATION_FILTERS: List<AnnotationFilter> = AnnotationFilter.entries.toList()
 
 @Composable

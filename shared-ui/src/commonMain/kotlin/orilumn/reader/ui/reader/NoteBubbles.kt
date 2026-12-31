@@ -35,6 +35,7 @@ import orilumn.reader.engine.skia.NoteTextLayout
 import orilumn.reader.engine.skia.NoteTextSpec
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -471,6 +472,18 @@ internal interface NoteTextSizer {
     fun fit(text: String, fontPx: Float, widthPx: Float, maxLines: Int): NoteTextFit
 
     /**
+     * 折行时在**行数不变**的前提下能排下整句的最小行宽（不含两侧内缩）。
+     *
+     * 2026-12-31 用户定口：折行候选不要一律铺满整片空白宽度；只要行数不变，就尽量缩短宽度，
+     * 给旁边的正文 / 其他批注留出空间。返回值不会超过 [maxWidth]；找不到更窄的整像素宽度时
+     * 原样返回 [maxWidth]。默认实现按整像素宽度搜索，从自然宽估算值起探、近处一两步就命中。
+     */
+    fun minWidthForLines(text: String, fontPx: Float, maxWidth: Float, maxLines: Int): Float {
+        val min = noteMinWidthForLinesOrNull(this, text, fontPx, maxWidth, maxLines)
+        return if (min != null) minOf(min, maxWidth) else maxWidth
+    }
+
+    /**
      * 旁注字体栈在 [fontPx] 下的**字形盒高**（ascent + descent，px）；null = 量不到，调用方回落
      * 常量近似（[NOTE_BUBBLE_INK_RATIO] / [NOTE_BUBBLE_INK_TOP_RATIO]）。
      *
@@ -489,6 +502,88 @@ internal interface NoteTextSizer {
      * 同一张面、同一份度量（[NoteTextLayout.fontAscentPx]）；粗估尺子不碰字体，返 null。
      */
     fun fontAscentPx(fontPx: Float): Float? = null
+}
+
+/**
+ * 在 `1..floor(maxWidth)` 的整像素宽度里找能完整排进 [maxLines] 行的最小宽度。
+ * 找不到（连最宽的整像素都放不下，通常是 [maxWidth] 的小数部分才刚好够）返回 `null`，
+ * 调用方保留原宽不缩。
+ *
+ * 起点按自然宽 / 行数估算（等宽汉字再按每行字数取整），多数内容落点在估算值附近几像素内，
+ * 指数试探后小范围二分即可确认最小整像素宽；断点不匀的西文词也只会多走几步。
+ * 每次试探都问 `maxLines = Int.MAX_VALUE` 的完整排版，缓存层可跨不同行数复用同一宽度。
+ */
+internal fun noteMinWidthForLinesOrNull(
+    sizer: NoteTextSizer,
+    text: String,
+    fontPx: Float,
+    maxWidth: Float,
+    maxLines: Int,
+): Float? {
+    if (maxWidth <= 1f || maxLines < 1) return null
+    val limit = floor(maxWidth).toInt()
+    if (limit < 1) return null
+
+    fun fits(width: Int): Boolean =
+        sizer.fit(text, fontPx, width.toFloat(), Int.MAX_VALUE).lines <= maxLines
+
+    // 自然宽能让每段硬换行都各占一行；调用方已在 maxWidth 处判过整句放得下，硬行数不会超。
+    // 先用它压低上界，再在失败时退回 maxWidth 整像素上限（小数部分才够时由调用方保留原宽）。
+    val hasHardBreak = text.contains('\n')
+    val natural = sizer.naturalWidth(text, fontPx)
+    var hi = limit
+    if (natural > 0f && !hasHardBreak) {
+        val cap = ceil(natural).toInt().coerceAtLeast(1)
+        if (cap < hi && fits(cap)) hi = cap
+    }
+    if (!fits(hi)) return null
+
+    val visible = text.count { it != '\n' }.coerceAtLeast(1)
+    val guess = (
+        if (hasHardBreak) {
+            ceil(natural)
+        } else {
+            // 按「每行至少 ceil(字数/行数) 个字」估一次宽度：等宽字一估就准，混排也贴近。
+            val perLine = (visible + maxLines - 1) / maxLines
+            ceil(natural * perLine / visible)
+        }
+        ).toInt().coerceIn(1, hi)
+
+    fun binary(lo: Int, high: Int): Int {
+        var a = lo
+        var b = high
+        while (a < b) {
+            val mid = (a + b) ushr 1
+            if (fits(mid)) b = mid else a = mid + 1
+        }
+        return a
+    }
+
+    val step0 = max(1, (fontPx / 4f).roundToInt())
+    if (fits(guess)) {
+        var pass = guess
+        var step = step0
+        while (pass > 1) {
+            val next = max(1, pass - step)
+            if (fits(next)) {
+                pass = next
+                step *= 2
+            } else {
+                return binary(next + 1, pass).toFloat()
+            }
+        }
+        return 1f
+    } else {
+        var fail = guess
+        var step = step0
+        while (fail < hi) {
+            val next = min(hi, fail + step)
+            if (fits(next)) return binary(fail + 1, next).toFloat()
+            fail = next
+            step *= 2
+        }
+        return null
+    }
 }
 
 /** 粗估尺子：中文 / 全角按一个字宽、西文 0.55、空白 0.3（不依赖文字测量，单测的默认口径）。 */
@@ -524,8 +619,11 @@ internal class CachingNoteTextSizer(
 
     private data class WidthKey(val text: String, val fontBits: Int, val widthBits: Int)
 
+    private data class MinWidthKey(val text: String, val fontBits: Int, val lines: Int)
+
     private val natural = HashMap<NaturalKey, Float>(64)
     private val fits = HashMap<FitKey, NoteTextFit>(128)
+    private val minWidths = HashMap<MinWidthKey, Float>(16)
 
     /** 同一宽度下「整句放得下」的结果：与 maxLines 无关（只要不比它小），可跨容量复用。 */
     private val completeFits = HashMap<WidthKey, NoteTextFit>(128)
@@ -566,6 +664,16 @@ internal class CachingNoteTextSizer(
         if (fits.size >= maxEntries) fits.clear()
         fits[key] = value
         return value
+    }
+
+    override fun minWidthForLines(text: String, fontPx: Float, maxWidth: Float, maxLines: Int): Float {
+        if (maxWidth <= 1f || maxLines < 1) return maxWidth
+        val key = MinWidthKey(text, fontPx.toRawBits(), maxLines)
+        minWidths[key]?.let { return minOf(it, maxWidth) }
+        val found = noteMinWidthForLinesOrNull(this, text, fontPx, maxWidth, maxLines) ?: return maxWidth
+        if (minWidths.size >= maxEntries) minWidths.clear()
+        minWidths[key] = found
+        return minOf(found, maxWidth)
     }
 
     // 字体盒高与升部与文字无关、每页只问一次（布点建 [NoteMetrics] 时），直接透传不缓存。
@@ -1209,8 +1317,16 @@ internal fun noteBoxFit(
         sizer.fit(content, metrics.em, inner, capacity)
     }
     val lines = if (oneLine) 1 else fit.lines.coerceIn(1, capacity)
+    // 2026-12-31 用户定口：折行时在行数不变的前提下尽量缩短宽度，不占满整片空白。
+    // 只在确实发生软折行（整句宽放不下）且整句放得下时收窄；仍守住「行数不超过每行字数」。
+    val softWrap = !oneLine && desired > innerW + NOTE_GEOM_EPS
+    val fitInner = if (softWrap && fit.complete) {
+        sizer.minWidthForLines(content, metrics.em, inner, lines).coerceAtMost(inner)
+    } else {
+        inner
+    }
     return NoteBoxSize(
-        width = width,
+        width = fitInner + padTotal,
         lines = lines,
         height = lines * metrics.lineH,
         shownChars = min(fit.shownChars, total),

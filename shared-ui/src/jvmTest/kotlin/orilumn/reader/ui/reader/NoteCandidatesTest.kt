@@ -1332,7 +1332,7 @@ class NoteCandidatesTest {
     // ── 远侧墨迹空隙（2026-12-22 用户定口）：有底色 / 边框时，远侧（非出线侧）与遇到的
     //    墨迹之间留 0.5em；空间不足压向 0；透明框与开放边（页边距）不留。近侧仍 1rem。
 
-    private val farGapNote = "这是一条比较长的批注文字" // 12 个全角字：整句宽超过区宽，框会铺满可用宽
+    private val farGapNote = "这是一条比较长的批注文字" // 12 个全角字：整句宽超过区宽，折行后收到同样行数的最小宽度
 
     @Test
     fun `有底色时侧位远侧与墨迹留半字空隙`() {
@@ -1351,6 +1351,19 @@ class NoteCandidatesTest {
         // 远侧与区右缘的墨迹留 0.5em、不贴住：框按收窄后的宽度折行。
         assertTrue("远侧必须留 0.5em 墨迹空隙：${c.rect}", areaRight - c.rect.right >= m.farInkGap - 0.01f)
         assertTrue(c.rect.right < areaRight - 0.01f)
+    }
+
+    @Test
+    fun `远侧空隙收窄可用宽时折行按收窄后的宽算`() {
+        val m = metrics
+        // 2 行的最小框宽 = 6 字 + 内缩 ≈ 78.1px；给 80px 可用宽时无空隙正好 2 行，
+        // 留 0.5em 空隙后只剩 74.24px，必须多折一行；框宽也随之收成 3 行的最小宽。
+        val without = fitWithFarGap(farGapNote, m, 80f, 100f, sizer, farInset = 0f)
+        val withGap = fitWithFarGap(farGapNote, m, 80f, 100f, sizer, farInset = m.farInkGap)
+        assertTrue("两种都应完整显示", without.complete && withGap.complete)
+        assertEquals(2, without.lines)
+        assertEquals(3, withGap.lines)
+        assertTrue("留空隙后框宽不超过收窄后的可用宽", withGap.width <= 80f - m.farInkGap + 0.01f)
     }
 
     @Test
@@ -1377,16 +1390,20 @@ class NoteCandidatesTest {
         val m = unframedMetrics
         val lines = listOf(line(0f, 40f))
         val note = ink(rect(100f, 0f, 140f, 40f), charStart = 0, charEnd = 15, text = farGapNote)
-        val areaRight = 260f
+        // 区宽刚好让 2 行的最小框探进「若留 0.5em 空隙」的那一条带里；留了空隙会多折一行。
+        val edge = 140f + m.nearGapX
+        val areaRight = edge + 6f * m.em + 0.5f * m.farInkGap + m.padTotal + 1f
         val list = candidates(
             note,
             lines,
-            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(140f, 0f, areaRight, 40f), lineIndex = 0, openRight = false)),
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(140f, 0f, areaRight, 80f), lineIndex = 0, openRight = false)),
             m,
         )
         val c = list.first { it.side == NoteSide.RIGHT && !it.expanded }
-        // 透明框 farInkGap = 0：按原宽折行铺满区、贴住区右缘（维持现状）。
-        assertTrue(areaRight - c.rect.right < 0.01f)
+        // 透明框 farInkGap = 0：不留远侧空隙，框可以探进那一条带。
+        assertEquals(2, c.lines)
+        assertTrue("透明框远侧不该留空隙：${c.rect}", areaRight - c.rect.right < m.farGap - 0.01f)
+        assertTrue("框不能越过区右缘：${c.rect}", c.rect.right <= areaRight + 0.01f)
     }
 
     @Test
@@ -1394,15 +1411,18 @@ class NoteCandidatesTest {
         val m = metrics
         val lines = listOf(line(0f, 40f))
         val note = ink(rect(100f, 0f, 140f, 40f), charStart = 0, charEnd = 15, text = farGapNote)
-        val areaRight = 260f
+        val edge = 140f + m.nearGapX
+        val areaRight = edge + 6f * m.em + 0.5f * m.farInkGap + m.padTotal + 1f
         val list = candidates(
             note,
             lines,
-            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(140f, 0f, areaRight, 40f), lineIndex = 0)),
+            listOf(region(0, NoteRegionKind.LINE_SIDE, rect(140f, 0f, areaRight, 80f), lineIndex = 0)),
         )
         val c = list.first { it.side == NoteSide.RIGHT && !it.expanded }
-        // 开放边（页边距）没有墨迹：不留空隙，按原宽折行贴住区右缘。
-        assertTrue(areaRight - c.rect.right < 0.01f)
+        // 开放边（页边距）没有墨迹：不留远侧空隙，2 行框可以探进那一条带。
+        assertEquals(2, c.lines)
+        assertTrue("开放边远侧不该留空隙：${c.rect}", areaRight - c.rect.right < m.farInkGap - 0.01f)
+        assertTrue("框不能越过区右缘：${c.rect}", c.rect.right <= areaRight + 0.01f)
     }
 
     @Test

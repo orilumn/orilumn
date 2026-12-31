@@ -553,13 +553,19 @@ private fun noteWrapCaps(
     val out = ArrayList<NoteWrapCap>(4)
     out += first
     var k = 2
+    var lastWrappedLines = 0
     while (k <= content.length) {
         val inner = natural / k
         val cap = inner + padTotal
         if (cap - padTotal <= 1f) break
         val probe = noteBoxFit(content, metrics, cap, tall, sizer, completeOnly = true)
         if (!probe.complete) break
-        out += NoteWrapCap(cap, wrapped = true)
+        // 折行时框宽会收到「同样行数的最小宽度」：步进到同一个行数档的中间 k 值会给出
+        // 完全相同的框，只留行数第一次变化的那一档。
+        if (probe.lines != lastWrappedLines) {
+            out += NoteWrapCap(cap, wrapped = true)
+            lastWrappedLines = probe.lines
+        }
         k++
     }
     return out
@@ -631,6 +637,7 @@ private fun addSideRegionSlots(
     } else {
         0f
     }
+    val generated = ArrayList<NoteSlotCandidate>(4)
     for (cap in noteWrapCaps(ink.text, metrics, sizer, maxW)) {
         val fitW = if (cap.wrapped) min(maxW, cap.maxWidth) else maxW
         val widthCap = if (cap.wrapped) fitW else null
@@ -643,7 +650,7 @@ private fun addSideRegionSlots(
                 Rect(edge, top, edge + box.width, top + box.height)
             }
             // 不贴行首 / 行末的单行选区不用 1rem 留白（2026-12-26 用户定口）：框只让出最小留白。
-            out += slot(
+            generated += slot(
                 region, ink.annotationId, side, NoteSlotClass.SIDE, rect,
                 charDistance = charDistance,
                 anchorLine = lineIndex,
@@ -683,7 +690,7 @@ private fun addSideRegionSlots(
             reserveGap = reserveGap,
             maxBoxWidth = widthCap,
         ) ?: continue
-        out += slot(
+        generated += slot(
             region, ink.annotationId, side, NoteSlotClass.SIDE, geo.rect,
             charDistance = charDistance,
             anchorLine = lineIndex,
@@ -694,6 +701,7 @@ private fun addSideRegionSlots(
             expanded = true,
         )
     }
+    out += generated.distinctBy { Triple(it.side, it.lines to it.expanded, it.rect) }
 }
 
 /**

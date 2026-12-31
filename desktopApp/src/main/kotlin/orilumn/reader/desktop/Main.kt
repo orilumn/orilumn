@@ -68,6 +68,8 @@ import androidx.compose.ui.window.WindowPosition
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -326,11 +328,37 @@ fun main(args: Array<String>) {
         return
     }
     DesktopPaths.ensure()
-    // 启动参数开书（平台层·桌面壳）：取第一个真实存在的非选项文件参数当作要打开的书
-    //（Gradle `run --args="<epub路径>"` 与文件管理器双击给参同口径）；没给就进书架。
-    val startupPath = args.firstOrNull {
-        !it.startsWith("-") && runCatching { File(it).isFile }.getOrDefault(false)
+    // 启动参数开书（平台层·桌面壳）：取出所有真实存在的文件参数
+    //（Gradle `run --args="<epub路径>"`、文件管理器双击 / 「打开方式」给参同口径）；没给就进书架。
+    val initialOpenPaths = startupOpenPaths(args)
+    // 文件打开请求总线：启动参数、macOS 的 open-file 事件、以及转发到本实例的其他启动请求
+    // 都从这里进来，由桌面根统一按书库流程打开。
+    val openRequests = Channel<List<String>>(Channel.UNLIMITED)
+    val singleInstance = DesktopSingleInstance(File(DesktopPaths.root, "instance.lock"))
+    if (!singleInstance.tryAcquire { paths -> openRequests.trySend(paths).isSuccess }) {
+        // 已有实例在跑：把本次要打开的文件转过去，当前进程直接退出。
+        if (singleInstance.forward(initialOpenPaths)) {
+            orilumn.reader.io.Logger.i(
+                "Orilumn.Desktop",
+                "forwarded open request to running instance files=${initialOpenPaths.size}",
+            )
+            return
+        }
+        // 主实例没响应（可能正在退出 / 尚未就绪）：再抢一次锁；仍抢不到就按无单实例兜底启动，
+        // 宁可短暂多一个窗口，也不能把用户双击的书丢掉。
+        if (!singleInstance.tryAcquire { paths -> openRequests.trySend(paths).isSuccess }) {
+            orilumn.reader.io.Logger.w(
+                "Orilumn.Desktop",
+                "single-instance unavailable; running standalone",
+            )
+        }
     }
+    Runtime.getRuntime().addShutdownHook(
+        Thread({ singleInstance.close() }, "orilumn-single-instance-close"),
+    )
+    // macOS 双击 / 拖到 Dock 图标时系统发 open-file 事件（不走命令行参数）；
+    // Windows/Linux 不走这个事件，路径由启动参数或单实例转发进来。
+    installDesktopOpenHandler(openRequests)
     // 系统界面字体（平台层·桌面壳，仅 Linux）：跟随桌面环境的字体设置，取法与兜底见 [SystemUiFont]。
     // 启动解析一次；null → 沿用 Compose 默认字体（mac / Windows 恒 null，本就用真系统字体）。
     val uiFontName = SystemUiFont.resolve()
@@ -590,7 +618,8 @@ fun main(args: Array<String>) {
                     Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
                         DesktopRoot(
                             store = store,
-                            startupPath = startupPath,
+                            startupPaths = initialOpenPaths,
+                            openRequests = openRequests,
                             settingsStore = globalSettingsStore,
                             colorTheme = colorTheme,
                             onColorThemeChange = { colorTheme = it },
@@ -605,7 +634,8 @@ fun main(args: Array<String>) {
 @Composable
 private fun DesktopRoot(
     store: DesktopShelfStore,
-    startupPath: String?,
+    startupPaths: List<String>,
+    openRequests: ReceiveChannel<List<String>>,
     settingsStore: ReaderSettingsStore,
     colorTheme: ColorThemeMode,
     onColorThemeChange: (ColorThemeMode) -> Unit,
@@ -666,17 +696,29 @@ private fun DesktopRoot(
         runCatching { DesktopFontScan.scanner(store.fontLibrary()).detectOnStart() }
         customs = store.loadThemes()
         // 启动参数开书（平台层·桌面壳）：放在就绪前，导入期间维持加载占位，就绪即直达
-        // 阅读面（不闪书架）；失败留书架，日志留痕。
-        val fromArgs = startupPath?.let { path ->
-            val entry = runCatching { shelfHost.openFromPath(path) }.getOrNull()
-            if (entry == null) orilumn.reader.io.Logger.w("Orilumn.Shelf", "startup open FAIL $path")
-            entry
+        // 阅读面（不闪书架）；失败留书架，日志留痕。启动瞬间到达的 open-file 事件可能已排队，
+        // 一并取出，避免它被「继续阅读」顶掉或晚一帧才生效。
+        suspend fun openFirstBook(paths: List<String>): ShelfBook? {
+            for (raw in paths) {
+                val path = normalizeOpenPath(raw) ?: continue
+                val entry = runCatching { shelfHost.openFromPath(path) }.getOrNull()
+                if (entry != null) return entry
+                orilumn.reader.io.Logger.w("Orilumn.Shelf", "open FAIL $path")
+            }
+            return null
         }
+        val pendingPaths = ArrayList<String>()
+        pendingPaths += startupPaths
+        while (true) {
+            val request = openRequests.tryReceive().getOrNull() ?: break
+            pendingPaths += request
+        }
+        val fromArgs = openFirstBook(pendingPaths)
         // 「启动时继续阅读」（平台层·桌面壳）：与平板同口径——开关打开且书库里有读过记录，
         // 启动即直达上次读的那本（定位/续读位由阅读面自己按存档恢复），不先闪一下书架。
-        // 启动参数给了书就以参数为准（双击文件打开不该被上次那本顶掉）；
+        // 启动参数 / 打开请求给了书就以它为准（双击文件打开不该被上次那本顶掉）；
         // 没有读过记录、或开关关着，照旧停在书架。文件被删掉的那本不算（读不了，别开进去）。
-        val lastRead = if (fromArgs == null && startupPath == null && settings.autoContinue) {
+        val lastRead = if (fromArgs == null && pendingPaths.isEmpty() && settings.autoContinue) {
             runCatching { lastReadBook(store.allBooks()) }.getOrNull()
         } else {
             null
@@ -689,6 +731,18 @@ private fun DesktopRoot(
             )
         }
         ready = true
+        // 运行期间持续接收文件打开请求（macOS open-file 事件 / 另一进程转发的双击打开）。
+        launch {
+            for (paths in openRequests) {
+                if (paths.isEmpty()) continue
+                val entry = openFirstBook(paths) ?: continue
+                orilumn.reader.io.Logger.i(
+                    "Orilumn.Shelf",
+                    "open request book id=${entry.id} title=${entry.title}",
+                )
+                openBook = entry
+            }
+        }
     }
 
     if (!ready) {
@@ -849,6 +903,26 @@ private fun DesktopRoot(
                 )
             }
         }
+    }
+}
+
+/** 注册系统 open-file 事件（macOS 走这里；不支持的平台静默跳过）。 */
+private fun installDesktopOpenHandler(openRequests: Channel<List<String>>) {
+    runCatching {
+        if (!java.awt.Desktop.isDesktopSupported()) return
+        val desktop = java.awt.Desktop.getDesktop()
+        if (!desktop.isSupported(java.awt.Desktop.Action.APP_OPEN_FILE)) return
+        desktop.setOpenFileHandler { event ->
+            val paths = event.files.mapNotNull { runCatching { it.absolutePath }.getOrNull() }
+            if (paths.isNotEmpty()) {
+                val result = openRequests.trySend(paths)
+                if (result.isFailure) {
+                    orilumn.reader.io.Logger.w("Orilumn.Desktop", "open-file event dropped")
+                }
+            }
+        }
+    }.onFailure {
+        orilumn.reader.io.Logger.w("Orilumn.Desktop", "open-file handler unavailable: ${it.message}")
     }
 }
 

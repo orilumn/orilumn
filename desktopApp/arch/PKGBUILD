@@ -14,8 +14,9 @@ url='https://github.com/orilumn/orilumn'
 license=('AGPL-3.0-or-later')
 # 依赖按 jpackage 打 deb 时写进 control 的那串运行库折算成 Arch 的包名：
 # gtk3 是 AWT/Compose 窗口的后端（也带进 X11/GL 一整套），fontconfig/freetype2 是字体栈，
-# libglvnd 提供 libGL，alsa-lib 是 AWT 的音频依赖。
-depends=('gtk3' 'fontconfig' 'freetype2' 'libglvnd' 'alsa-lib')
+# libglvnd 提供 libGL，alsa-lib 是 AWT 的音频依赖；desktop-file-utils / shared-mime-info
+# 供安装脚本刷新桌面入口与 MIME 数据库（文件关联依赖它们）。
+depends=('gtk3' 'fontconfig' 'freetype2' 'libglvnd' 'alsa-lib' 'desktop-file-utils' 'shared-mime-info')
 install=orilumn.install
 # 运行时是 jlink 裁出来的，strip / debug 包会改动它的结构，一律关掉。
 options=('!strip' '!debug')
@@ -42,17 +43,19 @@ package() {
     "$pkgdir/usr/share/icons/hicolor/512x512/apps/$pkgname.png"
 
   # 桌面入口：Categories 与 deb/rpm 的 --linux-menu-group Office 保持一致，
-  # 保证三个包装出来在应用菜单里是同一个位置。
+  # 保证三个包装出来在应用菜单里是同一个位置；MimeType + Exec 里的 %F
+  # 让文件管理器把 EPUB 交给 Orilumn（「打开方式」/双击）。
   install -dm755 "$pkgdir/usr/share/applications"
   cat > "$pkgdir/usr/share/applications/$pkgname.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Orilumn
 Comment=跨平台 EPUB 阅读器
-Exec=orilumn
+Exec=orilumn %F
 Icon=orilumn
 Terminal=false
 Categories=Office;
+MimeType=application/epub+zip;
 Keywords=epub;reader;ebook;
 EOF
 }

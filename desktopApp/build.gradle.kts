@@ -1,3 +1,5 @@
+import org.gradle.api.file.Directory
+import org.gradle.api.provider.Provider
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
@@ -89,6 +91,11 @@ compose.desktop {
                     if (pkgOs.isWindows) add(TargetFormat.Msi)
                 }.toTypedArray(),
             )
+            // EPUB 文件关联（三平台共用）：双击/「打开方式」把 .epub 交给 Orilumn。
+            // - Windows MSI：生成 ProgId + Extension + open 动词（传入 %1）；
+            // - macOS：生成 CFBundleDocumentTypes（扩展名 + MIME）；
+            // - Linux deb/rpm：生成 MimeType 与 MIME 包注册（Exec 的 %F 见下方 jpackage 资源覆盖）。
+            fileAssociation("application/epub+zip", "epub", "EPUB 电子书")
             // 打包图标：macOS 要 .icns，Linux 要 .png，Windows 要 .ico
             // （.icns/.ico 均由根目录 icon.png 生成后提交；改图需同步重生成两处）。
             macOS {
@@ -150,11 +157,36 @@ compose.desktop {
 // 用户取消勾选就不建。
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Linux DEB/RPM：给 .desktop 的 Exec 补 %F，让文件管理器把选中的 EPUB 传进来
+//
+// jpackage 自带的 template.desktop 只有 `Exec=APPLICATION_LAUNCHER`（没有文件占位符），
+// 即便配了文件关联，从「打开方式」/双击启动也不会把路径交给应用。Compose 插件没有暴露
+// Linux 的 --resource-dir 覆盖开关，只把资源目录硬编码在任务私有字段 jpackageResources。
+// 这里把该字段换成自己的 Provider：插件在 prepareWorkingDir 里会先清空资源目录再调
+// jpackage，故 Provider 每次取值时把仓内的 linux/Orilumn.desktop 放回资源目录，保证清空
+// 之后、读取 --resource-dir 参数之前模板一定在位。
+// ---------------------------------------------------------------------------
+val linuxDesktopTemplate = file("linux/Orilumn.desktop")
+val linuxJpackageResources = layout.buildDirectory.dir("compose/tmp/linux-jpackage-resources")
+val linuxJpackageResourcesProvider: Provider<Directory> = providers.provider {
+    val dir = linuxJpackageResources.get().asFile
+    dir.mkdirs()
+    linuxDesktopTemplate.copyTo(File(dir, "Orilumn.desktop"), overwrite = true)
+    linuxJpackageResources.get()
+}
+
 tasks.withType<AbstractJPackageTask>().configureEach {
     // 只在 Msi 任务上加：Linux 的 deb/rpm 与 macOS 的 dmg 不认这个参数，jpackage 会直接报错。
     // （Msi 任务只在 Windows 上注册，这里按名字收口。）
     if (name.endsWith("Msi")) {
         freeArgs.add("--win-shortcut-prompt")
+    }
+    if (targetFormat == TargetFormat.Deb || targetFormat == TargetFormat.Rpm) {
+        inputs.file(linuxDesktopTemplate)
+        val field = AbstractJPackageTask::class.java.getDeclaredField("jpackageResources")
+        field.isAccessible = true
+        field.set(this, linuxJpackageResourcesProvider)
     }
 }
 

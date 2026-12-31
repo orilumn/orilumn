@@ -40,6 +40,8 @@ dependencies {
     implementation(compose.components.resources)
 
     implementation(libs.kotlinx.coroutines.core)
+    // 桌面 JVM 的 Dispatchers.Main 实现：阅读面开书等共享 UI 代码会切主线程，缺了开书直接报错。
+    implementation(libs.kotlinx.coroutines.swing)
     // FileKit 跨平台文件选择（桌面=原生对话框）：壳适配层消费 PlatformFile，
     // shared-ui 侧为 implementation 不透出，壳需显式依赖（与 :app 口径一致）。
     implementation(libs.mpfilepicker)

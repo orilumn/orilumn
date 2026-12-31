@@ -328,6 +328,8 @@ fun main(args: Array<String>) {
         return
     }
     DesktopPaths.ensure()
+    // 平台层·桌面壳（仅 Linux）：必须在任何 Skia / FontMgr 初始化之前设置，详见 [LinuxFontRendering]。
+    LinuxFontRendering.enableCffStemDarkening()
     // 启动参数开书（平台层·桌面壳）：取出所有真实存在的文件参数
     //（Gradle `run --args="<epub路径>"`、文件管理器双击 / 「打开方式」给参同口径）；没给就进书架。
     val initialOpenPaths = startupOpenPaths(args)

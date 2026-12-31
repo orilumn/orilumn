@@ -1274,11 +1274,11 @@ private fun ThemePage(
 // 行序：五个全局槽在上（全局项，改一处全书都变），书私有的标题/正文在下——
 // 全局先定基调、再到本书这两槽的个性化。键表 [Sub.Text] 必须同序（逐项对齐）。
 private val FONT_FIELDS = listOf(
-    "衬线字体（全局）" to "fontSerif",
-    "无衬线字体（全局）" to "fontSans",
-    "等宽字体（全局）" to "fontCode",
-    "楷体（全局）" to "fontKaiti",
-    "仿宋（全局）" to "fontFangsong",
+    "全局.衬线字体" to "fontSerif",
+    "全局.无衬线字体" to "fontSans",
+    "全局.等宽字体" to "fontCode",
+    "全局.楷体" to "fontKaiti",
+    "全局.仿宋" to "fontFangsong",
     "标题" to "fontTitle",
     "正文" to "fontBody",
 )

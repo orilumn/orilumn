@@ -37,7 +37,7 @@ object ReaderStylesheets {
      * 真正的声明唯一出处仍是主题 CSS（[theme]）；这里是那份声明的只读镜像，
      * `ReaderStylesheetsTest` 用解析器直接读 CSS 锁死两者一致 —— 改了 CSS 却忘了这里，测试会红。
      *
-     * 读者在「衬线 / 无衬线（全局）」里挑过族时，关键字由 `TypographicProfile.genericFontAliases`
+     * 读者在「全局.衬线字体 / 全局.无衬线字体」里挑过族时，关键字由 `TypographicProfile.genericFontAliases`
      * 换族（与正文同一条通道），这里只回答关键字本身。
      *
      * `null` = 原书设置 / 未知主题：正文由书的 CSS 决定，覆盖层无从得知，退回平台默认字体。

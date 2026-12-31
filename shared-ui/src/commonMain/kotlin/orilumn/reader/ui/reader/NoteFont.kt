@@ -22,7 +22,7 @@ internal fun noteFontStackOf(settings: ReaderSettings, profile: TypographicProfi
     if (settings.noteFont.isNotBlank()) return listOf(settings.noteFont.trim())
     if (profile.fontBody.isNotBlank()) return listOf(profile.fontBody)
     val generic = ReaderStylesheets.themeBodyFamily(profile.layoutTheme) ?: return emptyList()
-    // 通用族替换（读者在「衬线 / 无衬线（全局）」里挑的族）。替换族放栈首、原关键字留尾兜底，
+    // 通用族替换（读者在「全局.衬线字体 / 全局.无衬线字体」里挑的族）。替换族放栈首、原关键字留尾兜底，
     // 与正文那条声明同形（见 `ReaderStylesheets` 的通用族替换）。
     val alias = profile.genericFontAliases[generic]
     return if (alias != null) listOf(alias, generic) else listOf(generic)

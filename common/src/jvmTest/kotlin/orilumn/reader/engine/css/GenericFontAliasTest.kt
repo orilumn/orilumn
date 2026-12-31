@@ -141,7 +141,7 @@ class GenericFontAliasTest {
     @Test
     fun `traditional theme heading resolves through the reader sans slot`() {
         // 传统主题：正文衬线、标题无衬线（纸书惯例）。标题那条写的是通用关键字，所以读者在
-        // 「无衬线字体（全局）」里选了什么，标题就用什么；正文那条 serif 同理走衬线槽。
+        // 「全局.无衬线字体」里选了什么，标题就用什么；正文那条 serif 同理走衬线槽。
         val st = compute(
             profile(serif = "思源宋体", sans = "思源黑体"),
             "<html><body><h2>标题</h2><p>正文</p></body></html>",

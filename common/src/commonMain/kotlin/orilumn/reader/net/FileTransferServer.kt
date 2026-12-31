@@ -783,6 +783,107 @@ class FileTransferServer(
             get("/api/dl-helper") {
                 call.respondText(downloadHelperPage(), ContentType.Text.Html)
             }
+            // 浏览器拖出：拖拽开始时只能同步给出一个下载地址，无法等待 progressively 准备；
+            // 单本直接流式返回，多本按 store ZIP 流式打包，由浏览器交给系统文件管理器落盘。
+            get("/api/drag-download") {
+                val scope = call.scope()
+                val ids = call.request.queryParameters["ids"].orEmpty()
+                    .split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                val catalog = scope.listDownloads().associateBy { it.id }
+                val entries = ids.mapNotNull { catalog[it] }
+                if (entries.isEmpty()) {
+                    call.respondText("文件不存在或已被移除", status = HttpStatusCode.NotFound)
+                    return@get
+                }
+                val asZip = entries.size > 1
+                val fileName = if (asZip) "${scope.kind.label}.zip" else entries[0].fileName
+                val encoded = encodeFileName(fileName)
+                val ext = fileName.substringAfterLast('.', "bin").filter { it.isLetterOrDigit() }.ifBlank { "bin" }
+                val fallback = asciiFallbackName(fileName, ext)
+                call.response.header("Cache-Control", "no-store")
+                call.response.header(
+                    "Content-Disposition",
+                    "attachment; filename*=UTF-8''$encoded; filename=\"$fallback\"",
+                )
+                call.respondBytesWriter(
+                    contentType = ContentType.Application.OctetStream,
+                    status = HttpStatusCode.OK,
+                    contentLength = null,
+                ) {
+                    if (asZip) {
+                        val chunks = Channel<ByteArray>(4)
+                        coroutineScope {
+                            val producer = launch(Dispatchers.IO) {
+                                try {
+                                    writeZip(
+                                        scope = scope,
+                                        entries = entries,
+                                        write = { bytes, offset, length ->
+                                            if (length > 0) runBlocking {
+                                                chunks.send(bytes.copyOfRange(offset, offset + length))
+                                            }
+                                        },
+                                    )
+                                    chunks.close()
+                                } catch (t: Throwable) {
+                                    chunks.close(t)
+                                }
+                            }
+                            try {
+                                for (chunk in chunks) {
+                                    writeFully(chunk, 0, chunk.size)
+                                    flush()
+                                }
+                            } finally {
+                                producer.cancel()
+                            }
+                        }
+                    } else {
+                        val meta = entries[0]
+                        val path = if (scope.prepareDownload != null) {
+                            runCatching {
+                                scope.prepareDownload.invoke(meta.id) { _, _, _ -> }
+                            }.getOrNull()
+                        } else {
+                            runCatching { scope.readDownload(meta.id) }.getOrNull()
+                        }
+                        if (path != null) {
+                            val source = FileSystem.SYSTEM.source(path.toPath()).buffer()
+                            try {
+                                val buf = ByteArray(STREAM_BUF)
+                                while (true) {
+                                    val n = source.read(buf)
+                                    if (n < 0) break
+                                    if (n > 0) writeFully(buf, 0, n)
+                                }
+                            } finally {
+                                runCatching { source.close() }
+                            }
+                        } else if (scope.streamDownload != null) {
+                            val stream = scope.streamDownload
+                            val chunks = Channel<ByteArray>(4)
+                            coroutineScope {
+                                val producer = launch(Dispatchers.Default) {
+                                    try {
+                                        val ok = stream(meta.id, { chunk ->
+                                            if (chunk.isNotEmpty()) runBlocking { chunks.send(chunk) }
+                                        }, { _, _, _ -> })
+                                        if (ok) chunks.close() else chunks.close(IllegalStateException("文件不存在或已被移除"))
+                                    } catch (t: Throwable) {
+                                        chunks.close(t)
+                                    }
+                                }
+                                try {
+                                    for (chunk in chunks) writeFully(chunk, 0, chunk.size)
+                                } finally {
+                                    producer.cancel()
+                                }
+                            }
+                        }
+                    }
+                    flush()
+                }
+            }
             // 兼容旧直链：页面下载已改走 prepare/ready，这里保留直接读源文件的能力。
             get("/download/{id}") {
                 val scope = call.scope()
@@ -1122,6 +1223,10 @@ class FileTransferServer(
             .fontItem .weights{flex:1 1 0;min-width:0;font-size:12px;color:var(--muted);line-height:1.5;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
             .danger{border-color:var(--bad);color:var(--bad)}
             @media(max-width:560px){.fontItem .fontName{flex:0 0 190px;width:190px}}
+            .dropMask{position:fixed;inset:0;background:rgba(26,95,180,.16);display:none;align-items:center;justify-content:center;z-index:25;pointer-events:none}
+            .dropMask.show{display:flex}
+            .dropBox{background:var(--card);border:2px dashed var(--accent);border-radius:14px;padding:22px 28px;font-size:16px;color:var(--fg);box-shadow:0 12px 32px rgba(0,0,0,.15)}
+            .dragging{opacity:.55}
             .status{font-size:12px;margin-top:4px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
             .progressStep{font-size:14px;line-height:1.5;word-break:break-word}
             .progressBar{height:8px;background:#eee;border-radius:999px;overflow:hidden;margin:12px 0 6px}
@@ -1155,6 +1260,7 @@ class FileTransferServer(
             </div>
             <div id="books" class="grid"></div>
             </div>
+            <div class="dropMask" id="dropMask"><div class="dropBox" id="dropBox">松开导入文件</div></div>
             <div class="panel" id="panel"><div class="dialog">
               <h2 style="margin:0 0 12px;font-size:18px">导入确认</h2>
               <div id="summary" class="muted"></div>
@@ -1199,6 +1305,7 @@ class FileTransferServer(
             let view='grid', kind=DEFAULT_KIND, library=normalizeLibrary(initial), tags=normalizeTags(initialTags), staged=[], inspect=[];
             let sort='added';
             let selectedIds=new Set();
+            let dragInternal=false;
             let confirmAction=null;
             let tagFilter=new Set([UNTAGGED,...tags.map(t=>t.id)]);
             const cachedByKind={};
@@ -1611,7 +1718,7 @@ class FileTransferServer(
               }
             }
             function coverHtml(item){
-              if(item.hasCover) return '<img loading="lazy" src="/api/cover/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind)+'" alt="">';
+              if(item.hasCover) return '<img loading="lazy" draggable="false" src="/api/cover/'+encodeURIComponent(item.id)+'?kind='+encodeURIComponent(kind)+'" alt="">';
               return '<div>'+(currentKind().categories?'无封面':'字体')+'</div>';
             }
             function sortModes(){return currentKind().categories?['added','read','name']:['added','name']}
@@ -1767,19 +1874,47 @@ class FileTransferServer(
                 viewBtn.title=view==='grid'?'网格':'列表';
               }
               sortBtn.textContent=sortLabel()+' ▼';
+              const canDragOut=!!currentKind().batchDownload;
               books.innerHTML=items.map(item=>{
                 const detail=item.detail?'<div class="detail">'+esc(item.detail)+'</div>':'';
                 const selected=selectedIds.has(String(item.id))?' selected':'';
+                const draggable=canDragOut&&item.downloadable!==false?' draggable="true"':'';
                 // 字体没有封面图：字体名与字重分成两列，字体列固定宽度，字重只在自己的列内折行。
                 if(listOnly){
                   const weightsHtml=item.detail?'<div class="weights">'+esc(item.detail)+'</div>':'<div class="weights"></div>';
-                  return '<div class="item fontItem'+selected+'" data-id="'+esc(item.id)+'"><div class="fontName"><span class="name">'+esc(bookName(item.name))+'</span></div>'+weightsHtml+'</div>';
+                  return '<div class="item fontItem'+selected+'" data-id="'+esc(item.id)+'"'+draggable+'><div class="fontName"><span class="name">'+esc(bookName(item.name))+'</span></div>'+weightsHtml+'</div>';
                 }
-                return '<div class="'+(view==='grid'?'card':'item')+selected+'" data-id="'+esc(item.id)+'"><div class="cover">'+coverHtml(item)+'</div><div class="meta"><div class="name">'+esc(bookName(item.name))+'</div>'+detail+'</div></div>';
+                return '<div class="'+(view==='grid'?'card':'item')+selected+'" data-id="'+esc(item.id)+'"'+draggable+'><div class="cover">'+coverHtml(item)+'</div><div class="meta"><div class="name">'+esc(bookName(item.name))+'</div>'+detail+'</div></div>';
               }).join('') || '<div class="muted">暂无内容</div>';
               books.querySelectorAll('[data-id]').forEach(function(row){
                 const id=String(row.dataset.id);
                 row.classList.toggle('selected',selectedIds.has(id));
+                if(canDragOut&&row.draggable){
+                  row.ondragstart=function(e){
+                    const dragged=library.find(x=>String(x.id)===id);
+                    if(!dragged){ e.preventDefault(); return; }
+                    const picked=selectedIds.has(id)
+                      ? filtered().filter(x=>selectedIds.has(String(x.id))&&x.downloadable!==false)
+                      : [dragged];
+                    const list=picked.length?picked:[dragged];
+                    dragInternal=true;
+                    try{
+                      e.dataTransfer.effectAllowed='copy';
+                      const many=list.length>1;
+                      const rawName=many?currentKind().label+'.zip':itemFileName(list[0]);
+                      const fileName=rawName.replace(/[\\/:*?"<>|]/g,'_');
+                      const mime=many?'application/zip':(currentKind().id==='book'?'application/epub+zip':'application/octet-stream');
+                      const url=location.origin+'/api/drag-download?kind='+encodeURIComponent(kind)+'&ids='+list.map(x=>encodeURIComponent(String(x.id))).join(',');
+                      e.dataTransfer.setData('DownloadURL',mime+':'+fileName+':'+url);
+                      e.dataTransfer.setData('text/plain',list.map(itemFileName).join('\n'));
+                    }catch(_){}
+                    row.classList.add('dragging');
+                  };
+                  row.ondragend=function(){
+                    row.classList.remove('dragging');
+                    setTimeout(function(){ dragInternal=false; },0);
+                  };
+                }
                 row.onclick=function(){ toggleSelection(id); };
               });
               if(!listOnly && view==='grid') requestAnimationFrame(clampGridMeta);
@@ -1846,8 +1981,15 @@ class FileTransferServer(
                   xhr.send(f);
                 });
               }
-              file.onchange=async()=>{
-                const files=[...file.files]; file.value=''; if(!files.length) return;
+              async function uploadFiles(files){
+                files=[...(files||[])]; if(!files.length) return;
+                const acceptExts=currentUploadExts();
+                const accepted=files.filter(function(f){
+                  const lower=String(f&&f.name||'').toLowerCase();
+                  return acceptExts.some(function(ext){ return lower.endsWith('.'+ext); });
+                });
+                if(!accepted.length){ setMsg('不支持的文件格式','bad'); return; }
+                files=accepted;
                 const uploadKind=kind; pendingKind=uploadKind;
                 staged=[]; inspect=[];
                 const totalBytes=files.reduce((a,f)=>a+Number(f.size||0),0);
@@ -1890,7 +2032,43 @@ class FileTransferServer(
                 if(!dups.length){ await doImport(uploadKind, staged.map(s=>s.path), []); return; }
                 progressRunning=false; progressPanel.style.display='none';
                 showConfirm(uploadKind);
+              }
+              file.onchange=async()=>{
+                const files=[...file.files]; file.value='';
+                await uploadFiles(files);
               };
+              // 从系统拖入文件：页面任意位置松手即走同一套上传/检查/导入流程（支持多文件）。
+              const dropMask=document.getElementById('dropMask'), dropBox=document.getElementById('dropBox');
+              let dropDepth=0;
+              function hasFiles(e){
+                const t=e.dataTransfer&&e.dataTransfer.types;
+                return !!t&&Array.from(t).indexOf('Files')>=0;
+              }
+              function hideDrop(){ dropDepth=0; dropMask.classList.remove('show'); }
+              window.addEventListener('dragenter',function(e){
+                if(dragInternal||!hasFiles(e)||!currentKind().upload) return;
+                e.preventDefault();
+                dropDepth++;
+                dropBox.textContent='松开导入'+currentKind().label;
+                dropMask.classList.add('show');
+              });
+              window.addEventListener('dragover',function(e){
+                if(dragInternal||!hasFiles(e)||!currentKind().upload) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect='copy';
+                dropMask.classList.add('show');
+              });
+              window.addEventListener('dragleave',function(e){
+                if(dragInternal||!hasFiles(e)||!currentKind().upload) return;
+                dropDepth=Math.max(0,dropDepth-1);
+                if(dropDepth===0) dropMask.classList.remove('show');
+              });
+              window.addEventListener('drop',function(e){
+                if(dragInternal||!hasFiles(e)||!currentKind().upload) return;
+                e.preventDefault();
+                hideDrop();
+                uploadFiles([...(e.dataTransfer.files||[])]);
+              });
             }
             function showConfirm(confirmKind){
               const dups=inspect.filter(i=>i.freshness!=='fresh');

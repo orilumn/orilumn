@@ -836,4 +836,61 @@ class FileTransferServerTest {
             server.stop()
         }
     }
+
+    @Test
+    fun `拖出下载单本直出文件多本打包为压缩包`() {
+        val first = Files.createTempFile("drag_out_a", ".epub").toFile()
+        first.writeBytes(byteArrayOf(1, 2, 3))
+        val second = Files.createTempFile("drag_out_b", ".epub").toFile()
+        second.writeBytes(byteArrayOf(4, 5, 6, 7))
+        val scope = TransferScope(
+            kind = TransferKind("book", "书库", setOf("epub"), itemUnit = "本"),
+            listDownloads = {
+                listOf(
+                    TransferFile("a1", "第一本.epub", 3),
+                    TransferFile("a2", "第二本.epub", 4),
+                )
+            },
+            readDownload = { id ->
+                when (id) {
+                    "a1" -> first.absolutePath
+                    "a2" -> second.absolutePath
+                    else -> null
+                }
+            },
+        )
+        val server = FileTransferServer(tempDir(), "书库", listOf(scope), "book")
+        val port = server.bindAndStart("127.0.0.1", 0)
+        try {
+            val page = get(port, "/").second
+            assertTrue(page.contains("/api/drag-download"))
+            assertTrue(page.contains("DownloadURL"))
+            assertTrue(page.contains("uploadFiles"))
+
+            val (singleCode, single) = getBytes(port, "/api/drag-download?kind=book&ids=a1")
+            assertEquals(200, singleCode)
+            assertEquals(listOf<Byte>(1, 2, 3), single.map { it.toInt().toByte() })
+            val singleDisp = contentDisposition(port, "/api/drag-download?kind=book&ids=a1")
+            assertTrue(singleDisp, singleDisp.contains("filename*=UTF-8''%E7%AC%AC%E4%B8%80%E6%9C%AC.epub"))
+
+            val (zipCode, zip) = getBytes(port, "/api/drag-download?kind=book&ids=a1,a2")
+            assertEquals(200, zipCode)
+            assertEquals(listOf<Byte>(0x50, 0x4B, 0x03, 0x04), zip.take(4))
+            val unzipped = ZipInputStream(ByteArrayInputStream(zip)).use { zis ->
+                val entries = mutableListOf<Pair<String, List<Byte>>>()
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entries += entry.name to zis.readBytes().map { it.toInt().toByte() }
+                }
+                entries
+            }
+            assertEquals(listOf("第一本.epub", "第二本.epub"), unzipped.map { it.first })
+            assertEquals(listOf<Byte>(1, 2, 3), unzipped[0].second)
+            assertEquals(listOf<Byte>(4, 5, 6, 7), unzipped[1].second)
+
+            assertEquals(404, getBytes(port, "/api/drag-download?kind=book&ids=missing").first)
+        } finally {
+            server.stop()
+        }
+    }
 }

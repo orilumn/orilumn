@@ -19,6 +19,7 @@ import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.OrilumnAppTheme
 import orilumn.reader.ui.theme.appPalette
 import androidx.compose.foundation.background
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -37,12 +38,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
+import io.github.vinceglb.filekit.PlatformFile
 import java.awt.Dimension
+import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.Transferable
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
@@ -619,7 +626,25 @@ private fun DesktopRoot(
     // 书架宿主单实例：启动开书（下方 LaunchedEffect）与书架界面走同一个（导入进度一致）。
     val shelfHost = remember(store) { DesktopShelfHost(store) }
     val fileManagerHost = remember(store, shelfHost) { DesktopFileManagerHost(store, shelfHost) }
+    val shelfDragHost = remember(fileManagerHost) { DesktopShelfDragHost(fileManagerHost) }
     val networkServiceHost = remember(store, shelfHost) { DesktopNetworkServiceHost(store, shelfHost) }
+    // 外部文件拖入：从系统拖拽事件收集真实文件，再交给共享书架走同一导入流程。
+    val droppedFiles = remember { mutableStateOf<List<PlatformFile>>(emptyList()) }
+    val dropActive = remember { mutableStateOf(false) }
+    val shelfDropTarget = remember {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) { dropActive.value = true }
+            override fun onExited(event: DragAndDropEvent) { dropActive.value = false }
+            override fun onEnded(event: DragAndDropEvent) { dropActive.value = false }
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                dropActive.value = false
+                val files = runCatching { event.awtTransferable.readDroppedFiles() }.getOrDefault(emptyList())
+                if (files.isEmpty()) return false
+                droppedFiles.value = files.map { PlatformFile(it) }
+                return true
+            }
+        }
+    }
     DisposableEffect(networkServiceHost) {
         onDispose { networkServiceHost.close() }
     }
@@ -708,61 +733,76 @@ private fun DesktopRoot(
     // 阅读面顶到窗口顶（不再给自绘标题栏留 inset）。
     Box(Modifier.fillMaxSize()) {
         if (openBook == null) {
-            App(
-                shelfRepository = store,
-                shelfHost = shelfHost,
-                initialSort = runCatching {
-                    ShelfSort.valueOf(store.loadPref(PREF_SORT, ShelfSort.Added.name))
-                }.getOrDefault(ShelfSort.Added),
-                initialView = runCatching {
-                    ShelfView.valueOf(store.loadPref(PREF_VIEW, ShelfView.Grid.name))
-                }.getOrDefault(ShelfView.Grid),
-                onPersistSort = { store.savePref(PREF_SORT, it.name) },
-                onPersistView = { store.savePref(PREF_VIEW, it.name) },
-                initialTagFilterIds = decodeTagFilter(store.loadPref(PREF_SHELF_TAG_FILTER, "")),
-                onPersistTagFilterIds = { ids ->
-                    store.savePref(PREF_SHELF_TAG_FILTER, encodeTagFilter(ids))
-                },
-                onOpenBook = { openBook = it },
-                colorTheme = colorTheme,
-                onColorThemeChange = { mode ->
-                    persistSettings(settings.copy(colorTheme = mode.settingName))
-                    onColorThemeChange(mode)
-                },
-                // 桌面固定按桌面档换算：窗口拖大拖小只改变列数，不改变封面本身。
-                screenClass = ShelfScreenClass.Desktop,
-                shelfCoverSize = settings.shelfCoverSize,
-                onShelfCoverSizeChange = { size ->
-                    persistSettings(settings.copy(shelfCoverSize = size))
-                },
-                remoteCoverSize = settings.remoteCoverSize,
-                onRemoteCoverSizeChange = { size ->
-                    persistSettings(settings.copy(remoteCoverSize = size))
-                },
-                exportNotes = settings.exportNotes,
-                onExportNotesChange = { enabled ->
-                    persistSettings(settings.copy(exportNotes = enabled))
-                },
-                exportBookSettings = settings.exportBookSettings,
-                onExportBookSettingsChange = { enabled ->
-                    persistSettings(settings.copy(exportBookSettings = enabled))
-                },
-                exportBookmarks = settings.exportBookmarks,
-                onExportBookmarksChange = { enabled ->
-                    persistSettings(settings.copy(exportBookmarks = enabled))
-                },
-                exportRevisions = settings.exportRevisions,
-                onExportRevisionsChange = { enabled ->
-                    persistSettings(settings.copy(exportRevisions = enabled))
-                },
-                exportRevisionsIntoText = settings.exportRevisionsIntoText,
-                onExportRevisionsIntoTextChange = { enabled ->
-                    persistSettings(settings.copy(exportRevisionsIntoText = enabled))
-                },
-                fileManagerHost = fileManagerHost,
-                networkServiceHost = networkServiceHost,
-                modifier = Modifier.fillMaxSize(),
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dragAndDropTarget(
+                        shouldStartDragAndDrop = { event ->
+                            runCatching { event.awtTransferable.hasFileSupport() }.getOrDefault(false)
+                        },
+                        target = shelfDropTarget,
+                    ),
+            ) {
+                App(
+                    shelfRepository = store,
+                    shelfHost = shelfHost,
+                    initialSort = runCatching {
+                        ShelfSort.valueOf(store.loadPref(PREF_SORT, ShelfSort.Added.name))
+                    }.getOrDefault(ShelfSort.Added),
+                    initialView = runCatching {
+                        ShelfView.valueOf(store.loadPref(PREF_VIEW, ShelfView.Grid.name))
+                    }.getOrDefault(ShelfView.Grid),
+                    onPersistSort = { store.savePref(PREF_SORT, it.name) },
+                    onPersistView = { store.savePref(PREF_VIEW, it.name) },
+                    initialTagFilterIds = decodeTagFilter(store.loadPref(PREF_SHELF_TAG_FILTER, "")),
+                    onPersistTagFilterIds = { ids ->
+                        store.savePref(PREF_SHELF_TAG_FILTER, encodeTagFilter(ids))
+                    },
+                    onOpenBook = { openBook = it },
+                    colorTheme = colorTheme,
+                    onColorThemeChange = { mode ->
+                        persistSettings(settings.copy(colorTheme = mode.settingName))
+                        onColorThemeChange(mode)
+                    },
+                    // 桌面固定按桌面档换算：窗口拖大拖小只改变列数，不改变封面本身。
+                    screenClass = ShelfScreenClass.Desktop,
+                    shelfCoverSize = settings.shelfCoverSize,
+                    onShelfCoverSizeChange = { size ->
+                        persistSettings(settings.copy(shelfCoverSize = size))
+                    },
+                    remoteCoverSize = settings.remoteCoverSize,
+                    onRemoteCoverSizeChange = { size ->
+                        persistSettings(settings.copy(remoteCoverSize = size))
+                    },
+                    exportNotes = settings.exportNotes,
+                    onExportNotesChange = { enabled ->
+                        persistSettings(settings.copy(exportNotes = enabled))
+                    },
+                    exportBookSettings = settings.exportBookSettings,
+                    onExportBookSettingsChange = { enabled ->
+                        persistSettings(settings.copy(exportBookSettings = enabled))
+                    },
+                    exportBookmarks = settings.exportBookmarks,
+                    onExportBookmarksChange = { enabled ->
+                        persistSettings(settings.copy(exportBookmarks = enabled))
+                    },
+                    exportRevisions = settings.exportRevisions,
+                    onExportRevisionsChange = { enabled ->
+                        persistSettings(settings.copy(exportRevisions = enabled))
+                    },
+                    exportRevisionsIntoText = settings.exportRevisionsIntoText,
+                    onExportRevisionsIntoTextChange = { enabled ->
+                        persistSettings(settings.copy(exportRevisionsIntoText = enabled))
+                    },
+                    fileManagerHost = fileManagerHost,
+                    networkServiceHost = networkServiceHost,
+                    shelfDragHost = shelfDragHost,
+                    externalDroppedFiles = droppedFiles.value,
+                    onExternalDroppedFilesConsumed = { droppedFiles.value = emptyList() },
+                    externalDropActive = dropActive.value,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         } else if (readerSettingsBook != openBook!!.id) {
             // 生效设置还没到齐（见 readerSettingsBook 注释）：先占位，别用全局设置建宿主。
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -810,4 +850,33 @@ private fun DesktopRoot(
             }
         }
     }
+}
+
+/** 系统拖入是否带文件：Windows/macOS 常见 javaFileListFlavor，X11 常见 text/uri-list。 */
+private fun Transferable.hasFileSupport(): Boolean =
+    isDataFlavorSupported(DataFlavor.javaFileListFlavor) ||
+        transferDataFlavors.any { it.mimeType.equals("text/uri-list", ignoreCase = true) }
+
+private fun Transferable.readDroppedFiles(): List<File> {
+    val direct = runCatching { getTransferData(DataFlavor.javaFileListFlavor) }.getOrNull() as? List<*>
+    val listed = direct?.filterIsInstance<File>().orEmpty().filter { it.isFile }
+    if (listed.isNotEmpty()) return listed
+    val flavor = transferDataFlavors.firstOrNull { it.mimeType.equals("text/uri-list", ignoreCase = true) }
+        ?: return emptyList()
+    val text = runCatching { getTransferData(flavor) }.getOrNull()?.let { value ->
+        when (value) {
+            is String -> value
+            is java.io.Reader -> value.use { it.readText() }
+            is java.io.InputStream -> value.use { it.bufferedReader().readText() }
+            else -> null
+        }
+    } ?: return emptyList()
+    return text.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .mapNotNull { line ->
+            runCatching { File(java.net.URI(line)) }.getOrNull() ?: File(line).takeIf { line.startsWith("/") }
+        }
+        .filter { it.isFile }
+        .toList()
 }

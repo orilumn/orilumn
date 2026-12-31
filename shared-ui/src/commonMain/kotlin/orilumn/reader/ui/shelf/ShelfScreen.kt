@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.vinceglb.filekit.PlatformFile
+import io.github.vinceglb.filekit.name
 import io.github.vinceglb.filekit.dialogs.FileKitDialogSettings
 import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
@@ -195,6 +196,13 @@ fun ShelfScreen(
     fileManagerHost: FileManagerHost? = null,
     /** 常驻网络服务宿主；不支持的平台传 null 时不显示设置入口。 */
     networkServiceHost: NetworkServiceHost? = null,
+    /** 系统拖拽桥（桌面壳）；null 时不提供拖出。 */
+    shelfDragHost: ShelfDragHost? = null,
+    /** 平台壳转交的拖入文件；共享书架走与文件选择器同一套导入流程。 */
+    externalDroppedFiles: List<PlatformFile> = emptyList(),
+    onExternalDroppedFilesConsumed: () -> Unit = {},
+    /** 文件正拖过窗口，用于在书架页显示松手导入提示。 */
+    externalDropActive: Boolean = false,
 ) {
     val p = appPalette()
     // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
@@ -626,6 +634,23 @@ fun ShelfScreen(
         }
     }
 
+    /** 文件选择器与外部拖入共用的批量导入入口。 */
+    fun importFiles(picked: List<PlatformFile>) {
+        if (picked.isEmpty()) return
+        scope.launch {
+            importing = true
+            val outcome = importer.run(picked) { i, n -> importProgress = "正在导入 $i/$n" }
+            val ok = outcome.imported
+            val fail = outcome.failed
+            importing = false
+            if (outcome.duplicates.isNotEmpty()) {
+                dupPrompt = DupPromptState(outcome.duplicates, priorOk = ok, priorFail = fail)
+            } else {
+                snackbarHostState.showSnackbar(importSummary(ok, fail))
+            }
+        }
+    }
+
     // FileKit 0.15：title 是 JVM-only（dialogSettings 各平台 actual 不同），commonMain 只用
     // createDefault()；Android SAF 本来就没有标题，桌面标题缺失可接受。
     val picker = rememberFilePickerLauncher(
@@ -633,22 +658,35 @@ fun ShelfScreen(
         mode = FileKitMode.Multiple(),
         dialogSettings = FileKitDialogSettings.createDefault(),
     ) { files: List<PlatformFile>? ->
-        val picked = files.orEmpty()
-        if (picked.isNotEmpty()) {
-            scope.launch {
-                importing = true
-                val outcome = importer.run(picked) { i, n -> importProgress = "正在导入 $i/$n" }
-                val ok = outcome.imported
-                val fail = outcome.failed
-                importing = false
-                if (outcome.duplicates.isNotEmpty()) {
-                    dupPrompt = DupPromptState(outcome.duplicates, priorOk = ok, priorFail = fail)
-                } else {
-                    snackbarHostState.showSnackbar(importSummary(ok, fail))
-                }
-            }
+        importFiles(files.orEmpty())
+    }
+
+    // 系统拖入：只接收 EPUB，与文件选择器口径一致；多本一次走同一导入/查重流程。
+    LaunchedEffect(externalDroppedFiles) {
+        if (externalDroppedFiles.isEmpty()) return@LaunchedEffect
+        val picked = externalDroppedFiles.filter { file ->
+            file.name.substringAfterLast('.', "").equals("epub", ignoreCase = true)
+        }
+        onExternalDroppedFilesConsumed()
+        if (!onShelfPage || !shelfInteractive || fileManagerRequest != null) return@LaunchedEffect
+        if (picked.isEmpty()) {
+            scope.launch { snackbarHostState.showSnackbar("仅支持拖入 EPUB 文件") }
+        } else {
+            importFiles(picked)
         }
     }
+
+    /** 按当前「书籍导出」设置组装导出请求，书签导出与拖出共用。 */
+    fun exportRequest(ids: List<Long>): FileManagerRequest = FileManagerRequest(
+        FileManagerMode.Export,
+        FileManagerKind.Book,
+        ids.map { it.toString() },
+        includeNotes = exportNotes,
+        includeBookSettings = exportBookSettings,
+        includeBookmarks = exportBookmarks,
+        includeRevisions = exportRevisions,
+        bakeRevisions = exportRevisionsIntoText && exportRevisions,
+    )
 
     // 「覆盖」确认：逐个删除同名旧书后重新导入
     fun confirmOverwrite() {
@@ -1005,21 +1043,8 @@ fun ShelfScreen(
                                     icon = ShelfIcons.Export, label = "导出",
                                     enabled = shelfInteractive && selected.isNotEmpty(),
                                     onClick = {
-                                        val ids = selected.map { it.toString() }
-                                        if (ids.isNotEmpty()) {
-                                            openFileManager(
-                                                FileManagerRequest(
-                                                    FileManagerMode.Export,
-                                                    FileManagerKind.Book,
-                                                    ids,
-                                                    includeNotes = exportNotes,
-                                                    includeBookSettings = exportBookSettings,
-                                                    includeBookmarks = exportBookmarks,
-                                                    includeRevisions = exportRevisions,
-                                                    bakeRevisions = exportRevisionsIntoText && exportRevisions,
-                                                ),
-                                            )
-                                        }
+                                        val ids = selected.toList()
+                                        if (ids.isNotEmpty()) openFileManager(exportRequest(ids))
                                     },
                                 )
                             }
@@ -1093,6 +1118,12 @@ fun ShelfScreen(
                         ) {
                             items(books, key = { it.id }) { book ->
                                 val sel = book.id in selected
+                                val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
+                                val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
+                                    shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
+                                } else {
+                                    Modifier
+                                }
                                 BookCoverGridItem(
                                     book = book,
                                     selected = sel,
@@ -1101,6 +1132,7 @@ fun ShelfScreen(
                                     coverWidth = coverWidth,
                                     coverCache = coverCache,
                                     loadCover = host::loadCover,
+                                    dragModifier = dragModifier,
                                     onClick = {
                                         if (editMode) {
                                             selected = if (sel) selected - book.id else selected + book.id
@@ -1122,6 +1154,12 @@ fun ShelfScreen(
                         ) {
                             items(books, key = { it.id }) { book ->
                                 val sel = book.id in selected
+                                val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
+                                val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
+                                    shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
+                                } else {
+                                    Modifier
+                                }
                                 CoverListRow(
                                     book = book,
                                     selected = sel,
@@ -1129,6 +1167,7 @@ fun ShelfScreen(
                                     enabled = shelfInteractive,
                                     coverCache = coverCache,
                                     loadCover = host::loadCover,
+                                    dragModifier = dragModifier,
                                     onClick = {
                                         if (editMode) {
                                             selected = if (sel) selected - book.id else selected + book.id
@@ -1181,6 +1220,23 @@ fun ShelfScreen(
                             onLongPressSourceSelect = { id -> remoteSelectedIds = remoteSelectedIds + id },
                             modifier = Modifier.fillMaxSize(),
                         )
+                    }
+                }
+
+                // 外部文件拖入书架页时的松手提示；覆盖整页但不拦截指针。
+                if (externalDropActive && onShelfPage && shelfInteractive && fileManagerRequest == null && !editMode) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color(0x662B2B2B)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(shelfPanelBg)
+                                .padding(horizontal = 28.dp, vertical = 22.dp),
+                        ) {
+                            Text("松开导入 EPUB 书籍", color = shelfPanelPalette.text, fontSize = 16.sp)
+                        }
                     }
                 }
 
@@ -1640,6 +1696,7 @@ private fun BookCoverGridItem(
     coverWidth: Dp,
     coverCache: ShelfCoverCache,
     loadCover: suspend (coverRef: String?, targetWidthPx: Int) -> ImageBitmap?,
+    dragModifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -1651,6 +1708,7 @@ private fun BookCoverGridItem(
         Box(
             modifier = Modifier
                 .width(coverWidth)
+                .then(dragModifier)
                 .then(
                     if (showSelected) {
                         Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionGold)
@@ -1712,6 +1770,7 @@ private fun CoverListRow(
     enabled: Boolean = true,
     coverCache: ShelfCoverCache,
     loadCover: suspend (coverRef: String?, targetWidthPx: Int) -> ImageBitmap?,
+    dragModifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -1721,6 +1780,7 @@ private fun CoverListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(dragModifier)
             .then(if (showSelected) Modifier.background(p.pressed, rowShape) else Modifier)
             .then(
                 if (showSelected) {

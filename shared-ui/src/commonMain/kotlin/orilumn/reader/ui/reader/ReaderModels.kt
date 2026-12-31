@@ -134,7 +134,7 @@ object ReaderMath {
     fun swipeThreshold(downZone: Int, slop: Float = TAP_SLOP): Float =
         if (downZone == 0) slop * 3f else slop
 
-    /** 阅读面键盘动作（桌面三端统一）：左右/上下箭头、PgUp/PgDn、空格翻页，Esc 等效中部点按。
+    /** 阅读面键盘动作（桌面三端统一）：左右/上下箭头、PgUp/PgDn、空格、退格翻页，Esc 等效中部点按。
      *  面板打开时按键留给面板（不消费）；面板内上下另走焦点遍历，不经此表。 */
     enum class ReaderKeyAction { Prev, Next, MiddleTap }
 
@@ -142,7 +142,8 @@ object ReaderMath {
     fun keyAction(key: androidx.compose.ui.input.key.Key): ReaderKeyAction? = when (key) {
         androidx.compose.ui.input.key.Key.DirectionLeft,
         androidx.compose.ui.input.key.Key.DirectionUp,
-        androidx.compose.ui.input.key.Key.PageUp -> ReaderKeyAction.Prev
+        androidx.compose.ui.input.key.Key.PageUp,
+        androidx.compose.ui.input.key.Key.Backspace -> ReaderKeyAction.Prev
         androidx.compose.ui.input.key.Key.DirectionRight,
         androidx.compose.ui.input.key.Key.DirectionDown,
         androidx.compose.ui.input.key.Key.PageDown,

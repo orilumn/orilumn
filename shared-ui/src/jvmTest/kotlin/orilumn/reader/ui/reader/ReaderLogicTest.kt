@@ -86,6 +86,10 @@ class ReaderLogicTest {
             ReaderMath.keyAction(androidx.compose.ui.input.key.Key.PageUp),
         )
         assertEquals(
+            ReaderMath.ReaderKeyAction.Prev,
+            ReaderMath.keyAction(androidx.compose.ui.input.key.Key.Backspace),
+        )
+        assertEquals(
             ReaderMath.ReaderKeyAction.Next,
             ReaderMath.keyAction(androidx.compose.ui.input.key.Key.DirectionDown),
         )

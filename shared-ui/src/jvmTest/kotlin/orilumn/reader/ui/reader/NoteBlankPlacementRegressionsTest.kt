@@ -452,9 +452,10 @@ class NoteBlankPlacementRegressionsTest {
             bubble.topPx,
             0.5f,
         )
+        // 折行框按新规则收窄到两行的最小宽度，不再铺满扩展框：左缘对齐锚点选区左缘 585。
         assertEquals(
-            "段间距扩展框与行 13 右侧空白取交集，左缘 511（留白后 511）",
-            511.0f,
+            "折行框收窄后对齐锚点选区左缘 585",
+            585.0f,
             bubble.leftPx,
             0.5f,
         )
@@ -502,9 +503,10 @@ class NoteBlankPlacementRegressionsTest {
         ).single()
         assertFalse("不能退回小图标：$bubble", bubble.compact)
         assertEquals("整句仍折两行：收窄 0.5em 后放得下，不压向 0", 2, bubble.maxLines)
+        // 折行框按新规则收窄到两行的最小宽度，不再铺满扩展框：左缘对齐锚点选区左缘 585。
         assertEquals(
-            "扩展框左缘是行 13 字尾墨迹缘：留 0.5em（511 + farInkGap）",
-            511f + m.farInkGap,
+            "折行框收窄后对齐锚点选区左缘 585",
+            585.0f,
             bubble.leftPx,
             0.5f,
         )
@@ -515,11 +517,9 @@ class NoteBlankPlacementRegressionsTest {
             bubble.topPx,
             0.5f,
         )
-        assertEquals(
-            "右缘与行带边界重合（开放边、没有墨迹）：不留空隙，框贴到版心右缘",
-            1819.4f,
-            bubble.leftPx + bubble.widthPx,
-            0.5f,
+        assertTrue(
+            "收窄后的框不越过版心右缘：${bubble.leftPx + bubble.widthPx}",
+            bubble.leftPx + bubble.widthPx <= 1819.4f + 0.5f,
         )
     }
 

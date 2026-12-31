@@ -136,6 +136,10 @@ class NoteBubblesTest {
     private val noteLine = noteMetrics.lineH
     private val notePad = noteMetrics.padTotal
 
+    /** 框内文字实际可用的行宽（与绘制侧同一口径：左内缩 + 该句的右内缩）。 */
+    private fun noteTextWidth(b: NoteBubble): Float =
+        b.widthPx - b.fontPx * NOTE_BUBBLE_PAD_RATIO - b.padRightPx
+
     private fun candidates(
         note: NoteInk,
         freeRects: List<Rect>,
@@ -386,7 +390,7 @@ class NoteBubblesTest {
         assertTrue("不该压住下一行：$box", !box.overlaps(second))
         val gap = gapBetween(box, second)
         assertTrue("框与下一行至少隔纵向 margin（障碍已外扩），实际 $gap", gap >= noteMetrics.marginY - 0.5f)
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
         assertTrue("行间空隙够放整句，不该截断", fit.complete)
     }
 
@@ -398,7 +402,7 @@ class NoteBubblesTest {
         val bubbles = place(notes = listOf(noteInk(1, listOf(anchor), text = long)), textInk = listOf(anchor))
         val b = bubbles.single()
         assertTrue("整句应能放下，实际 maxLines=${b.maxLines}", b.maxLines >= 4)
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
         assertTrue("大空白里不该截断，实际 maxLines=${b.maxLines}", fit.complete)
         val box = rect(
             b.leftPx,
@@ -423,7 +427,7 @@ class NoteBubblesTest {
         )
         val b = bubbles.single()
         assertTrue("应去右侧页边距整句显示，实际 left=${b.leftPx} top=${b.topPx}", b.leftPx >= 300f)
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
         assertTrue("整句应能读完，实际 maxLines=${b.maxLines}", fit.complete)
     }
 
@@ -450,7 +454,7 @@ class NoteBubblesTest {
             pageBottom = 130f,
         )
         val b = bubbles.single()
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
         assertTrue("隔一条满行的长空白能放下整句，不该截断：$b", fit.complete)
         assertTrue("应落在满行上方的长空白里，而不是右侧窄列：$b", b.topPx < 80f)
     }
@@ -520,7 +524,7 @@ class NoteBubblesTest {
         for (i in bubbles.indices) {
             val b = bubbles[i]
             assertTrue("应落在右侧页边距，实际 left=${b.leftPx}", b.leftPx >= 600f - 0.5f)
-            val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+            val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
             assertTrue("批注应整句读出：${b.text} / maxLines=${b.maxLines}", fit.complete)
             for (j in i + 1 until bubbles.size) {
                 assertTrue("页边距里的旁注互相重叠：${boxes[i]} / ${boxes[j]}", !boxes[i].overlaps(boxes[j]))
@@ -701,7 +705,7 @@ class NoteBubblesTest {
         assertEquals(1, bubbles.size)
         val b = bubbles.single()
         assertTrue("应落在右侧页边距，实际 left=${b.leftPx}", b.leftPx > 600f)
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
         assertTrue("页边距够宽时应整句显示，实际 maxLines=${b.maxLines}", fit.complete)
     }
 
@@ -751,7 +755,7 @@ class NoteBubblesTest {
         val b = bubbles.single()
         assertTrue("应留在本行附近的环里，实际 top=${b.topPx}", b.topPx < 200f)
         assertTrue("本行旁边放不下整句时会折行，实际 maxLines=${b.maxLines}", b.maxLines > 1)
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
         assertTrue("必须读出整句，实际 maxLines=${b.maxLines}", fit.complete)
     }
 
@@ -789,7 +793,7 @@ class NoteBubblesTest {
         )
         val b = bubbles.single()
         assertTrue("这一行也应有旁注，实际=$b", !b.compact)
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
         assertTrue("整句要读得完，实际 ${fit.shownChars}", fit.shownChars >= 4)
         assertTrue("引线要画得出来：$b", b.arrow != null)
     }
@@ -797,21 +801,24 @@ class NoteBubblesTest {
     @Test
     fun `far side keeps half em and tightens to two pixels`() {
         // 正右：近侧 1rem 不动，远侧首选 0.5em，压缩档 2px（空白本身已按 2px 外扩）。
-        val free = rect(100f, 0f, 300f, 400f)
+        // 空白右缘取在前两档的分界上：首选档扣 0.5em 后每行只放 10 字（折 3 行），
+        // 压缩档每行放 11 字（折 2 行）。框宽虽已收到同样行数的最小宽度，行数差仍能看出远侧留白。
+        val free = rect(100f, 0f, 290f, 400f)
         val list = candidates(
-            note = noteInk(1, listOf(rect(0f, 0f, 100f, 40f)), text = "这条批注要折成很多行才能把这块空白填满"),
+            note = noteInk(1, listOf(rect(0f, 0f, 100f, 40f)), text = "这".repeat(21)),
             freeRects = listOf(free),
         )
         val right = list.filter { it.side == NoteSide.RIGHT }
         val preferred = right.single { it.marginTier == 0 }
         val tight = right.single { it.marginTier == 1 }
-        assertEquals(
-            "首选档远侧应留 0.5em（减去空白已有的 2px 外扩）",
-            free.right - (noteMetrics.farGap - 2f),
-            preferred.rect.right,
-            0.5f,
+        assertTrue(
+            "首选档远侧留 0.5em 后可用宽更窄、折行更多：preferred=${preferred.rect} tight=${tight.rect}",
+            preferred.lines > tight.lines,
         )
-        assertEquals("压缩档远侧只剩 2px，框贴到空白外扩后的边缘", free.right, tight.rect.right, 0.5f)
+        assertTrue(
+            "压缩档折行更少且框不越过空白右缘：${tight.rect}",
+            tight.rect.right <= free.right + 0.5f,
+        )
     }
 
     @Test
@@ -2308,7 +2315,7 @@ class NoteBubblesTest {
         )
         assertTrue("应落在右侧页边距，实际 left=${b.leftPx}", b.leftPx >= 600f - 0.5f)
         assertTrue("旁注不该压正文", lines.none { it.overlaps(box) })
-        val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+        val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
         assertTrue("页边距里应整句显示，实际 maxLines=${b.maxLines}", fit.complete)
 
         // 同一条长批注：任何单区都放不下（页边距一列只有两行高）→ 退小图标，仍显示。
@@ -2350,7 +2357,7 @@ class NoteBubblesTest {
         assertTrue("上面的锚点应排在上面", bubbles[0].topPx <= bubbles[1].topPx)
         for (b in bubbles) {
             assertTrue("应落在右侧页边距，实际 left=${b.leftPx}", b.leftPx >= 600f - 0.5f)
-            val fit = noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines)
+            val fit = noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines)
             assertTrue("锚点很近时也要整句显示：${b.text}", fit.complete)
         }
     }
@@ -5495,20 +5502,56 @@ class NoteBubblesTest {
         assertEquals(4 * noteFont + 4f + notePad, b.widthPx, 0.01f)
         assertTrue(
             "实测宽已计入框宽，整句应完整显示",
-            noteTextFit(b.text, b.widthPx - notePad, b.fontPx, b.maxLines).complete,
+            noteTextFit(b.text, noteTextWidth(b), b.fontPx, b.maxLines).complete,
         )
     }
 
-    /** 整句一行放不下：按可用宽折行，行数与整句字数都对得上。 */
+    /** 整句一行放不下：折行后行数不变时框宽收窄到刚好放下这些行的最小宽度，不占满可用宽。 */
     @Test
-    fun `long note wraps to the usable width`() {
+    fun `long note wraps to the narrowest width for the same lines`() {
         val m = NoteMetrics.forBody(20f)
         val text = "字".repeat(30)
         val size = noteBoxFit(text, m, maxWidth = 200f, maxHeight = 100f)
-        assertEquals(200f, size.width, 0.01f)
+        // 30 个全角字排 3 行，每行至少 10 个字宽；框不再铺满 200px 可用宽。
+        assertEquals(10 * m.em + m.padX * 2f, size.width, 0.01f)
         assertEquals(3, size.lines)
         assertEquals(3 * m.lineH, size.height, 0.01f)
-        assertTrue("30 个字 3 行应放得下，实际 ${size.shownChars}", size.complete)
+        assertTrue("30 个字 3 行应完整显示，实际 ${size.shownChars}", size.complete)
+    }
+
+    /** 收窄后不能再窄 1px：再窄就会多折一行或截断，保证收窄是「尽量短」且安全。 */
+    @Test
+    fun `wrapped note narrows only until one more pixel would wrap`() {
+        val m = NoteMetrics.forBody(20f)
+        val text = "批注折行时尽量缩短宽度，不占满整片空白。"
+        val size = noteBoxFit(text, m, maxWidth = 180f, maxHeight = 100f)
+        assertTrue("整句应完整显示，实际 ${size.shownChars}/${size.totalChars}", size.complete)
+        assertTrue("这条批注应折成多行，实际 ${size.lines}", size.lines > 1)
+        assertTrue("收窄后的框不应超过可用宽：${size.width}", size.width <= 180f + 0.01f)
+        val inner = size.width - (m.padX + m.rightPadFor(text))
+        val atNarrow = noteTextFit(text, inner, m.em, size.lines)
+        assertEquals("收窄不能改变行数", size.lines, atNarrow.lines)
+        assertTrue("收窄后仍应整句显示", atNarrow.complete)
+        val oneLess = noteTextFit(text, inner - 1f, m.em, size.lines)
+        assertTrue(
+            "再窄 1px 应放不下或多折一行：inner=$inner fit=$oneLess",
+            !oneLess.complete || oneLess.lines > size.lines,
+        )
+    }
+
+    @Test
+    fun `single line note keeps its natural width`() {
+        val m = NoteMetrics.forBody(20f)
+        val text = "四字短批注"
+        val size = noteBoxFit(text, m, maxWidth = 1000f, maxHeight = 100f)
+        assertEquals(1, size.lines)
+        assertTrue(size.complete)
+        assertEquals(
+            "单行框宽仍按整句宽 + 内缩，不因收窄规则改动",
+            EstimatedNoteTextSizer.naturalWidth(text, m.em) + m.padX + m.rightPadFor(text),
+            size.width,
+            0.01f,
+        )
     }
 
     /** 非嵌入模式忽略首尾换行，内部硬换行必须参与排版，不能被单行强制截断。 */
@@ -5552,12 +5595,14 @@ class NoteBubblesTest {
     @Test
     fun `right side keeps room for a horizontal arrow`() {
         val m = NoteMetrics.forBody(20f)
-        val text = "字".repeat(14)
-        // 右侧候选的可用宽已经在调用方扣掉 (sideGap − marginX)。
+        val text = "字".repeat(13)
+        // 右侧候选的可用宽已经在调用方扣掉 (sideGap − marginX)：普通宽度单行放得下，
+        // 让出箭头空档后只能折两行；折行框会收窄到两行的最小宽度。
         val normal = noteBoxFit(text, m, maxWidth = 200f, maxHeight = 100f)
         val beside = noteBoxFit(text, m, maxWidth = 200f - (m.sideGap - m.marginX), maxHeight = 100f)
+        assertEquals(1, normal.lines)
+        assertEquals(2, beside.lines)
         assertTrue("右侧可用宽应更窄：normal=${normal.width} beside=${beside.width}", beside.width < normal.width)
-        assertEquals(normal.lines, beside.lines)
     }
 
     /** 空白太窄，只能读 3 个字：不算可读，交给下一位或小图标。 */
@@ -5586,6 +5631,7 @@ class NoteBubblesTest {
         assertTrue(size.shownChars in 1..29)
         assertTrue(!size.complete)
         assertTrue(size.readable)
+        assertEquals("放不下整句时不收窄，保留原可用宽", 200f, size.width, 0.01f)
     }
 
     /** 高／宽不够划出一行时返回空尺寸，不产生候选。 */

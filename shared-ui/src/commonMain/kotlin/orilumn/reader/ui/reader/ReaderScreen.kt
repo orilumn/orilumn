@@ -3407,6 +3407,14 @@ fun ReaderScreen(
                     var boundaryHintShown = false
                     var lastFingerX = downX
                     var lastFingerY = downY
+                    // 指针最后位置（长按计时器在两次事件之间醒来时，拿它当拖选基准）。
+                    var pointerX = downX
+                    var pointerY = downY
+                    // 选区拖动的起手基准与「真的拖起来了」门：长按生效前的漂移不算拖选，
+                    // 必须越过点击松弛才开始累计朝页边走的趋势（见 [selectionDragStarted]）。
+                    var selectionOriginX = downX
+                    var selectionOriginY = downY
+                    var selectionDragging = false
                     // 按指针类型分流：鼠标拖拽只做文本选择，不拖页；单击与平板同一个点按入口
                     //（窗口左中右三分区同作用，含点中标注卡片 / 链接的同一优先级）。
                     // 版心几何只用于判断「拖动起选」的落点，和绘制/命中同源。
@@ -3591,6 +3599,15 @@ fun ReaderScreen(
                                         if (selecting) {
                                             magnifierFinger = Offset(downX, downY)
                                             dragAnchor = pressOffset
+                                            // 长按生效前的漂移不算拖选：基准落到此刻最后位置，
+                                            // 并清掉尚未起势的翻页趋势，避免页角长按抖动自动翻页。
+                                            lastFingerX = pointerX
+                                            lastFingerY = pointerY
+                                            selectionOriginX = pointerX
+                                            selectionOriginY = pointerY
+                                            selectionDragging = false
+                                            flipApproach = SelectionFlipApproach()
+                                            autoFlipSide = 0
                                         }
                                     }
                                 }
@@ -3647,6 +3664,8 @@ fun ReaderScreen(
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        pointerX = change.position.x
+                        pointerY = change.position.y
                         // 长按标注刚打开编辑菜单：本次手势只负责收尾，不再翻页/拖选/调亮度。
                         // 例外：编辑卡开着时从手柄起手的那次拖动要一路更新选区，不能在这里被吞掉。
                         if (editingAnnotation != null && !selecting) {
@@ -3753,6 +3772,13 @@ fun ReaderScreen(
                             lastFingerX = change.position.x
                             lastFingerY = change.position.y
                             if (!mouse) magnifierFinger = Offset(lastFingerX, lastFingerY)
+                            if (!selectionDragging && selectionDragStarted(
+                                    selectionOriginX, selectionOriginY,
+                                    change.position.x, change.position.y, touchSlop,
+                                )
+                            ) {
+                                selectionDragging = true
+                            }
                             // 第一次真的拖动：锚点从「整词/整句首」挪到按下那个字（只挪一次）。
                             dragAnchor?.let {
                                 selection.anchorAt(it)
@@ -3761,7 +3787,12 @@ fun ReaderScreen(
                             extendSelectionAt(lastFingerX, lastFingerY, size.width.toFloat())
                             // 往前翻贴本页首 / 末字；翻回原页只要拖到那一侧页边。
                             // 两种情形的回差都按贴字位区判，退回两个字位之间才重新上膛。
-                            autoFlipSide = selectionFlipSideNow(lastFingerX, lastFingerY, fingerDx, fingerDy)
+                            // 还没拖出点击松弛（只是长按抖动/漂移）不算朝页边拖，不得上膛。
+                            if (selectionDragging) {
+                                autoFlipSide = selectionFlipSideNow(lastFingerX, lastFingerY, fingerDx, fingerDy)
+                            } else {
+                                autoFlipSide = 0
+                            }
                             scheduleAutoFlip(autoFlipSide)
                             // 手柄拖到视口上下边界 ⇒ 整页滚（卡片开着时视口只到卡片上沿）。
                             val scrollDir = when {
@@ -3787,6 +3818,7 @@ fun ReaderScreen(
                                 // 扩成整句就是「选区从行首开始」。
                                 if (beginSelectionAt(downX, downY, selectUnit = false) != null) {
                                     selecting = true
+                                    selectionDragging = true
                                     Logger.d(
                                         "Orilumn.SEL",
                                         "mouse-drag ch=${selection.chapter} " +

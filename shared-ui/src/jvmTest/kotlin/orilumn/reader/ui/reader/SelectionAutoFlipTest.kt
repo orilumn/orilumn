@@ -124,6 +124,15 @@ class SelectionAutoFlipTest {
     }
 
     @Test
+    fun `long press drift inside slop does not start a selection drag`() {
+        // 长按允许手指在点击松弛内漂移；没越过松弛就不能开始累计朝页边的趋势。
+        assertFalse(selectionDragStarted(0f, 0f, 23f, 0f, 24f))
+        assertFalse(selectionDragStarted(0f, 0f, 0f, 24f, 24f))
+        assertTrue(selectionDragStarted(0f, 0f, 25f, 0f, 24f))
+        assertTrue(selectionDragStarted(0f, 0f, 0f, -25f, 24f))
+    }
+
+    @Test
     fun `a new page only rearms the same-direction corner not the relaxed back band`() {
         assertTrue(selectionFlipRearmsOnNewPage(true, false, true))
         assertFalse(selectionFlipRearmsOnNewPage(true, true, true))

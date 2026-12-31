@@ -162,7 +162,13 @@ class TabletReaderHost(
     override fun tocIndex(chapter: Int): Int =
         flatToc().indexOfFirst { it.index == chapter }.takeIf { it >= 0 } ?: chapter
 
-    override suspend fun open(): ReaderPos? = withContext(Dispatchers.IO) {
+    override suspend fun open(): ReaderPos? = openInternal(null)
+
+    override suspend fun openPrepared(beforeLocate: suspend (chapter: Int) -> Unit): ReaderPos? =
+        openInternal(beforeLocate)
+
+    private suspend fun openInternal(beforeLocate: (suspend (chapter: Int) -> Unit)?): ReaderPos? =
+        withContext(Dispatchers.IO) {
         if (!opened) {
             // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
             // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
@@ -176,6 +182,8 @@ class TabletReaderHost(
             if (!controller.open(bookId, state, reviewMode = initialReviewMode)) return@withContext null
             // P4-4 Calibre 互通：书内 Calibre 批注落入本地库（只读、绝不回写）；失败不阻塞开书。
             reader?.let { runCatching { repository.importCalibreAnnotations(bookId, it, calibreSource) } }
+            // 首排前给阅读面一次备好落位章标注/嵌入表的机会（读回、导入都已完成）。
+            beforeLocate?.invoke(controller.startChapter)
             // 注：open 后默认 prewarm 恒跳过落位章（open 同步塑形，一次为准），此处不再调用。
             // R7: open-book B2 dispatch (epoch-deduped; defer-gated inside) — far chapters get laid
             // without waiting for a settings change. Host-owned orchestration; prewarm stays single-chapter.
@@ -187,6 +195,8 @@ class TabletReaderHost(
                 runCatching { textRevisionsForBook() }
                 runCatching { annotationsForBook() }
             }
+        } else if (beforeLocate != null) {
+            beforeLocate(controller.startChapter)
         }
         controller.locateStart()?.let { ReaderPos(it.first, it.second, atCover = openedAtCover) }
     }

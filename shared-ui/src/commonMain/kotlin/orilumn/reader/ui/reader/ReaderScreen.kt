@@ -865,7 +865,26 @@ fun ReaderScreen(
                 // 重开不该再弹一次封面。
                 if (!p.atCover) coverDismissed = true
             }) {
-                val p = currentHost.open()
+                val p = currentHost.openPrepared { chapter ->
+                    // 首排前先装好落位章的标注与批注嵌入表：否则首帧先按「无批注」排一遍，
+                    // 批注读回后才 RELAYOUT / 补装饰重栅格，开书观感就是页面反复刷新。
+                    withContext(Dispatchers.Main.immediate) {
+                        if (noteEmbedActive) {
+                            currentHost.setNoteEmbedEnabled(true)
+                            noteEmbedApplied = true
+                            // 先按「插入表还没上」的渲染坐标取批注算原书锚点，推表后再装进
+                            // 标注内存态：此时宿主按新插入表换算出展示坐标，装饰/命中同尺。
+                            val anns = currentHost.annotationsForChapter(chapter)
+                            currentHost.setChapterNotes(
+                                chapter,
+                                noteEmbedSpecsOf(anns, settings, profile, noteTextSpec, density) { a ->
+                                    currentHost.originalRangeOf(chapter, a.charStart, a.charEnd)
+                                },
+                            )
+                        }
+                        annotationState.load(chapter)
+                    }
+                }
                 openFailed = p == null
                 hostRevision++
                 p

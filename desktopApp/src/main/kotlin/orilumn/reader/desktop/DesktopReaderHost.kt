@@ -194,7 +194,13 @@ class DesktopReaderHost(
     fun currentPageFragmentIds(chapter: Int, charStart: Int, charEnd: Int): Set<String> =
         controller.currentPageFragmentIds(chapter, charStart, charEnd)
 
-    override suspend fun open(): ReaderPos? = withContext(Dispatchers.Default) {
+    override suspend fun open(): ReaderPos? = openInternal(null)
+
+    override suspend fun openPrepared(beforeLocate: suspend (chapter: Int) -> Unit): ReaderPos? =
+        openInternal(beforeLocate)
+
+    private suspend fun openInternal(beforeLocate: (suspend (chapter: Int) -> Unit)?): ReaderPos? =
+        withContext(Dispatchers.Default) {
         if (!opened) {
             // P2 读回：开书先对账书内笔记（其他设备的笔记合并进本地）；失败不阻塞开书。
             // 附件条目缓存下来：进章时逐章核对导入笔记的区间（可行性分析 §3.2.1）。
@@ -216,6 +222,8 @@ class DesktopReaderHost(
             if (!controller.open(bookId, saved, reviewMode = initialReviewMode)) return@withContext null
             // P4-4 Calibre 互通：书内 Calibre 批注落入本地库（只读、绝不回写）；失败不阻塞开书。
             runCatching { store.importCalibreAnnotations(bookId, reader, calibreSource) }
+            // 首排前给阅读面一次备好落位章标注/嵌入表的机会（读回、导入都已完成）。
+            beforeLocate?.invoke(initialAnchor?.first ?: controller.startChapter)
             // 后台 canonical/整书预排（与平板同一分发器划分；落位不等它）。
             // 书内字体不预装：整形前 `onBookFonts` 回调给字节（与平板同式，首绘即对）。
             // 注：open 后默认 prewarm 恒跳过落位章（open 同步塑形，一次为准），此处不再调用。
@@ -223,6 +231,8 @@ class DesktopReaderHost(
             controller.requestWholeBookRelayout()
             openedAtCover = (savedLoc == null || savedLoc.atCover)
             opened = true
+        } else if (beforeLocate != null) {
+            beforeLocate(initialAnchor?.first ?: controller.startChapter)
         }
         val anchor = initialAnchor
         if (anchor != null) {

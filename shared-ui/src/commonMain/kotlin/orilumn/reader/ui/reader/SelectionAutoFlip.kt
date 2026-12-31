@@ -3,6 +3,7 @@ package orilumn.reader.ui.reader
 import orilumn.reader.engine.skia.DrawLine
 import orilumn.reader.engine.skia.LineDecorRect
 import orilumn.reader.engine.text.preprocess.CjkLatinSpacing
+import kotlin.math.abs
 import kotlin.math.exp
 
 /**
@@ -98,6 +99,21 @@ internal fun pageFlingVelocityPxPerSec(samples: List<Pair<Long, Float>>): Float 
 /** 惯性一帧的速度衰减（[dtSec] 秒后的速度）。 */
 internal fun pageFlingDecay(vPxPerSec: Float, dtSec: Float): Float =
     vPxPerSec * exp(-PAGE_FLING_FRICTION_PER_S * dtSec)
+
+/**
+ * 选区手势是否真的拖起来了：相对选区起手点（长按生效时刻 / 手柄按下点）位移越过点击松弛。
+ *
+ * 长按生效前手指允许在点击松弛内漂移，而 [SelectionFlipApproach] 的朝外门限只有 1dp；
+ * 若把这段漂移/抖动当成拖动，在页角长按不动就会上膛并自动翻页，把选区一路接到下一页。
+ * 必须先越过点击松弛，才允许开始累计朝页边走的趋势。
+ */
+internal fun selectionDragStarted(
+    originX: Float,
+    originY: Float,
+    x: Float,
+    y: Float,
+    slopPx: Float,
+): Boolean = abs(x - originX) > slopPx || abs(y - originY) > slopPx
 
 /**
  * 翻到新页后，同一角带算不算「新的一次进入」。

@@ -165,10 +165,11 @@ fun ReaderRevisionPanel(
         val nextCollapsed = toggleChapterCollapsed(collapsedChapters, chapter)
         val after = collapsePanelRows(rows, nextCollapsed)
         collapsedChapters = nextCollapsed
-        nav.activeIdx = chapterToggleFocusIndex(before, after, oldActive, chapter)
-        // 当前项被折叠隐藏、焦点回到父级章标题时，等新表重排后把它滚进视口。
-        if (activeRow != null && after.none { it === activeRow }) {
-            nav.activeIdx?.let { pendingFocusScroll = it }
+        val nextActive = chapterToggleFocusIndex(before, after, oldActive, chapter)
+        nav.activeIdx = nextActive
+        // 焦点行下标变了（当前项被折叠隐藏回到章标题，或行号移位）时，等新表重排后滚进视口。
+        if (nextActive != null && (activeRow == null || after.none { it === activeRow } || nextActive != oldActive)) {
+            pendingFocusScroll = nextActive
         }
     }
 
@@ -230,6 +231,8 @@ fun ReaderRevisionPanel(
                 onSpace = {
                     // 章标题上按空格折叠/展开本卷；章内条目上按空格折叠所在章，
                     // 当前条目被隐藏，焦点回到它的父项目（章标题行）。
+                    // 空格属于键盘导航：持有高亮，避免静止光标下的悬停抢走焦点。
+                    nav.kbHold = true
                     nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
                 },
             )

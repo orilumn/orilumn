@@ -114,7 +114,9 @@ class PanelNav {
 fun Modifier.panelHover(nav: PanelNav, index: Int): Modifier {
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
-    LaunchedEffect(hovered, nav.kbHold) { if (hovered && !nav.kbHold) nav.hoverAt(index) }
+    // index 也必须进 key：折叠/展开让列表行号整体移位时，静止光标下的同一行要按新下标认领，
+    // 否则 activeIdx 还停在旧下标，空格会去折叠/展开现在占着那个下标的那一行。
+    LaunchedEffect(hovered, index, nav.kbHold) { if (hovered && !nav.kbHold) nav.hoverAt(index) }
     return this.hoverable(src)
 }
 

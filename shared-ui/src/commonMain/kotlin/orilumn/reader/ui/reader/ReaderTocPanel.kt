@@ -126,10 +126,11 @@ fun ReaderTocBody(
         val nextVisible = tocVisibleRows(rows, nextCollapsed)
         val activeHidden = oldActive?.let { beforeVisible.getOrNull(it) }?.let { it !in nextVisible } == true
         collapsed = nextCollapsed
-        nav.activeIdx = tocFocusAfterToggle(rows, beforeVisible, nextVisible, oldActive)
-        // 当前项被折叠隐藏、焦点回到祖先目录项时，等新表重排后把它滚进视口，
-        // 不能拿折叠前的 layoutInfo 判断（否则旧下标会夹到末尾，看起来跳去了后面的卷）。
-        if (activeHidden) nav.activeIdx?.let { pendingFocusScroll = it }
+        val nextActive = tocFocusAfterToggle(rows, beforeVisible, nextVisible, oldActive)
+        nav.activeIdx = nextActive
+        // 焦点行下标变了（当前项被隐藏回到父项目，或手风琴折叠别的卷让行号移位）时，
+        // 等新表重排后把它滚进视口；不能拿折叠前的 layoutInfo 判断。
+        if (nextActive != null && (activeHidden || nextActive != oldActive)) pendingFocusScroll = nextActive
     }
     /** 空格：有父级目录时折叠父级（焦点回到父项目）；顶层目录项折叠/展开自己。 */
     fun spaceVisibleRow(i: Int) {
@@ -170,7 +171,11 @@ fun ReaderTocBody(
                 onPgDn = {
                     scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
                 },
-                onSpace = { nav.activeIdx?.let(::spaceVisibleRow) },
+                onSpace = {
+                    // 空格属于键盘导航：持有高亮，避免光标静止时悬停把焦点认领到别的行。
+                    nav.kbHold = true
+                    nav.activeIdx?.let(::spaceVisibleRow)
+                },
             )
             // 点按消费（不抢焦点）：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },

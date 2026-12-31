@@ -232,8 +232,48 @@ class ReaderTocMathTest {
         assertEquals(0, resolveTocCurrentRow(rows, 0, setOf("nope")))
         // 无子标题的章 → 章行本身。
         assertEquals(5, resolveTocCurrentRow(rows, 2, setOf("s1")))
-        assertEquals(-1, resolveTocCurrentRow(rows, 9, setOf("s1")))
+        // 超出最后一个目录项（末章续页）→ 沿用最后一个目录项，不再当无当前项。
+        assertEquals(5, resolveTocCurrentRow(rows, 9, setOf("s1")))
+        // 早于第一个目录项 / 空目录 → 无当前项。
+        assertEquals(-1, resolveTocCurrentRow(rows, -1, emptySet()))
         assertEquals(-1, resolveTocCurrentRow(emptyList(), 0, emptySet()))
+    }
+
+    @Test
+    fun resolveChapterNotInTocUsesNearestPrecedingEntry() {
+        // 大书把第一章拆成多个 xhtml：目录只指向第一章的第一份文件（index 10），
+        // 读者翻到后面的续页（index 15）时没有精确匹配的目录项。
+        val rows = flattenToc(
+            listOf(
+                node("全集", 1, children = listOf(
+                    node("第一届", 6, children = listOf(
+                        node("许茂和他的女儿们", 7, children = listOf(
+                            node("第一章 雾茫茫", 10),
+                            node("第二章 未圆的月亮", 16),
+                        )),
+                    )),
+                    node("第二届", 20, children = listOf(node("另一部作品", 21))),
+                )),
+            )
+        )
+        val target = resolveTocCurrentRow(rows, 15, emptySet())
+        assertEquals(listOf("全集", "第一届", "许茂和他的女儿们", "第一章 雾茫茫"), rows[target].item.label.let {
+            val labels = ArrayList<String>()
+            var i = target
+            while (i >= 0) {
+                labels.add(rows[i].item.label)
+                i = rows[i].parentIndex
+            }
+            labels.reverse()
+            labels
+        })
+        // 父目录链展开，同级的另一届分支仍收起；不会全部折叠。
+        val collapsed = initialTocCollapsed(rows, target)
+        assertFalse(0 in collapsed)
+        assertFalse(1 in collapsed)
+        assertFalse(2 in collapsed)
+        assertTrue(5 in collapsed)
+        assertTrue(3 !in collapsed)
     }
 
     @Test

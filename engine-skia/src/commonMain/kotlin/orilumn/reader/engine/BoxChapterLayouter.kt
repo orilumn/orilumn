@@ -5595,10 +5595,7 @@ class LightPrepare(
         val eng = styleComputer()
         fun reg(el: MarkupElement) {
             map[el] = eng.resolve(el, styleCache)
-            for (c in el.children) {
-                if (c.tag == "table") continue // 嵌套表独立塑形
-                reg(c)
-            }
+            for (c in el.children) reg(c)
         }
         reg(cellEl)
         return NormalFlowLayout.cellBlocks(cellEl, map, classify, hidden, genOf)

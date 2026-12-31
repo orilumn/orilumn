@@ -175,6 +175,29 @@ class TableCellBlocksEndToEndTest {
     }
 
     /**
+     * 格内嵌套表（含经由中间容器的深一层嵌套）：轻路径 `cellBlockPlan` 的懒级联样式表不得漏登记
+     * 嵌套 `<table>` 自身，否则 `NormalFlowLayout.walkCellBlocks` 查缺失键直接抛
+     * `NoSuchElementException: Key <table>N is missing in the map`，后台预填崩溃退回书架。
+     */
+    @Test
+    fun nestedTableInsideCellDoesNotCrashLightPath() {
+        val html = """
+            <html><body>
+              <table><tbody>
+                <tr>
+                  <td><div><p>外层文字</p><table><tbody><tr><td>嵌套表</td></tr></tbody></table></div></td>
+                  <td><table><tbody><tr><td>直嵌嵌套表</td></tr></tbody></table></td>
+                </tr>
+              </tbody></table>
+            </body></html>
+        """.trimIndent()
+        val can = canonicalCellLines(html)
+        assertTrue("外层格文字必须画出: ${can.texts()}", can.any { it.text.contains("外层文字") })
+        val inc = incrementalCellLines(html)
+        assertEquals("轻路径不得崩溃且两路行数一致", can.texts(), inc.texts())
+    }
+
+    /**
      * ⑤ 两路几何逐行一致（不只是「有几行」）：相对 yTop/yBottom 与 range 都必须相等。
      *
      * 变异验证：把 `fillTableRowCells` 的块判据漏掉 [orilumn.reader.engine.laying.TableCellBlock.outsideSiblings]

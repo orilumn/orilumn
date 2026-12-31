@@ -79,8 +79,13 @@ fun ReaderTocBody(
         resolveTocCurrentRow(rows, currentChapter, currentFragments)
     }
     // 首帧就按「仅当前章展开」折叠：否则列表先按全展开排一遍，再为跳到靠后的当前项
-    // 量一遍前面的几百行，抽屉起滑前就被测量占满。后续高亮回填不重置读者手风琴状态。
+    // 量一遍前面的几百行，抽屉起滑前就被测量占满。当页标题 id 后台回填后当前行可能从
+    // 章首子项换成更深的小节；读者还没手动折叠过时按新当前行重算父目录链，手动折叠过就不再重置。
     var collapsed by remember(rows) { mutableStateOf(initialTocCollapsed(rows, targetRow)) }
+    var userToggled by remember(rows) { mutableStateOf(false) }
+    LaunchedEffect(rows, targetRow) {
+        if (!userToggled) collapsed = initialTocCollapsed(rows, targetRow)
+    }
     // 目录页码（用户层）：随「页数代际」重取一次。引擎只回答「算得出来的那些章」，
     // 这里不做任何估算；还没轮到的章留白。
     val pageRev = pageNumberRevision()
@@ -175,6 +180,7 @@ fun ReaderTocBody(
                             expanded = row.idx !in collapsed,
                             onToggle = {
                                 // 目录项2（用户层）：顶层展开手风琴式折叠其余章。
+                                userToggled = true
                                 collapsed = toggleTocCollapsed(collapsed, rows, row.idx)
                                 clampActive()
                             },
@@ -227,6 +233,9 @@ fun flattenToc(toc: List<TocItem>): List<TocRowData> {
  * 同一章内可能有多行（章标题 + 章内子标题）：当页标题 id 命中时取文档序最末命中
  * （最深/最贴近阅读位置的子标题）。无命中时不能一律回退章首：NCX 常有分组父项与实际小节
  * 指向同一个文件且都不带锚点，此时取同章内文档序最末的无锚点行；带锚点的子项仍在则回退章首。
+ *
+ * 当前章不在目录里时（大书把一章拆成多个 xhtml，目录只指向第一份），取章节号不大于当前章
+ * 的最接近目录项；当前章早于所有目录项则仍返回 -1。
  */
 fun resolveTocCurrentRow(
     rows: List<TocRowData>,
@@ -235,14 +244,26 @@ fun resolveTocCurrentRow(
 ): Int {
     if (rows.isEmpty()) return -1
     val inChapter = rows.indices.filter { rows[it].item.index == currentChapter }
-    if (inChapter.isEmpty()) return -1
-    if (currentFragments.isNotEmpty()) {
-        inChapter.lastOrNull { rows[it].item.fragment != null && rows[it].item.fragment in currentFragments }
-            ?.let { return it }
+    if (inChapter.isNotEmpty()) {
+        if (currentFragments.isNotEmpty()) {
+            inChapter.lastOrNull { rows[it].item.fragment != null && rows[it].item.fragment in currentFragments }
+                ?.let { return it }
+        }
+        // 分组父项与实际小节共用同一文件时都没有 fragment，锚点比对帮不上忙；
+        // 取文档序最末的无锚点行（即最贴近该文件的实际小节），否则才回退章首行。
+        return inChapter.lastOrNull { rows[it].item.fragment == null } ?: inChapter.first()
     }
-    // 分组父项与实际小节共用同一文件时都没有 fragment，锚点比对帮不上忙；
-    // 取文档序最末的无锚点行（即最贴近该文件的实际小节），否则才回退章首行。
-    return inChapter.lastOrNull { rows[it].item.fragment == null } ?: inChapter.first()
+    // 当前章不在目录里（常见于大书把一章拆成多个 xhtml，目录只指向第一份文件）：
+    // 不能当成无当前项而全部折叠。取章节号不大于当前章的最接近目录项，沿用它所在章的
+    // 当前项口径，至少展开涵盖当前阅读位置的目录父链并高亮该章。
+    var nearestIndex = Int.MIN_VALUE
+    for (row in rows) {
+        val idx = row.item.index ?: continue
+        if (idx <= currentChapter && idx > nearestIndex) nearestIndex = idx
+    }
+    if (nearestIndex == Int.MIN_VALUE) return -1
+    val atNearest = rows.indices.filter { rows[it].item.index == nearestIndex }
+    return atNearest.lastOrNull { rows[it].item.fragment == null } ?: atNearest.first()
 }
 
 /**

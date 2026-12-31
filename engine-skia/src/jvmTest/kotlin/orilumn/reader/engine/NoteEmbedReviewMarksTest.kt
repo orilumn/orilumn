@@ -310,6 +310,99 @@ class NoteEmbedReviewMarksTest {
         assertEquals("请先选择要修改的文字", (onlyNote as TextEditPlan.Rejected).reason)
     }
 
+    /**
+     * 多行 / 多条前置嵌入批注下，从**展示选区**落库再加载：保存的原书坐标与原文必须是选区那一个字，
+     * 重新打开后修订区间与审阅痕迹仍落回屏幕上的同一字。
+     *
+     * 真机现场（2026-12-31）：章内前面压着两条批注（其中一条是多行长批注），读者选中「的」改字，
+     * 旧实现把展示偏移直接当原书偏移存库，重开 / 重排后修订落到下一段另一个字上。
+     */
+    @Test
+    fun `多条长批注后选字落库再重开仍落在同一字`() = runBlocking {
+        val c = openBook()
+        val text = c.chapterText(0) ?: error("no text")
+        val noting = text.indexOf("了", text.indexOf(SENTENCE))
+        val sui = text.indexOf("随", noting)
+        val target = text.indexOf("大", noting)
+        assertTrue("fixture anchors missing", noting >= 0 && sui > noting && target > sui)
+        val shortNote = "批注甲"
+        val longNote = "长批注第一行\n长批注第二行，后面还有更多字"
+        c.setNoteEmbedEnabled(true)
+        assertEquals(
+            NotePush.RELAYOUT,
+            c.setChapterNotes(
+                0,
+                listOf(
+                    NoteSpec(
+                        key = 1L, text = shortNote, charStart = noting, charEnd = noting + 1,
+                        style = NoteEmbedStyle(fontPx = 12f),
+                    ),
+                    NoteSpec(
+                        key = 2L, text = longNote, charStart = sui, charEnd = sui + 1,
+                        style = NoteEmbedStyle(fontPx = 12f),
+                    ),
+                ),
+            ),
+        )
+        c.relayoutAfterNoteChange(0, 0) ?: error("no landing")
+
+        val display = c.chapterText(0) ?: error("no display text")
+        val inserted = shortNote.length + longNote.length
+        val targetDisplay = target + inserted
+        assertEquals("目标字前应压着两条批注", "大", display.substring(targetDisplay, targetDisplay + 1))
+
+        val plan = c.planTextEdit(0, targetDisplay, targetDisplay + 1, "太")
+        assertTrue("应规划成功，实际=$plan", plan is TextEditPlan.Ready)
+        plan as TextEditPlan.Ready
+        val ins = plan.inserted.single()
+        assertEquals("落库区间必须是原书空间的「大」", target, ins.charStart)
+        assertEquals(target + 1, ins.charEnd)
+        assertEquals("大", ins.originalText)
+        assertEquals("太", ins.editedText)
+        assertEquals("太", ins.text)
+        assertEquals("结果区间回到展示空间", targetDisplay, plan.renderedStart)
+        assertEquals(targetDisplay + 1, plan.renderedEndExclusive)
+
+        // 落库 → 重读 → 重排：普通视图改后的字与修订区间都留在读者选中的那一格。
+        store.revisions = plan.inserted.map { it.copy(id = 1L) }
+        reload()
+        val after = c.chapterText(0) ?: error("no text after reload")
+        assertEquals("重开后目标格应是改后的字", "太", after.substring(targetDisplay, targetDisplay + 1))
+        val rev = store.revisions.single()
+        assertEquals(
+            "普通视图的修订区间",
+            targetDisplay until targetDisplay + 1,
+            c.textRevisionRange(0, rev),
+        )
+        assertEquals(
+            "修改卡区间",
+            targetDisplay until targetDisplay + 1,
+            c.textRevisionEditRange(0, rev),
+        )
+        assertEquals(
+            "反算回原书空间仍是选中的那个字",
+            target until target + 1,
+            c.originalRange(0, targetDisplay, targetDisplay + 1),
+        )
+
+        // 审阅视图：红「大」绿「太」紧跟在同一格，不落到前面的批注或后面的正文。
+        c.setReviewMode(true)
+        c.ensureChapterLayout(0, 0) ?: error("no review layout")
+        val review = c.chapterText(0) ?: error("no review text")
+        assertEquals("审阅视图里原文与新字并排", "大太", review.substring(targetDisplay, targetDisplay + 2))
+        val marks = c.reviewMarks(0)
+        assertEquals(
+            "审阅痕迹应落在选中的字上，实际=$marks",
+            listOf((targetDisplay until targetDisplay + 1) to true, (targetDisplay + 1 until targetDisplay + 2) to false),
+            marks,
+        )
+        assertEquals(
+            "审阅视图修订区间",
+            targetDisplay until targetDisplay + 2,
+            c.textRevisionRange(0, rev),
+        )
+    }
+
     private suspend fun openBookWithNote(): BookDocumentController {
         val c = openBook()
         val text = c.chapterText(0) ?: error("no text")

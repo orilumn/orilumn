@@ -76,8 +76,8 @@ interface ParagraphBreaker {
      * Empty [fontRuns] ≡ the whole text uses [families]/[weight]/[italic]/[monospace] (byte-identical
      * to the single-style overloads — run-less callers are unaffected).
      *
-     * @param baselineShifts P1-2 行内基线位移（[BaselineShift]，同文本坐标系；位移不改变
-     *   宽度/断行，只随段整形使量画一致；空 = 纯基线）。
+     * @param baselineShifts P1-2 行内基线位移（[BaselineShift]，同文本坐标系；位移不改变宽度，
+     *   只随段整形使量画一致；上标位移同时参与断行：上标不得落下一行开头；空 = 纯基线）。
      */
     fun breakLines(text: CharSequence, fontSizePx: Float, lineHeightRatio: Float, widthPx: Int, alignment: TextAlign, tag: String?, families: List<String>, weight: Int, italic: Boolean, monospace: Boolean, firstLineIndentPx: Float, fontRuns: List<FontRun>, baselineShifts: List<BaselineShift> = emptyList()): List<BrokenLine> =
         breakLines(text, fontSizePx, lineHeightRatio, widthPx, alignment, tag, families, weight, italic, monospace, firstLineIndentPx)

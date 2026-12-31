@@ -99,6 +99,29 @@ class BreakOpportunitySet private constructor(
     fun contentEquals(other: BreakOpportunitySet): Boolean =
         flags.contentEquals(other.flags) && hyphens.contentEquals(other.hyphens)
 
+    /**
+     * 去掉 [forbidden] 标出的断点（返回新集合；`forbidden[i] == true` ⇒ 位置 `i` 不许断，
+     * 对应 `hyphens[i]` 一并清除）。
+     *
+     * 用于**样式相关**的断行禁则（如「上标不得落下一行开头」）：source 仍只置位、不提供清位，
+     * 多 source 并集的顺序无关性保持不变，这里只做一次显式后置过滤。
+     * `forbidden` 长度须 ≥ [size]（与 [size] 同下标约定：位置 `i` 指 `text[i-1]` 与 `text[i]` 之间）。
+     */
+    fun withoutForbidden(forbidden: BooleanArray): BreakOpportunitySet {
+        var any = false
+        for (i in 1 until size) if (forbidden[i] && flags[i]) { any = true; break }
+        if (!any) return this
+        val f = flags.copyOf()
+        val h = hyphens.copyOf()
+        for (i in 1 until size) {
+            if (forbidden[i]) {
+                f[i] = false
+                h[i] = false
+            }
+        }
+        return BreakOpportunitySet(f, h)
+    }
+
     companion object {
         /**
          * 整段算一次断点集（收全部 source，**顺序无关**）。

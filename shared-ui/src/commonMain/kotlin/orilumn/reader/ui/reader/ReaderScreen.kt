@@ -42,9 +42,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -310,6 +313,8 @@ fun ReaderScreen(
     // 换字体不断行时不滞留旧字、不白屏（open 落定前行数据恒有旧值可显）。
     var hostRevision by remember { mutableIntStateOf(0) }
     var barsVisible by remember { mutableStateOf(false) }
+    // 上下栏的键盘空间焦点（null = 未进入栏导航）；栏收起 / 面板打开 / 卡片打开即清空。
+    var barFocusIdx by remember { mutableStateOf<Int?>(null) }
     // 开面板前的收栏不走滑出动画；标记只在这一帧为真，宿主同步系统栏后立刻清掉，
     // 下次点屏幕中间收栏仍是原来的整体滑出。
     var instantBarsExit by remember { mutableStateOf(false) }
@@ -2239,6 +2244,10 @@ fun ReaderScreen(
     LaunchedEffect(currentNoteBarOpen, keysEnabled) {
         if (!currentNoteBarOpen && keysEnabled) focusRequester.requestFocus()
     }
+    // 栏收起、面板打开或卡片打开时不留栏焦点，下次开栏从首/尾重新进入。
+    LaunchedEffect(barsVisible, currentNoteBarOpen, keysEnabled) {
+        if (!barsVisible || currentNoteBarOpen || !keysEnabled) barFocusIdx = null
+    }
 
     // L1 滑动的引用包装（必须在上面几个局部函数声明之后——Kotlin 局部函数不可前向引用）。
     val currentSlideEnabled by rememberUpdatedState(slideEnabled)
@@ -4131,21 +4140,78 @@ fun ReaderScreen(
             }
         }
 
-        // 键盘入口（内层盒载焦点）：左右箭头翻页，Esc 等效中部点按。
+        val barControls = ReaderMath.barControls(
+            showBookmark = settings.showToolbarBookmark,
+            showNote = settings.showToolbarNote,
+            showRevision = settings.showToolbarRevision,
+            showReview = settings.showToolbarReview,
+            showNight = settings.showToolbarNight,
+            hasRevision = currentOnRevision != null,
+            hasReview = currentOnReview != null,
+        )
+        fun activeBarControl(): ReaderMath.BarControl? =
+            barFocusIdx?.takeIf { it in barControls.indices }?.let { barControls[it] }
+
+        fun activateBarControl(control: ReaderMath.BarControl) {
+            when (control) {
+                ReaderMath.BarControl.Back -> currentOnBack()
+                ReaderMath.BarControl.PrevChapter -> jumpChapter(-1)
+                ReaderMath.BarControl.NextChapter -> jumpChapter(1)
+                ReaderMath.BarControl.Toc -> collapseBarsThen { currentOnToc() }
+                ReaderMath.BarControl.Bookmark -> {
+                    val cb = currentOnBookmark
+                    if (cb != null) collapseBarsThen { cb() } else snackbar.show("当前版本不支持书签")
+                }
+                ReaderMath.BarControl.Note -> {
+                    val cb = currentOnNote
+                    if (cb != null) collapseBarsThen { cb() } else snackbar.show("笔记（规划中）")
+                }
+                ReaderMath.BarControl.Revision -> currentOnRevision?.let { cb -> collapseBarsThen { cb() } }
+                ReaderMath.BarControl.Review -> currentOnReview?.invoke()
+                ReaderMath.BarControl.Night -> currentOnNight()
+                ReaderMath.BarControl.Settings -> collapseBarsThen { currentOnSettings() }
+            }
+        }
+
+        // 键盘入口（内层盒载焦点）：上下栏收起时左右/上下/空格/PgUp/PgDn 翻页，Esc 等效中部点按；
+        // 上下栏打开时方向键与 Tab 在栏按钮间循环空间焦点，Enter/空格激活当前按钮。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .focusRequester(focusRequester)
                 .focusTarget()
+                .onPreviewKeyEvent { event ->
+                    if (!currentKeysEnabled || currentNoteBarOpen) return@onPreviewKeyEvent false
+                    if (!barsVisible || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val count = barControls.size
+                    if (count == 0) return@onPreviewKeyEvent false
+                    fun move(forward: Boolean): Boolean {
+                        barFocusIdx = ReaderMath.stepBarFocus(barFocusIdx, count, forward)
+                        return true
+                    }
+                    when (event.key) {
+                        Key.DirectionLeft, Key.DirectionUp -> move(forward = false)
+                        Key.DirectionRight, Key.DirectionDown -> move(forward = true)
+                        Key.Tab -> move(forward = !event.isShiftPressed)
+                        Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                            val control = activeBarControl()
+                            if (control != null) {
+                                activateBarControl(control)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+                }
                 .onKeyEvent { event ->
                     if (!currentKeysEnabled) return@onKeyEvent false
                     if (currentNoteBarOpen) return@onKeyEvent false
                     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                     val action = ReaderMath.keyAction(event.key)
-                    // 上下栏露着也照翻：早先「状态栏一打开就禁用左右键」是给「在栏按键之间切焦点」
-                    // 占的位，可那条路一直没做，实际只剩副作用——点屏幕中部（这也是退出选区的那个
-                    // 手势）把栏点出来之后，左右键**静默失效**，读者只会觉得「翻页卡死了」。
-                    // 栏里真要键盘导航，将来另走焦点遍历；面板打开时 keysEnabled=false 已经隔离。
+                    // 栏的焦点导航在上方 preview 阶段已先接管（方向键/Tab/Enter/空格）；
+                    // 走到这里的翻页键在栏打开时只剩 PgUp/PgDn 等仍可翻页。
                     when (action) {
                         ReaderMath.ReaderKeyAction.Prev -> { currentFlipWithAnimation(-1); true }
                         ReaderMath.ReaderKeyAction.Next -> { currentFlipWithAnimation(1); true }
@@ -4207,6 +4273,7 @@ fun ReaderScreen(
                 showRevision = settings.showToolbarRevision,
                 showReview = settings.showToolbarReview,
                 showNight = settings.showToolbarNight,
+                focusIndex = barFocusIdx,
                 onTopBarSize = { topBarH = it.height },
                 onBottomBarSize = { botBarH = it.height },
             )
@@ -5198,6 +5265,7 @@ fun ReaderScreen(
                 showRevision = settings.showToolbarRevision,
                 showReview = settings.showToolbarReview,
                 showNight = settings.showToolbarNight,
+                focusIndex = barFocusIdx,
                 onTopBarSize = { topBarH = it.height },
                 onBottomBarSize = { botBarH = it.height },
             )

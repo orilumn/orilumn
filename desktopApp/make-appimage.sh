@@ -56,10 +56,11 @@ cat > "$APPDIR/$NAME.desktop" <<EOF
 Type=Application
 Name=$NAME
 Comment=$NAME
-Exec=$NAME
+Exec=$NAME %F
 Icon=$NAME
 Terminal=false
-Categories=Utility;
+Categories=Office;
+MimeType=application/epub+zip;
 EOF
 
 mkdir -p "$(dirname "$OUT")"

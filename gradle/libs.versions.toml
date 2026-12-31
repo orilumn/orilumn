@@ -86,6 +86,8 @@ compose-ui-tooling-preview = { group = "org.jetbrains.compose.ui", name = "ui-to
 # 故 pin 在最后可用版（纯矢量资源，与 CMP 1.12 运行时兼容）；书架底部工具栏图标用
 # kotlinx.coroutines：shared-ui 书架数据流（Flow/StateFlow）与导入编排（S27）
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
+# kotlinx.coroutines.swing：桌面 JVM 的 Dispatchers.Main 实现（Compose 桌面壳需要）
+kotlinx-coroutines-swing = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-swing", version.ref = "coroutines" }
 # kotlinx-coroutines-test：P6 JumpGate 探针的虚拟时钟调度（test-only，不随 app 打包）
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 # mpfilepicker（FileKit 新坐标）：CMP 跨平台文件选择（Android=SAF / iOS=UIDocumentPicker / Desktop=原生）

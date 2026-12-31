@@ -75,7 +75,8 @@ import orilumn.reader.ui.theme.appPalette
  * 隐藏；只有有笔记的章才出标题行。
  * 摘录按标注本来的颜色与线型直接画在字上（与正文同口径），不另加类别图标。
  *
- * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter）；页签切换先只做点按（D-23 §9）。
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn，空格展开 / 折叠当前章）；侧边抽屉四页页签由 Tab / Shift+Tab
+ * 循环切换，←→ 在「全部 / 高亮 / 划线 / 批注」四格筛选间循环切换。
  */
 @Composable
 fun ReaderAnnotationPanel(
@@ -133,7 +134,14 @@ fun ReaderAnnotationPanel(
     }
     val scope = rememberCoroutineScope()
     val nav = remember { PanelNav() }
+    val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
+    var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(shownRows) {
+        val target = pendingFocusScroll ?: return@LaunchedEffect
+        runCatching { listState.scrollToItem(target) }
+        pendingFocusScroll = null
+    }
     var positioned by remember { mutableStateOf(false) }
     var positionedFilter by remember { mutableStateOf(AnnotationFilter.All) }
 
@@ -150,12 +158,33 @@ fun ReaderAnnotationPanel(
         scope.ensureListVisible(listState, it, dir)
     }
 
-    /** 展开 / 折叠一章（独立，不做手风琴）；可见行变了，高亮跟着收进界内。 */
+    /** 展开 / 折叠一章（独立，不做手风琴）；焦点跟着原行，原行被折叠时回到章标题行。 */
     fun toggleChapter(chapter: Int) {
-        collapsedChapters = toggleChapterCollapsed(collapsedChapters, chapter)
-        clampActive()
+        val before = shownRows
+        val oldActive = nav.activeIdx
+        val activeRow = oldActive?.let { before.getOrNull(it) }
+        val nextCollapsed = toggleChapterCollapsed(collapsedChapters, chapter)
+        val after = collapsePanelRows(rows, nextCollapsed)
+        collapsedChapters = nextCollapsed
+        val nextActive = chapterToggleFocusIndex(before, after, oldActive, chapter)
+        nav.activeIdx = nextActive
+        // 焦点行下标变了（当前项被折叠隐藏回到章标题，或行号移位）时，等新表重排后滚进视口。
+        if (nextActive != null && (activeRow == null || after.none { it === activeRow } || nextActive != oldActive)) {
+            pendingFocusScroll = nextActive
+        }
     }
 
+    /** 切换类型筛选：清掉旧筛选下的高亮，由定位效应落到新清单的当前章首条。 */
+    fun selectFilter(next: AnnotationFilter) {
+        if (next == filter) return
+        filter = next
+        nav.activeIdx = null
+        nav.releaseHold()
+        bodyFr.requestFocus()
+    }
+
+    // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
+    LaunchedEffect(Unit) { bodyFr.requestFocus() }
     // 打开时滚到当前阅读章的第一条笔记（与目录「定位当前章」同口径）；切换筛选时重新定位一次，
     // 之后删一条引起的列表变化不再把滚动位置拽回来。
     LaunchedEffect(loaded, filter) {
@@ -206,6 +235,21 @@ fun ReaderAnnotationPanel(
                     }
                 },
                 onEscape = onDismiss,
+                onLeft = {
+                    if (loaded != null) selectFilter(stepAnnotationFilter(filter, forward = false))
+                },
+                onRight = {
+                    if (loaded != null) selectFilter(stepAnnotationFilter(filter, forward = true))
+                },
+                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
+                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onSpace = {
+                    // 章标题上按空格折叠/展开本卷；章内条目上按空格折叠所在章，
+                    // 当前条目被隐藏，焦点回到它的父项目（章标题行）。
+                    // 空格属于键盘导航：持有高亮，避免静止光标下的悬停抢走焦点。
+                    nav.kbHold = true
+                    nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
+                },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -214,12 +258,7 @@ fun ReaderAnnotationPanel(
             AnnotationFilterRow(
                 selected = filter,
                 palette = p,
-                onSelect = { next ->
-                    filter = next
-                    nav.activeIdx = null
-                    nav.releaseHold()
-                    bodyFr.requestFocus()
-                },
+                onSelect = ::selectFilter,
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -363,7 +402,15 @@ internal fun filterAnnotations(annotations: List<Annotation>, filter: Annotation
         AnnotationFilter.Underline -> annotations.filter { it.kind == AnnotationKind.Underline }
     }
 
-/** 筛选行的四格，顺序固定（点按切换，不进键盘焦点链——与页签同口径，见 D-23 §9）。 */
+/** 左右方向键在四格筛选间循环：→ 向后、← 向前，首尾回绕（纯逻辑）。 */
+internal fun stepAnnotationFilter(current: AnnotationFilter, forward: Boolean): AnnotationFilter {
+    val filters = AnnotationFilter.entries
+    val index = filters.indexOf(current).let { if (it >= 0) it else 0 }
+    val step = if (forward) 1 else -1
+    return filters[(index + step + filters.size) % filters.size]
+}
+
+/** 筛选行的四格，顺序固定（点按或左右方向键切换）。 */
 private val ANNOTATION_FILTERS: List<AnnotationFilter> = AnnotationFilter.entries.toList()
 
 @Composable

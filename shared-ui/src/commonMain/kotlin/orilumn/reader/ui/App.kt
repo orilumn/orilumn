@@ -4,9 +4,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import io.github.vinceglb.filekit.PlatformFile
 import orilumn.reader.ui.filemanager.FileManagerHost
 import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.shelf.ShelfBook
+import orilumn.reader.ui.shelf.ShelfDragHost
 import orilumn.reader.ui.shelf.ShelfHost
 import orilumn.reader.ui.shelf.ShelfRepository
 import orilumn.reader.ui.shelf.ShelfScreen
@@ -58,6 +60,10 @@ fun App(
     onExportRevisionsIntoTextChange: (Boolean) -> Unit = {},
     fileManagerHost: FileManagerHost? = null,
     networkServiceHost: NetworkServiceHost? = null,
+    shelfDragHost: ShelfDragHost? = null,
+    externalDroppedFiles: List<PlatformFile> = emptyList(),
+    onExternalDroppedFilesConsumed: () -> Unit = {},
+    externalDropActive: Boolean = false,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     ShelfScreen(
@@ -94,5 +100,9 @@ fun App(
         onExportRevisionsIntoTextChange = onExportRevisionsIntoTextChange,
         fileManagerHost = fileManagerHost,
         networkServiceHost = networkServiceHost,
+        shelfDragHost = shelfDragHost,
+        externalDroppedFiles = externalDroppedFiles,
+        onExternalDroppedFilesConsumed = onExternalDroppedFilesConsumed,
+        externalDropActive = externalDropActive,
     )
 }

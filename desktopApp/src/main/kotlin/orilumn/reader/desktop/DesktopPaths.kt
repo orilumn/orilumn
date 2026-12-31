@@ -17,7 +17,8 @@ import java.io.File
  * - `progress/`：每书阅读定位 `{id}.json`；
  * - `settings/`：`ReaderSettingsStore` 全局阅读设置；
  * - `cache/`：EPUB 解析临时文件。
- * - `fonts/`：F4b 用户字体私有副本（首版只读：隐藏可用，导入后续加法）。
+ * - `fonts/`：F4b 用户字体私有副本（首版只读：隐藏可用，导入后续加法）；
+ * - `instance.lock`：桌面单实例锁与本地转发端口（见 `DesktopOpenPaths.kt`）。
  *
  * 改名迁移：包名 orilum→orilumn 时数据根由 `~/.orilum/` 换到 `~/.orilumn/`；
  * [ensure] 首次发现旧目录且新目录不存在时整体搬过去，老书库/进度/设置不断档。

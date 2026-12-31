@@ -134,16 +134,60 @@ object ReaderMath {
     fun swipeThreshold(downZone: Int, slop: Float = TAP_SLOP): Float =
         if (downZone == 0) slop * 3f else slop
 
-    /** 阅读面键盘动作（桌面三端统一）：左右箭头翻页，Esc 等效中部点按。
-     *  上/下箭头刻意不绑——将来滚动阅读模式用它们滚屏；面板内上下另走焦点遍历。 */
+    /** 阅读面键盘动作（桌面三端统一）：左右/上下箭头、PgUp/PgDn、空格、退格翻页，Esc 等效中部点按。
+     *  面板打开时按键留给面板（不消费）；面板内上下另走焦点遍历，不经此表。 */
     enum class ReaderKeyAction { Prev, Next, MiddleTap }
 
     /** 键盘映射纯函数：命中的返回动作，其余回 null（调用方不消费）。 */
     fun keyAction(key: androidx.compose.ui.input.key.Key): ReaderKeyAction? = when (key) {
-        androidx.compose.ui.input.key.Key.DirectionLeft -> ReaderKeyAction.Prev
-        androidx.compose.ui.input.key.Key.DirectionRight -> ReaderKeyAction.Next
+        androidx.compose.ui.input.key.Key.DirectionLeft,
+        androidx.compose.ui.input.key.Key.DirectionUp,
+        androidx.compose.ui.input.key.Key.PageUp,
+        androidx.compose.ui.input.key.Key.Backspace -> ReaderKeyAction.Prev
+        androidx.compose.ui.input.key.Key.DirectionRight,
+        androidx.compose.ui.input.key.Key.DirectionDown,
+        androidx.compose.ui.input.key.Key.PageDown,
+        androidx.compose.ui.input.key.Key.Spacebar -> ReaderKeyAction.Next
         androidx.compose.ui.input.key.Key.Escape -> ReaderKeyAction.MiddleTap
         else -> null
+    }
+
+    /**
+     * 上下栏打开时可用键盘循环聚焦的按钮（顺序即标题栏→进度行→工具栏的阅读顺序）。
+     * 按钮显隐必须与 [ReaderBars] 和键盘激活表同源，避免焦点落到不存在的按钮上。
+     */
+    enum class BarControl {
+        Back, PrevChapter, NextChapter, Toc, Bookmark, Note, Revision, Review, Night, Settings
+    }
+
+    /** 按当前工具栏配置与宿主能力列出实际渲染的栏按钮。 */
+    fun barControls(
+        showBookmark: Boolean,
+        showNote: Boolean,
+        showRevision: Boolean,
+        showReview: Boolean,
+        showNight: Boolean,
+        hasRevision: Boolean = true,
+        hasReview: Boolean = true,
+    ): List<BarControl> = buildList {
+        add(BarControl.Back)
+        add(BarControl.PrevChapter)
+        add(BarControl.NextChapter)
+        add(BarControl.Toc)
+        if (showBookmark) add(BarControl.Bookmark)
+        if (showNote) add(BarControl.Note)
+        if (showRevision && hasRevision) add(BarControl.Revision)
+        if (showReview && hasReview) add(BarControl.Review)
+        if (showNight) add(BarControl.Night)
+        add(BarControl.Settings)
+    }
+
+    /** 栏按钮焦点步进：未聚焦时从首/尾进入，已聚焦时循环回绕。 */
+    fun stepBarFocus(current: Int?, count: Int, forward: Boolean): Int? {
+        if (count <= 0) return null
+        if (current == null) return if (forward) 0 else count - 1
+        val start = current.coerceIn(0, count - 1)
+        return if (forward) (start + 1) % count else (start - 1 + count) % count
     }
 
     /**

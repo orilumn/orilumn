@@ -44,6 +44,27 @@ import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.theme.appPalette
 
+/** 书签面板键盘焦点：添加书签按钮位于列表行号之外，用 -1 表示。 */
+internal const val BookmarkAddFocus = -1
+
+/**
+ * 上下箭头在「添加书签按钮 + 书签列表」焦点环上的循环位移（纯逻辑）：
+ * 环序是按钮（虚位 0）在列表首行之前，列表行 0..itemCount-1 依次排在后面，首尾回绕。
+ * 列表为空时只有按钮一个落点。
+ */
+internal fun stepBookmarkFocus(current: Int?, itemCount: Int, forward: Boolean): Int {
+    if (itemCount <= 0) return BookmarkAddFocus
+    val total = itemCount + 1
+    val virtual = when {
+        current == BookmarkAddFocus -> 0
+        current != null && current in 0 until itemCount -> current + 1
+        else -> if (forward) total - 1 else 0
+    }
+    val step = if (forward) 1 else -1
+    val next = ((virtual + step) % total + total) % total
+    return if (next == 0) BookmarkAddFocus else next - 1
+}
+
 /**
  * 书签清单的列表体（用户层）：由 [ReaderSidePanel] 的抽屉壳承载，与目录 / 笔记 / 修订同一抽屉。
  *
@@ -54,7 +75,8 @@ import orilumn.reader.ui.theme.appPalette
  * 整行左滑露出「删除」。章名用目录那份标题，缺项回退「第 N 章」。
  * 读取失败与「真的还没有书签」分开显示（失败给重试，不假装空态）。
  *
- * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter），与目录 / 笔记 / 修订同口径。
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn），与目录 / 笔记 / 修订同口径；
+ * ↑↓ 在「添加书签」按钮和书签列表的焦点环上循环（见 [stepBookmarkFocus]）。
  */
 @Composable
 fun ReaderBookmarkPanel(
@@ -112,11 +134,15 @@ fun ReaderBookmarkPanel(
     }
     val scope = rememberCoroutineScope()
     val nav = remember { PanelNav() }
+    val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
     var positioned by remember { mutableStateOf(false) }
 
-    fun moveActive(dir: Int) = nav.move(dir, 1, itemCount, { true }) {
-        scope.ensureListVisible(listState, it, dir)
+    /** 上下箭头循环：添加书签按钮 ↔ 书签列表（行内移动与首尾回绕同一环）。 */
+    fun moveFocus(forward: Boolean) {
+        val target = stepBookmarkFocus(nav.activeIdx, itemCount, forward)
+        nav.land(target)
+        if (target >= 0) scope.ensureListVisible(listState, target, if (forward) 1 else -1)
     }
 
     fun activeBookmark(): Bookmark? = nav.activeIdx?.let { all.getOrNull(it) }
@@ -170,7 +196,8 @@ fun ReaderBookmarkPanel(
                 loaded = next
                 val a = nav.activeIdx
                 nav.activeIdx = when {
-                    next.isEmpty() -> null
+                    next.isEmpty() -> BookmarkAddFocus
+                    a == BookmarkAddFocus -> BookmarkAddFocus
                     a == null -> null
                     a !in next.indices -> a.coerceIn(0, next.lastIndex)
                     else -> a
@@ -183,11 +210,14 @@ fun ReaderBookmarkPanel(
         }
     }
 
+    // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
+    LaunchedEffect(Unit) { bodyFr.requestFocus() }
     // 打开时把高亮落到当前阅读章的第一条（滚动位置已由初始下标就位）。
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
         positioned = true
-        nav.activeIdx = if (firstInChapter >= 0) firstInChapter else all.indices.firstOrNull()
+        nav.activeIdx = if (firstInChapter >= 0) firstInChapter
+        else all.indices.firstOrNull() ?: BookmarkAddFocus
         nav.releaseHold()
         bodyFr.requestFocus()
     }
@@ -198,10 +228,15 @@ fun ReaderBookmarkPanel(
             .focusRequester(bodyFr)
             .focusTarget()
             .panelKeyEvents(
-                onUp = { moveActive(-1) },
-                onDown = { moveActive(1) },
-                onEnter = { activeBookmark()?.let(onJump) },
+                onUp = { moveFocus(false) },
+                onDown = { moveFocus(true) },
+                onEnter = {
+                    if (nav.activeIdx == BookmarkAddFocus) addCurrent()
+                    else activeBookmark()?.let(onJump)
+                },
                 onEscape = onDismiss,
+                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
+                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -213,18 +248,36 @@ fun ReaderBookmarkPanel(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = { addCurrent() }, enabled = !adding) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        AppIcons.AddCircle,
-                        contentDescription = null,
-                        tint = if (adding) p.muted2 else p.text,
-                        modifier = Modifier.size(20.dp),
+            // 焦点高亮与清单行同走 rowActive；按钮本身不抢 Compose 焦点，键盘事件仍由面板容器接。
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (nav.activeIdx == BookmarkAddFocus) p.rowActive else Color.Transparent,
+                        RoundedCornerShape(8.dp),
                     )
-                    Text("添加书签", color = if (adding) p.muted2 else p.text)
+                    .panelHover(nav, BookmarkAddFocus),
+            ) {
+                TextButton(
+                    onClick = {
+                        nav.land(BookmarkAddFocus)
+                        addCurrent()
+                    },
+                    enabled = !adding,
+                    modifier = Modifier.focusProperties { canFocus = false },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            AppIcons.AddCircle,
+                            contentDescription = null,
+                            tint = if (adding) p.muted2 else p.text,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text("添加书签", color = if (adding) p.muted2 else p.text)
+                    }
                 }
             }
         }

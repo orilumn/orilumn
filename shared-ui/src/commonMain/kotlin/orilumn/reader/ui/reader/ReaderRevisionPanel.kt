@@ -59,7 +59,7 @@ import orilumn.reader.ui.theme.appPalette
  * 点行跳到该修订的起点（宿主负责原书→渲染换算）；每行左滑露出「删除」按钮，删掉的
  * 是那一条修订本身，该区间随即恢复原书文字（与笔记清单同一套手势物理）。
  *
- * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter），与目录 / 笔记同口径。
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn，空格展开 / 折叠当前章），与目录 / 笔记同口径。
  */
 @Composable
 fun ReaderRevisionPanel(
@@ -134,7 +134,14 @@ fun ReaderRevisionPanel(
     }
     val scope = rememberCoroutineScope()
     val nav = remember { PanelNav() }
+    val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
+    var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(shownRows) {
+        val target = pendingFocusScroll ?: return@LaunchedEffect
+        runCatching { listState.scrollToItem(target) }
+        pendingFocusScroll = null
+    }
     var positioned by remember { mutableStateOf(false) }
 
     fun moveActive(dir: Int) = nav.move(dir, 1, itemCount, { true }) {
@@ -150,10 +157,20 @@ fun ReaderRevisionPanel(
         }
     }
 
-    /** 展开 / 折叠一章（独立，不做手风琴）；可见行变了，高亮跟着收进界内。 */
+    /** 展开 / 折叠一章（独立，不做手风琴）；焦点跟着原行，原行被折叠时回到章标题行。 */
     fun toggleChapter(chapter: Int) {
-        collapsedChapters = toggleChapterCollapsed(collapsedChapters, chapter)
-        clampActive()
+        val before = shownRows
+        val oldActive = nav.activeIdx
+        val activeRow = oldActive?.let { before.getOrNull(it) }
+        val nextCollapsed = toggleChapterCollapsed(collapsedChapters, chapter)
+        val after = collapsePanelRows(rows, nextCollapsed)
+        collapsedChapters = nextCollapsed
+        val nextActive = chapterToggleFocusIndex(before, after, oldActive, chapter)
+        nav.activeIdx = nextActive
+        // 焦点行下标变了（当前项被折叠隐藏回到章标题，或行号移位）时，等新表重排后滚进视口。
+        if (nextActive != null && (activeRow == null || after.none { it === activeRow } || nextActive != oldActive)) {
+            pendingFocusScroll = nextActive
+        }
     }
 
     /**
@@ -181,6 +198,8 @@ fun ReaderRevisionPanel(
         }
     }
 
+    // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
+    LaunchedEffect(Unit) { bodyFr.requestFocus() }
     // 打开时把高亮落到当前阅读章的第一条修改（滚动位置已由初始下标就位，与笔记清单同口径）。
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
@@ -207,6 +226,15 @@ fun ReaderRevisionPanel(
                     }
                 },
                 onEscape = onDismiss,
+                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
+                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onSpace = {
+                    // 章标题上按空格折叠/展开本卷；章内条目上按空格折叠所在章，
+                    // 当前条目被隐藏，焦点回到它的父项目（章标题行）。
+                    // 空格属于键盘导航：持有高亮，避免静止光标下的悬停抢走焦点。
+                    nav.kbHold = true
+                    nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
+                },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },

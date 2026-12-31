@@ -67,6 +67,27 @@ class PanelChapterCollapseTest {
     }
 
     @Test
+    fun chapterToggleFocusFollowsRowAndFallsBackToParentHeader() {
+        val rows = buildAnnotationRows(
+            listOf(ann(0, 1), ann(0, 3, id = 2), ann(1, 5, id = 3)),
+            emptyMap(),
+        )
+        val before = collapsePanelRows(rows, setOf(1))
+        // 折叠第 0 章：焦点在它的章节条目上 → 回到第 0 章标题行（父项目）。
+        val afterCollapse0 = collapsePanelRows(rows, setOf(0, 1))
+        assertEquals(0, chapterToggleFocusIndex(before, afterCollapse0, activeIdx = 1, collapsedChapter = 0))
+        // 折叠上方章时，下面另一章的条目仍可见 → 跟着原行到新下标（不只是原下标）。
+        val beforeTwo = collapsePanelRows(rows, emptySet())
+        val afterCollapse0Only = collapsePanelRows(rows, setOf(0))
+        // beforeTwo: h0(0), i0a(1), i0b(2), h1(3), i1(4)；i1=4 -> after: h0(0), h1(1), i1(2)
+        assertEquals(2, chapterToggleFocusIndex(beforeTwo, afterCollapse0Only, activeIdx = 4, collapsedChapter = 0))
+        // 展开上方章：下面的当前行下标往后顺延。
+        assertEquals(4, chapterToggleFocusIndex(afterCollapse0Only, beforeTwo, activeIdx = 2, collapsedChapter = 0))
+        // 没有高亮 → 仍为 null。
+        assertEquals(null, chapterToggleFocusIndex(before, afterCollapse0, activeIdx = null, collapsedChapter = 0))
+    }
+
+    @Test
     fun revisionRowsGroupByChapterWithContentOnly() {
         val revisions = listOf(rev(1, 5), rev(1, 9, id = 2), rev(3, 1, id = 3))
         val rows = buildRevisionRows(revisions, mapOf(1 to "第二章"))

@@ -308,6 +308,63 @@ class ReaderTocMathTest {
     }
 
     @Test
+    fun tocSpaceTargetsParentOrTogglesRoot() {
+        val rows = flattenToc(chapterToc())
+        val visible = tocVisibleRows(rows, emptySet())
+        // 顶层目录项：空格折叠/展开自己。
+        assertEquals(0, tocSpaceToggleIndex(rows, visible, 0)) // c1
+        assertEquals(3, tocSpaceToggleIndex(rows, visible, 3)) // c2
+        // 任一子项（无论有没有自己的子项）：空格折叠父目录，焦点回到父项目。
+        assertEquals(0, tocSpaceToggleIndex(rows, visible, 1)) // c1.1 → c1
+        assertEquals(0, tocSpaceToggleIndex(rows, visible, 2)) // c1.2 → c1
+        assertEquals(3, tocSpaceToggleIndex(rows, visible, 4)) // c2.1 → c2
+        // 顶层叶子没有父目录：不动作。
+        assertEquals(null, tocSpaceToggleIndex(rows, visible, 5)) // c3
+        assertEquals(null, tocSpaceToggleIndex(rows, visible, 99))
+
+        val nested = flattenToc(
+            listOf(node("卷", 0, children = listOf(node("章", 0, children = listOf(node("节", 0)))))),
+        )
+        val nestedVisible = tocVisibleRows(nested, emptySet())
+        // 卷(0) 顶层→自己；章(1) → 卷(0)；节(2) → 章(1)。
+        assertEquals(0, tocSpaceToggleIndex(nested, nestedVisible, 0))
+        assertEquals(0, tocSpaceToggleIndex(nested, nestedVisible, 1))
+        assertEquals(1, tocSpaceToggleIndex(nested, nestedVisible, 2))
+    }
+
+    @Test
+    fun tocFocusAfterCollapseReturnsToNearestVisibleParent() {
+        val rows = flattenToc(chapterToc())
+        // 全部展开：flat 行 0..5，可见下标同值。焦点在 c1.2（flat 2）。
+        val allExpanded = tocVisibleRows(rows, emptySet())
+        val afterCollapseC1 = tocVisibleRows(rows, setOf(0))
+        assertEquals(listOf(0, 3, 4, 5), afterCollapseC1)
+        // 折叠 c1 把当前项 c1.2 藏起来 → 焦点回到它的父项目 c1（新可见下标 0）。
+        assertEquals(0, tocFocusAfterToggle(rows, allExpanded, afterCollapseC1, activeVisibleIdx = 2))
+        // 折叠上方章但当前项仍可见 → 跟着原项到新下标（c3 flat 5：原下 5 → 新下 3）。
+        assertEquals(3, tocFocusAfterToggle(rows, allExpanded, afterCollapseC1, activeVisibleIdx = 5))
+        // 展开 c1（当前项 c3 在下方）→ 下标顺延回 5。
+        assertEquals(5, tocFocusAfterToggle(rows, afterCollapseC1, allExpanded, activeVisibleIdx = 3))
+        // 折叠包含当前项的更外层节点时，沿父链找最近的可见祖先（嵌套多级）。
+        val nested = flattenToc(
+            listOf(
+                node("root", 0, children = listOf(
+                    node("branch", 0, children = listOf(node("leaf", 0))),
+                )),
+            )
+        )
+        val nestedVisible = tocVisibleRows(nested, emptySet())
+        val nestedCollapsed = tocVisibleRows(nested, setOf(0))
+        assertEquals(listOf(0), nestedCollapsed)
+        // 焦点在 leaf（flat 2）→ 回到可见的 root（flat 0），不是被藏起来的 branch。
+        assertEquals(0, tocFocusAfterToggle(nested, nestedVisible, nestedCollapsed, activeVisibleIdx = 2))
+        // 手风琴折叠别的顶层时，当前项所属顶层收起 → 回到那个顶层而不是新展开的章。
+        val accordion = tocVisibleRows(rows, setOf(0))
+        assertEquals(0, tocFocusAfterToggle(rows, allExpanded, accordion, activeVisibleIdx = 2))
+        assertEquals(null, tocFocusAfterToggle(rows, allExpanded, accordion, activeVisibleIdx = null))
+    }
+
+    @Test
     fun toggleAccordionOnTopLevel() {
         val rows = flattenToc(chapterToc())
         var collapsed = initialTocCollapsed(rows, 2) // {3}

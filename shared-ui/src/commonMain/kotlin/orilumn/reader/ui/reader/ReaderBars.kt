@@ -109,11 +109,24 @@ fun ReaderBars(
     showRevision: Boolean = true,
     showReview: Boolean = true,
     showNight: Boolean = true,
+    /** 键盘空间焦点：当前高亮的栏按钮下标（与 [ReaderMath.barControls] 同序），null = 未进入栏导航。 */
+    focusIndex: Int? = null,
     /** 顶/底栏实测高度回抛（px）：阅读面据此把栏区落点的手势让给栏，不进翻页层。默认空实现。 */
     onTopBarSize: (androidx.compose.ui.unit.IntSize) -> Unit = {},
     onBottomBarSize: (androidx.compose.ui.unit.IntSize) -> Unit = {},
 ) {
     val p = appPalette()
+    val controls = ReaderMath.barControls(
+        showBookmark = showBookmark,
+        showNote = showNote,
+        showRevision = showRevision,
+        showReview = showReview,
+        showNight = showNight,
+        hasRevision = onRevision != null,
+        hasReview = onReview != null,
+    )
+    val focused = focusIndex?.let { controls.getOrNull(it) }
+    fun isFocused(control: ReaderMath.BarControl) = focused == control
     val touchSlopPx = LocalViewConfiguration.current.touchSlop
     val currentOnTapOutside by rememberUpdatedState(onTapOutside)
     // 拖动中的位置（松手后先保留，等外部进度追上来再交还）：右端数字/页码实时跟手。
@@ -176,7 +189,7 @@ fun ReaderBars(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BackChip(onClick = onBack)
+                        BackChip(onClick = onBack, focused = isFocused(ReaderMath.BarControl.Back))
                         Text(
                             text = bookTitle, color = p.barFg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
@@ -208,7 +221,7 @@ fun ReaderBars(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BarTextBtn("上一章", onPrev)
+                    BarTextBtn("上一章", onPrev, focused = isFocused(ReaderMath.BarControl.PrevChapter))
                     // 拖动中显示手指位置；松手后与圆点同口径：等外部进度追到附近再交还。
                     val shown = seekPreview?.takeIf { abs(it - fraction) > 0.02f } ?: fraction
                     ThinSlider(
@@ -228,7 +241,7 @@ fun ReaderBars(
                         textAlign = TextAlign.End,
                         modifier = Modifier.widthIn(min = 42.dp),
                     )
-                    BarTextBtn("下一章", onNext)
+                    BarTextBtn("下一章", onNext, focused = isFocused(ReaderMath.BarControl.NextChapter))
                 }
                 Row(
                     modifier = Modifier
@@ -236,15 +249,19 @@ fun ReaderBars(
                         .padding(top = 2.dp, bottom = 8.dp),
                     horizontalArrangement = Arrangement.SpaceAround,
                 ) {
-                    BarTool(BarIcons.Menu, "目录", onToc)
+                    BarTool(BarIcons.Menu, "目录", onToc, focused = isFocused(ReaderMath.BarControl.Toc))
                     // 书签 / 笔记 / 修订 / 审阅 / 夜间：读者可在设置 → 工具栏里逐个收起。
-                    if (showBookmark) BarTool(BarIcons.Bookmark, "书签", onBookmark)
-                    if (showNote) BarTool(BarIcons.Note, "笔记", onNote)
+                    if (showBookmark) BarTool(BarIcons.Bookmark, "书签", onBookmark, focused = isFocused(ReaderMath.BarControl.Bookmark))
+                    if (showNote) BarTool(BarIcons.Note, "笔记", onNote, focused = isFocused(ReaderMath.BarControl.Note))
                     // 修订紧挨笔记（两者同属「记录」），审阅再往右：点开才有改动痕迹。
-                    if (showRevision) onRevision?.let { BarTool(BarIcons.Edit, "修订", it) }
-                    if (showReview) onReview?.let { BarTool(BarIcons.Review, "审阅", it, active = reviewActive) }
-                    if (showNight) BarTool(BarIcons.Moon, "夜间", onNight, active = nightActive)
-                    BarTool(BarIcons.Gear, "设置", onSettings)
+                    if (showRevision) onRevision?.let {
+                        BarTool(BarIcons.Edit, "修订", it, focused = isFocused(ReaderMath.BarControl.Revision))
+                    }
+                    if (showReview) onReview?.let {
+                        BarTool(BarIcons.Review, "审阅", it, active = reviewActive, focused = isFocused(ReaderMath.BarControl.Review))
+                    }
+                    if (showNight) BarTool(BarIcons.Moon, "夜间", onNight, active = nightActive, focused = isFocused(ReaderMath.BarControl.Night))
+                    BarTool(BarIcons.Gear, "设置", onSettings, focused = isFocused(ReaderMath.BarControl.Settings))
                 }
                 // 让位放在深灰底之内：底继续铺到屏幕最底（导航栏透明时与它连成一片），
                 // 只把内容整体抬到导航栏上沿之上，避免被系统返回/主页/最近任务键盖住。
@@ -256,16 +273,17 @@ fun ReaderBars(
 
 /** 顶栏返回键：左侧用项目目录的左箭头图标，描边圆角，按下变灰。默认文案「书架」，去向后不是书架的调用方自带 label。 */
 @Composable
-fun BackChip(label: String = "书架", onClick: () -> Unit) {
+fun BackChip(label: String = "书架", focused: Boolean = false, onClick: () -> Unit) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(6.dp)
     Row(
         modifier = Modifier
             .padding(end = 12.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .border(1.dp, p.barFg.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-            .background(if (pressed) p.pressed else Color.Transparent)
+            .clip(shape)
+            .border(if (focused) 1.5.dp else 1.dp, if (focused) p.accent else p.barFg.copy(alpha = 0.35f), shape)
+            .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -284,15 +302,17 @@ fun BackChip(label: String = "书架", onClick: () -> Unit) {
 
 /** 底栏 "上一章/下一章" 纯文字按钮。 */
 @Composable
-private fun BarTextBtn(label: String, onClick: () -> Unit) {
+private fun BarTextBtn(label: String, onClick: () -> Unit, focused: Boolean = false) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(6.dp)
     Text(
         text = label, color = p.barFg, fontSize = 12.sp,
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (pressed) p.pressed else Color.Transparent)
+            .clip(shape)
+            .then(if (focused) Modifier.border(1.dp, p.accent, shape) else Modifier)
+            .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -305,15 +325,23 @@ private fun BarTextBtn(label: String, onClick: () -> Unit) {
  * 一排按钮因此列高一致，图标墨迹中心与文字基线都落在同一条线上，与平台字体无关。
  */
 @Composable
-private fun BarTool(icon: ImageVector, label: String, onClick: () -> Unit, active: Boolean = false) {
+private fun BarTool(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    active: Boolean = false,
+    focused: Boolean = false,
+) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val iconColor = if (active) p.accent else p.barFg
+    val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (pressed) p.pressed else Color.Transparent)
+            .clip(shape)
+            .then(if (focused) Modifier.border(1.dp, p.accent, shape) else Modifier)
+            .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),

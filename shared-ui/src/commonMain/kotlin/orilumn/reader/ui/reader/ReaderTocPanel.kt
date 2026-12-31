@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +46,7 @@ import orilumn.reader.ui.theme.appPalette
  * 与标注清单共用遮罩 + 滑入动画 + 顶部两页控件（D-23）。
  *
  * 列出书本层级（缩进/当前项金字/逐节点折叠展开），选中经 [onSelect] 跳转；
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn，空格展开 / 折叠当前目录项）；
  * 返回键不在 commonMain 承载（桌面无返回键，平板由 `ReaderActivity` 接）。
  */
 @Composable
@@ -73,7 +75,9 @@ fun ReaderTocBody(
     // scheme 保留在签名里兼容调用方；目录配色只跟界面外壳主题。
     val p = readerPanelPalette(appPalette().dark)
         .let { if (hasKeyboard) it else it.copy(rowActive = Color.Transparent) }
-    val rows = remember(toc) { flattenToc(toc) }
+    // 按键回调可能沿用较早组合的闭包；行表与可见行用 rememberUpdatedState 包一层，
+    // 回调每次读取 .value 都是当前折叠状态对应的表。
+    val rows by rememberUpdatedState(remember(toc) { flattenToc(toc) })
     // 目录项1（用户层）：打开定位到当前阅读位置对应的目录项（章内优先最末命中的子标题）。
     val targetRow = remember(rows, currentChapter, currentFragments) {
         resolveTocCurrentRow(rows, currentChapter, currentFragments)
@@ -90,18 +94,9 @@ fun ReaderTocBody(
     // 这里不做任何估算；还没轮到的章留白。
     val pageRev = pageNumberRevision()
     val itemStarts = remember(rows, pageRev) { tocItemStartPages() }
-    fun isVisible(rowIndex: Int): Boolean {
-        var a = rows[rowIndex].parentIndex
-        while (a >= 0) {
-            if (a in collapsed) return false
-            a = rows[a].parentIndex
-        }
-        return true
-    }
-
     // 列表只装当前可见的行（其余章首帧已折叠）。初始索引必须用**可见下标**：
     // 用扁平行号会让 LazyColumn 仍去数前面几百个被隐藏的槽位，白等一场测量。
-    val visibleRows = remember(rows, collapsed) { rows.indices.filter(::isVisible) }
+    val visibleRows by rememberUpdatedState(remember(rows, collapsed) { tocVisibleRows(rows, collapsed) })
     val targetVisible = visibleRows.indexOf(targetRow)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (targetVisible - 2).coerceAtLeast(0),
@@ -111,16 +106,39 @@ fun ReaderTocBody(
     // 与设置共用同一套面板导航状态机（PanelNav）：activeIdx 共享高亮，kbHold 仲裁悬停。
     // 列表里都是可见行，导航直接用可见下标；移动/跟随滚动/悬停认领全部走共享实现。
     val nav = remember { PanelNav() }
+    val pageThrottle = remember { PanelPageThrottle() }
+    var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(visibleRows) {
+        val target = pendingFocusScroll ?: return@LaunchedEffect
+        runCatching { listState.scrollToItem(target) }
+        pendingFocusScroll = null
+    }
     fun moveActive(dir: Int) = nav.move(dir, 1, visibleRows.size, { true }) {
         scope.ensureListVisible(listState, it, dir)
     }
-    fun clampActive() {
-        val a = nav.activeIdx ?: return
-        if (a !in visibleRows.indices) {
-            nav.activeIdx = PanelNav.resolve(a, 1, 1, visibleRows.size, { true })
-                ?: PanelNav.resolve(a, -1, 1, visibleRows.size, { true })
-                ?: visibleRows.indices.firstOrNull()
-        }
+    /** 展开 / 折叠当前可见行（仅对含子项的目录项生效）；点三角与空格共用。 */
+    fun toggleVisibleRow(i: Int) {
+        val rowIndex = visibleRows.getOrNull(i) ?: return
+        val row = rows[rowIndex]
+        if (row.item.children.isEmpty()) return
+        val beforeVisible = visibleRows
+        val oldActive = nav.activeIdx
+        // 目录项2（用户层）：顶层展开手风琴式折叠其余章。
+        userToggled = true
+        val nextCollapsed = toggleTocCollapsed(collapsed, rows, row.idx)
+        val nextVisible = tocVisibleRows(rows, nextCollapsed)
+        val activeHidden = oldActive?.let { beforeVisible.getOrNull(it) }?.let { it !in nextVisible } == true
+        collapsed = nextCollapsed
+        val nextActive = tocFocusAfterToggle(rows, beforeVisible, nextVisible, oldActive)
+        nav.activeIdx = nextActive
+        // 焦点行下标变了（当前项被隐藏回到父项目，或手风琴折叠别的卷让行号移位）时，
+        // 等新表重排后把它滚进视口；不能拿折叠前的 layoutInfo 判断。
+        if (nextActive != null && (activeHidden || nextActive != oldActive)) pendingFocusScroll = nextActive
+    }
+    /** 空格：有父级目录时折叠父级（焦点回到父项目）；顶层目录项折叠/展开自己。 */
+    fun spaceVisibleRow(i: Int) {
+        val target = tocSpaceToggleIndex(rows, visibleRows, i) ?: return
+        toggleVisibleRow(target)
     }
 
     // 焦点落列表体只做按键捕获：移动是纯状态驱动（activeIdx），不需要焦点几何。
@@ -150,6 +168,17 @@ fun ReaderTocBody(
                         ?.let { onSelect(rows[visibleRows[it]].item) }
                 },
                 onEscape = onDismiss,
+                onPgUp = {
+                    scope.pagePanelList(listState, nav, visibleRows.size, -1, pageThrottle)
+                },
+                onPgDn = {
+                    scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
+                },
+                onSpace = {
+                    // 空格属于键盘导航：持有高亮，避免光标静止时悬停把焦点认领到别的行。
+                    nav.kbHold = true
+                    nav.activeIdx?.let(::spaceVisibleRow)
+                },
             )
             // 点按消费（不抢焦点）：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -178,12 +207,7 @@ fun ReaderTocBody(
                             pageNumber = pageNo,
                             hasChildren = row.item.children.isNotEmpty(),
                             expanded = row.idx !in collapsed,
-                            onToggle = {
-                                // 目录项2（用户层）：顶层展开手风琴式折叠其余章。
-                                userToggled = true
-                                collapsed = toggleTocCollapsed(collapsed, rows, row.idx)
-                                clampActive()
-                            },
+                            onToggle = { toggleVisibleRow(i) },
                             onSelect = { onSelect(row.item) },
                             nav = nav,
                             index = i,
@@ -264,6 +288,64 @@ fun resolveTocCurrentRow(
     if (nearestIndex == Int.MIN_VALUE) return -1
     val atNearest = rows.indices.filter { rows[it].item.index == nearestIndex }
     return atNearest.lastOrNull { rows[it].item.fragment == null } ?: atNearest.first()
+}
+
+/** 一行目录项在当前折叠状态下是否可见（祖先链上没有折叠节点）。 */
+internal fun tocRowVisible(rows: List<TocRowData>, collapsed: Set<Int>, rowIndex: Int): Boolean {
+    if (rowIndex !in rows.indices) return false
+    var a = rows[rowIndex].parentIndex
+    while (a >= 0) {
+        if (a in collapsed) return false
+        a = rows[a].parentIndex
+    }
+    return true
+}
+
+/** 当前折叠状态下的可见行（值为扁平行号，顺序即文档序）。 */
+internal fun tocVisibleRows(rows: List<TocRowData>, collapsed: Set<Int>): List<Int> =
+    rows.indices.filter { tocRowVisible(rows, collapsed, it) }
+
+/**
+ * 空格键在目录当前可见行上的折叠目标（可见下标，纯逻辑）：
+ * - 当前项挂在父目录下 → 折叠父目录（折叠后当前项隐藏，焦点回到父项目）；
+ * - 当前项是顶层目录且含子项 → 折叠/展开它自己；
+ * - 顶层叶子 / 非法下标 → 无动作。
+ */
+internal fun tocSpaceToggleIndex(
+    rows: List<TocRowData>,
+    visibleRows: List<Int>,
+    activeVisibleIdx: Int,
+): Int? {
+    val flat = visibleRows.getOrNull(activeVisibleIdx) ?: return null
+    val row = rows.getOrNull(flat) ?: return null
+    if (row.parentIndex >= 0) {
+        return visibleRows.indexOf(row.parentIndex).takeIf { it >= 0 }
+    }
+    return if (row.item.children.isNotEmpty()) activeVisibleIdx else null
+}
+
+/**
+ * 目录折叠/展开后的焦点下标（用户层·共享纯逻辑）：
+ * - 原高亮行仍可见 → 跟着原目录项到新可见表里的下标；
+ * - 原高亮行被折叠隐藏 → 沿父链回到最近的仍可见祖先目录项（当前项的父项目）；
+ * - 原来没有高亮 → 保持 null。
+ */
+internal fun tocFocusAfterToggle(
+    rows: List<TocRowData>,
+    beforeVisible: List<Int>,
+    afterVisible: List<Int>,
+    activeVisibleIdx: Int?,
+): Int? {
+    if (activeVisibleIdx == null) return null
+    val activeRow = beforeVisible.getOrNull(activeVisibleIdx) ?: return null
+    afterVisible.indexOf(activeRow).let { if (it >= 0) return it }
+    val visible = afterVisible.toHashSet()
+    var p = rows.getOrNull(activeRow)?.parentIndex ?: -1
+    while (p >= 0) {
+        if (p in visible) return afterVisible.indexOf(p)
+        p = rows.getOrNull(p)?.parentIndex ?: -1
+    }
+    return if (afterVisible.isEmpty()) null else activeVisibleIdx.coerceIn(0, afterVisible.lastIndex)
 }
 
 /**

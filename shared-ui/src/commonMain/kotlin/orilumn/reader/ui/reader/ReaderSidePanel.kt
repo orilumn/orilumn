@@ -11,6 +11,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,6 +28,14 @@ import orilumn.reader.ui.theme.appPalette
  * 页内切换不关面板；当前页由平台壳记忆（会话内）。
  */
 enum class ReaderPanelPage { Toc, Bookmarks, Annotations, Revisions }
+
+/** 侧边抽屉四页页签循环：Tab 向后、Shift+Tab 向前，首尾回绕。 */
+fun cyclePanelPage(current: ReaderPanelPage, forward: Boolean): ReaderPanelPage {
+    val pages = ReaderPanelPage.entries
+    val index = pages.indexOf(current).let { if (it >= 0) it else 0 }
+    val step = if (forward) 1 else -1
+    return pages[(index + step + pages.size) % pages.size]
+}
 
 /**
  * 阅读侧边抽屉（用户层·共享 UI）：目录、书签、笔记与修订清单共用右侧设置面板的抽屉外壳，
@@ -49,6 +63,13 @@ fun ReaderSidePanel(
         dividerColor = p.borderSoft,
         scrimDarkBackground = scheme == "night",
         drawerFromStart = true,
+        drawerModifier = Modifier.onPreviewKeyEvent { event ->
+            if (!visible || event.type != KeyEventType.KeyDown || event.key != Key.Tab) {
+                return@onPreviewKeyEvent false
+            }
+            onPageChange(cyclePanelPage(page, forward = !event.isShiftPressed))
+            true
+        },
         header = {
             Row(
                 modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),

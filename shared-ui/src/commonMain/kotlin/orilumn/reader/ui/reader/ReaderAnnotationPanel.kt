@@ -75,7 +75,7 @@ import orilumn.reader.ui.theme.appPalette
  * 隐藏；只有有笔记的章才出标题行。
  * 摘录按标注本来的颜色与线型直接画在字上（与正文同口径），不另加类别图标。
  *
- * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter）；页签切换先只做点按（D-23 §9）。
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter）；侧边抽屉四页页签由 Tab / Shift+Tab 循环切换。
  */
 @Composable
 fun ReaderAnnotationPanel(
@@ -156,6 +156,8 @@ fun ReaderAnnotationPanel(
         clampActive()
     }
 
+    // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
+    LaunchedEffect(Unit) { bodyFr.requestFocus() }
     // 打开时滚到当前阅读章的第一条笔记（与目录「定位当前章」同口径）；切换筛选时重新定位一次，
     // 之后删一条引起的列表变化不再把滚动位置拽回来。
     LaunchedEffect(loaded, filter) {

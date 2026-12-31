@@ -132,6 +132,18 @@ class ReaderLogicTest {
     }
 
     @Test
+    fun cyclePanelPage_wrapsAcrossTabs() {
+        assertEquals(ReaderPanelPage.Bookmarks, cyclePanelPage(ReaderPanelPage.Toc, forward = true))
+        assertEquals(ReaderPanelPage.Annotations, cyclePanelPage(ReaderPanelPage.Bookmarks, forward = true))
+        assertEquals(ReaderPanelPage.Revisions, cyclePanelPage(ReaderPanelPage.Annotations, forward = true))
+        assertEquals(ReaderPanelPage.Toc, cyclePanelPage(ReaderPanelPage.Revisions, forward = true))
+        assertEquals(ReaderPanelPage.Revisions, cyclePanelPage(ReaderPanelPage.Toc, forward = false))
+        assertEquals(ReaderPanelPage.Toc, cyclePanelPage(ReaderPanelPage.Bookmarks, forward = false))
+        assertEquals(ReaderPanelPage.Bookmarks, cyclePanelPage(ReaderPanelPage.Annotations, forward = false))
+        assertEquals(ReaderPanelPage.Annotations, cyclePanelPage(ReaderPanelPage.Revisions, forward = false))
+    }
+
+    @Test
     fun keyAction_mapsVerticalArrowsPageKeysAndSpace() {
         // 桌面翻页习惯：上/PageUp 上一页，下/PageDown/空格下一页。
         assertEquals(

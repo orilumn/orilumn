@@ -102,6 +102,14 @@ interface ReaderHost {
     /** 打开书籍并定位起始页（自动续读/首页），失败返回 null。 */
     suspend fun open(): ReaderPos?
 
+    /**
+     * 开书并在**首排落位前**回调一次落位章号（已读回存档、导入批注之后）。
+     *
+     * 阅读面借这个回调装入该章标注、并把批注嵌入表推给引擎，首排就带批注（不先排一张
+     * 无批注页再 RELAYOUT 重排）；默认实现忽略回调，直接走 [open]。
+     */
+    suspend fun openPrepared(beforeLocate: suspend (chapter: Int) -> Unit): ReaderPos? = open()
+
     /** 相邻页翻页：跨章并跳过空白短章；到边界返回 null。direction 语义同 [ReaderMath.flipDirection]。 */
     suspend fun adjacent(pos: ReaderPos, direction: Int): ReaderPos?
 

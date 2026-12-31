@@ -17,6 +17,8 @@ class SnapshotReaderHost(
     private val onNavigated: (ReaderPos) -> Unit = {},
 ) : ReaderHost by delegate {
     override suspend fun open(): ReaderPos? = delegate.open()?.also { onNavigated(it); onPos(it) }
+    override suspend fun openPrepared(beforeLocate: suspend (chapter: Int) -> Unit): ReaderPos? =
+        delegate.openPrepared(beforeLocate)?.also { onNavigated(it); onPos(it) }
     override suspend fun adjacent(pos: ReaderPos, direction: Int): ReaderPos? =
         delegate.adjacent(pos, direction)?.also { onNavigated(it); onPos(it) }
     override suspend fun neighborChapterStart(chapter: Int, direction: Int): ReaderPos? =

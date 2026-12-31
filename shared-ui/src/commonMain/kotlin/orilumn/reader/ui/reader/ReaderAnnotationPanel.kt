@@ -237,8 +237,9 @@ fun ReaderAnnotationPanel(
                 onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
                 onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
                 onSpace = {
-                    (nav.activeIdx?.let { shownRows.getOrNull(it) } as? AnnotationPanelRow.Header)
-                        ?.let { toggleChapter(it.chapter) }
+                    // 章标题上按空格折叠/展开本卷；章内条目上按空格折叠所在章，
+                    // 当前条目被隐藏，焦点回到它的父项目（章标题行）。
+                    nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
                 },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。

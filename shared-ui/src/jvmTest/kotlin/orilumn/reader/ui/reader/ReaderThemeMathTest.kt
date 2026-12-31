@@ -308,6 +308,22 @@ class ReaderTocMathTest {
     }
 
     @Test
+    fun tocSpaceTogglesSelfOrParentsLeaf() {
+        val rows = flattenToc(chapterToc())
+        val visible = tocVisibleRows(rows, emptySet())
+        // 有子项的目录项：空格折叠/展开自己。
+        assertEquals(0, tocSpaceToggleIndex(rows, visible, 0)) // c1
+        assertEquals(3, tocSpaceToggleIndex(rows, visible, 3)) // c2
+        // 叶子子项：空格折叠父目录（当前项被隐藏，焦点回到父项目）。
+        assertEquals(0, tocSpaceToggleIndex(rows, visible, 1)) // c1.1 → c1
+        assertEquals(0, tocSpaceToggleIndex(rows, visible, 2)) // c1.2 → c1
+        assertEquals(3, tocSpaceToggleIndex(rows, visible, 4)) // c2.1 → c2
+        // 顶层叶子没有父目录：不动作。
+        assertEquals(null, tocSpaceToggleIndex(rows, visible, 5)) // c3
+        assertEquals(null, tocSpaceToggleIndex(rows, visible, 99))
+    }
+
+    @Test
     fun tocFocusAfterCollapseReturnsToNearestVisibleParent() {
         val rows = flattenToc(chapterToc())
         // 全部展开：flat 行 0..5，可见下标同值。焦点在 c1.2（flat 2）。

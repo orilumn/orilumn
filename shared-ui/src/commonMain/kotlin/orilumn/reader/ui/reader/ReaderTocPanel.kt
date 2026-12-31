@@ -124,6 +124,11 @@ fun ReaderTocBody(
         // 当前项被折叠隐藏、焦点回到祖先目录项时，保证它在视口内可见。
         if (activeHidden) nav.activeIdx?.let { scope.ensureListVisible(listState, it, -1) }
     }
+    /** 空格：有子项的目录项折叠/展开自己；叶子项则折叠其父目录并把焦点回到父项目。 */
+    fun spaceVisibleRow(i: Int) {
+        val target = tocSpaceToggleIndex(rows, visibleRows, i) ?: return
+        toggleVisibleRow(target)
+    }
 
     // 焦点落列表体只做按键捕获：移动是纯状态驱动（activeIdx），不需要焦点几何。
     // 列表体随抽屉打开而组合、随退场动画结束而卸载，所以打开时的初始化就是 LaunchedEffect(Unit)。
@@ -158,7 +163,7 @@ fun ReaderTocBody(
                 onPgDn = {
                     scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
                 },
-                onSpace = { nav.activeIdx?.let(::toggleVisibleRow) },
+                onSpace = { nav.activeIdx?.let(::spaceVisibleRow) },
             )
             // 点按消费（不抢焦点）：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -284,6 +289,24 @@ internal fun tocRowVisible(rows: List<TocRowData>, collapsed: Set<Int>, rowIndex
 /** 当前折叠状态下的可见行（值为扁平行号，顺序即文档序）。 */
 internal fun tocVisibleRows(rows: List<TocRowData>, collapsed: Set<Int>): List<Int> =
     rows.indices.filter { tocRowVisible(rows, collapsed, it) }
+
+/**
+ * 空格键在目录当前可见行上的折叠目标（可见下标，纯逻辑）：
+ * - 当前项含子项 → 折叠/展开它自己；
+ * - 当前项是叶子且挂在父目录下 → 折叠父目录（折叠后焦点沿父链回到父项目）；
+ * - 顶层叶子 / 非法下标 → 无动作。
+ */
+internal fun tocSpaceToggleIndex(
+    rows: List<TocRowData>,
+    visibleRows: List<Int>,
+    activeVisibleIdx: Int,
+): Int? {
+    val flat = visibleRows.getOrNull(activeVisibleIdx) ?: return null
+    val row = rows.getOrNull(flat) ?: return null
+    if (row.item.children.isNotEmpty()) return activeVisibleIdx
+    if (row.parentIndex < 0) return null
+    return visibleRows.indexOf(row.parentIndex).takeIf { it >= 0 }
+}
 
 /**
  * 目录折叠/展开后的焦点下标（用户层·共享纯逻辑）：

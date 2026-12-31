@@ -971,12 +971,32 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     // ─────────────────────────────────────────────────────────────────
 
     /**
-     * 选区上的行内结构（渲染空间，相对选区起点）：正文修改卡回显标记文字、提交时补回属性用。
+     * 选区上的行内结构（**展示空间**，相对选区起点）：正文修改卡回显标记文字、提交时补回属性用。
      *
      * 审阅视图也能取：那里的叶子（`structureCache`）就是审阅空间的，区间与 `textOf` 同尺；
+     * 展示空间比它多一层嵌入批注字符，先按插入表剥离再查结构，返回的相对偏移也换回展示尺。
      * 卡片那侧再按 ¶ 痕迹把偏移剥成读者读的文字（`ReviewBreakText`）。
      */
     fun textEditSpans(chapter: Int, start: Int, endExclusive: Int): List<InlineMarkup.StyleSpan>? {
+        val display = noteDisplayMap(chapter) ?: return currentTextEditSpans(chapter, start, endExclusive)
+        val from = display.toRender(start)
+        val to = display.toRender(endExclusive)
+        val spans = currentTextEditSpans(chapter, from, to) ?: return null
+        if (spans.isEmpty() || to <= from) return emptyList()
+        val base = display.toDisplayStart(from)
+        return spans.mapNotNull { sp ->
+            val s = display.toDisplayStart(from + sp.start) - base
+            val e = display.toDisplay(from + sp.endExclusive) - base
+            if (e > s) InlineMarkup.StyleSpan(s, e, sp.sig) else null
+        }
+    }
+
+    /** [textEditSpans] 的当前文字空间内核（渲染空间 / 审阅空间，不含嵌入批注字符）。 */
+    private fun currentTextEditSpans(
+        chapter: Int,
+        start: Int,
+        endExclusive: Int,
+    ): List<InlineMarkup.StyleSpan>? {
         val unit = unitAt(chapter) ?: return null
         val bc = layouter as? BoxChapterLayouter ?: return null
         val contentW = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
@@ -1031,9 +1051,13 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             )
             return scope
         }
+        // 读者拖到的区间是展示空间；行级对照的 overlay 长度是审阅空间（不含嵌入批注）。
+        val display = noteDisplayMap(chapter)
+        val reviewStart = display?.toRender(start) ?: start
+        val reviewEnd = display?.toRender(endExclusive) ?: endExclusive
         val tableStart = map.reviewInterval(r).first
-        val s = start - tableStart
-        val e = endExclusive - tableStart
+        val s = reviewStart - tableStart
+        val e = reviewEnd - tableStart
         if (s < 0 || s >= e || e > plan.overlay.length) return null
         var at = 0
         var first = -1
@@ -1091,17 +1115,20 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         unit.chapterText() ?: return null
         val ends = unit.chapterTextBlockEnds() ?: return null
         if (ends.isEmpty()) return null
+        // 章文本投影与块尾是展示空间；修订区间还在原书空间，先按修订 + 批注插入表换过来。
+        val shown = renderedRange(chapter, r.charStart, r.charEnd)
+        val shownEnd = shown.last + 1
         val bounds = ArrayList<IntRange>(8)
-        var from = r.charStart
+        var from = shown.first
         for (end in ends) {
             if (end <= from) continue
-            if (from >= r.charEnd) break
-            val e = minOf(end, r.charEnd)
+            if (from >= shownEnd) break
+            val e = minOf(end, shownEnd)
             if (e > from) bounds += from until e
             from = e
         }
-        if (from != r.charEnd || bounds.isEmpty()) return null
-        val to = minOf(endExclusive, r.charEnd)
+        if (from != shownEnd || bounds.isEmpty()) return null
+        val to = minOf(endExclusive, shownEnd)
         var first = -1
         var last = -1
         for ((i, b) in bounds.withIndex()) {
@@ -1209,36 +1236,61 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     fun textEditBlocks(chapter: Int, start: Int, endExclusive: Int): List<TextEditBlock>? {
         val unit = unitAt(chapter) ?: return null
         val bc = layouter as? BoxChapterLayouter ?: return null
-        return runCatching {
+        val display = noteDisplayMap(chapter)
+        val rawEnds = unit.chapterTextBlockEnds()
+        val renderEnds = if (display == null) {
+            rawEnds
+        } else {
+            rawEnds?.let { ends -> IntArray(ends.size) { display.toRender(ends[it]) } }
+        }
+        val from = display?.toRender(start) ?: start
+        val to = display?.toRender(endExclusive) ?: endExclusive
+        val blocks = runCatching {
             bc.blockKindsOfRange(
                 cssBundle = unit.cssBundle,
                 profile = profile,
                 contentW = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16),
                 contentH = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16),
                 structure = unit.structureCache,
-                blockEnds = unit.chapterTextBlockEnds(),
-                from = start,
-                to = endExclusive,
+                blockEnds = renderEnds,
+                from = from,
+                to = to,
             )
         }
             .onFailure {
                 Logger.w(logTag, "textEditBlocks failed ch=$chapter [$start,$endExclusive): ${it::class.simpleName}")
             }
-            .getOrNull()
+            .getOrNull() ?: return null
+        if (display == null) return blocks
+        // 结构查询在渲染 / 审阅空间；对外块区间（表格行扩选、块首判定、选框）都用展示空间。
+        return blocks.map { b ->
+            val s = display.toDisplayStart(b.start)
+            val e = display.toDisplayStart(b.endExclusive)
+            b.copy(
+                start = s,
+                endExclusive = maxOf(s, e),
+                tableRange = b.tableRange?.let { tr ->
+                    val ts = display.toDisplayStart(tr.first)
+                    val te = display.toDisplayStart(tr.last + 1)
+                    ts until maxOf(ts, te)
+                },
+            )
+        }
     }
 
     /**
      * 纯计算一次正文修改：校验 + 按叶拆段 + 与旧修订合并 + 公共前后缀裁剪。
      *
-     * 入参 [start] / [endExclusive] 是**渲染空间**（与 `chapterText` / 选区 / `PageSlice` 同尺），
+     * 入参 [displayStart] / [displayEndExclusive] 是**展示空间**（与 `chapterText` / 选区 / `PageSlice` 同尺）；
+     * 入口先剥离嵌入批注换回当前文字空间（渲染 / 审阅），规划仍在当前空间做。
      * [text] 是输入区文字（跨段时用 `\n` 分隔，结果段数 = 换行符数 + 1）。
      * [blocks] 是卡片**按块切好**的分段（一块形态 + 一块文字）；null = 老调用方。不落库、不改内存。
      * [rowScope] 非空 = 审阅视图里只改整表修订中的某几行（卡片只列那几行），提交仍按整张表算。
      */
     fun planTextEdit(
         chapter: Int,
-        start: Int,
-        endExclusive: Int,
+        displayStart: Int,
+        displayEndExclusive: Int,
         text: String,
         styles: List<InlineMarkup.StyleSpan>? = null,
         blocks: List<InlineMarkup.Segment>? = null,
@@ -1246,8 +1298,19 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     ): TextEditPlan {
         if (bookId < 0) return TextEditPlan.Rejected("书还没打开")
         val unit = unitAt(chapter) ?: return TextEditPlan.Rejected("本章尚未载入")
-        val chapterText = unit.chapterText() ?: return TextEditPlan.Rejected("本章内容尚未就绪")
-        val blockEnds = unit.chapterTextBlockEnds()
+        val display = noteDisplayMap(chapter)
+        val displayText = unit.chapterText() ?: return TextEditPlan.Rejected("本章内容尚未就绪")
+        // 入参 / 选区是展示空间；规划与结构查询都在当前文字空间（渲染 / 审阅，不含嵌入批注）。
+        // 入口先剥离嵌入批注，块尾同样换回当前空间，文本剪掉批注字后与结构同尺。
+        val chapterText = stripEmbeddedNotes(displayText, display)
+        val rawBlockEnds = unit.chapterTextBlockEnds()
+        val blockEnds = if (display == null) {
+            rawBlockEnds
+        } else {
+            rawBlockEnds?.let { ends -> IntArray(ends.size) { display.toRender(ends[it]) } }
+        }
+        val start = display?.toRender(displayStart) ?: displayStart
+        val endExclusive = display?.toRender(displayEndExclusive) ?: displayEndExclusive
         val map = revisionMaps[chapter] ?: ChapterRevisionMap.EMPTY
         val now = platformNowMs()
         // 预归一要每叶的 `white-space`：拿不到（尚未绑定结构 / 非盒式排版）就退回普通模式。
@@ -1298,7 +1361,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
             currentKindOf = { i -> leaves.getOrNull(i)?.let { BlockKind.ofElement(it) } },
             // 「这一段现在的行内结构」：文字一字没改的块靠它判断结构也一模一样，
             // 不判就会白落一条内容相同的修订（跨块改字时每块带行内标记的段落都会中招）。
-            currentSpansOf = { from, to -> textEditSpans(chapter, from, to) },
+            currentSpansOf = { from, to -> currentTextEditSpans(chapter, from, to) },
             imageLeaf = { i -> leaves.getOrNull(i)?.tag == "img" },
             tableOfLeaf = { i ->
                 val row = leaves.getOrNull(i)
@@ -1326,7 +1389,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 }
             },
         )
-        if (!reviewMode) return planInCurrentSpace()
+        if (!reviewMode) return toDisplayRange(chapter, planInCurrentSpace())
         // 审阅视图里只改整表修订中的某几行：卡片只列那几行，提交仍按**整张表**算。
         // 先把卡片里的行拼回整张表（其余行从旧修订里原样带过来），再走下面整表那条路，
         // 网格校验、行来源折算、样式补回全都照旧。
@@ -1440,7 +1503,7 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                     } else {
                         val rFrom = map.toReview(from, crossInsertions = true)
                         val rTo = map.toReview(to, crossInsertions = false)
-                        if (rTo <= rFrom) null else textEditSpans(chapter, rFrom, rTo)
+                        if (rTo <= rFrom) null else currentTextEditSpans(chapter, rFrom, rTo)
                     }
                 },
                 imageLeaf = { i -> leaves.getOrNull(i)?.tag == "img" },
@@ -1516,12 +1579,13 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
                 newMap.reviewInterval(first)
             }
         }.getOrNull() ?: (map.toReview(originalSel.first) until map.toReview(originalSel.first))
-        return base.copy(
+        val result = base.copy(
             deletedIds = absorbedIds + base.deletedIds,
             renderedStart = sel.first,
             renderedEndExclusive = maxOf(sel.first, sel.last + 1),
             noop = base.noop && absorbedIds.isEmpty(),
         )
+        return toDisplayRange(chapter, result)
     }
 
     /**
@@ -1568,26 +1632,52 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         )
     }
 
-    /** 本章某条修订在**当前文字空间**占的区间（审阅视图下是原区间 + 紧随其后的新文字）。 */
-    fun textRevisionRange(chapter: Int, revision: orilumn.reader.data.revision.TextRevision): IntRange {
-        val map = revisionMaps[chapter] ?: return revision.charStart until revision.charEnd
-        if (reviewMode) return map.reviewInterval(revision)
-        val rr = map.renderedInterval(revision)
-        return rr
+    /**
+     * 阅读面拿回来的修订可能是宿主换过展示坐标的副本（`textRevisionsForChapter` 给点按 / 卡片用，
+     * 删除时又原样递回来）：先按 id 找回修订表里那份原书空间的条目，换算才不会被展示坐标二次平移。
+     */
+    private fun canonicalRevision(chapter: Int, revision: orilumn.reader.data.revision.TextRevision):
+        orilumn.reader.data.revision.TextRevision {
+        val map = revisionMaps[chapter] ?: return revision
+        map.revisions.firstOrNull { it === revision || it == revision }?.let { return it }
+        if (revision.id != 0L) {
+            map.revisions.firstOrNull { it.id == revision.id }?.let { return it }
+        }
+        return revision
     }
 
     /**
-     * 点按 / 开卡用的修订区间：审阅视图下是这条修订的**整段**（提交时那段选区的原文 + 新文字），
-     * 正常视图不受影响（同 [textRevisionRange]）。
+     * 本章某条修订在**展示空间**占的区间（当前文字空间 + 嵌入批注字符；审阅视图下是原区间 +
+     * 紧随其后的新文字）。宿主与阅读面都按展示坐标点按 / 选区 / 删除，内部先算当前空间再换算。
+     */
+    fun textRevisionRange(chapter: Int, revision: orilumn.reader.data.revision.TextRevision): IntRange {
+        val r = canonicalRevision(chapter, revision)
+        val map = revisionMaps[chapter]
+        val raw = when {
+            map == null -> r.charStart until r.charEnd
+            reviewMode -> map.reviewInterval(r)
+            else -> map.renderedInterval(r)
+        }
+        return currentRangeToDisplay(chapter, raw)
+    }
+
+    /**
+     * 点按 / 开卡用的修订区间（展示空间）：审阅视图下是这条修订的**整段**（提交时那段选区的
+     * 原文 + 新文字），正常视图不受影响（同 [textRevisionRange]）。
      *
      * 修改卡带出的是「改后的整段文字」（`editedText`），冻结区间必须与它同尺：只给最小修订
      * （裁掉公共前后缀之后的那几个字）会出现「卡里有多出来的原文、选区里没有」，删原文 / 改旧内容
      * 提交无效（D-36 补记）。
      */
     fun textRevisionEditRange(chapter: Int, revision: orilumn.reader.data.revision.TextRevision): IntRange {
-        val map = revisionMaps[chapter] ?: return revision.charStart until revision.charEnd
-        if (reviewMode) return map.reviewSegmentInterval(revision)
-        return map.renderedSegmentInterval(revision)
+        val r = canonicalRevision(chapter, revision)
+        val map = revisionMaps[chapter]
+        val raw = when {
+            map == null -> r.charStart until r.charEnd
+            reviewMode -> map.reviewSegmentInterval(r)
+            else -> map.renderedSegmentInterval(r)
+        }
+        return currentRangeToDisplay(chapter, raw)
     }
 
     /**
@@ -1601,15 +1691,16 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
      * 反推成功才撑段），所以只在撑段时取它。
      */
     fun textRevisionReviewText(chapter: Int, revision: orilumn.reader.data.revision.TextRevision): String {
-        val map = revisionMaps[chapter] ?: return revision.text
+        val r = canonicalRevision(chapter, revision)
+        val map = revisionMaps[chapter] ?: return r.text
         if (!reviewMode) {
             // 正常视图：整段比最小修订宽时，卡片要的是整段的当前结果（最小替换文字配整段区间，
             // 卡里会少掉两端没改的字）。整段就是最小修订时仍是 `text`，与修复前一致。
-            if (map.renderedSegmentInterval(revision) == map.renderedInterval(revision)) return revision.text
-            return revision.editedText.ifEmpty { revision.text }
+            if (map.renderedSegmentInterval(r) == map.renderedInterval(r)) return r.text
+            return r.editedText.ifEmpty { r.text }
         }
-        if (map.reviewSegmentInterval(revision) == map.reviewInterval(revision)) return revision.text
-        return revision.editedText.ifEmpty { revision.text }
+        if (map.reviewSegmentInterval(r) == map.reviewInterval(r)) return r.text
+        return r.editedText.ifEmpty { r.text }
     }
 
     /**
@@ -1712,6 +1803,46 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
         val s = map.toDisplayStart(rr.first)
         val e = map.toDisplay(rr.last + 1)
         return s until maxOf(s, e)
+    }
+
+    /** 当前文字空间（渲染 / 审阅）区间 → **展示**区间；与 [renderedRange] 同一套边界口径。 */
+    private fun currentRangeToDisplay(chapter: Int, range: IntRange): IntRange {
+        val map = noteDisplayMap(chapter) ?: return range
+        val s = map.toDisplayStart(range.first)
+        val e = map.toDisplay(range.last + 1)
+        return s until maxOf(s, e)
+    }
+
+    /** 修改计划里的结果区间是当前文字空间偏移：交给阅读面前换成展示空间。 */
+    private fun toDisplayRange(chapter: Int, plan: TextEditPlan): TextEditPlan {
+        if (plan !is TextEditPlan.Ready) return plan
+        val map = noteDisplayMap(chapter) ?: return plan
+        val s = map.toDisplayStart(plan.renderedStart)
+        val e = if (plan.renderedEndExclusive <= plan.renderedStart) {
+            s
+        } else {
+            map.toDisplay(plan.renderedEndExclusive)
+        }
+        return plan.copy(renderedStart = s, renderedEndExclusive = maxOf(s, e))
+    }
+
+    /** 展示空间章文本剥掉嵌入批注字符，得到当前文字空间（渲染 / 审阅）文本。 */
+    private fun stripEmbeddedNotes(text: String, map: NoteDisplayMap?): String {
+        if (map == null) return text
+        val spans = map.spans()
+        if (spans.isEmpty()) return text
+        val out = StringBuilder(text.length)
+        var from = 0
+        var k = 0
+        while (k + 1 < spans.size) {
+            val s = spans[k].coerceIn(0, text.length)
+            val e = spans[k + 1].coerceIn(s, text.length)
+            if (s > from) out.append(text, from, s)
+            from = maxOf(from, e)
+            k += 2
+        }
+        if (from < text.length) out.append(text, from, text.length)
+        return out.toString()
     }
 
     /** 展示区间 → 原书区间。 */

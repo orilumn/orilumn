@@ -69,10 +69,26 @@ internal class ReviewBreakText(private val marks: IntArray) {
     }
 }
 
-/** 本章的痕迹剥离器（正常视图下痕迹表为空，直接返回 [ReviewBreakText.NONE] 的等价物）。 */
+/**
+ * 本章的痕迹剥离器：审阅痕迹（¶ / 格式标记）与嵌入批注字符一起摘掉，接缝零宽空白不动。
+ *
+ * 正文修改卡用它（卡里放的是书里的字，嵌入批注是读者印记，不是书的内容）；复制 / 摘录走
+ * 更宽的 [plainTextOf]（连接缝空白也摘）。无痕迹、无嵌入批注时等价于 [ReviewBreakText.NONE]。
+ */
 internal fun ReaderHost.reviewBreakText(chapter: Int): ReviewBreakText {
-    val marks = reviewBreakOffsets(chapter)
-    return if (marks.isEmpty()) ReviewBreakText.NONE else ReviewBreakText(marks)
+    val a = reviewBreakOffsets(chapter)
+    val c = noteEmbedOffsets(chapter)
+    if (c.isEmpty()) return if (a.isEmpty()) ReviewBreakText.NONE else ReviewBreakText(a)
+    if (a.isEmpty()) return ReviewBreakText(c)
+    val all = IntArray(a.size + c.size)
+    a.copyInto(all, 0)
+    c.copyInto(all, a.size)
+    all.sort()
+    var k = 0
+    for (v in all) {
+        if (k == 0 || all[k - 1] != v) all[k++] = v
+    }
+    return ReviewBreakText(if (k == all.size) all else all.copyOf(k))
 }
 
 /**

@@ -75,10 +75,28 @@ class ReaderLogicTest {
     }
 
     @Test
-    fun keyAction_reservesUpDownForFutureScroll() {
-        // 阅读面不绑上下箭头（将来滚动模式用）；面板内上下另走焦点遍历，不经此表。
-        assertEquals(null, ReaderMath.keyAction(androidx.compose.ui.input.key.Key.DirectionUp))
-        assertEquals(null, ReaderMath.keyAction(androidx.compose.ui.input.key.Key.DirectionDown))
+    fun keyAction_mapsVerticalArrowsPageKeysAndSpace() {
+        // 桌面翻页习惯：上/PageUp 上一页，下/PageDown/空格下一页。
+        assertEquals(
+            ReaderMath.ReaderKeyAction.Prev,
+            ReaderMath.keyAction(androidx.compose.ui.input.key.Key.DirectionUp),
+        )
+        assertEquals(
+            ReaderMath.ReaderKeyAction.Prev,
+            ReaderMath.keyAction(androidx.compose.ui.input.key.Key.PageUp),
+        )
+        assertEquals(
+            ReaderMath.ReaderKeyAction.Next,
+            ReaderMath.keyAction(androidx.compose.ui.input.key.Key.DirectionDown),
+        )
+        assertEquals(
+            ReaderMath.ReaderKeyAction.Next,
+            ReaderMath.keyAction(androidx.compose.ui.input.key.Key.PageDown),
+        )
+        assertEquals(
+            ReaderMath.ReaderKeyAction.Next,
+            ReaderMath.keyAction(androidx.compose.ui.input.key.Key.Spacebar),
+        )
     }
 
     // ---- 手势主轴 ----

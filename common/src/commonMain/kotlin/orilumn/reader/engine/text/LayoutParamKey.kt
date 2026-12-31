@@ -49,6 +49,9 @@ data class LayoutParamKey(
     /** 通用族替换（`serif`/`sans-serif` → 读者选的族）：改变族栈 ⇒ 改变取面与度量 ⇒ 进键。 */
     val fontSerif: String = "",
     val fontSans: String = "",
+    /** 楷体 / 仿宋角色族映射：改变书内命中的族栈 ⇒ 改变取面与度量 ⇒ 进键。 */
+    val fontKaiti: String = "",
+    val fontFangsong: String = "",
     /**
      * 相邻标点空白压缩开关（默认打开）：绘制侧无条件收窄，但进键以重烤栅格——
      * 切换开关后旧栅格里仍是未压缩的落位，必须换键作废。
@@ -105,6 +108,9 @@ data class LayoutParamKey(
         crc = Crc32.updateString(crc, fontSans)
         // 相邻标点压缩开关（新字段追加在末尾）。
         crc = Crc32.update4(crc, if (adjacentPunctSingleWidth) 1L else 0L)
+        // 楷体 / 仿宋角色族映射（新字段追加在末尾）。
+        crc = Crc32.updateString(crc, fontKaiti)
+        crc = Crc32.updateString(crc, fontFangsong)
         return Crc32.finish(crc)
     }
 
@@ -133,6 +139,8 @@ data class LayoutParamKey(
             layoutTheme = profile.layoutTheme,
             fontSerif = profile.fontSerif,
             fontSans = profile.fontSans,
+            fontKaiti = profile.fontKaiti,
+            fontFangsong = profile.fontFangsong,
             adjacentPunctSingleWidth = profile.adjacentPunctSingleWidth,
             contentW = contentW,
             contentH = contentH,

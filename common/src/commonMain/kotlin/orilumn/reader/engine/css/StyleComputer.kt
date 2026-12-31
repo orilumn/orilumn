@@ -1,5 +1,7 @@
 package orilumn.reader.engine.css
 
+import orilumn.reader.data.font.FontFamilyRole
+import orilumn.reader.data.font.fontFamilyRoleOf
 import orilumn.reader.data.font.isGenericFontFamily
 import orilumn.reader.engine.html.MarkupElement
 
@@ -34,8 +36,11 @@ import orilumn.reader.engine.html.MarkupElement
  *   观感与浏览器差异明显。只缩放 `px`（含无单位数值），`em/rem/%` 不动。
  * @param fontFamilyAliases **通用族替换**（`serif`→读者选的衬线族、`sans-serif`→无衬线族、
  *   `monospace`→全局代码字体）：在级联与「等宽意图合并」都算完之后，对最终族栈展开
- *   （见 [applyFontFamilyAliases]）。空表 = 完全维持原行为。三个全局槽只换族不换字重：
+ *   （见 [applyFontFamilyAliases]）。空表 = 完全维持原行为。全局字体槽只换族不换字重：
  *   字重由排版主题 / 书按角色决定。
+ * @param fontRoleAliases **楷体 / 仿宋角色族映射**（角色 → 读者选定族）：只在胜出的
+ *   `font-family` 来源是书本作者/内联层（含 important）时，把族栈中被 [fontFamilyRoleOf]
+ *   识别的族前插入读者选定族并保留原族名作回退。空表 = 不接管。
  */
 class StyleComputer(
     private val rootFontPx: Float,
@@ -48,6 +53,7 @@ class StyleComputer(
     private val gapScale: Float = 1f,
     private val pxScale: Float = 1f,
     private val fontFamilyAliases: Map<String, String> = emptyMap(),
+    private val fontRoleAliases: Map<FontFamilyRole, String> = emptyMap(),
 ) {
     private val cascade = Cascade(ua, authorSheets, theme, custom, ui)
 
@@ -333,17 +339,43 @@ class StyleComputer(
      * 继承来的族栈不重复展开：父级裸 `serif` 已在父级换成读者的族，子级直接继承那份
      * 已展开的栈（再展开一次会逐层重复缀同一个族名，见 [computeOne] 的引用判断）。
      */
-    private fun applyFontFamilyAliases(style: ComputedStyle): ComputedStyle {
-        if (fontFamilyAliases.isEmpty()) return style
+    private fun applyFontFamilyAliases(style: ComputedStyle, bookOrigin: Boolean): ComputedStyle {
         val fams = style.fontFamilies
-        if (fams.none { isGenericFontFamily(it) }) return style
+        val genericApplicable = fontFamilyAliases.isNotEmpty() && fams.any { isGenericFontFamily(it) }
+        val roleApplicable = bookOrigin && fontRoleAliases.isNotEmpty() && fams.any { fam ->
+            fontFamilyRoleOf(fam)?.let { it in fontRoleAliases } == true
+        }
+        if (!genericApplicable && !roleApplicable) return style
         var changed = false
         val out = ArrayList<String>(fams.size + 2)
+        val insertedTargets = HashSet<String>(4)
         for (fam in fams) {
-            val target = fontFamilyAliases[fam.lowercase()]
-            if (target != null && isGenericFontFamily(fam) && !target.equals(fam, ignoreCase = true)) {
-                changed = true
-                out.add(target)
+            val famKey = fam.lowercase()
+            if (genericApplicable && isGenericFontFamily(fam)) {
+                val target = fontFamilyAliases[famKey]
+                if (target != null && !target.equals(fam, ignoreCase = true)) {
+                    if (insertedTargets.add(target.lowercase())) {
+                        changed = true
+                        out.add(target)
+                    }
+                }
+            }
+            if (roleApplicable) {
+                val role = fontFamilyRoleOf(fam)
+                val target = role?.let { fontRoleAliases[it] }
+                if (target != null && !target.equals(fam, ignoreCase = true)) {
+                    val key = target.lowercase()
+                    val alreadyBefore = out.any { it.equals(target, ignoreCase = true) }
+                    if (!alreadyBefore && insertedTargets.add(key)) {
+                        changed = true
+                        out.add(target)
+                    }
+                }
+                // 目标族原本就排在后面时前面已插入一次：后面的原项去重，避免同族重复堆叠。
+                if (famKey in insertedTargets && out.any { it.equals(fam, ignoreCase = true) }) {
+                    changed = true
+                    continue
+                }
             }
             out.add(fam)
         }
@@ -507,7 +539,15 @@ class StyleComputer(
         // 先展开会让它失效（书的等宽声明被主题字族抹掉）。
         // 继承来的族栈不再展开一次：父级已经展开过（`serif` 前面已缀上读者族），
         // 每层再展开会逐层重复缀同一个族名。
-        return if (result.fontFamilies === parent.fontFamilies) result else applyFontFamilyAliases(result)
+        if (result.fontFamilies === parent.fontFamilies) return result
+        // 楷体 / 仿宋角色映射只认书本来源（作者样式 / 内联，含 important）；读者槽、主题、
+        // UI 与自定义样式胜出的族栈不改写（来源判定只在槽非空且栈里真有角色候选时查询）。
+        val roleCandidate = fontRoleAliases.isNotEmpty() && result.fontFamilies.any { fam ->
+            fontFamilyRoleOf(fam)?.let { it in fontRoleAliases } == true
+        }
+        val bookOrigin = roleCandidate &&
+            cascade.winningTier(el, ancestors, inline, "font-family")?.let { cascade.isBookTier(it) } == true
+        return applyFontFamilyAliases(result, bookOrigin)
     }
 
     /**
@@ -675,7 +715,7 @@ class StyleComputer(
         // 看到原始族栈（只有一项通用名），再在返回前展开（见 [applyFontFamilyAliases]）。
         val famRaw = w["font-family"]
         val famList = famRaw?.let { parseFontFamilyList(it) }
-        // 通用族的字重**不再由读者全局字体槽注入**：三个全局槽只挑字族，字重属于角色，
+        // 通用族的字重**不再由读者全局字体槽注入**：全局字体槽只挑字族，字重属于角色，
         // 由排版主题（原书设置下由书）决定。这里只读级联结果，不做任何事后改写。
         if (split != null) fontMs = orilumn.reader.time.platformNowMs() - tF
         if (split != null) CascadeProbe.hitSplit(edgeMs, fontMs)

@@ -191,7 +191,7 @@ fun FontLibraryPanel(
     modifier: Modifier = Modifier,
     /** 本地导入按钮是否显示（能力位关闭时与开关按钮同行，只留开关）。 */
     showLocalButton: Boolean = true,
-    /** 多字重行点按：交由调用方决定（正文 / 标题 / 批注进字重页；三个全局字体槽只挑字族）；
+    /** 多字重行点按：交由调用方决定（正文 / 标题 / 批注进字重页；全局字体槽只挑字族）；
      *  单字重行走 onSelect。 */
     onPickWeight: (String) -> Unit = {},
     /** 首行开关态：true 即隐藏字体已列出（按钮显"隐藏"），false 即未列出（按钮显"显示"）。 */

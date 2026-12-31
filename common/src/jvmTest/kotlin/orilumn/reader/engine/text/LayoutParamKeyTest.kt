@@ -87,6 +87,14 @@ class LayoutParamKeyTest {
     }
 
     @Test
+    fun `kaiti and fangsong role slots change the param hash`() {
+        // 书内楷体/仿宋映射同样改变族栈（取面与度量都变）⇒ 必须换键。
+        val base = hash(ReaderSettings.DEFAULT)
+        assertNotEquals(base, hash(ReaderSettings.DEFAULT.copy(fontKaiti = "ReaderKaiti")))
+        assertNotEquals(base, hash(ReaderSettings.DEFAULT.copy(fontFangsong = "ReaderFangsong")))
+    }
+
+    @Test
     fun `portable crc32 is byte-identical to java util zip crc32`() {
         val base = LayoutParamKey(
             bodyPx = 18.5f, lineSpacing = 1.5f, firstLineIndentEm = 2f, letterSpacingEm = 0f,
@@ -149,8 +157,8 @@ class LayoutParamKeyTest {
         // 2026-10-06：`2078022158` → **`1533737463**。`paragraphSpacingPx` 退役（段间距即疏密），
         // 喂入流少 4 字节；老磁盘表对不上新键，一次性重建（与 2026-10-03 混排字距改口径同理）。
         assertEquals(
-            "cjkLatinSpacingEm = 0 的喂入流（四个 0x00 + 主题名 + 通用族两槽 + 相邻标点开关）必须逐字节等于金标准 600295186",
-            600295186L,
+            "cjkLatinSpacingEm = 0 的喂入流（四个 0x00 + 主题名 + 通用族两槽 + 相邻标点开关 + 楷体/仿宋两槽）必须逐字节等于金标准 3632935906",
+            3632935906L,
             base.hash() and 0xFFFFFFFFL,
         )
         assertEquals(
@@ -168,9 +176,9 @@ class LayoutParamKeyTest {
         // 「条件喂但喂在中间」同样满足「非 0 换键」，却会让后续字段整体左移 4 字节、
         // 与另一种键取值撞流（歧义）。钉死字节流就同时钉死了值与位置。
         assertEquals(
-            "非 0 侧的喂入流（末尾追加 4 字节 + 相邻标点开关）必须逐字节等于金标准 2780187376；" +
+            "非 0 侧的喂入流（末尾追加 4 字节 + 相邻标点开关 + 楷体/仿宋两槽）必须逐字节等于金标准 241566106；" +
                 "条件喂与非 0 无条件喂对非 0 键必须产出同一条流",
-            2780187376L,
+            241566106L,
             gap.hash() and 0xFFFFFFFFL,
         )
         // 位置敏感：与别的字段**同值**也必须换键（否则两个版面共用一份表）。
@@ -216,8 +224,8 @@ class LayoutParamKeyTest {
             useOriginalStyle = false, contentW = 1080, contentH = 1920, userCssHash = 123456789,
         )
         assertEquals(
-            "paramHash 必须等于当前喂入序的金标准（2048153536，含相邻标点开关）",
-            2048153536L,
+            "paramHash 必须等于当前喂入序的金标准（3537106820，含相邻标点开关与楷体/仿宋两槽）",
+            3537106820L,
             base.hash() and 0xFFFFFFFFL,
         )
         assertEquals(
@@ -283,6 +291,8 @@ class LayoutParamKeyTest {
             j.update(((v shr 8) and 0xFF).toInt())
             j.update((v and 0xFF).toInt())
         }
+        // 楷体 / 仿宋角色族映射（追加在末尾）：无条件喂两个字符串。
+        k.fontKaiti.feed(); k.fontFangsong.feed()
         return j.value
     }
 }

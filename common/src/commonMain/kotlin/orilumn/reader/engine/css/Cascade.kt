@@ -507,6 +507,10 @@ class Cascade(
     /** 该 tier 是否属于排版主题层（theme 42/46；UI 44/48 与自定义样式 45/49 不算）。 */
     fun isThemeTier(tier: Int): Boolean = tier == themeTier.first || tier == themeTier.second
 
+    /** 该 tier 是否属于书本来源（作者样式 20/40、内联 30/41，及同属书本的表示属性 15）。
+     *  UA 10/50 与读者层 42+ 不算。 */
+    fun isBookTier(tier: Int): Boolean = tier in 15..41
+
     /** Parses a bare inline `style` string into [Declaration]s (property/value + !important) and
      *  immediately expands any CSS logical-property aliases to physical names (LTR horizontal). */
     fun parseInline(style: String?): List<Declaration> {

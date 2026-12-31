@@ -92,6 +92,10 @@ class ReaderSettingsTest {
             fontBody = "Songti",
             fontTitle = "Heiti",
             fontCode = "Monaco",
+            fontSerif = "ReaderSerif",
+            fontSans = "ReaderSans",
+            fontKaiti = "ReaderKaiti",
+            fontFangsong = "ReaderFangsong",
             layoutTheme = "traditional",
             useUserScripts = true,
             pageAnimationMode = "none",
@@ -331,7 +335,7 @@ class ReaderSettingsTest {
         listOf(
             "theme", "fontSize", "lineSpacing",
             "marginTop", "marginBottom", "marginLeft", "marginRight",
-            "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans",
+            "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans", "fontKaiti", "fontFangsong",
             "fontWeightAnchors", "fontWeightAnchorsBySlot",
             "useUserScripts", "pageAnimationMode", "autoContinue", "pageNum", "coverStretch",
             "fontScale", "colorTheme", "shelfCoverSize", "remoteCoverSize", "scheme", "bgOverride", "fgOverride",
@@ -475,6 +479,17 @@ class ReaderSettingsTest {
         assertEquals("", migrated.fontBody)
         assertEquals("", migrated.fontTitle)
         assertEquals("", migrated.fontCode)
+        assertEquals("", migrated.fontKaiti)
+        assertEquals("", migrated.fontFangsong)
+    }
+
+    @Test
+    fun `book-origin kaiti and fangsong slots round-trip under new keys`() {
+        val custom = ReaderSettings.DEFAULT.copy(fontKaiti = "霞鹜文楷", fontFangsong = "方正仿宋")
+        val parsed = ReaderSettings.fromJson(custom.fullJson())
+        assertEquals("霞鹜文楷", parsed.fontKaiti)
+        assertEquals("方正仿宋", parsed.fontFangsong)
+        assertEquals(custom.fontKaiti, parsed.fontKaiti)
     }
 
     // ---- 混排字距 `cjkLatinSpacing` 的 schemaVersion v1 迁移（一次性）----

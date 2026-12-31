@@ -75,7 +75,7 @@ import orilumn.reader.ui.theme.appPalette
  * 隐藏；只有有笔记的章才出标题行。
  * 摘录按标注本来的颜色与线型直接画在字上（与正文同口径），不另加类别图标。
  *
- * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn）；侧边抽屉四页页签由 Tab / Shift+Tab
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn，空格展开 / 折叠当前章）；侧边抽屉四页页签由 Tab / Shift+Tab
  * 循环切换，←→ 在「全部 / 高亮 / 划线 / 批注」四格筛选间循环切换。
  */
 @Composable
@@ -227,6 +227,10 @@ fun ReaderAnnotationPanel(
                 },
                 onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
                 onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onSpace = {
+                    (nav.activeIdx?.let { shownRows.getOrNull(it) } as? AnnotationPanelRow.Header)
+                        ?.let { toggleChapter(it.chapter) }
+                },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },

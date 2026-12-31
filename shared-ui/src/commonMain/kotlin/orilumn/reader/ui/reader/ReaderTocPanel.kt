@@ -45,7 +45,7 @@ import orilumn.reader.ui.theme.appPalette
  * 与标注清单共用遮罩 + 滑入动画 + 顶部两页控件（D-23）。
  *
  * 列出书本层级（缩进/当前项金字/逐节点折叠展开），选中经 [onSelect] 跳转；
- * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn）；
+ * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn，空格展开 / 折叠当前目录项）；
  * 返回键不在 commonMain 承载（桌面无返回键，平板由 `ReaderActivity` 接）。
  */
 @Composable
@@ -124,6 +124,16 @@ fun ReaderTocBody(
                 ?: visibleRows.indices.firstOrNull()
         }
     }
+    /** 展开 / 折叠当前可见行（仅对含子项的目录项生效）；点三角与空格共用。 */
+    fun toggleVisibleRow(i: Int) {
+        val rowIndex = visibleRows.getOrNull(i) ?: return
+        val row = rows[rowIndex]
+        if (row.item.children.isEmpty()) return
+        // 目录项2（用户层）：顶层展开手风琴式折叠其余章。
+        userToggled = true
+        collapsed = toggleTocCollapsed(collapsed, rows, row.idx)
+        clampActive()
+    }
 
     // 焦点落列表体只做按键捕获：移动是纯状态驱动（activeIdx），不需要焦点几何。
     // 列表体随抽屉打开而组合、随退场动画结束而卸载，所以打开时的初始化就是 LaunchedEffect(Unit)。
@@ -158,6 +168,7 @@ fun ReaderTocBody(
                 onPgDn = {
                     scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
                 },
+                onSpace = { nav.activeIdx?.let(::toggleVisibleRow) },
             )
             // 点按消费（不抢焦点）：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -186,12 +197,7 @@ fun ReaderTocBody(
                             pageNumber = pageNo,
                             hasChildren = row.item.children.isNotEmpty(),
                             expanded = row.idx !in collapsed,
-                            onToggle = {
-                                // 目录项2（用户层）：顶层展开手风琴式折叠其余章。
-                                userToggled = true
-                                collapsed = toggleTocCollapsed(collapsed, rows, row.idx)
-                                clampActive()
-                            },
+                            onToggle = { toggleVisibleRow(i) },
                             onSelect = { onSelect(row.item) },
                             nav = nav,
                             index = i,

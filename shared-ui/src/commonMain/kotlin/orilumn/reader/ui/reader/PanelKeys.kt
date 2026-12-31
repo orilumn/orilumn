@@ -8,7 +8,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 
 /**
- * 面板按键路由（目录/设置共享的按键语言：Esc 关闭·回退，↑↓ 移动，Enter 选中，←→ 调值/网格内移动）。
+ * 面板按键路由（目录/设置共享的按键语言：Esc 关闭·回退，↑↓ 移动，Enter 选中，空格折叠/展开，←→ 调值/网格内移动）。
  *
  * 只收敛**路由**；移动状态机是另一处共享——[PanelNav]（PanelNav.kt，目录/设置共用同一套：
  * activeIdx 共享高亮 + kbHold 悬停仲裁 + 按方向找有效行 + 跟随滚动 + 悬停认领）。
@@ -27,6 +27,7 @@ fun Modifier.panelKeyEvents(
     onPgDn: () -> Unit = {},
     onHome: () -> Unit = {},
     onEnd: () -> Unit = {},
+    onSpace: (() -> Unit)? = null,
 ): Modifier = this.onKeyEvent { event ->
     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
     when (event.key) {
@@ -36,6 +37,7 @@ fun Modifier.panelKeyEvents(
         Key.DirectionLeft -> { onLeft(); true }
         Key.DirectionRight -> { onRight(); true }
         Key.Enter, Key.NumPadEnter -> { onEnter(); true }
+        Key.Spacebar -> if (onSpace != null) { onSpace(); true } else false
         Key.Tab -> { onTab(); true }
         Key.PageUp -> { onPgUp(); true }
         Key.PageDown -> { onPgDn(); true }

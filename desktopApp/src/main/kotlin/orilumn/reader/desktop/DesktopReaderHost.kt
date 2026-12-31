@@ -623,15 +623,19 @@ class DesktopReaderHost(
             // 区间撑到整段时，`text` 也得换成整段的当前结果：最小替换文字配整段区间，
             // 卡里会少掉这一段没改的字（读者看到「输入区不显示那一段」，提交还会把那几个字删掉）。
             val rr = controller.textRevisionEditRange(chapter, r)
-            if (rr.first == r.charStart && rr.last + 1 == r.charEnd) {
+            val minimal = controller.textRevisionRange(chapter, r)
+            val expanded = rr != minimal
+            val shownText = controller.textRevisionReviewText(chapter, r)
+            if (rr.first == r.charStart && rr.last + 1 == r.charEnd && !expanded && shownText == r.text) {
                 r
             } else {
                 r.copy(
                     charStart = rr.first,
                     charEnd = maxOf(rr.first, rr.last + 1),
-                    text = controller.textRevisionReviewText(chapter, r),
-                    // 卡片文字换成整段结果了，结构也得换成**整段**那一份（最小修订那份偏移对不上）。
-                    styles = r.editedStyles,
+                    text = shownText,
+                    // 卡片文字换成整段结果时，结构也得换成**整段**那一份（最小修订那份偏移对不上）；
+                    // 只是坐标换到展示空间（仍是最小修订）时，结构照旧留在最小文字上。
+                    styles = if (expanded) r.editedStyles else r.styles,
                     // 这份是给阅读面的显示坐标，整段（原书空间）已经换算掉了，别再带出去。
                     editRange = null,
                 )

@@ -75,6 +75,63 @@ class ReaderLogicTest {
     }
 
     @Test
+    fun barControls_followToolbarVisibilityAndCapabilities() {
+        val all = ReaderMath.barControls(
+            showBookmark = true, showNote = true, showRevision = true,
+            showReview = true, showNight = true,
+        )
+        assertEquals(
+            listOf(
+                ReaderMath.BarControl.Back,
+                ReaderMath.BarControl.PrevChapter,
+                ReaderMath.BarControl.NextChapter,
+                ReaderMath.BarControl.Toc,
+                ReaderMath.BarControl.Bookmark,
+                ReaderMath.BarControl.Note,
+                ReaderMath.BarControl.Revision,
+                ReaderMath.BarControl.Review,
+                ReaderMath.BarControl.Night,
+                ReaderMath.BarControl.Settings,
+            ),
+            all,
+        )
+        val minimal = ReaderMath.barControls(
+            showBookmark = false, showNote = false, showRevision = false,
+            showReview = false, showNight = false,
+            hasRevision = false, hasReview = false,
+        )
+        assertEquals(
+            listOf(
+                ReaderMath.BarControl.Back,
+                ReaderMath.BarControl.PrevChapter,
+                ReaderMath.BarControl.NextChapter,
+                ReaderMath.BarControl.Toc,
+                ReaderMath.BarControl.Settings,
+            ),
+            minimal,
+        )
+        // 宿主没有修订/审阅回调时，即便设置开着开关也不进入焦点环。
+        val noHost = ReaderMath.barControls(
+            showBookmark = true, showNote = true, showRevision = true,
+            showReview = true, showNight = true,
+            hasRevision = false, hasReview = false,
+        )
+        assertEquals(false, ReaderMath.BarControl.Revision in noHost)
+        assertEquals(false, ReaderMath.BarControl.Review in noHost)
+    }
+
+    @Test
+    fun stepBarFocus_cyclesAndWraps() {
+        assertEquals(0, ReaderMath.stepBarFocus(null, count = 4, forward = true))
+        assertEquals(3, ReaderMath.stepBarFocus(null, count = 4, forward = false))
+        assertEquals(1, ReaderMath.stepBarFocus(0, count = 4, forward = true))
+        assertEquals(0, ReaderMath.stepBarFocus(3, count = 4, forward = true))
+        assertEquals(3, ReaderMath.stepBarFocus(0, count = 4, forward = false))
+        assertEquals(2, ReaderMath.stepBarFocus(3, count = 4, forward = false))
+        assertEquals(null, ReaderMath.stepBarFocus(0, count = 0, forward = true))
+    }
+
+    @Test
     fun keyAction_mapsVerticalArrowsPageKeysAndSpace() {
         // 桌面翻页习惯：上/PageUp 上一页，下/PageDown/空格下一页。
         assertEquals(

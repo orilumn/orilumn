@@ -153,6 +153,44 @@ object ReaderMath {
     }
 
     /**
+     * 上下栏打开时可用键盘循环聚焦的按钮（顺序即标题栏→进度行→工具栏的阅读顺序）。
+     * 按钮显隐必须与 [ReaderBars] 和键盘激活表同源，避免焦点落到不存在的按钮上。
+     */
+    enum class BarControl {
+        Back, PrevChapter, NextChapter, Toc, Bookmark, Note, Revision, Review, Night, Settings
+    }
+
+    /** 按当前工具栏配置与宿主能力列出实际渲染的栏按钮。 */
+    fun barControls(
+        showBookmark: Boolean,
+        showNote: Boolean,
+        showRevision: Boolean,
+        showReview: Boolean,
+        showNight: Boolean,
+        hasRevision: Boolean = true,
+        hasReview: Boolean = true,
+    ): List<BarControl> = buildList {
+        add(BarControl.Back)
+        add(BarControl.PrevChapter)
+        add(BarControl.NextChapter)
+        add(BarControl.Toc)
+        if (showBookmark) add(BarControl.Bookmark)
+        if (showNote) add(BarControl.Note)
+        if (showRevision && hasRevision) add(BarControl.Revision)
+        if (showReview && hasReview) add(BarControl.Review)
+        if (showNight) add(BarControl.Night)
+        add(BarControl.Settings)
+    }
+
+    /** 栏按钮焦点步进：未聚焦时从首/尾进入，已聚焦时循环回绕。 */
+    fun stepBarFocus(current: Int?, count: Int, forward: Boolean): Int? {
+        if (count <= 0) return null
+        if (current == null) return if (forward) 0 else count - 1
+        val start = current.coerceIn(0, count - 1)
+        return if (forward) (start + 1) % count else (start - 1 + count) % count
+    }
+
+    /**
      * 落点是否在已显露的上下栏内：是则该手势归栏（栏按钮/进度滑条自己处理），
      * 翻页层不得翻页/调亮度/三区点按——否则点栏按钮时手指稍一漂移就会误翻页。
      * 栏高为实测 px（`ReaderBars` 经 `onSizeChanged` 回抛）；为 0（未测到）即不门控该侧。

@@ -19,6 +19,14 @@ val BLOCK_TAGS = setOf(
 /** A hyperlink's char range within a paragraph block's absorbed text, with its target `href`. */
 data class LinkRange(val start: Int, val endExclusive: Int, val href: String)
 
+/** Styled link range that also keeps the source `<a href>` element for semantic checks (footnotes). */
+data class LinkAnchorRange(
+    val start: Int,
+    val endExclusive: Int,
+    val href: String,
+    val anchor: MarkupElement?,
+)
+
 /**
  * Extracts `<a href>` link ranges from a block leaf, aligned to the same char offsets
  * the shared shaper's `emitPlainText` uses for shaping (text leaves add their length, `<br>` adds 1, nested
@@ -72,16 +80,34 @@ object LinkRanges {
         leafWs: WhiteSpace,
         genOf: GenOf = EmptyGen,
         styleOf: ((MarkupElement) -> ComputedStyle?)? = null,
-    ): List<LinkRange> {
+    ): List<LinkRange> = ofLeafStyledWithAnchors(
+        block, wsOf, isExcluded, isBlock, leafWs, genOf, styleOf,
+    ).map { LinkRange(it.start, it.endExclusive, it.href) }
+
+    /**
+     * Same as [ofLeafStyled] but keeps the source `<a href>` node that owns each range
+     * (used by footnote classification to read the anchor's class / epub:type / inner `<sup>`).
+     */
+    fun ofLeafStyledWithAnchors(
+        block: MarkupElement,
+        wsOf: (MarkupElement) -> WhiteSpace,
+        isExcluded: (MarkupElement) -> Boolean,
+        isBlock: (MarkupElement) -> Boolean,
+        leafWs: WhiteSpace,
+        genOf: GenOf = EmptyGen,
+        styleOf: ((MarkupElement) -> ComputedStyle?)? = null,
+    ): List<LinkAnchorRange> {
         val segs = styledSegments(block, wsOf, isExcluded, isBlock, leafWs, genOf, styleOf).segments
-        val out = ArrayList<LinkRange>()
+        val out = ArrayList<LinkAnchorRange>()
         var cursor = 0
         var openHref: String? = null
+        var openAnchor: MarkupElement? = null
         var openStart = 0
         fun close() {
             val h = openHref
-            if (h != null && cursor > openStart) out.add(LinkRange(openStart, cursor, h))
+            if (h != null && cursor > openStart) out.add(LinkAnchorRange(openStart, cursor, h, openAnchor))
             openHref = null
+            openAnchor = null
         }
         for (s in segs) {
             val len = s.text.length
@@ -91,11 +117,13 @@ object LinkRanges {
                 cursor += len
                 continue
             }
-            val href = s.node?.let(::nearestHref)
+            val anchor = s.node?.let(::nearestAnchor)
+            val href = anchor?.attrs?.get("href")
             if (href != null) {
                 if (href != openHref) {
                     close()
                     openHref = href
+                    openAnchor = anchor
                     openStart = cursor
                 }
             } else {
@@ -108,10 +136,12 @@ object LinkRanges {
     }
 
     /** Nearest self-or-ancestor `<a href>` (invalid nested `<a>` resolves to the innermost). */
-    private fun nearestHref(node: MarkupElement): String? {
+    private fun nearestAnchor(node: MarkupElement): MarkupElement? {
         var cur: MarkupElement? = node
         while (cur != null) {
-            if (cur.tag == "a") cur.attrs["href"]?.let { return it }
+            if (cur.tag == "a") {
+                cur.attrs["href"]?.let { return cur }
+            }
             cur = cur.parent
         }
         return null

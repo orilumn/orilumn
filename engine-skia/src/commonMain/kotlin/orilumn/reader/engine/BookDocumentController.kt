@@ -8881,8 +8881,12 @@ private fun finishCanonicalBackground(
         return LinkTargets.resolveLinkTarget(href, chapter, spineHref, indexByHref)
     }
 
+    private data class LinkHit(val href: String, val anchor: MarkupElement?)
+
     /** 章-wide [charOffset] 处的 `<a href>`（点按命中），无链接回 null。 */
-    private fun linkHrefAt(chapter: Int, charOffset: Int): String? {
+    private fun linkHrefAt(chapter: Int, charOffset: Int): String? = linkAt(chapter, charOffset)?.href
+
+    private fun linkAt(chapter: Int, charOffset: Int): LinkHit? {
         val unit = unitAt(chapter) ?: return null
         bindChapterFor(unit)
         val markup = unit.markup ?: return null
@@ -8903,7 +8907,7 @@ private fun finishCanonicalBackground(
         // 同一 prepare 的块表自查：blockIndexForChar 给出的 idx 必在 globalCharStarts 内；
         // 为 null 即内部表不一致，记 e（链接仍返回 null，不断整链）。
         val leafStart = prepare.globalCharStarts.getOrNull(idx)?.toInt() ?: run {
-            Logger.e(logTag, "linkHrefAt inconsistent tables ch=$chapter idx=$idx blocks=${prepare.totalBlocks}")
+            Logger.e(logTag, "linkAt inconsistent tables ch=$chapter idx=$idx blocks=${prepare.totalBlocks}")
             return null
         }
         // Link ranges depend only on params (fresh cascade); the tap only selects the block.
@@ -8913,8 +8917,38 @@ private fun finishCanonicalBackground(
             unit.linkRangeCache.clear()
             unit.linkRangeKey = rangeKey
         }
-        return unit.linkRangeCache.getOrPut(idx) { prepare.linkRangesAt(idx) }
-            .firstOrNull { charOffset - leafStart in it.start until it.endExclusive }?.href
+        return unit.linkRangeCache.getOrPut(idx) { prepare.linkAnchorRangesAt(idx) }
+            .firstOrNull { charOffset - leafStart in it.start until it.endExclusive }
+            ?.let { LinkHit(it.href, it.anchor) }
+    }
+
+    /**
+     * 脚注弹窗（用户层浮层的数据口）：点按位置命中的书内链接若指向注文，返回注文文本；
+     * 普通内链、外链、无链接或抽不出内容时回 null（调用方继续走原来的链接跳转/外链打开）。
+     *
+     * 目标章可跨章：这里只解析目标章 markup（不排版、不改当前页），抽完恢复当前章上下文。
+     */
+    suspend fun footnoteAt(chapter: Int, charOffset: Int): FootnoteContent? {
+        val sourceUnit = unitAt(chapter) ?: return null
+        val hit = linkAt(chapter, charOffset) ?: return null
+        val spineHref = book?.spine?.getOrNull(chapter)?.href ?: return null
+        val indexByHref = spineIndexByNormalizedHref() ?: return null
+        val target = LinkTargets.resolveLinkTarget(hit.href, chapter, spineHref, indexByHref)
+            as? LinkTarget.InBook ?: return null
+        val fragment = target.fragment?.takeIf { it.isNotBlank() } ?: return null
+        if (target.chapterIndex !in chapters.indices) return null
+        try {
+            val targetRoot = ensureMarkup(target.chapterIndex) ?: return null
+            if (!Footnotes.isFootnoteReference(hit.anchor, targetRoot, fragment)) return null
+            val targetSpineHref = book?.spine?.getOrNull(target.chapterIndex)?.href.orEmpty()
+            return Footnotes.extractContent(targetRoot, fragment) { href ->
+                val back = LinkTargets.resolveLinkTarget(href, target.chapterIndex, targetSpineHref, indexByHref)
+                back is LinkTarget.InBook && back.chapterIndex == chapter &&
+                    back.fragment != null && back.fragment != fragment
+            }
+        } finally {
+            bindChapterFor(sourceUnit)
+        }
     }
 
     /**

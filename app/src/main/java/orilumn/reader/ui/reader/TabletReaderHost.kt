@@ -491,6 +491,13 @@ class TabletReaderHost(
         controller.openLinkTarget(target)?.let { ReaderPos(it.first, it.second, atCover = false) }
     }
 
+    override suspend fun footnoteAt(
+        chapter: Int,
+        charOffset: Int,
+    ): orilumn.reader.engine.FootnoteContent? = withContext(Dispatchers.IO) {
+        controller.footnoteAt(chapter, charOffset)
+    }
+
     override fun pageProgress(pos: ReaderPos): Double = controller.pageProgress(pos.chapter, pos.slice)
 
     override fun bookPageNumberAtFraction(fraction: Double): Int? =

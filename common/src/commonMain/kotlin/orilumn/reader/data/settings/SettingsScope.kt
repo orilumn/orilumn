@@ -54,6 +54,8 @@ object SettingsScope {
         // 字体：代码槽 + 通用族（衬线 / 无衬线）替换 + 书内楷体/仿宋角色映射（全局）。
         // 全局槽只挑字族，字重由排版主题按角色决定；正文 / 标题两槽仍按书私有，见 [PRIVATE]。
         "fontCode", "fontSerif", "fontSans", "fontKaiti", "fontFangsong",
+        // TrueType 强制自动微调开关：全局读者偏好（换书沿用），但属于版式字段（进分页键）。
+        "forceAutoHint",
         // 旁注画法（折叠 / 描边 / 底色 / 文字用色）：只改覆盖层怎么画（嵌入激活时折叠态进版式）。
         // 批注嵌入开关本身是全局读者偏好（换书沿用）；是否进版式见 `withoutNonLayout`。
         "noteEmbed", "noteCollapseAll", "noteBorder", "noteBackground", "noteTextSameColor",
@@ -185,6 +187,7 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     fontSans = next.fontSans,
     fontKaiti = next.fontKaiti,
     fontFangsong = next.fontFangsong,
+    forceAutoHint = next.forceAutoHint,
     noteEmbed = next.noteEmbed,
     noteCollapseAll = next.noteCollapseAll,
     noteBorder = next.noteBorder,

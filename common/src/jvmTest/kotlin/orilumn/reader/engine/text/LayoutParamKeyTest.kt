@@ -95,6 +95,15 @@ class LayoutParamKeyTest {
     }
 
     @Test
+    fun `force auto hint changes the param hash`() {
+        // 强制自动微调可能改变 TTF 的 advance 与断行 ⇒ 必须换键，不能命中旧版面。
+        val off = hash(ReaderSettings.DEFAULT)
+        val on = hash(ReaderSettings.DEFAULT.copy(forceAutoHint = true))
+        assertNotEquals(off, on)
+        assertEquals(off, hash(ReaderSettings.DEFAULT.copy(forceAutoHint = false)))
+    }
+
+    @Test
     fun `portable crc32 is byte-identical to java util zip crc32`() {
         val base = LayoutParamKey(
             bodyPx = 18.5f, lineSpacing = 1.5f, firstLineIndentEm = 2f, letterSpacingEm = 0f,
@@ -157,8 +166,8 @@ class LayoutParamKeyTest {
         // 2026-10-06：`2078022158` → **`1533737463**。`paragraphSpacingPx` 退役（段间距即疏密），
         // 喂入流少 4 字节；老磁盘表对不上新键，一次性重建（与 2026-10-03 混排字距改口径同理）。
         assertEquals(
-            "cjkLatinSpacingEm = 0 的喂入流（四个 0x00 + 主题名 + 通用族两槽 + 相邻标点开关 + 楷体/仿宋两槽）必须逐字节等于金标准 3632935906",
-            3632935906L,
+            "cjkLatinSpacingEm = 0 的喂入流（四个 0x00 + 主题名 + 通用族两槽 + 相邻标点开关 + 楷体/仿宋两槽 + 强制微调开关）必须逐字节等于金标准 846931777",
+            846931777L,
             base.hash() and 0xFFFFFFFFL,
         )
         assertEquals(
@@ -176,9 +185,9 @@ class LayoutParamKeyTest {
         // 「条件喂但喂在中间」同样满足「非 0 换键」，却会让后续字段整体左移 4 字节、
         // 与另一种键取值撞流（歧义）。钉死字节流就同时钉死了值与位置。
         assertEquals(
-            "非 0 侧的喂入流（末尾追加 4 字节 + 相邻标点开关 + 楷体/仿宋两槽）必须逐字节等于金标准 241566106；" +
+            "非 0 侧的喂入流（末尾追加 4 字节 + 相邻标点开关 + 楷体/仿宋两槽 + 强制微调开关）必须逐字节等于金标准 644109773；" +
                 "条件喂与非 0 无条件喂对非 0 键必须产出同一条流",
-            241566106L,
+            644109773L,
             gap.hash() and 0xFFFFFFFFL,
         )
         // 位置敏感：与别的字段**同值**也必须换键（否则两个版面共用一份表）。
@@ -224,8 +233,8 @@ class LayoutParamKeyTest {
             useOriginalStyle = false, contentW = 1080, contentH = 1920, userCssHash = 123456789,
         )
         assertEquals(
-            "paramHash 必须等于当前喂入序的金标准（3537106820，含相邻标点开关与楷体/仿宋两槽）",
-            3537106820L,
+            "paramHash 必须等于当前喂入序的金标准（826064385，含相邻标点开关、楷体/仿宋两槽与强制微调开关）",
+            826064385L,
             base.hash() and 0xFFFFFFFFL,
         )
         assertEquals(
@@ -293,6 +302,13 @@ class LayoutParamKeyTest {
         }
         // 楷体 / 仿宋角色族映射（追加在末尾）：无条件喂两个字符串。
         k.fontKaiti.feed(); k.fontFangsong.feed()
+        // TrueType 强制自动微调开关（新字段追加在末尾）：无条件喂 1/0。
+        (if (k.forceAutoHint) 1L else 0L).let { v ->
+            j.update(((v shr 24) and 0xFF).toInt())
+            j.update(((v shr 16) and 0xFF).toInt())
+            j.update(((v shr 8) and 0xFF).toInt())
+            j.update((v and 0xFF).toInt())
+        }
         return j.value
     }
 }

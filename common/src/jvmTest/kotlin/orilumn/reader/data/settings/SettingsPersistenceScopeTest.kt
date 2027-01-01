@@ -307,6 +307,7 @@ class SettingsPersistenceScopeTest {
         "fontSans" -> s.copy(fontSans = "ProbeSans")
         "fontKaiti" -> s.copy(fontKaiti = "ProbeKaiti")
         "fontFangsong" -> s.copy(fontFangsong = "ProbeFangsong")
+        "forceAutoHint" -> s.copy(forceAutoHint = !s.forceAutoHint)
         else -> error("全局集合新增了字段 [$field]，但本测试还没有它的探针")
     }
 

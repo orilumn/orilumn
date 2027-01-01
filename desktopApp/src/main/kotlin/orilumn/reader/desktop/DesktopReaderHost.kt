@@ -88,7 +88,11 @@ class DesktopReaderHost(
     private val onPaginationTableWritten: ((Long) -> Unit)? = null,
 ) : ReaderHost {
 
-    private var profile: TypographicProfile = TypographicProfile.build(settings, density)
+    private var profile: TypographicProfile = run {
+        // 渲染配置必须先于首次排版写入（宿主构造即可能开始后台分页）。
+        orilumn.reader.engine.skia.SkiaRenderConfig.setForceAutoHint(settings.forceAutoHint)
+        TypographicProfile.build(settings, density)
+    }
     private val scopeJob = SupervisorJob()
     private val hostScope = CoroutineScope(scopeJob + Dispatchers.Default)
     private val ioScope = CoroutineScope(scopeJob + Dispatchers.IO)
@@ -900,6 +904,8 @@ class DesktopReaderHost(
 
     /** 换 profile（两段共用）：重建 profile（字重随 UI 层声明进级联）→ 控制器持有 → 追装字库池。 */
     private suspend fun applyProfile(next: ReaderSettings) {
+        // 先同步渲染配置再建 profile：本章轻刷新/整书重排按新代次重建 Font 缓存与分页键。
+        orilumn.reader.engine.skia.SkiaRenderConfig.setForceAutoHint(next.forceAutoHint)
         profile = TypographicProfile.build(next, density)
         controller.profile = profile
         noteFontExtra = orilumn.reader.data.font.noteFontPoolExtra(next.noteFont, next.noteFontWeight)

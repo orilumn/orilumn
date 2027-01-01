@@ -1,6 +1,5 @@
 package orilumn.reader.engine.skia
 
-import org.jetbrains.skia.Font
 import org.jetbrains.skia.FontMetrics
 import orilumn.reader.engine.css.TextAlign
 import orilumn.reader.engine.laying.BrokenLine
@@ -30,6 +29,12 @@ data class NoteTextSpec(
     val monospace: Boolean = false,
     val letterSpacingEm: Float = 0f,
     val cjkLatinSpacingEm: Float = 0f,
+    /**
+     * 渲染配置代次（[SkiaRenderConfig.generation]）：不是排版参数，只作为缓存身份。
+     * 强制自动微调切换后，同样的字族/字距参数下字形与 advance 也可能变，尺子与覆盖层
+     * 缓存必须按它作废重建。
+     */
+    val renderConfigGeneration: Long = 0L,
 ) {
     /**
      * 断行器（按实例携带字距）——**懒建**：没有旁注的页一次都不付这个代价。
@@ -147,7 +152,7 @@ object NoteTextLayout {
         val font = measurer.faceForCp(
             'H'.code, null, spec.families, spec.weight, spec.italic, spec.monospace,
             fontPx.coerceAtLeast(1f),
-        ) ?: Font()
+        ) ?: SkParagraphFactory.fallbackFont()
         return font.metrics
     }
 

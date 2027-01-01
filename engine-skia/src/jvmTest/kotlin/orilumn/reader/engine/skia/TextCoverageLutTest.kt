@@ -30,6 +30,7 @@ class TextCoverageLutTest {
         TextCoverageLut.enabled = true
         SkiaRenderConfig.setTextCoverageLut(true)
         SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1f)
     }
 
     @After
@@ -37,6 +38,7 @@ class TextCoverageLutTest {
         TextCoverageLut.enabled = true
         SkiaRenderConfig.setTextCoverageLut(true)
         SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1f)
     }
 
     private fun font(size: Float = 40f): Font = Font(latinTypeface(), size)

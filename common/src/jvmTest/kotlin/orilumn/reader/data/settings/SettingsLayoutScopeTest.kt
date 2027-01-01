@@ -54,6 +54,7 @@ class SettingsLayoutScopeTest {
         "noteBorder", "noteBackground", "noteTextSameColor",
         // 光栅化像素开关：只改字形渲染，不改版面/分页（面板走无重排提交，靠渲染代次刷页栅格）。
         "textCoverageLut", "cffStemDarkening", "songtiHorizontalEmbolden",
+        "songtiHorizontalEmboldenStrength",
         // 开书探针的只读读数：只给面板显示，不参与渲染。
         "probeIndent", "probeLineSpacing", "probeParagraphSpacing", "probeLetterSpacing",
     )
@@ -139,6 +140,9 @@ class SettingsLayoutScopeTest {
         "textCoverageLut" -> s.copy(textCoverageLut = !s.textCoverageLut)
         "cffStemDarkening" -> s.copy(cffStemDarkening = !s.cffStemDarkening)
         "songtiHorizontalEmbolden" -> s.copy(songtiHorizontalEmbolden = !s.songtiHorizontalEmbolden)
+        "songtiHorizontalEmboldenStrength" -> s.copy(
+            songtiHorizontalEmboldenStrength = if (s.songtiHorizontalEmboldenStrength == 1f) 1.7f else 1f,
+        )
 
         "lineSpacing" -> s.copy(lineSpacing = (s.lineSpacing ?: 1.5) + 0.13)
         "firstLineIndent" -> s.copy(firstLineIndent = (s.firstLineIndent ?: 0.0) + 0.11)

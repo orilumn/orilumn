@@ -5590,9 +5590,10 @@ internal fun routeNoteArrow(
         }
         var out: ArrowPath? = null
         // 至少有一个目标几何上够得着页边距 L（在框正上 / 正下、竖段外向画得下箭头），
-        // 只是直竖段被障碍挡住。只有这种情况下才走下面的绕行，不能把「框根本不贴页边」
-        // 的目标也硬用页边距侧出兜走。
+        // 只是直竖段被障碍挡住；或者原文折行、框横向跨过正文但页边那一头没伸进空白。
+        // 只有这两种情况才走下面的侧出绕行，不能把普通单行、框也不贴页边的目标硬用页边距兜走。
         var blockedLeg = false
+        var wrappedNeedsMarginDetour = false
         // 端字（行末 / 行首字）不在共享 targets 里，这里补上：页边距 L 从它的行盒边框横着停进去。
         val allTargets = targets + listOfNotNull(marginEndTarget)
         for (t in allTargets) {
@@ -5617,6 +5618,10 @@ internal fun routeNoteArrow(
             // 放行（2026-12-16 用户定口，折行选区）。
             val outward = (xExit - xEntry) * marginSide
             if (outward < shortTail - NOTE_GEOM_EPS) {
+                // 2027-01-01 用户定口：原文折行时优先从左右页边距走线，再横向指向原文。
+                // 折行选区的框常常横跨整行、页边那一头没伸进空白；此时仍可从框朝页边
+                // 的那条竖边横出去，沿页边空白竖下，再横着停在端字行盒边框上。
+                if (!singleRowSelection && verticalArrow) wrappedNeedsMarginDetour = true
                 trace?.add(
                     "marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 竖段外向=$outward" +
                         " < 画箭头长=$shortTail（框的页边距那头没伸进空白），拒",
@@ -5640,13 +5645,14 @@ internal fun routeNoteArrow(
             trace?.add("marginLeg: 命中页边距 L")
             return out
         }
-        if (!blockedLeg) {
+        if (!blockedLeg && !wrappedNeedsMarginDetour) {
             trace?.add("marginLeg: 没有可用路径")
             return null
         }
-        // 直竖段被别的旁注框堵住时，改从框朝页边那一侧的竖边横着出去、沿页边空白里
-        // 绕到障碍外侧竖直下行，再横着停在端字行盒朝页边那一侧的边框上（2026-12-27 用户定口：
-        // 走页边距通道的引线必须从侧面横向指向行首 / 行末原文，不能先绕到原文上方再竖下来）。
+        // 直竖段被别的旁注框堵住（或折行选区的框没伸进页边空白）时，改从框朝页边那一侧的
+        // 竖边横着出去、沿页边空白里绕到障碍外侧竖直下行，再横着停在端字行盒朝页边那一侧的
+        // 边框上（2026-12-27 用户定口：走页边距通道的引线必须从侧面横向指向行首 / 行末原文，
+        // 不能先绕到原文上方再竖下来；2027-01-01 折行选区同样走这条）。
         val sideRight = marginSide > 0
         val sideEdge = if (sideRight) bubble.right else bubble.left
         val bandYA = bubble.top + pad

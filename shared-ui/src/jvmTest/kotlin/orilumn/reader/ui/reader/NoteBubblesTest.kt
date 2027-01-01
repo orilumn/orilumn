@@ -1248,6 +1248,56 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `wrapped selection note above starts from the near side and runs down the right margin`() {
+        // 2027-01-01 用户定口，真机 id=340（「现在批注中所有的换行符都会随批注保存。嵌入模式…」）：
+        // 折行选区在页面中下部行末起跨四行，批注框在页顶横向罩住正文，但右缘 1472.1 没伸进
+        // 右边距（行盒右缘 1715）。旧实现走不通页边距 L，兜底从左下角 (49,341) 远侧横穿到
+        // 右侧原文，读者要求引线必须近侧画到近侧，且折行选区优先走左右页边距再横向指原文。
+        val selection = listOf(
+            rect(1388.3f, 1528f, 1715f, 1597f),
+            rect(125f, 1597f, 1715f, 1666f),
+            rect(125f, 1666f, 1715f, 1735f),
+            rect(125f, 1735f, 263f, 1804f),
+        )
+        val rowGlyphs = listOf(
+            rect(1389.27f, 1542.5f, 1435.27f, 1589.5f),
+            rect(1436.06f, 1544.5f, 1480.06f, 1587.5f),
+            rect(1529.64f, 1542.5f, 1574.64f, 1587.5f),
+            rect(1576.42f, 1542.5f, 1620.42f, 1587.5f),
+            rect(1670f, 1543.5f, 1715f, 1587.5f),
+        )
+        // 框与目标行之间隔着正文：直着在右侧竖下会切字，只有左边距空着（旧兜底正是从左下角绕）。
+        val body = listOf(rect(125f, 807f, 1715f, 1528f))
+        val targetRow = rect(125f, 1528f, 1715f, 1597f)
+        val bubble = rect(20.6f, 113.3f, 1472.1f, 341f)
+        val trace = mutableListOf<String>()
+        val arrow = routeNoteArrow(
+            bubble = bubble,
+            inkRects = selection,
+            glyphs = body + rowGlyphs,
+            lineH = 56.925f,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(targetRow) + selection.drop(1),
+            targetInk = rowGlyphs,
+            marginSide = 1,
+            noteLines = 4,
+            trace = trace,
+        )
+        assertTrue("这条要画出引线，实际=$arrow trace=${trace.joinToString("; ")}", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        assertEquals("近侧从框的右边出线，不许从远侧左下角起画", bubble.right, pts.first().x, 0.5f)
+        assertEquals("首段先横着朝右边距", 0f, startDir(arrow).y, 0.5f)
+        assertTrue("首段向右出线，实际=$pts", startDir(arrow).x > 1f)
+        assertTrue(
+            "竖段要落在行末行盒右缘之外的右边距里，实际=$pts",
+            pts.drop(1).dropLast(1).all { it.x >= targetRow.right + 14f },
+        )
+        assertEquals("末段横着停在行末行盒右缘", targetRow.right, pts.last().x, 0.5f)
+        assertEquals("末段水平指向原文", 0f, endDir(arrow).y, 0.5f)
+        assertTrue("末段从右向左指原文，实际=$pts", endDir(arrow).x < -1f)
+    }
+
+    @Test
     fun `line start margin route detours around a neighbour box and still enters sideways`() {
         // 与「多小？」左右镜像：行首选区、框上方，左边距里横着另一条批注框。
         // 新口径同样从框左侧横出去、在障碍外侧竖下、末段横着指向行首原文。

@@ -111,22 +111,22 @@ class ReaderSettingsTest {
     @Test
     fun `render switches default and round-trip while legacy forceAutoHint is ignored`() {
         assertTrue("覆盖率 LUT 默认开启", ReaderSettings.DEFAULT.textCoverageLut)
-        assertFalse("OTF/CFF 笔画增强默认关闭", ReaderSettings.DEFAULT.cffStemDarkening)
-        // 缺键取默认值。
+        assertTrue("OTF/CFF 笔画增强默认开启", ReaderSettings.DEFAULT.cffStemDarkening)
+        // 缺键取默认值（两个渲染开关都默认开启）。
         val missing = ReaderSettings.fromJson("""{"fontSize":20}""")
         assertTrue(missing.textCoverageLut)
-        assertFalse(missing.cffStemDarkening)
+        assertTrue(missing.cffStemDarkening)
         // 旧 forceAutoHint 键不迁移到新语义（LUT 仍按默认开启）。
         val legacy = ReaderSettings.fromJson("""{"forceAutoHint":true}""")
         assertTrue(legacy.textCoverageLut)
-        assertFalse(legacy.cffStemDarkening)
+        assertTrue(legacy.cffStemDarkening)
         assertNull(legacy.toJsonObject()["forceAutoHint"])
         // 新键正常往返，schemaVersion 不因新增键改动。
-        val custom = ReaderSettings.DEFAULT.copy(textCoverageLut = false, cffStemDarkening = true)
+        val custom = ReaderSettings.DEFAULT.copy(textCoverageLut = false, cffStemDarkening = false)
         val reread = ReaderSettings.fromJson(custom.fullJson())
         assertEquals(custom, reread)
         assertFalse(reread.textCoverageLut)
-        assertTrue(reread.cffStemDarkening)
+        assertFalse(reread.cffStemDarkening)
         assertEquals(ReaderSettings.CURRENT_SCHEMA_VERSION, reread.schemaVersion)
     }
 

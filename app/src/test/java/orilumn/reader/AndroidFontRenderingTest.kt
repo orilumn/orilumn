@@ -40,7 +40,7 @@ class AndroidFontRenderingTest {
 
     @Test
     fun switchOffDoesNotWriteCffStemDarkening() {
-        // 设置默认关闭：不写环境变量（即使已有其它 FreeType 属性也原样保留）。
+        // 开关关掉时：不写环境变量（即使已有其它 FreeType 属性也原样保留）。
         assertNull(AndroidFontRendering.resolveCffStemDarkening(false, null))
         assertNull(AndroidFontRendering.resolveCffStemDarkening(false, "autofitter:no-stem-darkening=0"))
         // 打开时按原逻辑合并；已有显式 cff 配置则不重复写。

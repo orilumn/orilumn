@@ -54,7 +54,7 @@ object SettingsScope {
         // 字体：代码槽 + 通用族（衬线 / 无衬线）替换 + 书内楷体/仿宋角色映射（全局）。
         // 全局槽只挑字族，字重由排版主题按角色决定；正文 / 标题两槽仍按书私有，见 [PRIVATE]。
         "fontCode", "fontSerif", "fontSans", "fontKaiti", "fontFangsong",
-        // 渲染层像素开关：文字覆盖率 LUT（默认开）与 OTF/CFF 笔画增强（默认关、需重启）。
+        // 渲染层像素开关：文字覆盖率 LUT（默认开）与 OTF/CFF 笔画增强（默认开、需重启）。
         // 全局读者偏好（换书沿用），不进版式字段（不参与分页键）。
         "textCoverageLut", "cffStemDarkening",
         // 旁注画法（折叠 / 描边 / 底色 / 文字用色）：只改覆盖层怎么画（嵌入激活时折叠态进版式）。

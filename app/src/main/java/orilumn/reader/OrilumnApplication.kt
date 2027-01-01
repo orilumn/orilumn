@@ -14,7 +14,7 @@ import java.io.File
 class OrilumnApplication : Application() {
     override fun attachBaseContext(base: Context) {
         // 必须在 super 与任何 Skia/FontMgr 初始化之前读取落盘设置并写入 FreeType 环境变量；
-        // 开关默认关闭，运行期切换需重启后生效。
+        // 开关默认开启，运行期切换需重启后生效。
         val settingsDir = File(base.filesDir, "settings").absolutePath
         AndroidFontRendering.enableCffStemDarkening(readCffStemDarkeningSetting(settingsDir))
         super.attachBaseContext(base)

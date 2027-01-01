@@ -127,10 +127,10 @@ data class ReaderSettings(
      */
     val cffStemDarkening: Boolean = true,
     /**
-     * 宋体横画增强幅度（全局，0.0..1.0，**默认 0 = 关闭**）：仅对宋体类（Songti STSong SimSun
+     * 宋体横画增强幅度（全局，0.0..3.0，**默认 0 = 关闭**）：仅对宋体类（Songti STSong SimSun
      * 思源宋体 Noto Serif CJK 等）实际解析到的字形生效，纵向轻微双落墨加厚横画而不加宽竖画。
      * 只改绘制像素，不改字宽、断行与分页；修改后不重排，靠渲染代次作废页栅格与覆盖层。
-     * `ReaderSettingsPanel` 界面滑块显示 0..100（0 = 不增强，100 = 基准幅度）。
+     * `ReaderSettingsPanel` 界面滑块值 0..100（步长 1）线性映射到 0..3.0（原 0%..300%）。
      */
     val songtiHorizontalEmboldenStrength: Float = DEFAULT_SONGTI_EMBOLDEN_STRENGTH,
 
@@ -610,12 +610,12 @@ data class ReaderSettings(
         const val MAX_NOTE_FONT_SCALE = 2.0f
 
         /**
-         * 宋体横画增强幅度（0 = 不增强，1 = 基准约 0.012em 纵向扩边）的上下限，
-         * 面板与存档共用；面板显示为 0..100（百分比口径）。
+         * 宋体横画增强幅度（0 = 不增强，1 = 基准约 0.012em 纵向扩边，3 = 原 300%）的上下限，
+         * 面板与存档共用；面板滑块值 0..100（步长 1）线性映射到本区间。
          */
         const val DEFAULT_SONGTI_EMBOLDEN_STRENGTH = 0.0f
         const val MIN_SONGTI_EMBOLDEN_STRENGTH = 0.0f
-        const val MAX_SONGTI_EMBOLDEN_STRENGTH = 1.0f
+        const val MAX_SONGTI_EMBOLDEN_STRENGTH = 3.0f
 
         /** 划线默认色槽：不透明红；其余四格为常用深色，保证细线清晰。 */
         val DEFAULT_UNDERLINE_COLOR_SLOTS: List<Int> = listOf(
@@ -888,7 +888,7 @@ data class ReaderSettings(
     }
 }
 /**
- * 宋体横画增强幅度读档：新语义只有 `songtiHorizontalEmboldenStrength`（0..1，0 = 关闭）。
+ * 宋体横画增强幅度读档：新语义只有 `songtiHorizontalEmboldenStrength`（0..3，0 = 关闭）。
  * 旧实验格式还带独立开关 `songtiHorizontalEmbolden`：整组作废，回到新默认（0），避免旧档
  * 默认幅度 1.0 在开关关着时误开增强，也避免旧开关键名留在新存档里。
  * 越界夹到 [MIN_SONGTI_EMBOLDEN_STRENGTH, MAX_SONGTI_EMBOLDEN_STRENGTH]，非法值回落默认。

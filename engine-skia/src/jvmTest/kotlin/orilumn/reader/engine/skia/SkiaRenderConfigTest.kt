@@ -56,7 +56,9 @@ class SkiaRenderConfigTest {
         assertEquals(g0 + 2, SkiaRenderConfig.generation)
         assertEquals(0.5f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
         SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1.5f)
-        assertEquals("上限 100%", 1f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
+        assertEquals(1.5f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(9f)
+        assertEquals("上限 3（原 300%）", 3f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
         SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(Float.NaN)
         assertEquals("非有限值按 0 处理", 0f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
     }

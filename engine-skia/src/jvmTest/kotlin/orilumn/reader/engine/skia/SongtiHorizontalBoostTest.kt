@@ -88,6 +88,28 @@ class SongtiHorizontalBoostTest {
     }
 
     @Test
+    fun `strength changes pixels continuously and only along y`() {
+        val songti = findSongtiTypeface()
+        assumeTrue("宿主没有含测试汉字的宋体字体，跳过像素用例", songti != null)
+        val low = renderGlyph(songti!!, "一", boost = true, strength = 0.2f)
+        val mid = renderGlyph(songti, "一", boost = true, strength = 1.0f)
+        val high = renderGlyph(songti, "一", boost = true, strength = 3.0f)
+        val off = renderGlyph(songti, "一", boost = false)
+        val inkLow = inkSum(low)
+        val inkMid = inkSum(mid)
+        val inkHigh = inkSum(high)
+        val inkOff = inkSum(off)
+        assertTrue("低幅度也必须比关闭更厚（off=$inkOff low=$inkLow）", inkLow > inkOff)
+        assertTrue("幅度 20%→100% 必须真的改变像素（low=$inkLow mid=$inkMid）", inkMid > inkLow)
+        assertTrue("幅度 100%→300% 必须真的改变像素（mid=$inkMid high=$inkHigh）", inkHigh > inkMid)
+        val boxOff = inkBox(off)
+        val boxLow = inkBox(low)
+        val boxHigh = inkBox(high)
+        assertEquals("增强不得改变字宽（off）", boxOff.width, boxLow.width)
+        assertEquals("增强不得改变字宽（high）", boxOff.width, boxHigh.width)
+    }
+
+    @Test
     fun `non songti font is untouched by the switch`() {
         val latin = findLatinTypeface()
         assumeTrue("宿主没有拉丁测试字体，跳过", latin != null)
@@ -102,8 +124,9 @@ class SongtiHorizontalBoostTest {
         assertEquals("非宋体字体不得被横画增强改动", 0, diff)
     }
 
-    private fun renderGlyph(tf: Typeface, text: String, boost: Boolean): Bitmap {
+    private fun renderGlyph(tf: Typeface, text: String, boost: Boolean, strength: Float = 1f): Bitmap {
         SkiaRenderConfig.setSongtiHorizontalEmbolden(boost)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(strength)
         val bmp = Bitmap()
         bmp.allocN32Pixels(180, 120, true)
         val canvas = Canvas(bmp)
@@ -111,7 +134,8 @@ class SongtiHorizontalBoostTest {
         val font = Font(tf, 60f)
         try {
             val paint = Paint().apply { color = 0xFF000000.toInt(); isAntiAlias = true }
-            TextCoverageLut.draw(canvas, Rect.makeLTRB(0f, 0f, 180f, 120f), 0xFF000000.toInt(), font) {
+            TextCoverageLut.draw(canvas, Rect.makeLTRB(0f, 0f, 180f, 120f), 0xFF000000.toInt(), font) { alphaScale ->
+                paint.color = TextCoverageLut.scaleAlpha(0xFF000000.toInt(), alphaScale)
                 canvas.drawString(text, 40f, 80f, font, paint)
             }
         } finally {

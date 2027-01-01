@@ -5,6 +5,7 @@ import org.jetbrains.skia.ColorFilter
 import org.jetbrains.skia.Font
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
+import kotlin.math.roundToInt
 
 /**
  * 字形覆盖率 LUT（渲染层·基础设施）：只调字形抗锯齿覆盖率的明暗曲线，不改轮廓与 advance。
@@ -79,41 +80,65 @@ internal object TextCoverageLut {
      * 把 [block] 里的字形绘制包进覆盖率 LUT 图层。仅当墨色完全不透明（alpha=255）时生效；
      * 半透明墨色原样绘制（见类 KDoc）。
      *
+     * 宋体横画增强走 [block] 的 `alphaScale`：Skia 的字形掩膜绘制会把竖直基线吸附到整像素，
+     * 小幅度下 `translate(±half)` 两遍会落在同一行（幅度 20%–100% 像素完全不变），跨越半像素
+     * 又突然跳到上下各一行。这里改为**整像素竖移 + 按位移余量加权落墨**：基准一遍不透明，
+     * 上/下第 j 像素各以 `half-(j-1)` 的 alpha 叠一遍；alpha 权重随幅度连续变化，因此 20%–300%
+     * 每一档都有真实像素变化，且位移仍只在竖直方向（不改字宽/竖画宽度/分页）。
+     *
      * @param bounds 图层边界（画布坐标，**含在任何斜切/平移之前**，调用方按字形包围盒放宽）。
      *   取太紧会裁掉字的溢出/斜体顶；宁可略宽。
+     * @param block 实际落墨；参数为本次叠画的 alpha 倍率（1 = 原始墨色，仅横画增强会产生 <1 的半透明边层）。
      */
     inline fun draw(
         canvas: Canvas,
         bounds: Rect,
         inkArgb: Int,
         font: Font? = null,
-        block: () -> Unit,
+        block: (alphaScale: Float) -> Unit,
     ) {
         val opaque = inkArgb ushr 24 == 0xFF
         val lut = opaque && SkiaRenderConfig.textCoverageLut && enabled
         val boostPx = if (opaque) SongtiHorizontalBoost.verticalDilationPx(font) else 0f
         if (!lut && boostPx <= 0f) {
-            block()
+            block(1f)
             return
         }
         val half = boostPx / 2f
+        // 加权层会落到 half 向上取整的整像素偏移处；图层边界同样要按整像素放宽。
+        val shiftPad = if (boostPx > 0f) kotlin.math.ceil(half) else 0f
         val layerBounds = if (boostPx > 0f) {
-            Rect.makeLTRB(bounds.left, bounds.top - half, bounds.right, bounds.bottom + half)
+            Rect.makeLTRB(bounds.left, bounds.top - shiftPad, bounds.right, bounds.bottom + shiftPad)
         } else {
             bounds
         }
         val saveCount = if (lut) canvas.saveLayer(layerBounds, Paint().apply { colorFilter = lutFilter }) else -1
         try {
             if (boostPx > 0f) {
-                // 纵向双落墨：上、下各偏移半档，叠合后只加厚横画（竖画宽度不变）。
-                drawShifted(canvas, -half, block)
-                drawShifted(canvas, half, block)
+                block(1f)
+                // 上下对称加权叠墨：第 j 像素的权重是「目标半扩边 half 越过该像素的余量」。
+                var j = 1
+                while (true) {
+                    val w = (half - (j - 1)).coerceIn(0f, 1f)
+                    if (w <= 0f) break
+                    drawShifted(canvas, -j.toFloat()) { block(w) }
+                    drawShifted(canvas, j.toFloat()) { block(w) }
+                    j++
+                }
             } else {
-                block()
+                block(1f)
             }
         } finally {
             if (lut) canvas.restoreToCount(saveCount)
         }
+    }
+
+    /** 按倍率缩放墨色 alpha（横画增强的加权边层用）；scale≥1 原样返回。 */
+    fun scaleAlpha(argb: Int, scale: Float): Int {
+        if (scale >= 1f) return argb
+        if (scale <= 0f) return argb and 0x00FFFFFF
+        val a = ((argb ushr 24) * scale).roundToInt().coerceIn(0, 255)
+        return (a shl 24) or (argb and 0x00FFFFFF)
     }
 
     /** 在竖直方向平移 [dy] 后执行一次绘制，保证画布状态复原。 */

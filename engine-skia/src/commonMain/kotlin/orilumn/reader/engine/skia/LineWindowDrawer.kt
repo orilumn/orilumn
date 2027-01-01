@@ -1362,7 +1362,7 @@ class LineWindowDrawer(
                     rtX - rtSize, rtY - rtSize,
                     rtX + rtW + rtSize, rtY + rtSize * 3f,
                 )
-                TextCoverageLut.draw(canvas, rtBounds, ink) {
+                TextCoverageLut.draw(canvas, rtBounds, ink) { _ ->
                     rtPara.paint(canvas, rtX, rtY)
                 }
             } finally {
@@ -1829,7 +1829,8 @@ class LineWindowDrawer(
                 // 覆盖率 LUT：连字符是字形墨迹，与正文同一条曲线（阴影不套，见 [TextCoverageLut]）。
                 val hxAbs = paintX + hxK
                 val hBounds = TextCoverageLut.glyphRunBounds(font, y, hxAbs, hxAbs)
-                TextCoverageLut.draw(canvas, hBounds, hyphenInk, font) {
+                TextCoverageLut.draw(canvas, hBounds, hyphenInk, font) { alphaScale ->
+                    paint.color = TextCoverageLut.scaleAlpha(hyphenInk, alphaScale)
                     drawOblique(canvas, y, gs.oblique) {
                         canvas.drawString(HYPHEN_GLYPH.toString(), hxAbs, y, font, paint)
                     }
@@ -2325,7 +2326,8 @@ private interface FontResolver {
                     if (x > maxX) maxX = x
                 }
                 val bounds = TextCoverageLut.glyphRunBounds(f, batchY, minX, maxX)
-                TextCoverageLut.draw(canvas, bounds, batchInk, f) {
+                TextCoverageLut.draw(canvas, bounds, batchInk, f) { alphaScale ->
+                    batchPaint.color = TextCoverageLut.scaleAlpha(batchInk, alphaScale)
                     drawOblique(canvas, batchY, batchOblique) {
                         canvas.drawTextBlob(blob, 0f, 0f, batchPaint)
                     }
@@ -2451,7 +2453,7 @@ private interface FontResolver {
                 textX + line.lineWidthPx.coerceAtLeast(1).toFloat() + size,
                 maxOf(line.yBottom.toFloat(), line.yTop + size * 3f) + size * 0.5f,
             )
-            TextCoverageLut.draw(canvas, bounds, ink) {
+            TextCoverageLut.draw(canvas, bounds, ink) { _ ->
                 paragraph.paint(canvas, textX, line.yTop.toFloat())
             }
         } finally {

@@ -28,11 +28,13 @@ class TextCoverageLutTest {
     @Before
     fun setUp() {
         TextCoverageLut.enabled = true
+        SkiaRenderConfig.setTextCoverageLut(true)
     }
 
     @After
     fun tearDown() {
         TextCoverageLut.enabled = true
+        SkiaRenderConfig.setTextCoverageLut(true)
     }
 
     private fun font(size: Float = 40f): Font = Font(latinTypeface(), size)
@@ -215,6 +217,23 @@ class TextCoverageLutTest {
         val inkOn = inkSum(on)
         assertTrue("marker 单独必须有墨（off=$inkOff）", inkOff > 0)
         assertTrue("marker 字形必须走覆盖率 LUT（off=$inkOff on=$inkOn）", inkOn > inkOff)
+    }
+
+    @Test
+    fun `config switch bypasses coverage LUT even when debug switch is on`() {
+        val baselineOff = renderDirect(0xFF000000.toInt(), lut = false)
+        val ref = inkSum(baselineOff)
+        SkiaRenderConfig.setTextCoverageLut(false)
+        TextCoverageLut.enabled = true
+        val bmp = Bitmap()
+        bmp.allocN32Pixels(baselineOff.width, baselineOff.height, true)
+        val canvas = Canvas(bmp)
+        canvas.clear(Color.WHITE)
+        val paint = Paint().apply { color = 0xFF000000.toInt(); isAntiAlias = true }
+        TextCoverageLut.draw(canvas, Rect.makeLTRB(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()), 0xFF000000.toInt()) {
+            canvas.drawString("Hamburgefonstiv 0123", 8f, 80f, font(), paint)
+        }
+        assertEquals("设置关掉 LUT 后像素必须回到未增强基线", ref, inkSum(bmp))
     }
 
     @Test

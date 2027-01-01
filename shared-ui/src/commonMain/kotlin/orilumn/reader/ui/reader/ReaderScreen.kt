@@ -4320,6 +4320,7 @@ fun ReaderScreen(
                 // 免得先画一次「新参数 × 旧落位」再画最终页。
                 contentRevision = displayRevision,
                 hostRevision = hostRevision,
+                renderConfigGeneration = renderConfigGeneration,
                 pageWidthPx = pxWidth.toInt(),
                 pageHeightPx = pxHeight.toInt(),
                 bgColor = profile.bgColor,
@@ -4343,6 +4344,7 @@ fun ReaderScreen(
                     pos = ctl.targetPos.value,
                     contentRevision = displayRevision,
                     hostRevision = hostRevision,
+                    renderConfigGeneration = renderConfigGeneration,
                     pageWidthPx = pxWidth.toInt(),
                     pageHeightPx = pxHeight.toInt(),
                     bgColor = profile.bgColor,

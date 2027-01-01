@@ -9,6 +9,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.TextMeasurer
+import orilumn.reader.engine.skia.SkiaRenderConfig
 import kotlin.math.roundToInt
 /**
  * S28 阅读画布：「画布」平移——把 [ReaderHost.pageLines] 给出的行窗口经 [ReaderPageRenderer]
@@ -105,9 +106,11 @@ internal fun ReaderPageCanvas(
     val publishOnlyCanvas = remember(publishOnly) {
         if (publishOnly) Canvas(ImageBitmap(1, 1)) else null
     }
-    // 修订号版本化：只包画布发射器（渲染器实例保留在 key 之外，Android 离屏
-    // surface 不重建、其页缓存另经 contentRevision 显式失效，见各 actual）。
-    key(contentRevision) {
+    // 修订号 + 渲染配置代次版本化：只包画布发射器（渲染器实例保留在 key 之外，Android 离屏
+    // surface 不重建、其页缓存另经 contentRevision 与渲染代次显式失效，见各 actual）。
+    // 覆盖率 LUT 切换不改 contentRevision，靠渲染代次重建发射器让页栅格与覆盖层同时重画。
+    val renderConfigGeneration = SkiaRenderConfig.generation
+    key(contentRevision, renderConfigGeneration) {
     Canvas(modifier = modifier) {
         val list = content?.lines
         val imgs = content?.pageImages?.takeIf { it.isNotEmpty() }

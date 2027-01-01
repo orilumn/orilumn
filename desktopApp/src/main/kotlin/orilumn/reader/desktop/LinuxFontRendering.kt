@@ -31,7 +31,8 @@ internal object LinuxFontRendering {
         fun setenv(name: String, value: String, overwrite: Int): Int
     }
 
-    private val isLinux: Boolean =
+    /** 当前进程是否 Linux（panel 平台能力旗标也用这一口径）。 */
+    internal val isLinux: Boolean =
         System.getProperty("os.name")?.contains("Linux", ignoreCase = true) == true
 
     /**
@@ -47,12 +48,21 @@ internal object LinuxFontRendering {
         return if (hasCffStemDarkening) trimmed else "$trimmed $CFF_STEM_DARKENING"
     }
 
-    /** 启动时调用一次（在 Skia / FontMgr 初始化之前）。 */
-    fun enableCffStemDarkening() {
+    /**
+     * 计算启动时要写入的 `FREETYPE_PROPERTIES`：关闭或已有显式 cff 配置时返回 null（不写）。
+     * 纯函数，便于单测开关分支。
+     */
+    internal fun resolveCffStemDarkening(enabled: Boolean, existing: String?): String? {
+        if (!enabled) return null
+        val merged = withCffStemDarkening(existing)
+        return merged.takeIf { it != existing?.trim().orEmpty() }
+    }
+
+    /** 启动时调用一次（在 Skia / FontMgr 初始化之前）；开关默认关闭，且仅 Linux 生效。 */
+    fun enableCffStemDarkening(enabled: Boolean) {
         if (!isLinux) return
         val existing = System.getenv(FREETYPE_PROPERTIES)
-        val merged = withCffStemDarkening(existing)
-        if (merged == existing?.trim().orEmpty()) return
+        val merged = resolveCffStemDarkening(enabled, existing) ?: return
         val rc = runCatching {
             Native.load("c", LibC::class.java).setenv(FREETYPE_PROPERTIES, merged, 1)
         }.getOrNull()

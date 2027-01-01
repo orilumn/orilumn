@@ -9,6 +9,13 @@ import okio.use
 import orilumn.reader.io.Logger
 
 /**
+ * 启动极早期（FreeType / FontMgr 初始化之前）读取 OTF/CFF 笔画增强开关。
+ * 读不到或文件损坏一律按默认关闭；只读一次，不等 UI 启动。
+ */
+fun readCffStemDarkeningSetting(settingsDir: String): Boolean =
+    runCatching { ReaderSettingsStore(settingsDir).load().cffStemDarkening }.getOrDefault(false)
+
+/**
  * Reading configuration user-set read/write: `settingsDir/reader.json`.
  *
  * Responsibilities:

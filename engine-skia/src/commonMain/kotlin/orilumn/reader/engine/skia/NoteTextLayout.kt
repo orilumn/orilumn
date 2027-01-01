@@ -31,8 +31,7 @@ data class NoteTextSpec(
     val cjkLatinSpacingEm: Float = 0f,
     /**
      * 渲染配置代次（[SkiaRenderConfig.generation]）：不是排版参数，只作为缓存身份。
-     * 强制自动微调切换后，同样的字族/字距参数下字形与 advance 也可能变，尺子与覆盖层
-     * 缓存必须按它作废重建。
+     * 文字覆盖率 LUT 切换后，同样的字族/字距参数下覆盖层像素也会变，覆盖层缓存必须按它作废重建。
      */
     val renderConfigGeneration: Long = 0L,
 ) {

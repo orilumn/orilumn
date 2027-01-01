@@ -824,10 +824,6 @@ class SkiaRunMeasurer(
         @Volatile
         private var poolGen = -1L
 
-        /** 渲染配置代次水位（见 [syncPoolGen]）：换代只清带 Font 的缓存。 */
-        @Volatile
-        private var renderGen = -1L
-
         private val lock = Any()
     }
 
@@ -842,22 +838,15 @@ class SkiaRunMeasurer(
      */
     private fun syncPoolGen() {
         val g = SkiaFontPool.generation()
-        val rg = SkiaRenderConfig.generation
-        if (g != poolGen || rg != renderGen) {
+        if (g != poolGen) {
             synchronized(lock) {
-                // 池换代：面表与 Font 全部作废（原逻辑）。
-                // 仅渲染配置换代（强制自动微调开关）：Typeface 不变，只需作废按 Font 缓存的
-                // `faceFontCache`（它存的是带 hinting 配置的 Font 实例）。
-                if (g != poolGen) {
-                    stackTypefaceCache.clear()
-                    genericCache.clear()
-                    installedCache.clear()
-                    coverageCache.clear()
-                }
+                stackTypefaceCache.clear()
                 faceFontCache.clear()
+                genericCache.clear()
+                installedCache.clear()
+                coverageCache.clear()
             }
             poolGen = g
-            renderGen = rg
         }
     }
 

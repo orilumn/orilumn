@@ -26,7 +26,8 @@ class PageRasterCacheTest {
         rev: Int = 0,
         bg: Int = 0xFF204060.toInt(),
         ink: Int = 0xFF000000.toInt(),
-    ) = PageRasterKey(chapter, charStart, charEnd, w, h, rev, bg, ink)
+        gen: Long = 0L,
+    ) = PageRasterKey(chapter, charStart, charEnd, w, h, rev, bg, ink, gen)
 
     private fun fp(rev: Int = 0, lines: List<DrawLine> = emptyList(), imgTag: String? = null) =
         PageRasterFingerprint(
@@ -86,6 +87,7 @@ class PageRasterCacheTest {
         assertTrue("换底色必须换键", base.id != key(bg = 0xFFFFFFFF.toInt()).id)
         assertTrue("换墨色必须换键", base.id != key(ink = 0xFF111111.toInt()).id)
         assertTrue("换页必须换键", base.id != key(charStart = 100, charEnd = 200).id)
+        assertTrue("换渲染配置代次必须换键（覆盖率 LUT 切换靠它作废旧页栅格）", base.id != key(gen = 1).id)
     }
 
     @Test

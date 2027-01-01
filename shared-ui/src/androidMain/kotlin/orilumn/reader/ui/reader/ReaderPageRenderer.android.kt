@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalContext
 import orilumn.reader.engine.skia.DecodedImage
 import orilumn.reader.engine.skia.DrawLine
 import orilumn.reader.engine.skia.PageBackground
+import orilumn.reader.engine.skia.SkiaRenderConfig
 import orilumn.reader.io.Logger
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -164,6 +165,7 @@ private class AndroidReaderPageRenderer(
                 pageBottom = pageRectBottom,
                 contentRevision = contentRevision,
                 rasterScale = rasterScale,
+                renderConfigGeneration = rasterKey?.renderConfigGeneration ?: SkiaRenderConfig.generation,
             ),
         )
         if (r == null) {
@@ -224,6 +226,7 @@ private class AndroidReaderPageRenderer(
                 pageBottom = pageRectBottom,
                 contentRevision = contentRevision,
                 rasterScale = rasterScale,
+                renderConfigGeneration = rasterKey?.renderConfigGeneration ?: SkiaRenderConfig.generation,
             ),
         ) ?: return false
         Logger.w(

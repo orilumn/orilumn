@@ -1,6 +1,7 @@
 package orilumn.reader.desktop
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LinuxFontRenderingTest {
@@ -35,5 +36,20 @@ class LinuxFontRenderingTest {
             "truetype:interpreter-version=35 cff:no-stem-darkening=1",
             LinuxFontRendering.withCffStemDarkening("truetype:interpreter-version=35 cff:no-stem-darkening=1"),
         )
+    }
+
+    @Test
+    fun switchOffDoesNotWriteCffStemDarkening() {
+        assertNull(LinuxFontRendering.resolveCffStemDarkening(false, null))
+        assertNull(LinuxFontRendering.resolveCffStemDarkening(false, "autofitter:no-stem-darkening=0"))
+        assertEquals(
+            "cff:no-stem-darkening=0",
+            LinuxFontRendering.resolveCffStemDarkening(true, null),
+        )
+        assertEquals(
+            "autofitter:no-stem-darkening=0 cff:no-stem-darkening=0",
+            LinuxFontRendering.resolveCffStemDarkening(true, "autofitter:no-stem-darkening=0"),
+        )
+        assertNull(LinuxFontRendering.resolveCffStemDarkening(true, "cff:no-stem-darkening=1"))
     }
 }

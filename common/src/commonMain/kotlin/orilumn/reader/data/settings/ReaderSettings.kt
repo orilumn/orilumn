@@ -114,11 +114,18 @@ data class ReaderSettings(
      */
     val adjacentPunctSingleWidth: Boolean = true,
     /**
-     * 字体自动微调强制开关（全局，**默认关闭**）：打开后，TrueType（含 `glyf` 表）字体的
-     * 逐字落墨强制启用自动微调，让小字号笔画更饱满；不含 `glyf` 表的 CFF/OTF 字体不受影响。
-     * 属于版式字段：参与分页键、切换后触发重排；全局设置换书沿用，切排版主题不重置。
+     * 文字覆盖率 LUT 开关（全局，**默认打开**）：对不透明字形抗锯齿覆盖率做曲线增强，
+     * 让笔画略饱满清晰。只改绘制像素，不改字宽、断行与分页，因此属于非版式字段：
+     * 切换后不重排、不清分页表，只作废当前渲染代次的页栅格与覆盖层缓存。
      */
-    val forceAutoHint: Boolean = false,
+    val textCoverageLut: Boolean = true,
+    /**
+     * OTF/CFF 字体笔画增强开关（全局，**默认关闭**）：打开后在进程启动时通过
+     * `FREETYPE_PROPERTIES` 开启 FreeType 的 CFF stem darkening，让 OTF/CFF 字体在
+     * Linux/Android 上更饱满。只影响光栅化像素，不改字形度量与分页；FreeType 只在初始化时
+     * 读取该配置，因此切换后需重启应用才生效。非 Linux/Android 平台不生效。
+     */
+    val cffStemDarkening: Boolean = false,
 
     /** Page margins: four directions independent (px). */
     val marginTop: Int = 100,
@@ -508,6 +515,10 @@ data class ReaderSettings(
         pageAnimationMode = "",
         autoContinue = false,
         pageNum = false,
+        // 渲染层像素开关：只改字形光栅化，不进版式（面板走 onCommitLight）。
+        // 注意布尔中性值一律是 false：两边清成同一值即可忽略差异（默认 true 的也用 false 清）。
+        textCoverageLut = false,
+        cffStemDarkening = false,
         // 底栏按钮显隐：只改工具栏画什么，不进版式（面板走 onCommitLight）。
         showToolbarBookmark = false,
         showToolbarNote = false,
@@ -847,7 +858,8 @@ data class ReaderSettings(
                         SettingsJson.optInt(o, "schemaVersion", 0),
                     ),
                     adjacentPunctSingleWidth = SettingsJson.optBoolean(o, "adjacentPunctSingleWidth", d.adjacentPunctSingleWidth),
-                    forceAutoHint = SettingsJson.optBoolean(o, "forceAutoHint", d.forceAutoHint),
+                    textCoverageLut = SettingsJson.optBoolean(o, "textCoverageLut", d.textCoverageLut),
+                    cffStemDarkening = SettingsJson.optBoolean(o, "cffStemDarkening", d.cffStemDarkening),
                     schemaVersion = CURRENT_SCHEMA_VERSION,
                 )
             } catch (_: Exception) {

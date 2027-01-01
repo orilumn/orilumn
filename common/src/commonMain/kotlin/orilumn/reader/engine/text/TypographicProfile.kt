@@ -95,11 +95,6 @@ data class TypographicProfile(
      */
     val adjacentPunctSingleWidth: Boolean = true,
     /**
-     * TrueType 强制自动微调（全局开关，默认关）：开启后逐字落墨对含 `glyf` 表的字体
-     * 强制启用自动微调；进分页键、触发重排，切排版主题不重置。
-     */
-    val forceAutoHint: Boolean = false,
-    /**
      * 平台层实测的 dp→物理像素倍率（口径见 [build]）。
      *
      * 引擎画布恒为物理像素，读者设置（dp）已在 [build] 里乘过它；书里**图片资源自身的像素
@@ -265,7 +260,6 @@ data class TypographicProfile(
                 letterSpacingEm = s.letterSpacing?.let { Math.round(it.coerceIn(-100.0, 100.0)) / 500f },
                 cjkLatinSpacingEm = (s.cjkLatinSpacing.coerceIn(0.0, 100.0) / 100f).toFloat(),
                 adjacentPunctSingleWidth = s.adjacentPunctSingleWidth,
-                forceAutoHint = s.forceAutoHint,
                 density = density,
                 // 阅读主题 = 原书才听书的 body 底色；夜间是显式选择，一律让位。
                 useBookPageColor = s.readingThemeOriginal && s.scheme != "night",

@@ -10,6 +10,7 @@ import orilumn.reader.engine.skia.DecodedImage
 import orilumn.reader.engine.skia.DrawLine
 import orilumn.reader.engine.skia.PageBackground
 import orilumn.reader.engine.skia.PageImage
+import orilumn.reader.engine.skia.SkiaRenderConfig
 import orilumn.reader.engine.skia.projectDecor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -341,6 +342,8 @@ internal suspend fun prerasterPage(
         contentRevision = contentRevision,
         bgColor = pageBg,
         inkColor = inkColor,
+        // 与 `rememberPageContent` 同口径：渲染配置代次进键，覆盖率 LUT 切换后预栅格也不串旧像素。
+        renderConfigGeneration = SkiaRenderConfig.generation,
     )
     // P0c：整页光栅化搬离 UI 线程（栅格 p50 143ms、高负载 0.5–0.9s，计入帧预算就是冻帧）。
     // 只切「重画」这一段：`store.obtain` 的命中判定在锁外，UI 帧命中零阻塞。

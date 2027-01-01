@@ -57,11 +57,6 @@ data class LayoutParamKey(
      * 切换开关后旧栅格里仍是未压缩的落位，必须换键作废。
      */
     val adjacentPunctSingleWidth: Boolean = true,
-    /**
-     * TrueType 强制自动微调开关（默认关）：强制微调可能改变 TTF 的 advance 与断行 ⇒
-     * 必须进键，否则会命中按另一种版面算出的旧分页表/栅格。
-     */
-    val forceAutoHint: Boolean = false,
 ) {
     /** Deterministic 64-bit hash over all layout-affecting fields. */
     fun hash(): Long {
@@ -116,8 +111,6 @@ data class LayoutParamKey(
         // 楷体 / 仿宋角色族映射（新字段追加在末尾）。
         crc = Crc32.updateString(crc, fontKaiti)
         crc = Crc32.updateString(crc, fontFangsong)
-        // TrueType 强制自动微调开关（新字段追加在末尾）。
-        crc = Crc32.update4(crc, if (forceAutoHint) 1L else 0L)
         return Crc32.finish(crc)
     }
 
@@ -149,7 +142,6 @@ data class LayoutParamKey(
             fontKaiti = profile.fontKaiti,
             fontFangsong = profile.fontFangsong,
             adjacentPunctSingleWidth = profile.adjacentPunctSingleWidth,
-            forceAutoHint = profile.forceAutoHint,
             contentW = contentW,
             contentH = contentH,
             userCssHash = userCssHash,

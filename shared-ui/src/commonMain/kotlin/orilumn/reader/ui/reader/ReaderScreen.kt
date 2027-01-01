@@ -1466,6 +1466,34 @@ fun ReaderScreen(
     fun pageYFromScreen(yPx: Float): Float =
         pageYFromScreenY(yPx, inputShiftPx, bookmarkPull.value)
 
+    /**
+     * 当前页某一章内字符所在整行的屏幕纵向边界（px，已含页层位移）。
+     * 用于脚注浮窗避让上标所在行，口径与 [charOffsetAt] 共用同一份 shift / 位移。
+     */
+    fun lineScreenBoundsAt(p: ReaderPos, charOffset: Int): ClosedFloatingPointRange<Float>? {
+        val lines = currentHost.pageLines(p) ?: return null
+        if (lines.isEmpty()) return null
+        val images = runCatching { currentHost.pageImages(p) }.getOrNull()
+        val backgrounds = runCatching { currentHost.pageBackgrounds(p) }.getOrNull()
+        val frameLead = runCatching { currentHost.pageFrameLead(p) }.getOrDefault(0)
+        val shift = readerPageShift(
+            lines = lines,
+            pageImages = images,
+            pageBackgrounds = backgrounds,
+            frameLead = frameLead,
+            contentTop = profile.marginTop.toFloat(),
+        ) ?: return null
+        val line = lines.firstOrNull { line ->
+            !line.range.isEmpty() &&
+                charOffset >= line.charBase + line.range.first &&
+                charOffset <= line.charBase + line.range.last
+        } ?: return null
+        val translate = pageLayerTranslateY(inputShiftPx, bookmarkPull.value)
+        val top = (line.yTop - shift) + translate
+        val bottom = (line.yBottom - shift) + translate
+        return top..bottom
+    }
+
     /** 当前页屏幕坐标 → 章内字符偏移；长按、拖选、链接命中三方共用。 */
     fun charOffsetAt(p: ReaderPos, xPx: Float, yPx: Float): Int? {
         val lines = currentHost.pageLines(p) ?: return null
@@ -1741,6 +1769,7 @@ fun ReaderScreen(
             is LinkTarget.InBook -> {
                 val chapter = p.chapter
                 val sliceStart = p.slice.charStart
+                val lineBounds = lineScreenBoundsAt(p, offset)
                 // 脚注引用：先解析目标注文，命中则就近开浮层（不离开当前页）；
                 // 普通内链解析回 null 后仍走原来的锚页漏斗跳转。
                 footnoteLookup.job?.cancel()
@@ -1758,7 +1787,13 @@ fun ReaderScreen(
                         return@launch
                     }
                     if (note != null && note.text.isNotBlank()) {
-                        footnotePopup = FootnotePopupState(note.text, xPx, yPx)
+                        footnotePopup = FootnotePopupState(
+                            text = note.text,
+                            anchorX = xPx,
+                            anchorY = yPx,
+                            lineTop = lineBounds?.start ?: yPx,
+                            lineBottom = lineBounds?.endInclusive ?: yPx,
+                        )
                     } else {
                         scope.launch {
                             anchorFunnel.navigate(

@@ -144,6 +144,7 @@ import orilumn.reader.ui.theme.SelectionGold
 import orilumn.reader.ui.theme.SelectedScrim
 import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
+import orilumn.reader.ui.theme.focusFrame
 import orilumn.reader.ui.theme.selectionFrame
 import orilumn.reader.ui.theme.uiScrimColor
 
@@ -214,6 +215,7 @@ fun ShelfScreen(
     externalDropActive: Boolean = false,
 ) {
     val p = appPalette()
+    val density = LocalDensity.current
     // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
     val shelfPanelPalette = readerPanelPalette(p.dark)
     val tagInputBg = LightFieldBg
@@ -723,13 +725,16 @@ fun ShelfScreen(
         }
     }
 
-    // 桌面键鼠切页（与阅读面同款口径）：书架常驻焦点，←/→ 在书架与远程书库间切换。
-    // 书架分浏览态（默认）与焦点选择态：按 Esc 在两态间切换；焦点选择态只聚焦顶栏与底栏
-    // 控件，不落到图书/目录条目上：左右与 Tab 在全部控件间循环，上下在两栏间切换，
-    // 回车/空格确认后回到浏览态；抽屉/菜单/文件管理器/弹窗打开时不接管按键。
+    // 桌面书架分浏览态（默认）与焦点选择态：浏览态默认把焦点放在第一本书，方向键与
+    // PgUp/PgDn 在书籍间切换，空格/回车打开当前书（不再用左右键切书架/远程书库）；
+    // 按 Esc 进入焦点选择态只聚焦顶栏与底栏控件：左右与 Tab 在全部控件间循环，上下在
+    // 两栏间切换，回车/空格确认后回到浏览态；抽屉/菜单/文件管理器/弹窗打开时不接管按键。
     val shelfFocusRequester = remember { FocusRequester() }
     var focusMode by remember { mutableStateOf(false) }
     var focusedKey by remember { mutableStateOf<ShelfFocusKey?>(null) }
+    // 浏览态的书籍焦点（按书 id 记忆；列表换序仍跟同一本，书被筛掉/删掉时回到第一本）。
+    var browseBookId by remember { mutableStateOf<Long?>(null) }
+    val browseBookNavActive = isDesktop && onShelfPage && !editMode && !focusMode && books.isNotEmpty()
     var remoteOverlayOpen by remember { mutableStateOf(false) }
     var activationSeq by remember { mutableStateOf(0) }
     var remoteActivation by remember { mutableStateOf<ShelfFocusActivation?>(null) }
@@ -744,6 +749,19 @@ fun ShelfScreen(
             // 弹窗/抽屉打开时只清掉还没消费的远程激活令牌；焦点模式本身保留，
             // 关掉覆盖层后回来还是焦点模式（与阅读面栏焦点在面板关闭后可继续使用同口径）。
             remoteActivation = null
+        }
+    }
+    // 浏览态默认焦点落在第一本书；筛掉/删掉当前书后回到第一本。
+    LaunchedEffect(isDesktop, onShelfPage, books, editMode) {
+        if (!isDesktop) {
+            browseBookId = null
+            return@LaunchedEffect
+        }
+        if (!onShelfPage || editMode) return@LaunchedEffect
+        if (books.isEmpty()) {
+            browseBookId = null
+        } else if (browseBookId == null || books.none { it.id == browseBookId }) {
+            browseBookId = books.first().id
         }
     }
     // 焦点夺回（与阅读面同款口径）：点按底栏/顶栏按钮、书目条目或开关抽屉、文件管理器会把焦点带走，
@@ -889,20 +907,95 @@ fun ShelfScreen(
             focusedKey = defaultFocusKey
         }
     }
-    // 焦点落在视口外的书目时把对应条目滚进可见区。
-    LaunchedEffect(focusMode, focusedKey, books, view, onShelfPage) {
-        if (!focusMode || !onShelfPage) return@LaunchedEffect
-        val id = (focusedKey as? ShelfFocusKey.Book)?.id ?: return@LaunchedEffect
+    // 浏览态焦点落在视口外的书目时把对应条目滚进可见区（完整可见才不滚）。
+    LaunchedEffect(isDesktop, onShelfPage, editMode, focusMode, browseBookId, books, view) {
+        if (!isDesktop || !onShelfPage || editMode || focusMode) return@LaunchedEffect
+        val id = browseBookId ?: return@LaunchedEffect
         val index = books.indexOfFirst { it.id == id }
         if (index < 0) return@LaunchedEffect
         when (view) {
-            ShelfView.Grid -> if (shelfGridState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
-                shelfGridState.scrollToItem(index)
+            ShelfView.Grid -> {
+                val info = shelfGridState.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+                val fullyVisible = item != null && item.offset.y >= info.viewportStartOffset &&
+                    item.offset.y + item.size.height <= info.viewportEndOffset
+                if (!fullyVisible) shelfGridState.scrollToItem(index)
             }
-            ShelfView.CoverList -> if (shelfListState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
-                shelfListState.scrollToItem(index)
+            ShelfView.CoverList -> {
+                val info = shelfListState.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+                val fullyVisible = item != null && item.offset >= info.viewportStartOffset &&
+                    item.offset + item.size <= info.viewportEndOffset
+                if (!fullyVisible) shelfListState.scrollToItem(index)
             }
         }
+    }
+
+    /** 网格列数：按视口宽、左右 16dp 内边距与 16dp 列距换算；布局未出时退回可见首行列数。 */
+    fun gridColumnCount(): Int {
+        val info = shelfGridState.layoutInfo
+        val widthPx = info.viewportSize.width
+        if (widthPx > 0) {
+            val horizontalPad = with(density) { 32.dp.toPx() }
+            val gap = with(density) { 16.dp.toPx() }
+            val cell = with(density) { coverWidth.toPx() }
+            return ((widthPx - horizontalPad + gap) / (cell + gap)).toInt().coerceAtLeast(1)
+        }
+        val vis = info.visibleItemsInfo
+        if (vis.isNotEmpty()) {
+            val minY = vis.minOf { it.offset.y }
+            return vis.count { it.offset.y == minY }.coerceAtLeast(1)
+        }
+        return 1
+    }
+
+    /** 浏览态方向键 / PgUp / PgDn 切换当前书；到边界停在当前书。 */
+    fun moveBrowseBookFocus(key: Key): Boolean {
+        if (!browseBookNavActive) return false
+        val count = books.size
+        val found = books.indexOfFirst { it.id == browseBookId }
+        if (found < 0) {
+            browseBookId = books.first().id
+            return true
+        }
+        // 翻页只按整屏内完整可见的书目行算，露出一半的行不算（否则会一次跳过超过一屏）。
+        val cols = if (view == ShelfView.Grid) gridColumnCount() else 1
+        val pageStep = when (view) {
+            ShelfView.Grid -> {
+                val info = shelfGridState.layoutInfo
+                val fullRows = info.visibleItemsInfo
+                    .filter { it.offset.y >= info.viewportStartOffset && it.offset.y + it.size.height <= info.viewportEndOffset }
+                    .map { it.offset.y }
+                    .distinct()
+                    .size
+                fullRows.coerceAtLeast(1) * cols
+            }
+            ShelfView.CoverList -> {
+                val info = shelfListState.layoutInfo
+                info.visibleItemsInfo
+                    .count { it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset }
+                    .coerceAtLeast(1)
+            }
+        }
+        val next = when (key) {
+            Key.DirectionLeft -> found - 1
+            Key.DirectionRight -> found + 1
+            Key.DirectionUp -> found - cols
+            Key.DirectionDown -> found + cols
+            Key.PageUp -> found - pageStep
+            Key.PageDown -> found + pageStep
+            else -> return false
+        }
+        if (next in 0 until count) browseBookId = books[next].id
+        return true
+    }
+
+    /** 浏览态空格 / 回车打开当前焦点书。 */
+    fun openBrowseFocusedBook(): Boolean {
+        if (!browseBookNavActive) return false
+        val book = books.firstOrNull { it.id == browseBookId } ?: return false
+        host.openBook(book)
+        return true
     }
 
     /** 上下在顶栏与底栏之间切换，落到另一栏对应位置（越界钳到末项）。 */
@@ -1023,9 +1116,10 @@ fun ShelfScreen(
                                 }
                             } else {
                                 when (event.key) {
-                                    // 页序固定：0 = 书架（左）、1 = 远程书库（右），方向键按方位直达。
-                                    Key.DirectionLeft -> { switchToPage(0); true }
-                                    Key.DirectionRight -> { switchToPage(1); true }
+                                    Key.DirectionLeft, Key.DirectionRight,
+                                    Key.DirectionUp, Key.DirectionDown,
+                                    Key.PageUp, Key.PageDown -> moveBrowseBookFocus(event.key)
+                                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> openBrowseFocusedBook()
                                     else -> false
                                 }
                             }
@@ -1451,7 +1545,7 @@ fun ShelfScreen(
                                             selected = sel,
                                             editMode = editMode,
                                             enabled = shelfInteractive,
-                                            focused = focusMode && focusedKey == ShelfFocusKey.Book(book.id),
+                                            focused = browseBookNavActive && browseBookId == book.id,
                                             coverWidth = coverWidth,
                                             coverCache = coverCache,
                                             loadCover = host::loadCover,
@@ -1460,6 +1554,7 @@ fun ShelfScreen(
                                                 if (editMode) {
                                                     selected = if (sel) selected - book.id else selected + book.id
                                                 } else {
+                                                    browseBookId = book.id
                                                     // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
                                                     host.openBook(book)
                                                 }
@@ -1499,7 +1594,7 @@ fun ShelfScreen(
                                             selected = sel,
                                             editMode = editMode,
                                             enabled = shelfInteractive,
-                                            focused = focusMode && focusedKey == ShelfFocusKey.Book(book.id),
+                                            focused = browseBookNavActive && browseBookId == book.id,
                                             coverCache = coverCache,
                                             loadCover = host::loadCover,
                                             dragModifier = dragModifier,
@@ -1507,6 +1602,7 @@ fun ShelfScreen(
                                                 if (editMode) {
                                                     selected = if (sel) selected - book.id else selected + book.id
                                                 } else {
+                                                    browseBookId = book.id
                                                     // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
                                                     host.openBook(book)
                                                 }
@@ -2078,7 +2174,13 @@ private fun BookCoverGridItem(
                         Modifier
                     }
                 )
-                .then(if (focused) Modifier.border(1.dp, p.accent, shape) else Modifier)
+                .then(
+                    if (focused) {
+                        Modifier.focusFrame(cornerRadius = 8.dp, color = p.accent)
+                    } else {
+                        Modifier
+                    }
+                )
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(
@@ -2111,7 +2213,7 @@ private fun BookCoverGridItem(
                     color = p.barFg,
                 )
             }
-            if (showSelected) {
+            if (showSelected || focused) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()
@@ -2153,7 +2255,13 @@ private fun CoverListRow(
                     Modifier
                 }
             )
-            .then(if (focused) Modifier.border(1.dp, p.accent, rowShape) else Modifier)
+            .then(
+                if (focused) {
+                    Modifier.focusFrame(cornerRadius = 10.dp, color = p.accent)
+                } else {
+                    Modifier
+                }
+            )
             .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2171,7 +2279,7 @@ private fun CoverListRow(
                 loadCover = loadCover,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (showSelected) {
+            if (showSelected || focused) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()

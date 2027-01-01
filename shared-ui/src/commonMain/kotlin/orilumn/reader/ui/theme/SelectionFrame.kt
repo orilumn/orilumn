@@ -26,14 +26,33 @@ fun Modifier.selectionFrame(
     cornerRadius: Dp,
     color: Color = SelectionGold,
     width: Dp = 3.dp,
+): Modifier = outsetRoundFrame(cornerRadius, color, width, outset = 0.dp)
+
+/**
+ * 焦点框：描边整体画在组件边界之外，并默认再外扩一圈留白，圆角不会和书名/内容重叠。
+ * 调用方不要在同一个节点上做边界裁剪，否则外扩的描边会被切掉。
+ */
+fun Modifier.focusFrame(
+    cornerRadius: Dp,
+    color: Color,
+    width: Dp = 2.dp,
+    outset: Dp = 4.dp,
+): Modifier = outsetRoundFrame(cornerRadius, color, width, outset)
+
+private fun Modifier.outsetRoundFrame(
+    cornerRadius: Dp,
+    color: Color,
+    width: Dp,
+    outset: Dp,
 ): Modifier = drawWithContent {
     drawContent()
     val stroke = width.toPx()
+    val expand = outset.toPx() + stroke / 2f
     drawRoundRect(
         color = color,
-        topLeft = Offset(-stroke / 2f, -stroke / 2f),
-        size = Size(size.width + stroke, size.height + stroke),
-        cornerRadius = CornerRadius(cornerRadius.toPx() + stroke / 2f),
+        topLeft = Offset(-expand, -expand),
+        size = Size(size.width + expand * 2f, size.height + expand * 2f),
+        cornerRadius = CornerRadius(cornerRadius.toPx() + expand),
         style = Stroke(width = stroke),
     )
 }

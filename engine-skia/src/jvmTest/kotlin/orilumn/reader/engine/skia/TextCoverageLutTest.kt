@@ -78,7 +78,7 @@ class TextCoverageLutTest {
         canvas.clear(bg)
         val paint = Paint().apply { color = ink; isAntiAlias = true }
         val f = font()
-        TextCoverageLut.draw(canvas, Rect.makeLTRB(0f, 0f, width.toFloat(), height.toFloat()), ink) {
+        TextCoverageLut.draw(canvas, Rect.makeLTRB(0f, 0f, width.toFloat(), height.toFloat()), ink) { _ ->
             canvas.drawString(text, 8f, 80f, f, paint)
         }
         return bmp
@@ -234,7 +234,7 @@ class TextCoverageLutTest {
         val canvas = Canvas(bmp)
         canvas.clear(Color.WHITE)
         val paint = Paint().apply { color = 0xFF000000.toInt(); isAntiAlias = true }
-        TextCoverageLut.draw(canvas, Rect.makeLTRB(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()), 0xFF000000.toInt()) {
+        TextCoverageLut.draw(canvas, Rect.makeLTRB(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()), 0xFF000000.toInt()) { _ ->
             canvas.drawString("Hamburgefonstiv 0123", 8f, 80f, font(), paint)
         }
         assertEquals("设置关掉 LUT 后像素必须回到未增强基线", ref, inkSum(bmp))

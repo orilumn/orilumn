@@ -59,7 +59,7 @@ class SettingsLayoutScopeTest {
     /** 进版式管线（进 [orilumn.reader.engine.text.LayoutParamKey] 或经 profile 影响版面）。 */
     private val layoutFields = listOf(
         "lineSpacing", "firstLineIndent", "paragraphSpacing", "paragraphGap",
-        "letterSpacing", "cjkLatinSpacing", "adjacentPunctSingleWidth",
+        "letterSpacing", "cjkLatinSpacing", "adjacentPunctSingleWidth", "forceAutoHint",
         "marginTop", "marginBottom", "marginLeft", "marginRight",
         "fontBody", "fontTitle", "fontCode", "fontSerif", "fontSans", "fontKaiti", "fontFangsong", "useUserScripts",
         "fontScale", "layoutTheme", "fontSize",
@@ -142,6 +142,7 @@ class SettingsLayoutScopeTest {
         "letterSpacing" -> s.copy(letterSpacing = (s.letterSpacing ?: 0.0) + 0.23)
         "cjkLatinSpacing" -> s.copy(cjkLatinSpacing = s.cjkLatinSpacing + 1.0)
         "adjacentPunctSingleWidth" -> s.copy(adjacentPunctSingleWidth = !s.adjacentPunctSingleWidth)
+        "forceAutoHint" -> s.copy(forceAutoHint = !s.forceAutoHint)
         "marginTop" -> s.copy(marginTop = s.marginTop + 7)
         "marginBottom" -> s.copy(marginBottom = s.marginBottom + 7)
         "marginLeft" -> s.copy(marginLeft = s.marginLeft + 7)

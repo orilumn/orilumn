@@ -113,6 +113,12 @@ data class ReaderSettings(
      * 无条件施加（只减不增），不进断行预留；进 [LayoutParamKey] 换键以重烤栅格。
      */
     val adjacentPunctSingleWidth: Boolean = true,
+    /**
+     * 字体自动微调强制开关（全局，**默认关闭**）：打开后，TrueType（含 `glyf` 表）字体的
+     * 逐字落墨强制启用自动微调，让小字号笔画更饱满；不含 `glyf` 表的 CFF/OTF 字体不受影响。
+     * 属于版式字段：参与分页键、切换后触发重排；全局设置换书沿用，切排版主题不重置。
+     */
+    val forceAutoHint: Boolean = false,
 
     /** Page margins: four directions independent (px). */
     val marginTop: Int = 100,
@@ -841,6 +847,7 @@ data class ReaderSettings(
                         SettingsJson.optInt(o, "schemaVersion", 0),
                     ),
                     adjacentPunctSingleWidth = SettingsJson.optBoolean(o, "adjacentPunctSingleWidth", d.adjacentPunctSingleWidth),
+                    forceAutoHint = SettingsJson.optBoolean(o, "forceAutoHint", d.forceAutoHint),
                     schemaVersion = CURRENT_SCHEMA_VERSION,
                 )
             } catch (_: Exception) {

@@ -65,6 +65,7 @@ import orilumn.reader.engine.BookFileResolver
 import orilumn.reader.engine.text.SystemCjkSerif
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.engine.skia.SkiaFontPool
+import orilumn.reader.engine.skia.SkiaRenderConfig
 import orilumn.reader.ui.applyBarIconTone
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.OrilumnAppTheme
@@ -297,6 +298,8 @@ class ReaderActivity : ComponentActivity() {
         // 合成生效值走共享入口（全局 + 本书稀疏覆盖），与桌面开书同一条路；
         // 归属与合成规则只在保存层一处，壳不再各写一份。
         effective = settingsPersist.effectiveFor(bookId)
+        // 渲染配置必须先于首次排版写入：开关随生效设置恢复，首次分页/绘制即按同一口径。
+        SkiaRenderConfig.setForceAutoHint(effective.forceAutoHint)
         profile = TypographicProfile.build(effective, dpDensity)
         // 审阅视图按**这本书**上次的选择落位（本书私有设置；没切换过 = 普通阅读视图）。
         // 必须在建引擎之前取：`initialReviewMode` 决定开书直接落在哪套空间（省一次白排）。
@@ -1056,6 +1059,8 @@ class ReaderActivity : ComponentActivity() {
     private fun liveApply(next: ReaderSettings) {
         panelSettings = next
         effective = next
+        // 先同步渲染配置再建 profile：后面的重排/重绘与缓存失效都按新代次生效。
+        SkiaRenderConfig.setForceAutoHint(next.forceAutoHint)
         profile = TypographicProfile.build(next, dpDensity)
         // 字重不在此下发：它已是 UI 层（tier 44）声明，随 profile 进级联即生效。
         engine?.profile = profile

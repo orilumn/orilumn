@@ -377,6 +377,9 @@ fun ReaderSettingsPanel(
                     // 第 11 个键 = 相邻标点压缩开关（正文页渲染在 index 10）：进版式指纹，
                     // 走排版提交（与混排字距同口径），不走无重排提交。
                     ItemKey(onEnter = { onCommitTypography(s.copy(adjacentPunctSingleWidth = !s.adjacentPunctSingleWidth)) }),
+                    // 第 12 个键 = TTF 强制自动微调开关（正文页渲染在 index 11）：全局设置、
+                    // 但属于版式字段（进分页键），走排版提交。
+                    ItemKey(onEnter = { onCommitTypography(s.copy(forceAutoHint = !s.forceAutoHint)) }),
                 )
             }
             Sub.TextFont -> fontRows.map { row ->
@@ -1174,6 +1177,19 @@ private fun TextPage(
         // （左墨左槽收右侧空隙，上限 0.5em）；关闭则不压缩。只在绘制侧无条件
         // 施加（只减不增），进版式指纹 ⇒ 走排版提交。
         item { SetSwitch("相邻标点空白压缩", s.adjacentPunctSingleWidth, { commit(s.copy(adjacentPunctSingleWidth = it)) }, p, nav = nav, index = 10) }
+        // TTF 强制自动微调（默认关闭）：打开后让 TrueType 字体笔画更饱满、小字更清晰；
+        // 全局设置换书沿用，但属于版式字段 ⇒ 走排版提交。
+        item {
+            SetSwitch(
+                "TTF 强制自动微调",
+                s.forceAutoHint,
+                { commit(s.copy(forceAutoHint = it)) },
+                p,
+                nav = nav,
+                index = 11,
+                subtitle = "只对 TTF 字体生效，让笔画更饱满、小字更清晰；其他格式字体不受影响",
+            )
+        }
         item { Spacer(modifier = Modifier.height(24.dp)) }
     }
 }

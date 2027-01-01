@@ -151,7 +151,52 @@ object SkParagraphFactory {
             if (synthesisFor(tf.fontStyle.weight, tf.fontStyle.slant, reqWeight, reqItalic).embolden) {
                 isEmboldened = true
             }
+            applyRenderConfig(this, tf)
         }
+
+    /**
+     * 无面回退的统一入口（[GlyphPainter.baseGlyphStyle] / [NoteTextLayout.faceMetrics] 在
+     * 取不到面时回落空 `Font()`）：与 [synthFont] 套同一份 [SkiaRenderConfig]，保持量画同源。
+     */
+    fun fallbackFont(): Font = Font().apply { applyRenderConfig(this, typeface) }
+
+    /**
+     * 把进程级渲染配置套到 [font] 上（渲染层·基础设施）。
+     *
+     * 强制自动微调**只作用于含 `glyf` 表的 TrueType 面**：CFF/OTF 字体在 FreeType 里
+     * 受该标志影响的是另一套 hinting 路径，实测会改变笔画墨量，必须排除。
+     *
+     * `typeface == null`（空 `Font()` 的默认面）时同样打开：无面可判时按默认 TrueType 兜底，
+     * 与「空回退也套用配置」的量画同源契约一致。
+     */
+    private fun applyRenderConfig(font: Font, tf: Typeface?) {
+        if (!SkiaRenderConfig.forceAutoHint) return
+        if (tf == null || isTrueType(tf)) font.isAutoHintingForced = true
+    }
+
+    /**
+     * 该面是否为 TrueType（含 `glyf` 表）：按 `Typeface.uniqueId` 进程级缓存。
+     * 字体面数量有限、每个面只查一次表目录，热路径不做 native 表查询。
+     */
+    private fun isTrueType(tf: Typeface): Boolean {
+        val id = tf.uniqueId
+        synchronized(glyfLock) {
+            // 池换代可能替换同名面：旧面 id 若被复用会错判表类型，池代次变即清表。
+            val pg = SkiaFontPool.generation()
+            if (pg != glyfPoolGen) {
+                glyfCache.clear()
+                glyfPoolGen = pg
+            }
+            glyfCache[id]?.let { return it }
+        }
+        val result = runCatching { tf.getTableSize("glyf") > 0 }.getOrDefault(false)
+        synchronized(glyfLock) { glyfCache[id] = result }
+        return result
+    }
+
+    private val glyfLock = Any()
+    private val glyfCache = HashMap<Int, Boolean>()
+    private var glyfPoolGen = -1L
 
     /** 这个 [Font] 该不该按合成斜体落墨（判据与 [synthFont] 同源，供绘制侧取用）。 */
     fun needsOblique(font: Font, reqWeight: Int, reqItalic: Boolean): Boolean {

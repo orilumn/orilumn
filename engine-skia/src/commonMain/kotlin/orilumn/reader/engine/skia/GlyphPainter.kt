@@ -108,7 +108,7 @@ internal class GlyphPainter(
         // 合成粗体已在 `faceForCp` 内部随 Font 落好（`isEmboldened`），这里只补**斜体**标志（画布变换）。
         val oblique = font != null && SkParagraphFactory.needsOblique(font, weight, italic)
         return GlyphStyle(
-            font = font ?: Font(),
+            font = font ?: SkParagraphFactory.fallbackFont(),
             argb = argb,
             shiftEm = 0f,
             oblique = oblique,
@@ -125,7 +125,7 @@ internal class GlyphPainter(
      * 键里少了它 ⇒ 一个字用错面，肉眼可见且**不报错**（与教训 ⑩ 同源的分叉，只是这次在缓存层）。
      */
     fun cacheKey(families: List<String>, weight: Int, italic: Boolean, sizePx: Float, cp: Int): Any =
-        listOf(families, weight, italic, sizePx.toBits(), cp)
+        listOf(families, weight, italic, sizePx.toBits(), cp, SkiaRenderConfig.generation)
 }
 
 /** `FontStyle` 的可读别名（避免调用方 import 两处）。 */

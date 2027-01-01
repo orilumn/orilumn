@@ -84,6 +84,7 @@ import orilumn.reader.engine.revision.tableRowCardOf
 import orilumn.reader.engine.revision.tableRowsOfRevision
 import orilumn.reader.engine.skia.LineWindowDrawer
 import orilumn.reader.engine.skia.NoteTextSpec
+import orilumn.reader.engine.skia.SkiaRenderConfig
 import orilumn.reader.engine.text.TypographicProfile
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.reader.curl.CurlPageImages
@@ -280,12 +281,16 @@ fun ReaderScreen(
     // 只影响旁注覆盖层，不进版式（`noteFont` 在 withoutNonLayout 里，面板走无重排提交）。
     // 字距 / 混排间距跟正文同一套设置：读者拖滑块时正文与批注一起变。
     // 跟随正文时要跟着正文字形变：`profile` 里含正文槽 / 主题 / 通用族与字重锚点，一并做键。
-    val noteTextSpec = remember(profile, settings.noteFont, settings.noteFontWeight) {
+    val renderConfigGeneration = SkiaRenderConfig.generation
+    val noteTextSpec = remember(
+        profile, settings.noteFont, settings.noteFontWeight, renderConfigGeneration,
+    ) {
         NoteTextSpec(
             families = noteFontStackOf(settings, profile),
             weight = noteFontWeightIntOf(settings, profile),
             letterSpacingEm = profile.letterSpacingEm ?: 0f,
             cjkLatinSpacingEm = profile.cjkLatinSpacingEm,
+            renderConfigGeneration = renderConfigGeneration,
         )
     }
     // 共用字体池代次：池换过面，旁注的字形与量宽度量都换了，尺子与覆盖层都要跟着重建。

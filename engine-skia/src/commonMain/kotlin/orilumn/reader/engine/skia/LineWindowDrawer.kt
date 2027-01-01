@@ -1829,7 +1829,7 @@ class LineWindowDrawer(
                 // 覆盖率 LUT：连字符是字形墨迹，与正文同一条曲线（阴影不套，见 [TextCoverageLut]）。
                 val hxAbs = paintX + hxK
                 val hBounds = TextCoverageLut.glyphRunBounds(font, y, hxAbs, hxAbs)
-                TextCoverageLut.draw(canvas, hBounds, hyphenInk) {
+                TextCoverageLut.draw(canvas, hBounds, hyphenInk, font) {
                     drawOblique(canvas, y, gs.oblique) {
                         canvas.drawString(HYPHEN_GLYPH.toString(), hxAbs, y, font, paint)
                     }
@@ -2325,7 +2325,7 @@ private interface FontResolver {
                     if (x > maxX) maxX = x
                 }
                 val bounds = TextCoverageLut.glyphRunBounds(f, batchY, minX, maxX)
-                TextCoverageLut.draw(canvas, bounds, batchInk) {
+                TextCoverageLut.draw(canvas, bounds, batchInk, f) {
                     drawOblique(canvas, batchY, batchOblique) {
                         canvas.drawTextBlob(blob, 0f, 0f, batchPaint)
                     }

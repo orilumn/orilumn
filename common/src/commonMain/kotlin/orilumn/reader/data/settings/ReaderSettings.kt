@@ -126,6 +126,12 @@ data class ReaderSettings(
      * 读取该配置，因此切换后需重启应用才生效。非 Linux/Android 平台不生效。
      */
     val cffStemDarkening: Boolean = true,
+    /**
+     * 宋体横画增强（全局，实验开关，**默认关闭**）：仅对宋体类（Songti STSong SimSun 思源宋体
+     * Noto Serif CJK 等）实际解析到的字形生效，纵向轻微双落墨加厚横画而不加宽竖画。
+     * 只改绘制像素，不改字宽、断行与分页；切换后不重排，靠渲染代次作废页栅格与覆盖层。
+     */
+    val songtiHorizontalEmbolden: Boolean = false,
 
     /** Page margins: four directions independent (px). */
     val marginTop: Int = 100,
@@ -519,6 +525,7 @@ data class ReaderSettings(
         // 注意布尔中性值一律是 false：两边清成同一值即可忽略差异（默认 true 的也用 false 清）。
         textCoverageLut = false,
         cffStemDarkening = false,
+        songtiHorizontalEmbolden = false,
         // 底栏按钮显隐：只改工具栏画什么，不进版式（面板走 onCommitLight）。
         showToolbarBookmark = false,
         showToolbarNote = false,
@@ -860,6 +867,7 @@ data class ReaderSettings(
                     adjacentPunctSingleWidth = SettingsJson.optBoolean(o, "adjacentPunctSingleWidth", d.adjacentPunctSingleWidth),
                     textCoverageLut = SettingsJson.optBoolean(o, "textCoverageLut", d.textCoverageLut),
                     cffStemDarkening = SettingsJson.optBoolean(o, "cffStemDarkening", d.cffStemDarkening),
+                    songtiHorizontalEmbolden = SettingsJson.optBoolean(o, "songtiHorizontalEmbolden", d.songtiHorizontalEmbolden),
                     schemaVersion = CURRENT_SCHEMA_VERSION,
                 )
             } catch (_: Exception) {

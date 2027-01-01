@@ -16,11 +16,13 @@ class SkiaRenderConfigTest {
     @Before
     fun resetBefore() {
         SkiaRenderConfig.setTextCoverageLut(true)
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
     }
 
     @After
     fun resetAfter() {
         SkiaRenderConfig.setTextCoverageLut(true)
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
     }
 
     @Test
@@ -37,6 +39,20 @@ class SkiaRenderConfigTest {
         SkiaRenderConfig.setTextCoverageLut(true)
         assertEquals(g0 + 2, SkiaRenderConfig.generation)
         assertTrue(SkiaRenderConfig.textCoverageLut)
+    }
+
+    @Test
+    fun `songti horizontal embolden defaults off and advances generation`() {
+        assertFalse("宋体横画增强默认关闭", SkiaRenderConfig.songtiHorizontalEmboldenEnabled)
+        val g0 = SkiaRenderConfig.generation
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
+        assertEquals("重复写 false 不推进", g0, SkiaRenderConfig.generation)
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(true)
+        assertEquals(g0 + 1, SkiaRenderConfig.generation)
+        assertTrue(SkiaRenderConfig.songtiHorizontalEmboldenEnabled)
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
+        assertEquals(g0 + 2, SkiaRenderConfig.generation)
+        assertFalse(SkiaRenderConfig.songtiHorizontalEmboldenEnabled)
     }
 
     @Test

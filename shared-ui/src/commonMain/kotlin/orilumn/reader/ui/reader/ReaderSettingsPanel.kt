@@ -393,6 +393,9 @@ fun ReaderSettingsPanel(
                             if (cffStemDarkeningSupported) onCommitLight(s.copy(cffStemDarkening = !s.cffStemDarkening))
                         },
                     ),
+                    // 第 14 个键 = 宋体横画增强（正文页渲染在 index 13）：实验开关，只改像素，
+                    // 走无重排提交；仅对宋体类字体生效。
+                    ItemKey(onEnter = { onCommitLight(s.copy(songtiHorizontalEmbolden = !s.songtiHorizontalEmbolden)) }),
                 )
             }
             Sub.TextFont -> fontRows.map { row ->
@@ -1217,6 +1220,19 @@ private fun TextPage(
                 nav = nav,
                 index = 12,
                 subtitle = "仅影响 OTF/CFF 字体，修改后需重启应用生效",
+            )
+        }
+        // 宋体横画增强（实验，默认关闭）：仅对实际解析到的宋体类字体纵向轻微加厚横画，
+        // 不改竖画宽度/字宽/分页；只改像素，走无重排提交。
+        item {
+            SetSwitch(
+                "宋体横画增强（实验）",
+                s.songtiHorizontalEmbolden,
+                { commitLight(s.copy(songtiHorizontalEmbolden = it)) },
+                p,
+                nav = nav,
+                index = 13,
+                subtitle = "仅对宋体类字体生效，只改显示，不改排版与分页",
             )
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }

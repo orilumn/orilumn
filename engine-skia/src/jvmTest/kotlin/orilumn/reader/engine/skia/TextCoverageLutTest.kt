@@ -29,12 +29,14 @@ class TextCoverageLutTest {
     fun setUp() {
         TextCoverageLut.enabled = true
         SkiaRenderConfig.setTextCoverageLut(true)
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
     }
 
     @After
     fun tearDown() {
         TextCoverageLut.enabled = true
         SkiaRenderConfig.setTextCoverageLut(true)
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
     }
 
     private fun font(size: Float = 40f): Font = Font(latinTypeface(), size)

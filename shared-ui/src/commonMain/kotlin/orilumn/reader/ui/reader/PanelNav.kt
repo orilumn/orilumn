@@ -1,13 +1,16 @@
 package orilumn.reader.ui.reader
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,11 +18,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.theme.appPalette
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
@@ -67,16 +72,17 @@ class PanelNav {
         count: Int,
         isValid: (Int) -> Boolean,
         lo: Int = 0,
+        wrap: Boolean = false,
         onLand: (Int) -> Unit = {},
     ) {
         val a = activeIdx ?: return
-        resolve(a, dir, stride, count, isValid, lo)?.let { land(it); onLand(it) }
+        resolve(a, dir, stride, count, isValid, lo, wrap)?.let { land(it); onLand(it) }
     }
 
     companion object {
         /**
          * 从 [start]（已含步进的目标位）按 [dir] 扫描到 [lo, count) 内第一个有效行。
-         * 越界/无有效行回 null（调用方保持原高亮）。
+         * [wrap] 为 true 时越界回到另一端继续找；否则越界/无有效行回 null（调用方保持原高亮）。
          */
         fun resolveFrom(
             start: Int,
@@ -84,12 +90,25 @@ class PanelNav {
             count: Int,
             isValid: (Int) -> Boolean,
             lo: Int = 0,
+            wrap: Boolean = false,
         ): Int? {
             if (count <= lo) return null
-            var i = start.coerceIn(lo, count - 1)
-            while (i in lo until count) {
+            if (!wrap) {
+                var i = start.coerceIn(lo, count - 1)
+                while (i in lo until count) {
+                    if (isValid(i)) return i
+                    i += dir
+                }
+                return null
+            }
+            val span = count - lo
+            var i = ((start - lo) % span + span) % span + lo
+            var steps = 0
+            while (steps < span) {
                 if (isValid(i)) return i
                 i += dir
+                if (i >= count) i = lo else if (i < lo) i = count - 1
+                steps++
             }
             return null
         }
@@ -102,7 +121,8 @@ class PanelNav {
             count: Int,
             isValid: (Int) -> Boolean,
             lo: Int = 0,
-        ): Int? = resolveFrom(from + dir * stride, dir, count, isValid, lo)
+            wrap: Boolean = false,
+        ): Int? = resolveFrom(from + dir * stride, dir, count, isValid, lo, wrap)
     }
 }
 
@@ -252,17 +272,37 @@ internal fun Modifier.clearKbHoldOnMove(onMove: () -> Unit): Modifier = this.poi
 }
 
 /**
- * 键盘焦点环（F4a 从 `ReaderSettingsPanel.kt` 搬出共用）：鼠标点按行获得焦点时的描边反馈
- * （键盘 active 高亮另走目录同款 rowActive 底）。挂在 clickable 之后。
+ * 焦点画法是否可见：无物理键盘的设备（平板触摸）不画焦点行高亮，避免被误认成第二个选中项。
+ * 由设置面板按 `hasKeyboard` 提供；缺省 true（桌面恒有键盘）。
+ */
+internal val LocalPanelFocusVisible = compositionLocalOf { true }
+
+/**
+ * 设置面板焦点画法（用户层·共享 UI）：与书架焦点控件同一套——主题色 1dp 描边 +
+ * 主题色浅底（[appPalette] 的 accent / pressed），圆角默认 8dp，小按钮可传 6dp。
+ * [active] 为小键盘/悬停共用的焦点态；未激活或设备无键盘时不画任何东西。
+ */
+@Composable
+internal fun Modifier.panelFocus(
+    active: Boolean,
+    shape: RoundedCornerShape = RoundedCornerShape(8.dp),
+): Modifier {
+    val app = appPalette()
+    val show = active && LocalPanelFocusVisible.current
+    return this
+        .clip(shape)
+        .then(if (show) Modifier.border(1.dp, app.accent, shape) else Modifier)
+        .background(if (show) app.pressed else Color.Transparent)
+}
+
+/**
+ * 键盘焦点环（F4a 从 `ReaderSettingsPanel.kt` 搬出共用）：鼠标点按可聚焦按钮获得焦点时的
+ * 反馈，沿用设置面板统一焦点画法（主题色描边 + 浅底）。挂在 clickable 之后。
  */
 @Composable
 internal fun Modifier.kbRing(): Modifier {
     var focused by remember { mutableStateOf(false) }
     return this
         .onFocusChanged { focused = it.isFocused }
-        .border(
-            width = if (focused) 1.dp else 0.dp,
-            color = if (focused) KbFocusRing else androidx.compose.ui.graphics.Color.Transparent,
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp),
-        )
+        .panelFocus(focused, RoundedCornerShape(6.dp))
 }

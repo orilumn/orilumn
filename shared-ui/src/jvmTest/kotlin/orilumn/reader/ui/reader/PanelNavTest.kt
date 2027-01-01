@@ -32,6 +32,18 @@ class PanelNavTest {
     }
 
     @Test
+    fun resolveFrom_wrapCyclesThroughRangeAndSkipsDisabled() {
+        assertEquals(0, PanelNav.resolveFrom(5, 1, 5, { true }, wrap = true))
+        assertEquals(4, PanelNav.resolveFrom(-1, -1, 5, { true }, wrap = true))
+        assertEquals(2, PanelNav.resolveFrom(5, 1, 5, { it >= 2 }, wrap = true))
+        assertEquals(3, PanelNav.resolveFrom(-1, -1, 5, { it != 4 }, wrap = true))
+        // lo：只在 [lo, count) 内循环。
+        assertEquals(4, PanelNav.resolveFrom(1, -1, 5, { true }, lo = 2, wrap = true))
+        assertEquals(2, PanelNav.resolveFrom(5, 1, 5, { true }, lo = 2, wrap = true))
+        assertNull(PanelNav.resolveFrom(4, 1, 5, { false }, wrap = true))
+    }
+
+    @Test
     fun stepBookmarkFocus_cyclesThroughAddButtonAndRows() {
         // 环序：添加书签按钮（-1）在列表首行之前，列表行依次排在后面，首尾回绕。
         assertEquals(BookmarkAddFocus, stepBookmarkFocus(0, 3, forward = false))

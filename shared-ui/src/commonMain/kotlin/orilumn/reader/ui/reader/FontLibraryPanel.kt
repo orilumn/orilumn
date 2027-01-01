@@ -563,7 +563,7 @@ private fun FontManageRow(
         openKey = openKey,
         onOpenChange = onOpenChange,
         modifier = Modifier
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(nav.activeIdx == index)
             .panelHover(nav, index),
         action = if (swipeEnabled) actionLabel?.let { label ->
             tone?.let {
@@ -579,7 +579,6 @@ private fun FontManageRow(
                 // 点过的行若留着焦点，回车会被行当"再点一次"吃掉，抽屉导航就再也收不到回车。
                 .focusProperties { canFocus = false }
                 .clickable(onClick = onTap, interactionSource = clickSrc, indication = null)
-                .kbRing()
                 .padding(horizontal = 16.dp)
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -632,7 +631,7 @@ private fun FontManageRow(
 /**
  * 导入区：沿旧 `FontManagerPanel` 样式——图标上、文字下两个按钮（本地导入 +
  * 显示/隐藏开关），按下衬底高亮；下方 16dp 内缩分隔线。能力位关闭时只留开关；
- * 键盘 active 高亮走行级 rowActive（与其他行同源），悬停认领同 [panelHover]。
+ * 键盘 active 高亮走行级统一焦点画法（与其他行同源），悬停认领同 [panelHover]。
  */
 @Composable
 private fun FontImportPair(
@@ -682,16 +681,19 @@ private fun FontImportAction(icon: ImageVector, label: String, p: Palette, onCli
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
+    val active = focused || hovered
+    val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            // 高亮只到按钮：悬停/Tab 聚焦亮本钮，不整行背底。
-            .background(if (focused || hovered) p.rowActive else if (pressed) Color(0x12000000) else Color.Transparent)
+            // 高亮只到按钮：悬停/Tab 聚焦亮本钮，不整行背底；焦点走设置面板统一画法。
+            .panelFocus(active, shape)
+            .then(
+                if (pressed && !active) Modifier.background(Color(0x12000000), shape) else Modifier,
+            )
             .hoverable(interaction)
             // 按钮不抢焦点（同管理行：回车留给抽屉导航，不被按钮当"再点一次"吃掉）。
             .focusProperties { canFocus = false }
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .kbRing()
             .padding(horizontal = 20.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -704,7 +706,7 @@ private fun FontImportAction(icon: ImageVector, label: String, p: Palette, onCli
 }
 
 /**
- * 首行开关：整行点按，键鼠共用同一回调；键盘 active 高亮走行级 rowActive（与其他行同源）。
+ * 首行开关：整行点按，键鼠共用同一回调；键盘 active 高亮走行级统一焦点画法（与其他行同源）。
  */
 @Composable
 private fun FontToggleRow(
@@ -719,12 +721,11 @@ private fun FontToggleRow(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (focused || nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(focused || nav.activeIdx == index)
             .panelHover(nav, index)
             // 开关不抢焦点（同管理行：焦点永远留在抽屉容器，回车才到得了导航）。
             .focusProperties { canFocus = false }
             .clickable(onClick = onTap, interactionSource = remember { MutableInteractionSource() }, indication = null)
-            .kbRing()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {

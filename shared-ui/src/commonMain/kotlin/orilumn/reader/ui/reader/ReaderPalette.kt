@@ -37,9 +37,3 @@ internal fun readerPanelPalette(dark: Boolean): Palette = paletteFor(if (dark) "
 /** Self-drawn slider thumb diameter and radius (solid circle). */
 internal val SliderThumbSize = 18.dp
 internal val SliderThumbR = 9.dp
-
-/**
- * 键盘焦点环颜色（金色描边）：行被 ↑↓ 键焦点命中时的视觉，与 hover/按下态（白底高亮）
- * 明确区分。鼠标光标不动——键盘焦点与鼠标悬停是两套指示，这是标准行为。
- */
-internal val KbFocusRing = Color(0xFFC8A15A)

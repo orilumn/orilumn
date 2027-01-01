@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -170,16 +171,18 @@ fun ReaderSettingsPanel(
      */
     cffStemDarkeningSupported: Boolean = true,
     /**
-     * 设备是否有物理键盘：无键盘时焦点行背景（`rowActive`）置透明——键盘/悬停共用的
-     * active 高亮只在有键盘时有意义。选中值指示（金色边框/开关）不受影响。
+     * 设备是否有物理键盘：无键盘时不画焦点高亮（[LocalPanelFocusVisible]）——键盘/悬停
+     * 共用的 active 高亮只在有键盘时有意义。选中值指示（金色边框/开关）不受影响。
      * 缺省 true（桌面恒有键盘，零改动）。
      */
     hasKeyboard: Boolean = true,
 ) {
     // 面板是界面外壳：深浅取颜色主题，不取阅读页的 day/night。
     val p = readerPanelPalette(appPalette().dark)
-        .let { if (hasKeyboard) it else it.copy(rowActive = Color.Transparent) }
     val stack = remember { mutableStateListOf<Sub>(Sub.Home) }
+    // 子页返回父页时要把焦点还给进入子页的那一行：压栈时记下父页 activeIdx。
+    val backIndices = remember { mutableStateListOf<Int>() }
+    var returnFocus by remember { mutableStateOf(0) }
     val current = stack.last()
     // Which typography slot (body/heading/code) the current font sub-panel selects for.
     var pickSlot by remember { mutableStateOf<String?>(null) }
@@ -220,6 +223,8 @@ fun ReaderSettingsPanel(
         if (!visible) {
             stack.clear()
             stack.add(Sub.Home)
+            backIndices.clear()
+            returnFocus = 0
             pickSlot = null
             annotationColorKind = AnnotationKind.Highlight
             annotationColorSlot = 0
@@ -229,10 +234,22 @@ fun ReaderSettingsPanel(
     // 与目录同款：焦点落抽屉容器只做按键捕获，移动走 activeIdx 状态。
         val drawerFr = remember { FocusRequester() }
         val scope = rememberCoroutineScope()
-        // 子页切换即重置：列表状态重建（滚动归零），active 回首行。
+        // 子页切换即重建列表；进入子页从首行开始，退回父页时回到进入子页的那一行。
         // 与目录同一套 PanelNav：activeIdx 共享高亮，kbHold 仲裁悬停，有效行 = 非 disabled。
         val listState = remember(current) { LazyListState() }
-        val nav = remember(current) { PanelNav().apply { activeIdx = 0 } }
+        val nav = remember(current) { PanelNav().apply { activeIdx = returnFocus } }
+        fun push(sub: Sub) {
+            backIndices.add(nav.activeIdx ?: 0)
+            returnFocus = 0
+            stack.add(sub)
+        }
+        fun pop() {
+            if (stack.size > 1) {
+                val back = if (backIndices.isNotEmpty()) backIndices.removeAt(backIndices.lastIndex) else 0
+                returnFocus = back
+                stack.removeAt(stack.lastIndex)
+            }
+        }
         // 字体页按钮环焦点（null=字体区，activeIdx 生效；否则为环下标，上下箭头够不着按钮）：
         // 环 = ‹返回/X/导入钮…，Tab 循环，按钮区左右切换，进字体页即复位。
         var fontButtonFocus by remember { mutableStateOf<Int?>(null) }
@@ -249,7 +266,7 @@ fun ReaderSettingsPanel(
             if (visible) drawerFr.requestFocus()
         }
         fun onEscape() {
-            if (stack.size > 1) stack.removeAt(stack.lastIndex) else onDismiss()
+            if (stack.size > 1) pop() else onDismiss()
         }
 
         // 阅读主题网格（父级计算，供键列表与渲染共用同一 allThemes）。
@@ -299,7 +316,7 @@ fun ReaderSettingsPanel(
                 fontEntries.filter { it.family == family }.weightChoices().size > 1
             if (multi) {
                 weightPickFamily = family
-                stack.add(Sub.WeightPicker)
+                push(Sub.WeightPicker)
             } else {
                 commitSlot(setField(s, slotKey, family))
             }
@@ -326,27 +343,32 @@ fun ReaderSettingsPanel(
             Sub.Brightness -> { idx -> if (idx < 3) idx else 4 }
             else -> { idx -> idx }
         }
+        // 退回父页时把恢复的那一行滚进可视区（新进子页回 0 不用滚）。
+        LaunchedEffect(current, nav) {
+            val a = nav.activeIdx ?: return@LaunchedEffect
+            if (a > 0) scope.ensureListVisible(listState, listPosOf(a), 0)
+        }
         val keys: List<ItemKey> = when (current) {
             Sub.Home -> listOf(
-                ItemKey(onEnter = { stack.add(Sub.Theme) }),
-                ItemKey(onEnter = { stack.add(Sub.Spacing) }),
-                ItemKey(onEnter = { stack.add(Sub.Text) }),
-                ItemKey(onEnter = { stack.add(Sub.AnnotationColors) }),
-                ItemKey(onEnter = { stack.add(Sub.ReadingTheme) }),
+                ItemKey(onEnter = { push(Sub.Theme) }),
+                ItemKey(onEnter = { push(Sub.Spacing) }),
+                ItemKey(onEnter = { push(Sub.Text) }),
+                ItemKey(onEnter = { push(Sub.AnnotationColors) }),
+                ItemKey(onEnter = { push(Sub.ReadingTheme) }),
                 // 第 5 项对应「亮度」：桌面没有亮度调节通路，留一个不可用占位，
                 // 行不渲染、键盘遍历自动跳过，其后各项索引不挪位。
-                if (brightnessSupported) ItemKey(onEnter = { stack.add(Sub.Brightness) })
+                if (brightnessSupported) ItemKey(onEnter = { push(Sub.Brightness) })
                 else ItemKey(enabled = false),
                 // 以下几个开关不影响排版（翻页模式/封面拉伸/启动续读/页码）：
                 // 走无重排提交（纯 UI 设置，与 showHiddenFonts 同口径）——
                 // 走排版提交会触发重排绑定并推落位，与开书封面解析竞态
                 // （误记 dismissed 致封面不弹），且纯开关本无需重排。
-                ItemKey(onEnter = { stack.add(Sub.AnimMode) }),
+                ItemKey(onEnter = { push(Sub.AnimMode) }),
                 ItemKey(onEnter = { onCommitLight(s.copy(coverStretch = !s.coverStretch)) }),
                 ItemKey(onEnter = { onCommitLight(s.copy(autoContinue = !s.autoContinue)) }),
                 ItemKey(onEnter = { onCommitLight(s.copy(pageNum = !s.pageNum)) }),
                 // 工具栏按钮显隐（书签 / 笔记 / 修订 / 审阅 / 夜间）：纯 UI 开关，同样无重排。
-                ItemKey(onEnter = { stack.add(Sub.Toolbar) }),
+                ItemKey(onEnter = { push(Sub.Toolbar) }),
                 // 审阅模式：不在 ReaderSettings 里（它与底栏「审阅」共用一个壳状态），按下去交给
                 // 壳的切换入口，勾选态由 reviewActive 回灌；没有这个入口的宿主就是一行灰置占位。
                 onToggleReview?.let { toggle -> ItemKey(onEnter = { toggle() }) } ?: ItemKey(enabled = false),
@@ -360,13 +382,13 @@ fun ReaderSettingsPanel(
                 val px = s.fontSize * ReaderSettings.fontScaleToRatio(s.fontScale)
                 listOf(
                     // 字体行与 [FONT_FIELDS] 逐项同序：五个全局槽在上，标题/正文在下。
-                    ItemKey(onEnter = { pickSlot = "fontSerif"; stack.add(Sub.TextFont) }),
-                    ItemKey(onEnter = { pickSlot = "fontSans"; stack.add(Sub.TextFont) }),
-                    ItemKey(onEnter = { pickSlot = "fontCode"; stack.add(Sub.TextFont) }),
-                    ItemKey(onEnter = { pickSlot = "fontKaiti"; stack.add(Sub.TextFont) }),
-                    ItemKey(onEnter = { pickSlot = "fontFangsong"; stack.add(Sub.TextFont) }),
-                    ItemKey(onEnter = { pickSlot = "fontTitle"; stack.add(Sub.TextFont) }),
-                    ItemKey(onEnter = { pickSlot = "fontBody"; stack.add(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontSerif"; push(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontSans"; push(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontCode"; push(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontKaiti"; push(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontFangsong"; push(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontTitle"; push(Sub.TextFont) }),
+                    ItemKey(onEnter = { pickSlot = "fontBody"; push(Sub.TextFont) }),
                     sliderKey(px, 9.0, 36.0, 0.1,
                         apply = { v -> val ns = ReaderThemeMath.pxToScale(v); onPreview(s.copy(fontScale = ns)); onCommitTypography(s.copy(fontScale = ns)) },
                         fmt = { String.format("%.1f", it) }),
@@ -567,7 +589,7 @@ fun ReaderSettingsPanel(
                     // 写入的是旁注覆盖层自己的族，不影响正文。
                     ItemKey(
                         enabled = !s.noteCollapseAll,
-                        onEnter = { pickSlot = "noteFont"; stack.add(Sub.TextFont) },
+                        onEnter = { pickSlot = "noteFont"; push(Sub.TextFont) },
                     ),
                     // 批注字号：滑条按**字号**走（0.1 一档），存的是相对正文旁注默认字号的倍率，
                     // 这样正文字号一变旁注等比变，读者看到的读数也能真正细调。
@@ -633,16 +655,16 @@ fun ReaderSettingsPanel(
                                 },
                             )
                         },
-                        // 网格内 ←→ 按格走（不出网格，上下才跨段）。
-                        onLeft = { nav.move(-1, 1, n, { true }) { scope.ensureListVisible(listState, listPosOf(it), -1) } },
-                        onRight = { nav.move(1, 1, n, { true }) { scope.ensureListVisible(listState, listPosOf(it), 1) } },
+                        // 网格内 ←→ 按格走，首尾循环（上下才跨段）。
+                        onLeft = { nav.move(-1, 1, n, { true }, wrap = true) { scope.ensureListVisible(listState, listPosOf(it), -1) } },
+                        onRight = { nav.move(1, 1, n, { true }, wrap = true) { scope.ensureListVisible(listState, listPosOf(it), 1) } },
                     ))
                 }
                 add(ItemKey(onEnter = { onCommitTypography(s.copy(scheme = if (s.scheme == "night") "day" else "night")) }))
                 add(sliderKey(s.eyeProtectionLevel.toDouble(), 0.0, 100.0, 1.0,
                     apply = { v -> onCommitLight(s.copy(eyeProtectionLevel = v.roundToInt())) },
                     fmt = { "${it.roundToInt()}%" }))
-                add(ItemKey(onEnter = { stack.add(Sub.ThemePresetMgr) }))
+                add(ItemKey(onEnter = { push(Sub.ThemePresetMgr) }))
             }
             Sub.ThemePresetMgr -> {
                 val bgHex = ReaderThemeMath.effectiveBg(s)
@@ -716,9 +738,16 @@ fun ReaderSettingsPanel(
         }
         // itemCount 变化（字体/预设增删）时钳制 active。
         LaunchedEffect(keys.size) { if (keys.isNotEmpty()) nav.activeIdx = (nav.activeIdx ?: 0).coerceIn(keys.indices) }
-        // 进字体页首落首字体行（按钮行不进上下序列；切回本页同样归位）。
+        // 进字体页首落首字体行（按钮行不进上下序列）；从字重页退回时保留原字体行。
         LaunchedEffect(current, fontStartIdx) {
-            if (current == Sub.TextFont && keys.isNotEmpty()) nav.activeIdx = fontStartIdx.coerceIn(keys.indices)
+            if (current == Sub.TextFont && keys.isNotEmpty()) {
+                val a = nav.activeIdx
+                nav.activeIdx = if (a == null || a < fontStartIdx) {
+                    fontStartIdx.coerceIn(keys.indices.first, keys.lastIndex)
+                } else {
+                    a.coerceIn(fontStartIdx, keys.lastIndex)
+                }
+            }
         }
         fun isEnabled(i: Int) = keys.getOrNull(i)?.enabled == true
         fun visible(i: Int, dir: Int) = scope.ensureListVisible(listState, listPosOf(i), dir)
@@ -801,8 +830,8 @@ fun ReaderSettingsPanel(
             }
         }
         fun moveActive(dir: Int) = if (current == Sub.TextFont)
-            nav.move(dir, 1, keys.size, ::isEnabled, lo = fontStartIdx) { visible(it, dir) }
-        else nav.move(dir, 1, keys.size, ::isEnabled) { visible(it, dir) }
+            nav.move(dir, 1, keys.size, ::isEnabled, lo = fontStartIdx, wrap = true) { visible(it, dir) }
+        else nav.move(dir, 1, keys.size, ::isEnabled, wrap = true) { visible(it, dir) }
         fun onEnterActive() {
             if (inFontButtons()) {
                 fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.second?.invoke() }
@@ -834,9 +863,13 @@ fun ReaderSettingsPanel(
         }
         fun onUpActive() {
             val a = nav.activeIdx ?: return
-            // 网格区内 ↑↓ 按列跳（3 列），出网格即越界到下一段。
+            // 网格区内 ↑↓ 按列跳（3 列），出网格即越界到下一段；首行再上回到整页末项。
             if (current == Sub.ReadingTheme && a < allThemes.size) {
-                if (a - GridCols < 0) return
+                if (a - GridCols < 0) {
+                    PanelNav.resolveFrom(keys.size - 1, -1, keys.size, ::isEnabled)
+                        ?.let { nav.land(it); visible(it, -1) }
+                    return
+                }
                 nav.move(-1, GridCols, allThemes.size, { true }) { visible(it, -1) }
                 return
             }
@@ -857,6 +890,7 @@ fun ReaderSettingsPanel(
             moveActive(1)
         }
 
+        CompositionLocalProvider(LocalPanelFocusVisible provides hasKeyboard) {
         PanelDrawer(
             visible = visible,
             onDismiss = onDismiss,
@@ -880,6 +914,7 @@ fun ReaderSettingsPanel(
                         else onDownActive()
                     },
                     onEnter = ::onEnterActive,
+                    onSpace = ::onEnterActive,
                     onEscape = ::onEscape,
                     onLeft = ::onLeftActive,
                     onRight = ::onRightActive,
@@ -903,7 +938,7 @@ fun ReaderSettingsPanel(
                     p = p,
                     onClose = onDismiss,
                     onBack = if (stack.size > 1) {
-                        { stack.removeAt(stack.lastIndex) }
+                        { pop() }
                     } else null,
                     // 字体页 Tab 环焦点态同行级高亮；按钮不抢焦点（回车留给导航）。
                     backActive = current == Sub.TextFont &&
@@ -947,7 +982,7 @@ fun ReaderSettingsPanel(
                                         commitSlot(setField(s, slotKey, family))
                                     } else {
                                         weightPickFamily = family
-                                        stack.add(Sub.WeightPicker)
+                                        push(Sub.WeightPicker)
                                     }
                                 },
                                 showLocalButton = canFontImport,
@@ -1022,6 +1057,7 @@ fun ReaderSettingsPanel(
                             )
                         }
                     }
+        }
 }
 
 private enum class Sub(val title: String) {
@@ -1660,12 +1696,12 @@ private fun PresetCell(
     index: Int,
     modifier: Modifier = Modifier,
 ) {
-    // 格底色是主题预览色、不能直接盖底：active 时外垫一层 rowActive 衬底（与目录同视觉语言）。
-    // 内格同样禁默认指示，高亮只走 active 单源。
+    // 格底色是主题预览色、不能直接盖底：焦点高亮走书架同一套（主题色描边 + 浅底），
+    // 垫在外框上（内缩 4dp 留出描边气口）。内格同样禁默认指示，高亮只走 active 单源。
     val clickSrc = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(nav.activeIdx == index)
             .padding(4.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1677,8 +1713,7 @@ private fun PresetCell(
                 .background(bg)
                 .then(if (selected) Modifier.border(2.dp, p.selBorder, RoundedCornerShape(8.dp)) else Modifier)
                 .clickable(onClick = onClick, interactionSource = clickSrc, indication = null)
-                .panelHover(nav, index)
-                .kbRing(),
+                .panelHover(nav, index),
             contentAlignment = Alignment.Center,
         ) {
             Text(label, color = fg, fontSize = 12.sp, textAlign = TextAlign.Center)
@@ -1699,6 +1734,9 @@ private fun PingButton(
     index: Int,
 ) {
     val clickSrc = remember { MutableInteractionSource() }
+    val app = appPalette()
+    val active = nav.activeIdx == index
+    val shape = RoundedCornerShape(8.dp)
     Text(
         label, color = when {
             flash -> PanelGold
@@ -1706,12 +1744,19 @@ private fun PingButton(
             else -> p.text
         }, fontSize = 14.sp,
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (flash || nav.activeIdx == index) p.rowActive else p.cardBg)
-            .border(1.dp, if (flash) PanelGold else p.cardBorder, RoundedCornerShape(6.dp))
+            .clip(shape)
+            .background(if (flash || active) app.pressed else p.cardBg)
+            .border(
+                1.dp,
+                when {
+                    flash -> PanelGold
+                    active -> app.accent
+                    else -> p.cardBorder
+                },
+                shape,
+            )
             .clickable(onClick = onClick, interactionSource = clickSrc, indication = null)
             .panelHover(nav, index)
-            .kbRing()
             .padding(vertical = 10.dp),
         textAlign = TextAlign.Center,
     )
@@ -2165,10 +2210,9 @@ private fun AnnotationKindTabRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(nav.activeIdx == index)
             .clickable(interactionSource = clickSrc, indication = null, onClick = onActivate)
             .panelHover(nav, index)
-            .kbRing()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2256,10 +2300,10 @@ internal fun UiSliderRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(enabled && nav.activeIdx == index)
             .padding(start = 16.dp, end = 16.dp)
             .alpha(if (enabled) 1f else 0.45f)
-            .panelHover(nav, index),
+            .then(if (enabled) Modifier.panelHover(nav, index) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, color = p.text, fontSize = 15.sp, maxLines = 1,

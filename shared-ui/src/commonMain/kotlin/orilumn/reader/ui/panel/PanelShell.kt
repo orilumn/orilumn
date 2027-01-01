@@ -55,7 +55,7 @@ import orilumn.reader.ui.reader.PanelGold
 import orilumn.reader.ui.reader.PanelMut
 import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.Palette
-import orilumn.reader.ui.reader.kbRing
+import orilumn.reader.ui.reader.panelFocus
 import orilumn.reader.ui.reader.panelHover
 import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.uiScrimColor
@@ -200,8 +200,7 @@ fun PanelHeader(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .size(46.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (backActive) p.rowActive else Color.Transparent)
+                    .panelFocus(backActive, RoundedCornerShape(6.dp))
                     .focusProperties { canFocus = false }
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
@@ -219,8 +218,7 @@ fun PanelHeader(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(10.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (closeActive) p.rowActive else Color.Transparent)
+                .panelFocus(closeActive, RoundedCornerShape(6.dp))
                 .focusProperties { canFocus = false }
                 .clickable(onClick = onClose),
         )
@@ -244,11 +242,10 @@ fun SetRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+                .panelFocus(enabled && nav.activeIdx == index)
                 .alpha(if (enabled) 1f else 0.45f)
                 .clickable(enabled = enabled, interactionSource = clickSrc, indication = null, onClick = onTap)
-                .panelHover(nav, index)
-                .kbRing()
+                .then(if (enabled) Modifier.panelHover(nav, index) else Modifier)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -281,9 +278,9 @@ fun ThemeOpt(
     val clickSrc = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(nav.activeIdx == index)
             .clickable(onClick = onClick, interactionSource = clickSrc, indication = null)
-            .panelHover(nav, index).kbRing().padding(horizontal = 16.dp),
+            .panelHover(nav, index).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, fontSize = 15.sp, color = if (selected) PanelGold else PanelMut,
@@ -308,11 +305,10 @@ fun SetSwitch(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(enabled && nav.activeIdx == index)
             .alpha(if (enabled) 1f else 0.45f)
             .clickable(enabled = enabled, interactionSource = clickSrc, indication = null) { onChange(!checked) }
-            .panelHover(nav, index)
-            .kbRing()
+            .then(if (enabled) Modifier.panelHover(nav, index) else Modifier)
             .padding(start = 16.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

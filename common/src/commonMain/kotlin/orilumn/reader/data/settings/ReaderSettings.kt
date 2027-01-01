@@ -120,12 +120,12 @@ data class ReaderSettings(
      */
     val textCoverageLut: Boolean = true,
     /**
-     * OTF/CFF 字体笔画增强开关（全局，**默认关闭**）：打开后在进程启动时通过
+     * OTF/CFF 字体笔画增强开关（全局，**默认开启**）：打开后在进程启动时通过
      * `FREETYPE_PROPERTIES` 开启 FreeType 的 CFF stem darkening，让 OTF/CFF 字体在
      * Linux/Android 上更饱满。只影响光栅化像素，不改字形度量与分页；FreeType 只在初始化时
      * 读取该配置，因此切换后需重启应用才生效。非 Linux/Android 平台不生效。
      */
-    val cffStemDarkening: Boolean = false,
+    val cffStemDarkening: Boolean = true,
 
     /** Page margins: four directions independent (px). */
     val marginTop: Int = 100,

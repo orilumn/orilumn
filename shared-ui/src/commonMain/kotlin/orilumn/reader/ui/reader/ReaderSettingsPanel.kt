@@ -1202,11 +1202,11 @@ private fun TextPage(
                 p,
                 nav = nav,
                 index = 11,
-                subtitle = "让不透明文字的笔画略饱满清晰；只改显示，不改排版与分页",
+                subtitle = "增强不透明文字的笔画清晰度",
             )
         }
-        // OTF/CFF 笔画增强（默认关闭）：启动时经 FreeType 开关生效，仅 Linux/Android 生效，
-        // 运行期切换只保存设置，需重启后生效；行始终显示并带平台/重启说明。
+        // OTF/CFF 笔画增强（默认开启）：启动时经 FreeType 开关生效，运行期切换只保存设置，
+        // 需重启后生效；行始终显示并带说明。
         item {
             SetSwitch(
                 "OTF 字体笔画增强",
@@ -1216,7 +1216,7 @@ private fun TextPage(
                 enabled = cffStemDarkeningSupported,
                 nav = nav,
                 index = 12,
-                subtitle = "仅 Linux/Android 生效，需重启应用后生效；只影响 OTF/CFF 字体",
+                subtitle = "仅影响 OTF/CFF 字体，修改后需重启应用生效",
             )
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }

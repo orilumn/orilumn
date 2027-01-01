@@ -42,7 +42,7 @@ internal object AndroidFontRendering {
         return merged.takeIf { it != existing?.trim().orEmpty() }
     }
 
-    /** 启动时调用一次（在 Skia / FontMgr 初始化之前）；开关默认关闭。 */
+    /** 启动时调用一次（在 Skia / FontMgr 初始化之前）；开关默认开启。 */
     fun enableCffStemDarkening(enabled: Boolean) {
         val existing = runCatching { Os.getenv(FREETYPE_PROPERTIES) }.getOrNull()
         val merged = resolveCffStemDarkening(enabled, existing) ?: return

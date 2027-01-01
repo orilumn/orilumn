@@ -58,7 +58,7 @@ internal object LinuxFontRendering {
         return merged.takeIf { it != existing?.trim().orEmpty() }
     }
 
-    /** 启动时调用一次（在 Skia / FontMgr 初始化之前）；开关默认关闭，且仅 Linux 生效。 */
+    /** 启动时调用一次（在 Skia / FontMgr 初始化之前）；开关默认开启，且仅 Linux 生效。 */
     fun enableCffStemDarkening(enabled: Boolean) {
         if (!isLinux) return
         val existing = System.getenv(FREETYPE_PROPERTIES)

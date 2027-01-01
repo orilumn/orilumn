@@ -330,7 +330,7 @@ fun main(args: Array<String>) {
     }
     DesktopPaths.ensure()
     // 平台层·桌面壳（仅 Linux）：必须在任何 Skia / FontMgr 初始化之前读取设置并设置，详见 [LinuxFontRendering]。
-    // 默认关闭；开关只影响启动时 FreeType 配置，运行期切换需重启生效。
+    // 默认开启；开关只影响启动时 FreeType 配置，运行期切换需重启生效。
     LinuxFontRendering.enableCffStemDarkening(
         readCffStemDarkeningSetting(DesktopPaths.settingsDir.absolutePath),
     )

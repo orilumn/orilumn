@@ -51,9 +51,6 @@ import orilumn.reader.engine.NoteAnchorMetrics
 import orilumn.reader.ui.icons.AppIcons
 import kotlin.math.roundToInt
 
-/** 浮窗背景不透明度：略透出纸面，同时保住文字对比度。 */
-private const val POPUP_BG_ALPHA = 0.92f
-
 /**
  * 阅读浮窗状态（用户层）：存显示正文、点击处与需要避让的正文行屏幕纵向边界。
  * 弹窗不导航、不保存选区，也不加任何关闭/返回按钮。
@@ -204,8 +201,7 @@ internal fun ReaderPopup(
                 .heightIn(max = maxCardHeightDp)
                 .shadow(8.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
-                // 半透明背景（仅压淡底色，不模糊背后正文）：保留底色调又隐约透出纸面。
-                .background(bgColor.copy(alpha = POPUP_BG_ALPHA))
+                .background(bgColor)
                 .border(1.dp, fgColor.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
                 .onSizeChanged {
                     cardWidthPx = it.width

@@ -314,6 +314,14 @@ internal fun noteSlotCandidates(
         val rects = inkOnLine(ink.arrowRects.ifEmpty { ink.rects }, line) ?: return
         val inkLeft = rects.minOf { it.left }
         val inkRight = rects.maxOf { it.right }
+        // 本条划线标注在这一行的落墨带（[NoteInk.underlineRects]）铺到字的 advance 盒；
+        // 末字是「。」等窄墨迹标点时，带边比字墨迹宽出半格。侧位 1rem 从读者看得见的
+        // 带边量起，否则框会贴住带边，引线横段只剩几像素（真机 id=335：字墨迹 415.4、
+        // 带边 446.3，按字墨迹量通道只剩 10.8px）。高亮带已作为障碍切进空白区，只有
+        // 不带高亮带的划线标注要在这里补量；带只在伸进本侧空白时参与取边。
+        val bandRects = inkOnLine(ink.underlineRects, line)
+        val visibleLeft = if (bandRects != null) minOf(inkLeft, bandRects.minOf { it.left }) else inkLeft
+        val visibleRight = if (bandRects != null) maxOf(inkRight, bandRects.maxOf { it.right }) else inkRight
         val rank = if (designated.getValue(side) == lineIndex) 0 else 1
         val prefRank = if (side == NoteSide.LEFT) leftPrefRank else rightPrefRank
         // 2026-12-26 用户定口：单行选区的行左 / 行右批注，原文不贴这一侧的行首 / 行末时，
@@ -333,8 +341,9 @@ internal fun noteSlotCandidates(
                 if (area.right > inkLeft + NOTE_GEOM_EPS) continue
                 // 左侧：框右缘 = 区右缘 − 留白（§3.3）。留白从区的可见边界量起：
                 // 区内边界就是字墨迹 / 高亮 / 其他障碍的边；不让框贴到区边，把引线留白挤没。
+                // 本条的落墨带比字墨迹更靠外时，以带边为准（与右侧同口径）。
                 fun tryLeft(gapPx: Float): List<NoteSlotCandidate> {
-                    val edge = area.right - gapPx
+                    val edge = minOf(area.right, visibleLeft) - gapPx
                     if (edge - area.left <= 1f) return emptyList()
                     val slots = ArrayList<NoteSlotCandidate>(2)
                     addSideRegionSlots(
@@ -360,9 +369,10 @@ internal fun noteSlotCandidates(
                 out += chosen
             } else {
                 if (area.left < inkRight - NOTE_GEOM_EPS) continue
-                // 右侧：框左缘 = 区左缘 + 留白（§3.3），同理从区的可见边界量起。
+                // 右侧：框左缘 = 区左缘 + 留白（§3.3），同理从区的可见边界量起；本条落墨带
+                // 比字墨迹更靠外时，以带边为准（行末标点的 advance 空白不能把通道吃掉）。
                 fun tryRight(gapPx: Float): List<NoteSlotCandidate> {
-                    val edge = area.left + gapPx
+                    val edge = maxOf(area.left, visibleRight) + gapPx
                     if (area.right - edge <= 1f) return emptyList()
                     val slots = ArrayList<NoteSlotCandidate>(2)
                     addSideRegionSlots(

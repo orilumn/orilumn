@@ -75,6 +75,8 @@ class SongtiHorizontalBoostTest {
             assertTrue("宋体字体拉满幅度后应产生纵向扩边", base > 0f)
             SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0.5f)
             assertEquals("幅度应等比缩小纵向扩边", base * 0.5f, SongtiHorizontalBoost.verticalDilationPx(f), 1e-4f)
+            SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(3f)
+            assertEquals("上限 3 对应原 300%", base * 3f, SongtiHorizontalBoost.verticalDilationPx(f), 1e-4f)
             SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0f)
             assertEquals("幅度 0 表示不增强", 0f, SongtiHorizontalBoost.verticalDilationPx(f), 0f)
         } finally {

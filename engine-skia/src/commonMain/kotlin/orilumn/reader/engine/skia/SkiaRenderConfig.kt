@@ -46,9 +46,9 @@ object SkiaRenderConfig {
         }
     }
 
-    /** 宿主写入宋体横画增强幅度（0..1）；值真变才推进 [generation]。非有限值按 0 处理。 */
+    /** 宿主写入宋体横画增强幅度（0..3）；值真变才推进 [generation]。非有限值按 0 处理。 */
     fun setSongtiHorizontalEmboldenStrength(strength: Float) {
-        val v = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 0f
+        val v = if (strength.isFinite()) strength.coerceIn(0f, 3f) else 0f
         synchronized(this) {
             if (songtiStrength == v) return
             songtiStrength = v

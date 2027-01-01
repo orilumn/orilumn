@@ -393,17 +393,20 @@ fun ReaderSettingsPanel(
                             if (cffStemDarkeningSupported) onCommitLight(s.copy(cffStemDarkening = !s.cffStemDarkening))
                         },
                     ),
-                    // 第 14 个键 = 宋体横画增强（正文页渲染在 index 13）：幅度滑块 0..100
-                    // （0 = 不增强，100 = 基准），只改像素，走无重排提交；仅对宋体类字体生效。
+                    // 第 14 个键 = 宋体横画增强（正文页渲染在 index 13）：滑块值 0..100（步长 1）
+                    // 映射到原 0%..300% 幅度，只改像素，走无重排提交；仅对宋体类字体生效。
                     sliderKey(
-                        s.songtiHorizontalEmboldenStrength * 100.0,
+                        s.songtiHorizontalEmboldenStrength / ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH * 100.0,
                         0.0,
                         100.0,
-                        10.0,
+                        1.0,
                         apply = { v ->
-                            onCommitLight(s.copy(songtiHorizontalEmboldenStrength = (v / 100.0).toFloat()))
+                            onCommitLight(s.copy(
+                                songtiHorizontalEmboldenStrength =
+                                    (v / 100.0 * ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH).toFloat(),
+                            ))
                         },
-                        fmt = { "${it.roundToInt()}%" },
+                        fmt = { "${it.roundToInt()}" },
                     ),
                 )
             }
@@ -1238,21 +1241,28 @@ private fun TextPage(
                 subtitle = "仅影响 OTF/CFF 字体，修改后需重启应用生效",
             )
         }
-        // 宋体横画增强（幅度 0..100，默认 0 = 关闭）：仅对实际解析到的宋体类字体纵向轻微加厚
-        // 横画，不改竖画宽度/字宽/分页；只改像素，走无重排提交。拖动中实时轻预览，松手落盘。
+        // 宋体横画增强（滑块值 0..100，步长 1，默认 0 = 关闭；线性映射到原 0%..300% 幅度）：
+        // 仅对实际解析到的宋体类字体纵向轻微加厚横画，不改竖画宽度/字宽/分页；只改像素，
+        // 走无重排提交。拖动中实时轻预览，松手落盘。
         item {
             UiSliderRow(
                 label = "宋体横画增强",
                 min = 0.0,
                 max = 100.0,
-                step = 10.0,
-                value = s.songtiHorizontalEmboldenStrength * 100.0,
-                fmt = { "${it.roundToInt()}%" },
+                step = 1.0,
+                value = s.songtiHorizontalEmboldenStrength / ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH * 100.0,
+                fmt = { "${it.roundToInt()}" },
                 onPreview = { v ->
-                    previewLight(s.copy(songtiHorizontalEmboldenStrength = (v / 100.0).toFloat()))
+                    previewLight(s.copy(
+                        songtiHorizontalEmboldenStrength =
+                            (v / 100.0 * ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH).toFloat(),
+                    ))
                 },
                 onCommit = { v ->
-                    commitLight(s.copy(songtiHorizontalEmboldenStrength = (v / 100.0).toFloat()))
+                    commitLight(s.copy(
+                        songtiHorizontalEmboldenStrength =
+                            (v / 100.0 * ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH).toFloat(),
+                    ))
                 },
                 p = p,
                 labelWidth = labelW,

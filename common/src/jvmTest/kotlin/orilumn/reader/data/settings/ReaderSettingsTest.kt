@@ -140,7 +140,7 @@ class ReaderSettingsTest {
         val low = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":-0.2}""")
         assertEquals(ReaderSettings.MIN_SONGTI_EMBOLDEN_STRENGTH, low.songtiHorizontalEmboldenStrength, 0f)
         val high = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":99}""")
-        assertEquals(ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH, high.songtiHorizontalEmboldenStrength, 0f)
+        assertEquals(3f, high.songtiHorizontalEmboldenStrength, 0f)
         val bad = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":"NaN"}""")
         assertEquals(ReaderSettings.DEFAULT_SONGTI_EMBOLDEN_STRENGTH, bad.songtiHorizontalEmboldenStrength, 0f)
         // 旧实验格式带已删除的独立开关键：整组作废，回到新默认 0；新存档不再写该键。

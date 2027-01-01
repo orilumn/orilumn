@@ -29,8 +29,10 @@ internal object SongtiHorizontalBoost {
     internal fun isSongtiFamily(family: String?): Boolean {
         val name = family?.trim().orEmpty()
         if (name.isEmpty()) return false
-        if (name.contains("宋")) return true
         val lower = name.lowercase()
+        // 仿宋带「宋」/FangSong 带 song，但笔画结构不同，不属于宋体增强范围。
+        if (name.contains("仿宋") || lower.contains("fangsong") || lower.contains("fang song")) return false
+        if (name.contains("宋")) return true
         return LATIN_TOKENS.any { lower.contains(it) }
     }
 

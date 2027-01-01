@@ -41,7 +41,8 @@ class SongtiHorizontalBoostTest {
         }
         for (name in listOf(
             "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Heiti SC", "SimHei",
-            "Arial", "Times New Roman", "Hiragino Sans", null, "",
+            "Arial", "Times New Roman", "Hiragino Sans", "FangSong", "FangSong_GB2312",
+            "STFangsong", "仿宋", "仿宋_GB2312", "华文仿宋", "FZFS", null, "",
         )) {
             assertFalse("不应识别为宋体类：$name", SongtiHorizontalBoost.isSongtiFamily(name))
         }

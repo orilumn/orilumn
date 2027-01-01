@@ -2145,6 +2145,10 @@ class LineWindowDrawer(
      * 相交判据走 [org.jetbrains.skia.TextBlob.getIntercepts]（Skia `SkTextBlob::getIntercepts`，
      * 亦即 Blink `Font::GetTextIntercepts`）：同面的一串字合成一个 blob 一次取回，
      * 位置与断行/落墨同源（[xs] 是 placement 坐标），切口与 [left]/[right] 同坐标系。
+     *
+     * **上标/下标必须按位移后的字形取交点**：装饰线本身画在声明元素的行基线上（浏览器同此），
+     * 但字形已按 `BaselineShift` 抬升/下沉；若用未位移的轮廓求交，上标 `<sup>` 链接
+     * （如脚注 `[1]` 或 `①`）会被当成压在线上而把中段切掉，只剩左右两点。
      */
     private fun inkCuts(
         line: DrawLine,
@@ -2169,11 +2173,13 @@ class LineWindowDrawer(
         var curFont: Font? = null
         var glyphs = ShortArray(0)
         var posX = FloatArray(0)
+        var posY = FloatArray(0)
         var n = 0
         fun flush() {
             if (n == 0) return
+            val points = Array(n) { Point(posX[it], posY[it]) }
             val blob = TextBlobBuilder()
-                .appendRunPosH(curFont!!, glyphs.copyOf(n), posX.copyOf(n), 0f, null)
+                .appendRunPos(curFont!!, glyphs.copyOf(n), points, null)
                 .build()
             n = 0
             if (blob == null) return
@@ -2200,7 +2206,8 @@ class LineWindowDrawer(
                 continue
             }
             if (canSkipInk(at.cp)) {
-                val run = bands.lastOrNull { it.start <= abs && abs < it.end }?.font
+                val band = bands.lastOrNull { it.start <= abs && abs < it.end }
+                val run = band?.font
                 val sizePx = run?.fontPxOr(line.fontSizePx) ?: line.fontSizePx
                 val famList = run?.families ?: line.families
                 val wt = run?.weight ?: line.weight
@@ -2215,9 +2222,12 @@ class LineWindowDrawer(
                     val cap = maxOf(8, n * 2)
                     glyphs = glyphs.copyOf(cap)
                     posX = posX.copyOf(cap)
+                    posY = posY.copyOf(cap)
                 }
                 glyphs[n] = gs.font.getUTF32Glyph(at.cp)
                 posX[n] = xHere
+                // 与逐字落墨同式：y = baseY − shiftEm × line.fontSizePx（相对基线为负）。
+                posY[n] = -(band?.shiftEm ?: 0f) * line.fontSizePx
                 n++
             }
             k += at.units
@@ -2625,7 +2635,7 @@ private const val DECORATION_CLIP_MAX_DILATION_PX = 13f
  *
  * 不在上面的字才去 [inkCuts] 里取字形轮廓与装饰带的交点。
  */
-private fun canSkipInk(cp: Int): Boolean {
+internal fun canSkipInk(cp: Int): Boolean {
     if (cp == 0x2F || cp == 0x5C || cp == 0x5F) return false
     if (cp < 0x2C7) return true
     if (isCjkIdeographOrSymbol(cp)) return false
@@ -2637,7 +2647,8 @@ private fun isCjkIdeographOrSymbol(cp: Int): Boolean {
     for (c in CJK_IDEOGRAPH_OR_SYMBOL_SINGLES) if (c == cp) return true
     var i = 0
     while (i + 1 < CJK_IDEOGRAPH_OR_SYMBOL_RANGES.size) {
-        if (cp <= CJK_IDEOGRAPH_OR_SYMBOL_RANGES[i + 1]) return cp >= CJK_IDEOGRAPH_OR_SYMBOL_RANGES[i]
+        // 区间顺序照抄 Chromium（非升序），必须逐对判定；不能只看首个终点 ≥ cp 就早退为 false。
+        if (cp >= CJK_IDEOGRAPH_OR_SYMBOL_RANGES[i] && cp <= CJK_IDEOGRAPH_OR_SYMBOL_RANGES[i + 1]) return true
         i += 2
     }
     return false
@@ -2646,7 +2657,7 @@ private fun isCjkIdeographOrSymbol(cp: Int): Boolean {
 /**
  * `IsCJKIdeographOrSymbol` 的码点区间（成对 start/end），抄自 Blink M134
  * `character_property_data.h` 的 `kIsCJKIdeographOrSymbolRanges`。**顺序照抄**
- * （非升序），故 [isCjkIdeographOrSymbol] 线性扫描：条目数十个，逐字调用可忽略。
+ * （非升序），故 [isCjkIdeographOrSymbol] 线性扫描全部区间：条目数十个，逐字调用可忽略。
  */
 private val CJK_IDEOGRAPH_OR_SYMBOL_RANGES = intArrayOf(
     0x2695, 0x2696,

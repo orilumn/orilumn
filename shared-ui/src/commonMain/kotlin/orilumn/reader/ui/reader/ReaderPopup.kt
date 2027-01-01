@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,6 +42,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
@@ -71,7 +71,10 @@ internal data class ReaderPopupState(
 
 /**
  * 折叠批注浮窗的段落排版值（用户层，与嵌入多行批注同一套换算口径，方案 §8.5）：
- * 行高、每段首行缩进与硬换行段间距，单位 px。
+ * 行高、首行缩进候选值与硬换行段间距，单位 px。
+ *
+ * [firstLineIndentPx] 是折行段的首行缩进候选值：渲染时只在某段实际折成多行才应用，
+ * 不折行的段不缩进（单行/短段只在卡片里一行排完，不往前顶）。
  */
 internal data class NotePopupLayout(
     val lineHeightPx: Int,
@@ -82,7 +85,8 @@ internal data class NotePopupLayout(
 /**
  * 由锚点叶度量换算浮窗段落排版（与 `noteComputedStyle` / `NoteParagraphPlan` 同式）：
  * - 行高：一律按 `round(批注字号 × 锚点叶行高倍率)`，单段多行折行也同此值；
- * - 首行缩进 / 段间距：仅多行批注（含硬换行）按 `批注字号 ÷ 锚点叶字号` 换算，单行归零。
+ * - 首行缩进：按 `批注字号 ÷ 锚点叶字号` 换算成候选值，由浮窗按实际折行决定是否应用；
+ * - 段间距：含硬换行的多段批注才按同一比例换算，硬换行之间生效。
  */
 internal fun notePopupLayoutOf(
     text: String,
@@ -96,11 +100,11 @@ internal fun notePopupLayoutOf(
     } else {
         0f
     }
-    val multiLine = '\n' in text
+    val multiParagraph = '\n' in text
     return NotePopupLayout(
         lineHeightPx = lineHeightPx,
-        firstLineIndentPx = if (multiLine && ratio > 0f) metrics!!.textIndentPx * ratio else 0f,
-        paragraphGapPx = if (multiLine && ratio > 0f) {
+        firstLineIndentPx = if (ratio > 0f) metrics!!.textIndentPx * ratio else 0f,
+        paragraphGapPx = if (multiParagraph && ratio > 0f) {
             (metrics!!.marginTopPx * ratio).roundToInt().coerceAtLeast(0)
         } else {
             0
@@ -257,53 +261,55 @@ internal fun ReaderPopup(
                         style = textStyle,
                     )
                 } else {
-                    // 硬换行分段：每段首行按锚点叶换算缩进、段间加换算段距；空段保留一个行高。
+                    // 硬换行分段：段间加换算段距；空段保留一个行高。
                     // 行高盒不裁首尾（Trim.None），单行段与多行段高度同为一整行行高，
                     // 段间再叠换算段距 ⇒ 两段之间仍有行间距（与嵌入批注的段距同口径）。
-                    val indentSp: TextUnit = if (noteLayout.firstLineIndentPx > 0f) {
-                        with(density) { noteLayout.firstLineIndentPx.toSp() }
-                    } else {
-                        TextUnit.Unspecified
-                    }
                     val baseParagraphStyle = textStyle.copy(
                         lineHeightStyle = LineHeightStyle(
                             alignment = LineHeightStyle.Alignment.Proportional,
                             trim = LineHeightStyle.Trim.None,
                         ),
                     )
-                    val paragraphStyle = if (indentSp != TextUnit.Unspecified) {
+                    val indentSp: TextUnit = if (noteLayout.firstLineIndentPx > 0f) {
+                        with(density) { noteLayout.firstLineIndentPx.toSp() }
+                    } else {
+                        TextUnit.Unspecified
+                    }
+                    val indentedStyle = if (indentSp != TextUnit.Unspecified) {
                         baseParagraphStyle.copy(textIndent = TextIndent(firstLine = indentSp))
                     } else {
-                        baseParagraphStyle
+                        null
                     }
                     val gapDp = with(density) { noteLayout.paragraphGapPx.toDp() }
                     val lineHeightDp = with(density) { noteLayout.lineHeightPx.toDp() }
                     val paragraphs = state.text.split('\n')
-                    // Skia 在版宽 ≤ 文字宽 + 首行缩进时会直接丢弃缩进（单行不折行的短段最易触发）；
-                    // 按实测单行宽 + 缩进给每段一个明确版宽，受卡片内容宽封顶，短注文仍随内容收缩。
                     val contentMaxPx = with(density) {
                         (cardMaxWidthDp - 32.dp).coerceAtLeast(1.dp).toPx()
                     }
-                    val paragraphWidthsDp = remember(state.text, textStyle, noteLayout, contentMaxPx) {
-                        if (noteLayout.firstLineIndentPx <= 0f) {
-                            emptyList()
-                        } else {
-                            paragraphs.map { paragraph ->
-                                if (paragraph.isEmpty()) {
-                                    null
-                                } else {
-                                    val intrinsic = textMeasurer.measure(
-                                        text = paragraph,
-                                        style = textStyle,
-                                        softWrap = false,
-                                        maxLines = 1,
-                                    ).size.width.toFloat()
-                                    val target = (intrinsic + noteLayout.firstLineIndentPx + 2f)
-                                        .coerceAtMost(contentMaxPx)
-                                        .coerceAtLeast(1f)
-                                    with(density) { target.toDp() }
-                                }
+                    // 按实际折行判断是否缩进：只有折成多行的段才带首行缩进；
+                    // 一行排完的短段不缩进，也不因加缩进而被挤成两行。
+                    val paragraphStyles = remember(
+                        state.text,
+                        textStyle,
+                        noteLayout,
+                        contentMaxPx,
+                        indentedStyle,
+                    ) {
+                        paragraphs.map { paragraph ->
+                            val wraps = if (indentedStyle != null && paragraph.isNotEmpty()) {
+                                textMeasurer.measure(
+                                    text = paragraph,
+                                    style = indentedStyle,
+                                    softWrap = true,
+                                    maxLines = Int.MAX_VALUE,
+                                    constraints = Constraints(
+                                        maxWidth = contentMaxPx.roundToInt().coerceAtLeast(1),
+                                    ),
+                                ).lineCount > 1
+                            } else {
+                                false
                             }
+                            if (wraps) indentedStyle!! else baseParagraphStyle
                         }
                     }
                     paragraphs.forEachIndexed { index, paragraph ->
@@ -313,12 +319,10 @@ internal fun ReaderPopup(
                         if (paragraph.isEmpty()) {
                             Spacer(Modifier.height(lineHeightDp))
                         } else {
-                            val widthModifier = paragraphWidthsDp.getOrNull(index)?.let { Modifier.width(it) } ?: Modifier
                             Text(
                                 text = paragraph,
                                 color = fgColor,
-                                style = paragraphStyle,
-                                modifier = widthModifier,
+                                style = paragraphStyles.getOrElse(index) { baseParagraphStyle },
                             )
                         }
                     }

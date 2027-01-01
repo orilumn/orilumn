@@ -16,9 +16,10 @@ class NotePopupLayoutTest {
     )
 
     @Test
-    fun `单行批注不缩进、不加段距，但行高仍按锚点叶倍率`() {
+    fun `单段批注不产生段距，给出候选首行缩进与锚点叶行高`() {
         val layout = notePopupLayoutOf("一句单行批注", notePx = 10f, metrics = metrics)
-        assertEquals(0f, layout.firstLineIndentPx, 0.001f)
+        // 缩进值由渲染侧按实际折行决定用不用：一行排完的短段不缩进。
+        assertEquals(20f, layout.firstLineIndentPx, 0.001f)
         assertEquals(0, layout.paragraphGapPx)
         // 单段多行（软换行）与嵌入多行批注同口径：10 × 1.6。
         assertEquals(16, layout.lineHeightPx)

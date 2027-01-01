@@ -1318,8 +1318,10 @@ class LineWindowDrawer(
             if (right <= left) continue
             val baseCenter = paintX + (left + right) / 2f
             val rtSize = run.rtFontSizePx.coerceAtLeast(1f)
+            // 注音落位由调用方按基字中心算左缘（rtX = baseCenter - rtW/2），段落按 LEFT
+            // 从左缘起画；若用 CENTER，`layout(Float.MAX_VALUE)` 会把文字居中到画布外（实测整段无墨）。
             val rtStyle = SkParagraphFactory.paragraphStyle(
-                orilumn.reader.engine.css.TextAlign.CENTER,
+                orilumn.reader.engine.css.TextAlign.LEFT,
                 rtSize,
                 1f,
                 "rt",
@@ -1353,7 +1355,16 @@ class LineWindowDrawer(
                     if (rr > rl) rtW = rr - rl
                 }
                 if (rtW <= 0f) rtW = run.rtText.length * rtSize * 0.6f
-                rtPara.paint(canvas, baseCenter - rtW / 2f, line.yTop + halfLeading)
+                val rtX = baseCenter - rtW / 2f
+                val rtY = line.yTop + halfLeading
+                // 覆盖率 LUT：注音同属字形墨迹，与正文同一条曲线。
+                val rtBounds = Rect.makeLTRB(
+                    rtX - rtSize, rtY - rtSize,
+                    rtX + rtW + rtSize, rtY + rtSize * 3f,
+                )
+                TextCoverageLut.draw(canvas, rtBounds, ink) {
+                    rtPara.paint(canvas, rtX, rtY)
+                }
             } finally {
                 rtPara.close()
             }
@@ -1810,12 +1821,18 @@ class LineWindowDrawer(
                 // 与逐字轨同一个 kerning 增量：簇位行末比 Aligner 略紧，连字符跟着一起挪，
                 // 否则 JUSTIFY 行会出现「末字与连字符之间凭空一个空当」（实测 ≤ 几 px）。
                 val hxK = hx + kernEndDelta
+                val hyphenInk = withAlpha(band?.argb ?: line.inkColor, line.alpha)
                 val paint = org.jetbrains.skia.Paint().apply {
-                    color = withAlpha(band?.argb ?: line.inkColor, line.alpha)
+                    color = hyphenInk
                 }
                 // 合成斜体（`font-style: italic` 但无斜体面）：连字符同属该 run，必须一起斜切。
-                drawOblique(canvas, y, gs.oblique) {
-                    canvas.drawString(HYPHEN_GLYPH.toString(), paintX + hxK, y, font, paint)
+                // 覆盖率 LUT：连字符是字形墨迹，与正文同一条曲线（阴影不套，见 [TextCoverageLut]）。
+                val hxAbs = paintX + hxK
+                val hBounds = TextCoverageLut.glyphRunBounds(font, y, hxAbs, hxAbs)
+                TextCoverageLut.draw(canvas, hBounds, hyphenInk) {
+                    drawOblique(canvas, y, gs.oblique) {
+                        canvas.drawString(HYPHEN_GLYPH.toString(), hxAbs, y, font, paint)
+                    }
                 }
                 // 阴影层同样要补一个，否则带 text-shadow 的行连字符没有影。
                 if (shadow != null) {
@@ -2295,10 +2312,28 @@ private interface FontResolver {
             batchPaint.color = batchInk
             // 合成斜体（`font-style: italic` 但族里没有斜体面）：基线处剪切。
             // 阴影层 `dy` 也进剪切中心，否则影子是斜的而字是正的（反之亦然）。
-            drawOblique(canvas, batchY, batchOblique) {
-                // blob 里的点已是绝对坐标（appendRunPos 收的就是 paintX+x+dx / y），
-                // 故偏移传 0,0（skiko 的签名是 drawTextBlob(blob, x, y, paint)，没有两参重载）。
-                canvas.drawTextBlob(blob, 0f, 0f, batchPaint)
+            //
+            // 覆盖率 LUT（渲染层·字形光栅）：只包正字批次、只对不透明墨色生效（半透明墨色与
+            // 阴影保持原样，理由见 [TextCoverageLut]）。图层边界按本批字形的 x 范围 + 字体度量
+            // 放宽：右缘留 2em 吞下字面右溢与合成斜体顶移，上下按 ascent/descent 再放 0.3em。
+            // 图层须在 drawOblique 外开：斜切会改画布矩阵，放进图层内会让 bounds 被斜切错位。
+            if (!isShadowPass) {
+                var minX = Float.MAX_VALUE
+                var maxX = -Float.MAX_VALUE
+                for (x in xArr) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                }
+                val bounds = TextCoverageLut.glyphRunBounds(f, batchY, minX, maxX)
+                TextCoverageLut.draw(canvas, bounds, batchInk) {
+                    drawOblique(canvas, batchY, batchOblique) {
+                        canvas.drawTextBlob(blob, 0f, 0f, batchPaint)
+                    }
+                }
+            } else {
+                drawOblique(canvas, batchY, batchOblique) {
+                    canvas.drawTextBlob(blob, 0f, 0f, batchPaint)
+                }
             }
             blob.close()
         }
@@ -2407,7 +2442,18 @@ private interface FontResolver {
         val paragraph = ParagraphBuilder(style, collection).addText(text).build()
         try {
             paragraph.layout(line.lineWidthPx.coerceAtLeast(1).toFloat())
-            paragraph.paint(canvas, textX, line.yTop.toFloat())
+            // 覆盖率 LUT：marker 文字也是字形墨迹，与正文字形同一条曲线。
+            val ink = withAlpha(line.inkColor, line.alpha)
+            val size = line.fontSizePx.coerceAtLeast(1f)
+            val bounds = Rect.makeLTRB(
+                textX - size,
+                line.yTop - size * 0.5f,
+                textX + line.lineWidthPx.coerceAtLeast(1).toFloat() + size,
+                maxOf(line.yBottom.toFloat(), line.yTop + size * 3f) + size * 0.5f,
+            )
+            TextCoverageLut.draw(canvas, bounds, ink) {
+                paragraph.paint(canvas, textX, line.yTop.toFloat())
+            }
         } finally {
             paragraph.close()
         }

@@ -41,6 +41,8 @@ class PageRasterSpec(
      * 取值见 `PageRaster.kt`。
      */
     val rasterScale: Float = 1f,
+    /** 渲染配置代次（覆盖率 LUT 等像素开关切换后必须重画）。 */
+    val renderConfigGeneration: Long = 0L,
 ) {
     /** 内容指纹：同键下「内容没变」的判据（插图补解码会改它）。 */
     fun fingerprint(): PageRasterFingerprint =
@@ -52,6 +54,7 @@ class PageRasterSpec(
             pageBg = pageBg,
             contentRevision = contentRevision,
             rasterScale = rasterScale,
+            renderConfigGeneration = renderConfigGeneration,
         )
 
     /** 页宽（逻辑像素，含页边距，= 贴回的目标宽）。 */

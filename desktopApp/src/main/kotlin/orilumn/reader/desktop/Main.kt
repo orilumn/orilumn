@@ -3,6 +3,7 @@
 package orilumn.reader.desktop
 
 import orilumn.reader.data.settings.ReaderSettings
+import orilumn.reader.data.settings.readCffStemDarkeningSetting
 import orilumn.reader.data.settings.ReaderSettingsStore
 import orilumn.reader.data.settings.BookSettingsStore
 import orilumn.reader.data.settings.DefaultSettingsStore
@@ -328,8 +329,11 @@ fun main(args: Array<String>) {
         return
     }
     DesktopPaths.ensure()
-    // 平台层·桌面壳（仅 Linux）：必须在任何 Skia / FontMgr 初始化之前设置，详见 [LinuxFontRendering]。
-    LinuxFontRendering.enableCffStemDarkening()
+    // 平台层·桌面壳（仅 Linux）：必须在任何 Skia / FontMgr 初始化之前读取设置并设置，详见 [LinuxFontRendering]。
+    // 默认关闭；开关只影响启动时 FreeType 配置，运行期切换需重启生效。
+    LinuxFontRendering.enableCffStemDarkening(
+        readCffStemDarkeningSetting(DesktopPaths.settingsDir.absolutePath),
+    )
     // 启动参数开书（平台层·桌面壳）：取出所有真实存在的文件参数
     //（Gradle `run --args="<epub路径>"`、文件管理器双击 / 「打开方式」给参同口径）；没给就进书架。
     val initialOpenPaths = startupOpenPaths(args)
@@ -681,7 +685,13 @@ private fun DesktopRoot(
         onDispose { networkServiceHost.close() }
     }
 
-    var settings by remember { mutableStateOf(settingsStore.load()) }
+    var settings by remember {
+        mutableStateOf(
+            settingsStore.load().also {
+                orilumn.reader.engine.skia.SkiaRenderConfig.setTextCoverageLut(it.textCoverageLut)
+            },
+        )
+    }
     var customs by remember { mutableStateOf(emptyList<ThemePreset>()) }
     var openBook by remember { mutableStateOf<ShelfBook?>(null) }
     // DB 打开是挂起调用：首帧组合先于 LaunchedEffect 执行，直接挂 App 会让
@@ -755,6 +765,8 @@ private fun DesktopRoot(
     }
 
     fun persistSettings(next: ReaderSettings) {
+        // 渲染配置先于状态提交：重组立即读到新代次，页栅格/覆盖层随之重画（不重排版）。
+        orilumn.reader.engine.skia.SkiaRenderConfig.setTextCoverageLut(next.textCoverageLut)
         settings = next
         val seq = settingsPersistOrder.next()
         val bookId = openBook?.id
@@ -780,7 +792,9 @@ private fun DesktopRoot(
     // 开书即套本书 overlay（无私设即纯全局）；回书架回到全局。
     LaunchedEffect(openBook) {
         val b = openBook
-        settings = withContext(Dispatchers.IO) { settingsPersist.effectiveFor(b?.id) }
+        val effective = withContext(Dispatchers.IO) { settingsPersist.effectiveFor(b?.id) }
+        orilumn.reader.engine.skia.SkiaRenderConfig.setTextCoverageLut(effective.textCoverageLut)
+        settings = effective
         readerSettingsBook = b?.id
     }
 

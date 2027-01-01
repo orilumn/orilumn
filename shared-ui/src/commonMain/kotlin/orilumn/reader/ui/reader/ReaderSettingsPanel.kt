@@ -165,6 +165,11 @@ fun ReaderSettingsPanel(
      */
     brightnessSupported: Boolean = true,
     /**
+     * OTF/CFF 字体笔画增强是否在平台生效（Android=true，桌面仅 Linux=true）。
+     * 面板行始终显示并带说明；不支持的平台置灰不可切换，键位索引保持对齐。
+     */
+    cffStemDarkeningSupported: Boolean = true,
+    /**
      * 设备是否有物理键盘：无键盘时焦点行背景（`rowActive`）置透明——键盘/悬停共用的
      * active 高亮只在有键盘时有意义。选中值指示（金色边框/开关）不受影响。
      * 缺省 true（桌面恒有键盘，零改动）。
@@ -377,9 +382,17 @@ fun ReaderSettingsPanel(
                     // 第 11 个键 = 相邻标点压缩开关（正文页渲染在 index 10）：进版式指纹，
                     // 走排版提交（与混排字距同口径），不走无重排提交。
                     ItemKey(onEnter = { onCommitTypography(s.copy(adjacentPunctSingleWidth = !s.adjacentPunctSingleWidth)) }),
-                    // 第 12 个键 = TTF 强制自动微调开关（正文页渲染在 index 11）：全局设置、
-                    // 但属于版式字段（进分页键），走排版提交。
-                    ItemKey(onEnter = { onCommitTypography(s.copy(forceAutoHint = !s.forceAutoHint)) }),
+                    // 第 12 个键 = 文字覆盖率 LUT 开关（正文页渲染在 index 11）：只改像素、
+                    // 不改版式/分页，走无重排提交（靠渲染代次作废页栅格与覆盖层）。
+                    ItemKey(onEnter = { onCommitLight(s.copy(textCoverageLut = !s.textCoverageLut)) }),
+                    // 第 13 个键 = OTF/CFF 笔画增强开关（正文页渲染在 index 12）：同样只改像素，
+                    // 走无重排提交；仅 Linux/Android 生效，运行期切换保存后提示重启生效。
+                    ItemKey(
+                        enabled = cffStemDarkeningSupported,
+                        onEnter = {
+                            if (cffStemDarkeningSupported) onCommitLight(s.copy(cffStemDarkening = !s.cffStemDarkening))
+                        },
+                    ),
                 )
             }
             Sub.TextFont -> fontRows.map { row ->
@@ -896,7 +909,7 @@ fun ReaderSettingsPanel(
                                 saveFlash = defaultSaveFlash,
                                 showBrightness = brightnessSupported,
                             )
-                            Sub.Text -> TextPage(s, keys, nav, onMove, listState, p, onPreview, onCommitTypography, fontDisplayByFamily)
+                            Sub.Text -> TextPage(s, keys, nav, onMove, listState, p, onPreview, onCommitTypography, onCommitLight, cffStemDarkeningSupported, fontDisplayByFamily)
                             Sub.TextFont -> FontLibraryPanel(
                                 rows = fontRows,
                                 nav = nav,
@@ -1144,6 +1157,9 @@ private fun TextPage(
     p: Palette,
     preview: (ReaderSettings) -> Unit,
     commit: (ReaderSettings) -> Unit,
+    /** 无重排提交：只改像素的开关（覆盖率 LUT / OTF 笔画增强）走这条。 */
+    commitLight: (ReaderSettings) -> Unit,
+    cffStemDarkeningSupported: Boolean,
     /** 族 → 展示名（调用方由 fontEntries 预建；缺席回退族名本身，另给 CSS 通用族 3 个中文标签）。 */
     fontDisplayByFamily: Map<String, String>,
 ) {
@@ -1177,17 +1193,30 @@ private fun TextPage(
         // （左墨左槽收右侧空隙，上限 0.5em）；关闭则不压缩。只在绘制侧无条件
         // 施加（只减不增），进版式指纹 ⇒ 走排版提交。
         item { SetSwitch("相邻标点空白压缩", s.adjacentPunctSingleWidth, { commit(s.copy(adjacentPunctSingleWidth = it)) }, p, nav = nav, index = 10) }
-        // TTF 强制自动微调（默认关闭）：打开后让 TrueType 字体笔画更饱满、小字更清晰；
-        // 全局设置换书沿用，但属于版式字段 ⇒ 走排版提交。
+        // 文字覆盖率 LUT（默认打开）：只改字形光栅化像素，不改字宽/断行/分页 ⇒ 走无重排提交。
         item {
             SetSwitch(
-                "TTF 强制自动微调",
-                s.forceAutoHint,
-                { commit(s.copy(forceAutoHint = it)) },
+                "文字覆盖率增强",
+                s.textCoverageLut,
+                { commitLight(s.copy(textCoverageLut = it)) },
                 p,
                 nav = nav,
                 index = 11,
-                subtitle = "只对 TTF 字体生效，让笔画更饱满、小字更清晰；其他格式字体不受影响",
+                subtitle = "让不透明文字的笔画略饱满清晰；只改显示，不改排版与分页",
+            )
+        }
+        // OTF/CFF 笔画增强（默认关闭）：启动时经 FreeType 开关生效，仅 Linux/Android 生效，
+        // 运行期切换只保存设置，需重启后生效；行始终显示并带平台/重启说明。
+        item {
+            SetSwitch(
+                "OTF 字体笔画增强",
+                s.cffStemDarkening,
+                { commitLight(s.copy(cffStemDarkening = it)) },
+                p,
+                enabled = cffStemDarkeningSupported,
+                nav = nav,
+                index = 12,
+                subtitle = "仅 Linux/Android 生效，需重启应用后生效；只影响 OTF/CFF 字体",
             )
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }

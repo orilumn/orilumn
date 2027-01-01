@@ -17,7 +17,9 @@ import orilumn.reader.engine.skia.PageBackground
  *  - `widthPx`/`heightPx`：视口变了像素就得重画（旋转/窗口缩放/双页对开都走这条）；
  *  - `contentRevision`：**字重这类「行数据完全相等」的纯字形变更只能靠它失效**，
  *    比对相等看不见（旧 `ReaderPageRenderer` KDoc 记的就是这个教训）；
- *  - `bgColor`/`inkColor`：换主题色即时生效（墨色是绘制时盖章，不触发布局失效）。
+ *  - `bgColor`/`inkColor`：换主题色即时生效（墨色是绘制时盖章，不触发布局失效）；
+ *  - `renderConfigGeneration`：渲染配置代次（覆盖率 LUT 切换只改像素不改版面，
+ *    分页键与修订号都不变，必须靠它作废旧页栅格）。
  *
  * 不在键里的东西：行/背景/插图本身。它们进 [PageRasterFingerprint] 做**二次校验**——
  * 插图补解码这类变化改内容却不改键（首帧灰块 → 解码后真图），那种情况必须重画，
@@ -32,9 +34,11 @@ class PageRasterKey(
     val contentRevision: Int,
     val bgColor: Int,
     val inkColor: Int,
+    /** 渲染配置代次（[orilumn.reader.engine.skia.SkiaRenderConfig.generation]）。 */
+    val renderConfigGeneration: Long = 0L,
 ) {
     /** 缓存 map 的键（字段全列，不用 hashCode：跨版本/跨进程不稳）。 */
-    val id: String = "$chapter:$charStart-$charEnd@${widthPx}x$heightPx#$contentRevision:$bgColor:$inkColor"
+    val id: String = "$chapter:$charStart-$charEnd@${widthPx}x$heightPx#$contentRevision:$bgColor:$inkColor:r$renderConfigGeneration"
 }
 
 /**
@@ -58,6 +62,8 @@ data class PageRasterFingerprint(
      * 键相同，命中判据必须能把它们分开。
      */
     val rasterScale: Float = 1f,
+    /** 渲染配置代次：与 [PageRasterKey] 同口径，防同键跨配置串味。 */
+    val renderConfigGeneration: Long = 0L,
 )
 
 /**

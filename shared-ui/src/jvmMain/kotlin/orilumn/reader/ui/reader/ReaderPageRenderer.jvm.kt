@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import orilumn.reader.engine.skia.DecodedImage
 import orilumn.reader.engine.skia.DrawLine
 import orilumn.reader.engine.skia.PageBackground
+import orilumn.reader.engine.skia.SkiaRenderConfig
 import orilumn.reader.io.Logger
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
@@ -124,6 +125,7 @@ private class JvmReaderPageRenderer : ReaderPageRenderer {
                 pageBottom = pageRectBottom,
                 contentRevision = contentRevision,
                 rasterScale = PAGE_RASTER_SCALE,
+                renderConfigGeneration = rasterKey?.renderConfigGeneration ?: SkiaRenderConfig.generation,
             ),
         )
         if (r == null) {
@@ -195,6 +197,7 @@ private class JvmReaderPageRenderer : ReaderPageRenderer {
                 pageBottom = pageRectBottom,
                 contentRevision = contentRevision,
                 rasterScale = PAGE_RASTER_SCALE,
+                renderConfigGeneration = rasterKey?.renderConfigGeneration ?: SkiaRenderConfig.generation,
             ),
         )
         if (r == null) {

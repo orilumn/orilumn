@@ -82,6 +82,8 @@ fun rememberPageContent(
     pos: ReaderPos?,
     contentRevision: Int,
     hostRevision: Int,
+    /** 渲染配置代次（[orilumn.reader.engine.skia.SkiaRenderConfig.generation]）：进页栅格键。 */
+    renderConfigGeneration: Long,
     pageWidthPx: Int,
     pageHeightPx: Int,
     bgColor: Int,
@@ -223,10 +225,12 @@ fun rememberPageContent(
         if (refs.any { bgCache.get(bgKeyOf(it.first, it.second)) == null } && bgRetry < IMAGE_RETRIES) bgRetry++
     }
 
-    // P0b 页身份键：页 + 视口 + 修订号 + 主题色 → 渲染器多页位图缓存的下标。
-    // 少任何一项都会静默复用旧像素（视口变、字重变、换色都必须重画）。
+    // P0b 页身份键：页 + 视口 + 修订号 + 主题色 + 渲染配置代次 → 渲染器多页位图缓存的下标。
+    // 少任何一项都会静默复用旧像素（视口变、字重变、换色、切覆盖率 LUT 都必须重画）。
     // 尺寸按**整页**记（含页边距），与 `PageRasterSpec` 的栅格尺寸同口径。
-    val rasterKey = remember(pos, contentRevision, hostRevision, pageWidthPx, pageHeightPx, bgColor, inkColor) {
+    val rasterKey = remember(
+        pos, contentRevision, hostRevision, pageWidthPx, pageHeightPx, bgColor, inkColor, renderConfigGeneration,
+    ) {
         pos?.let {
             PageRasterKey(
                 chapter = it.chapter,
@@ -237,6 +241,7 @@ fun rememberPageContent(
                 contentRevision = contentRevision,
                 bgColor = bgColor,
                 inkColor = inkColor,
+                renderConfigGeneration = renderConfigGeneration,
             )
         }
     }

@@ -205,10 +205,6 @@ internal fun lineGlyphTrack(
     slotOff: Int = 0,
     count: Int = endExcl - start,
 ): ClusterTrackGraft? {
-    // 强制自动微调开启时跳过簇位轨：簇位 x 来自 SkParagraph（它没有 force auto-hint API，
-    // 仍按普通 hinting 整形），而逐字量宽/落墨走强制 hinting，两套 advance 可能错位。
-    // 退回 LineAligner 的 x 轨（与强制 hinting 量宽同源），落墨、命中、选区同走本出口。
-    if (SkiaRenderConfig.forceAutoHint) return null
     if (!table.needsClusters(line.text, start, endExcl)) return null
     // originX 必须 0：本轨要与 Placement.advs 同坐标系，才能逐字相减出 kerning 增量。
     val cnat = table.clusterXs(

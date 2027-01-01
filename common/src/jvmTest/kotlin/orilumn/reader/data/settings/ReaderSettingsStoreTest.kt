@@ -96,6 +96,19 @@ class ReaderSettingsStoreTest {
     }
 
     @Test
+    fun `startup cff stem darkening reader follows saved setting`() {
+        val dir = tempDir()
+        assertFalse("缺文件按默认关闭", readCffStemDarkeningSetting(dir))
+        ReaderSettingsStore(dir).save(ReaderSettings.DEFAULT.copy(cffStemDarkening = true))
+        assertTrue(readCffStemDarkeningSetting(dir))
+        ReaderSettingsStore(dir).save(ReaderSettings.DEFAULT.copy(cffStemDarkening = false))
+        assertFalse(readCffStemDarkeningSetting(dir))
+        // 损坏文件一律按默认关闭。
+        File(dir, "reader.json").writeText("{broken")
+        assertFalse(readCffStemDarkeningSetting(dir))
+    }
+
+    @Test
     fun `reset clears the store back to defaults`() {
         val dir = tempDir()
         val store = ReaderSettingsStore(dir)

@@ -83,7 +83,7 @@ internal object TextCoverageLut {
      *   取太紧会裁掉字的溢出/斜体顶；宁可略宽。
      */
     inline fun draw(canvas: Canvas, bounds: Rect, inkArgb: Int, block: () -> Unit) {
-        if (!enabled || inkArgb ushr 24 != 0xFF) {
+        if (!SkiaRenderConfig.textCoverageLut || !enabled || inkArgb ushr 24 != 0xFF) {
             block()
             return
         }

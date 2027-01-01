@@ -32,11 +32,20 @@ internal object AndroidFontRendering {
         return if (hasCffStemDarkening) trimmed else "$trimmed $CFF_STEM_DARKENING"
     }
 
-    /** 启动时调用一次（在 Skia / FontMgr 初始化之前）。 */
-    fun enableCffStemDarkening() {
-        val existing = runCatching { Os.getenv(FREETYPE_PROPERTIES) }.getOrNull()
+    /**
+     * 计算启动时要写入的 `FREETYPE_PROPERTIES`：关闭或已有显式 cff 配置时返回 null（不写）。
+     * 纯函数，便于单测开关分支。
+     */
+    internal fun resolveCffStemDarkening(enabled: Boolean, existing: String?): String? {
+        if (!enabled) return null
         val merged = withCffStemDarkening(existing)
-        if (merged == existing?.trim().orEmpty()) return
+        return merged.takeIf { it != existing?.trim().orEmpty() }
+    }
+
+    /** 启动时调用一次（在 Skia / FontMgr 初始化之前）；开关默认关闭。 */
+    fun enableCffStemDarkening(enabled: Boolean) {
+        val existing = runCatching { Os.getenv(FREETYPE_PROPERTIES) }.getOrNull()
+        val merged = resolveCffStemDarkening(enabled, existing) ?: return
         val failure = runCatching { Os.setenv(FREETYPE_PROPERTIES, merged, true) }.exceptionOrNull()
         if (failure != null) {
             Log.w(TAG, "android cff stem darkening setenv failed props=$merged", failure)

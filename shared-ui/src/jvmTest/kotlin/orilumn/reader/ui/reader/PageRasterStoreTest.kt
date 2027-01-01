@@ -33,6 +33,7 @@ class PageRasterStoreTest {
         revision: Int = 0,
         right: Float = 200f,
         bottom: Float = 120f,
+        renderConfigGeneration: Long = 0L,
     ) = PageRasterSpec(
         lines = emptyList(),
         backgrounds = emptyList(),
@@ -45,10 +46,11 @@ class PageRasterStoreTest {
         pageRight = right,
         pageBottom = bottom,
         contentRevision = revision,
+        renderConfigGeneration = renderConfigGeneration,
     )
 
-    private fun key(charStart: Int = 0, w: Int = 200, h: Int = 120, rev: Int = 0) =
-        PageRasterKey(1, charStart, charStart + 100, w, h, rev, 0xFF204060.toInt(), 0xFF000000.toInt())
+    private fun key(charStart: Int = 0, w: Int = 200, h: Int = 120, rev: Int = 0, gen: Long = 0L) =
+        PageRasterKey(1, charStart, charStart + 100, w, h, rev, 0xFF204060.toInt(), 0xFF000000.toInt(), gen)
 
     private fun slot(src: String) = PageImageSlot(
         PageImage(src = src, chapterHref = "ch.xhtml", xLeft = 10, yTop = 10, yBottom = 30, widthPx = 20, heightPx = 20),
@@ -96,6 +98,21 @@ class PageRasterStoreTest {
         assertSame("命中必须返回同一实例，不能重画", a.value, b.value)
         assertEquals("命中不得再走 encode", 1, encodeCalls)
         a.value.close()
+    }
+
+    @Test
+    fun `渲染配置代次变化必须重画——覆盖率 LUT 切换不重排但像素要换`() {
+        encodeCalls = 0
+        val s = store()
+        val a = s.obtain(key(), spec())!!
+        val b = s.obtain(key(gen = 1), spec(renderConfigGeneration = 1))!!
+        assertFalse("渲染配置代次变了不得复用旧页栅格", b.cacheHit)
+        assertEquals(2, encodeCalls)
+        // 同一页键下指纹里的代次也兜底（防调用方漏把代次放进键）。
+        val c = s.obtain(key(), spec(renderConfigGeneration = 1))!!
+        assertFalse("同键但指纹代次不同也必须重画", c.cacheHit)
+        assertEquals(3, encodeCalls)
+        a.value.close(); b.value.close(); c.value.close()
     }
 
     @Test

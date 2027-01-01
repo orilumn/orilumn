@@ -298,8 +298,8 @@ class ReaderActivity : ComponentActivity() {
         // 合成生效值走共享入口（全局 + 本书稀疏覆盖），与桌面开书同一条路；
         // 归属与合成规则只在保存层一处，壳不再各写一份。
         effective = settingsPersist.effectiveFor(bookId)
-        // 渲染配置必须先于首次排版写入：开关随生效设置恢复，首次分页/绘制即按同一口径。
-        SkiaRenderConfig.setForceAutoHint(effective.forceAutoHint)
+        // 渲染配置必须先于首次排版写入：覆盖率 LUT 随生效设置恢复，首次分页/绘制即按同一口径。
+        SkiaRenderConfig.setTextCoverageLut(effective.textCoverageLut)
         profile = TypographicProfile.build(effective, dpDensity)
         // 审阅视图按**这本书**上次的选择落位（本书私有设置；没切换过 = 普通阅读视图）。
         // 必须在建引擎之前取：`initialReviewMode` 决定开书直接落在哪套空间（省一次白排）。
@@ -641,6 +641,7 @@ class ReaderActivity : ComponentActivity() {
                 onCommitTypography = { commitSettings(it, typographyChanged = true) },
                 onSaveAsDefault = { settingsPersist.saveAsDefault(panelSettings) },
                 onCommitLight = { commitSettings(it, typographyChanged = false) },
+                cffStemDarkeningSupported = true,
                 // 颜色滑条拖动中只应用不落盘：色槽与正文墨迹随手实时变，松手才写设置。
                 onPreviewLight = { liveApply(it) },
                 // 设置首页「审阅模式」：与底栏「审阅」同一状态、同一个入口。
@@ -1058,9 +1059,10 @@ class ReaderActivity : ComponentActivity() {
     /** 拖拽实时应用（不落盘）：更新 effective/profile 与引擎持有 profile。排版由调用方节流重排。 */
     private fun liveApply(next: ReaderSettings) {
         panelSettings = next
+        // 先同步渲染配置再提交 effective：后面的重排/重绘与缓存失效都按新代次生效，
+        // 且状态提交后的重组能立刻读到新代次（页栅格/覆盖层随之失效）。
+        SkiaRenderConfig.setTextCoverageLut(next.textCoverageLut)
         effective = next
-        // 先同步渲染配置再建 profile：后面的重排/重绘与缓存失效都按新代次生效。
-        SkiaRenderConfig.setForceAutoHint(next.forceAutoHint)
         profile = TypographicProfile.build(next, dpDensity)
         // 字重不在此下发：它已是 UI 层（tier 44）声明，随 profile 进级联即生效。
         engine?.profile = profile

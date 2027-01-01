@@ -4,8 +4,8 @@ package orilumn.reader.engine.skia
  * 进程级渲染配置（渲染层·基础设施）：只描述「字形怎么栅格」，不是样式声明。
  *
  * 两个像素级开关：文字覆盖率 LUT（`ReaderSettings.textCoverageLut`）与仅对宋体类字体生效的
- * 横画增强（`ReaderSettings.songtiHorizontalEmbolden` 及幅度 `songtiHorizontalEmboldenStrength`，
- * 实验）。二者都源自用户层设置（全局、非版式字段），宿主在排版前写入本对象；渲染层
+ * 横画增强（幅度 `ReaderSettings.songtiHorizontalEmboldenStrength`，0 = 关闭）。
+ * 二者都源自用户层设置（全局、非版式字段），宿主在排版前写入本对象；渲染层
  * （[TextCoverageLut]、[GlyphPainter]、[LineWindowDrawer]、[NoteTextLayout]）只读。
  *
  * 为什么不进样式级联：它不改任何 CSS 属性（字族、字重、字号都没变），也不改字体度量/advance，
@@ -23,10 +23,7 @@ object SkiaRenderConfig {
     private var coverageLut: Boolean = true
 
     @Volatile
-    private var songtiHorizontalEmbolden: Boolean = false
-
-    @Volatile
-    private var songtiStrength: Float = 1f
+    private var songtiStrength: Float = 0f
 
     @Volatile
     private var gen: Long = 0L
@@ -34,10 +31,7 @@ object SkiaRenderConfig {
     /** 当前是否开启文字覆盖率 LUT。 */
     val textCoverageLut: Boolean get() = coverageLut
 
-    /** 当前是否开启宋体横画增强（实验，默认关）。 */
-    val songtiHorizontalEmboldenEnabled: Boolean get() = songtiHorizontalEmbolden
-
-    /** 当前宋体横画增强幅度倍率（默认 1.0 = 基准幅度）。 */
+    /** 当前宋体横画增强幅度（0 = 关闭，1 = 基准幅度）。 */
     val songtiHorizontalEmboldenStrength: Float get() = songtiStrength
 
     /** 配置代次：值每变一次 +1。 */
@@ -52,18 +46,9 @@ object SkiaRenderConfig {
         }
     }
 
-    /** 宿主写入宋体横画增强开关；值真变才推进 [generation]。 */
-    fun setSongtiHorizontalEmbolden(enabled: Boolean) {
-        synchronized(this) {
-            if (songtiHorizontalEmbolden == enabled) return
-            songtiHorizontalEmbolden = enabled
-            gen++
-        }
-    }
-
-    /** 宿主写入宋体横画增强幅度倍率；值真变才推进 [generation]。非有限值按 0 处理。 */
+    /** 宿主写入宋体横画增强幅度（0..1）；值真变才推进 [generation]。非有限值按 0 处理。 */
     fun setSongtiHorizontalEmboldenStrength(strength: Float) {
-        val v = if (strength.isFinite()) strength.coerceAtLeast(0f) else 0f
+        val v = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 0f
         synchronized(this) {
             if (songtiStrength == v) return
             songtiStrength = v

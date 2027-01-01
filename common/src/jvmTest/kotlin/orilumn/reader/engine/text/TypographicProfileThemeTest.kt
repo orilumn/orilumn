@@ -226,7 +226,7 @@ class TypographicProfileThemeTest {
             fontCode = "Mono", fontSerif = "ReaderSerif", fontSans = "ReaderSans",
             fontKaiti = "ReaderKaiti", fontFangsong = "ReaderFangsong",
             textCoverageLut = false, cffStemDarkening = true,
-            songtiHorizontalEmbolden = true, songtiHorizontalEmboldenStrength = 1.5f,
+            songtiHorizontalEmboldenStrength = 0.5f,
         )
         for (theme in listOf("modern", "traditional")) {
             val s = TypographicProfile.withLayoutTheme(dirty, theme)

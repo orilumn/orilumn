@@ -104,8 +104,7 @@ class ReaderSettingsTest {
             coverStretch = true,
             textCoverageLut = false,
             cffStemDarkening = true,
-            songtiHorizontalEmbolden = true,
-            songtiHorizontalEmboldenStrength = 1.5f,
+            songtiHorizontalEmboldenStrength = 0.5f,
         )
         assertEquals(custom, ReaderSettings.fromJson(custom.fullJson()))
     }
@@ -114,40 +113,46 @@ class ReaderSettingsTest {
     fun `render switches default and round-trip while legacy forceAutoHint is ignored`() {
         assertTrue("覆盖率 LUT 默认开启", ReaderSettings.DEFAULT.textCoverageLut)
         assertTrue("OTF/CFF 笔画增强默认开启", ReaderSettings.DEFAULT.cffStemDarkening)
-        assertFalse("宋体横画增强实验默认关闭", ReaderSettings.DEFAULT.songtiHorizontalEmbolden)
-        assertEquals("宋体横画增强默认幅度 1.0", 1.0f, ReaderSettings.DEFAULT.songtiHorizontalEmboldenStrength, 0f)
-        // 缺键取默认值（LUT/OTF 默认开启，宋体横画实验默认关闭，幅度 1.0）。
+        assertEquals("宋体横画增强默认 0（关闭）", 0f, ReaderSettings.DEFAULT.songtiHorizontalEmboldenStrength, 0f)
+        // 缺键取默认值（LUT/OTF 默认开启，宋体横画默认 0 = 不增强）。
         val missing = ReaderSettings.fromJson("""{"fontSize":20}""")
         assertTrue(missing.textCoverageLut)
         assertTrue(missing.cffStemDarkening)
-        assertFalse(missing.songtiHorizontalEmbolden)
-        assertEquals(1.0f, missing.songtiHorizontalEmboldenStrength, 0f)
+        assertEquals(0f, missing.songtiHorizontalEmboldenStrength, 0f)
         // 旧 forceAutoHint 键不迁移到新语义（LUT 仍按默认开启）。
         val legacy = ReaderSettings.fromJson("""{"forceAutoHint":true}""")
         assertTrue(legacy.textCoverageLut)
         assertTrue(legacy.cffStemDarkening)
-        assertFalse(legacy.songtiHorizontalEmbolden)
-        assertEquals(1.0f, legacy.songtiHorizontalEmboldenStrength, 0f)
+        assertEquals(0f, legacy.songtiHorizontalEmboldenStrength, 0f)
         assertNull(legacy.toJsonObject()["forceAutoHint"])
         // 新键正常往返，schemaVersion 不因新增键改动。
         val custom = ReaderSettings.DEFAULT.copy(
             textCoverageLut = false, cffStemDarkening = false,
-            songtiHorizontalEmbolden = true, songtiHorizontalEmboldenStrength = 1.5f,
+            songtiHorizontalEmboldenStrength = 0.5f,
         )
         val reread = ReaderSettings.fromJson(custom.fullJson())
         assertEquals(custom, reread)
         assertFalse(reread.textCoverageLut)
         assertFalse(reread.cffStemDarkening)
-        assertTrue(reread.songtiHorizontalEmbolden)
-        assertEquals(1.5f, reread.songtiHorizontalEmboldenStrength, 0f)
+        assertEquals(0.5f, reread.songtiHorizontalEmboldenStrength, 0f)
         assertEquals(ReaderSettings.CURRENT_SCHEMA_VERSION, reread.schemaVersion)
-        // 越界幅度夹回滑块区间；非法值回落默认。
-        val low = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":0.01}""")
+        // 越界幅度夹回 0..1；非法值回落默认 0。
+        val low = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":-0.2}""")
         assertEquals(ReaderSettings.MIN_SONGTI_EMBOLDEN_STRENGTH, low.songtiHorizontalEmboldenStrength, 0f)
         val high = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":99}""")
         assertEquals(ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH, high.songtiHorizontalEmboldenStrength, 0f)
         val bad = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":"NaN"}""")
         assertEquals(ReaderSettings.DEFAULT_SONGTI_EMBOLDEN_STRENGTH, bad.songtiHorizontalEmboldenStrength, 0f)
+        // 旧实验格式带已删除的独立开关键：整组作废，回到新默认 0；新存档不再写该键。
+        val oldOff = ReaderSettings.fromJson("""{"songtiHorizontalEmbolden":false,"songtiHorizontalEmboldenStrength":1.0}""")
+        assertEquals(0f, oldOff.songtiHorizontalEmboldenStrength, 0f)
+        val oldOn = ReaderSettings.fromJson("""{"songtiHorizontalEmbolden":true,"songtiHorizontalEmboldenStrength":0.2}""")
+        assertEquals(0f, oldOn.songtiHorizontalEmboldenStrength, 0f)
+        val oldOnHigh = ReaderSettings.fromJson("""{"songtiHorizontalEmbolden":true,"songtiHorizontalEmboldenStrength":1.5}""")
+        assertEquals(0f, oldOnHigh.songtiHorizontalEmboldenStrength, 0f)
+        val oldOnMissing = ReaderSettings.fromJson("""{"songtiHorizontalEmbolden":true}""")
+        assertEquals(0f, oldOnMissing.songtiHorizontalEmboldenStrength, 0f)
+        assertNull("新存档不再写独立开关键", ReaderSettings.DEFAULT.copy(songtiHorizontalEmboldenStrength = 0.5f).toJsonObject()["songtiHorizontalEmbolden"])
     }
 
     @Test

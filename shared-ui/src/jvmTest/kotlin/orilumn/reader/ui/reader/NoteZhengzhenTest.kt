@@ -16,8 +16,9 @@ import org.junit.Test
  * （`Straight (501,729)→(501,730)`，1px）。
  *
  * 现在：那个候选不生成（规则第 13 条「相邻位置一律不用正上 / 正下」），批注落到隔一行
- * 那块更长空白（第 16 行行尾，759px 宽），整句一行放得下、不折行；框左缘贴空白区左界
- * （= 第 16 行字尾），与同页「就像」「修复」的左侧 margin 同一口径。
+ * 那块更长空白（第 16 行行尾，759px 宽），整句一行放得下、不折行。整句在选区左缘
+ * 放不下时按最大重叠只向左挪到刚好放进区右界（框右缘贴区右界 911.5），不再整块
+ * 弹到区左界（2027-01-01 定口，取代 2026-12-22 的贴左界特例）。
  */
 class NoteZhengzhenTest {
 
@@ -123,8 +124,9 @@ class NoteZhengzhenTest {
         assertEquals(NoteSide.ABOVE, choice.side)
         assertEquals("应落第 16 行行尾那块更长空白", 23, choice.regionId)
         assertEquals("整句一行放得下，不该折行", 1, choice.lines)
-        // 框左缘贴空白区左界（= 第 16 行字尾 152），与同页「就像」「修复」同一口径。
-        assertEquals("框左缘贴空白区左界", 152f, choice.rect.left, 0.01f)
+        // 整句在选区左缘放不下 → 只向左挪到刚好放进区右界（911.5），仍罩住锚行选区。
+        assertEquals("框右缘贴空白区右界", 911.5f, choice.rect.right, 0.01f)
+        assertTrue("框仍罩住锚行选区：${choice.rect}", choice.rect.left <= 471.5f && choice.rect.right >= 518f)
         // 框底离原文留出引线空档（旧行为只剩 0.9px）。
         assertTrue(
             "框底要离原文留出引线空档：bottom=${choice.rect.bottom}",

@@ -4680,6 +4680,15 @@ internal fun routeNoteArrow(
     // 要指的那一行墨迹：多行选区首行比末行长时，贴在末行右侧的框会落进整段包围盒里，
     // 但它离末行还有一段空档，引线照样画得出（2026-10-25）。
     val hugInk = if (targetInk.isEmpty()) anchor else rectUnion(targetInk)
+    // **要指的那一行**的选区范围（目标行逐字墨迹 + 该行选区框的并集）。
+    // 多行选区折行时整段并集横跨整行；「与原文横向完全错开」「竖段落在选区上」都必须按
+    // 目标行这一行量，否则框落在目标行一侧的空处也会被判成有重叠，行间中线那条永远走不到
+    // （真机 id=331：选区跨末两行，框在上一行右侧，目标行只在行首两个字）。
+    val rowRect = if (cornerInk.isEmpty() && targetInk.isEmpty()) {
+        anchor
+    } else {
+        rectUnion(cornerInk + targetInk)
+    }
     // 2026-12-12 用户定口：删掉「贴住原文就不画线」的兜底——引线一律要画。
     // 布点已保证正上 / 正下留满 1rem，框不会再贴住墨迹，这里不再提前返回 null。
     val relation = noteArrowRelation(bubble, hugInk)
@@ -4754,7 +4763,15 @@ internal fun routeNoteArrow(
     fun underlineOf(glyph: Rect, box: Rect): Rect? {
         if (!rowBoxEntry || underlineBands.isEmpty()) return null
         val rowTol = max(glyph.height, box.height) * 0.7f
-        val onRow = underlineBands.filter { abs(it.center.y - glyph.center.y) <= rowTol }
+        // 「这一行的线」既要纵向同一行、也要与目标字横向相交：多行选区的行距很紧时，
+        // 上一行的波浪线中心离字心也在容差内，只按 y 过滤会把别人的线并进禁触带，
+        // 箭头被迫停在上一行的波浪线上方（2027-01-01 真机 id=331：目标字在末行，
+        // 禁触带并进了上一行选区末端的波浪线，箭头停在 1823 而不是字墨迹外侧）。
+        val onRow = underlineBands.filter {
+            abs(it.center.y - glyph.center.y) <= rowTol &&
+                it.left < glyph.right + NOTE_GEOM_EPS &&
+                it.right > glyph.left - NOTE_GEOM_EPS
+        }
         return if (onRow.isEmpty()) null else rectUnion(onRow)
     }
 
@@ -4982,6 +4999,27 @@ internal fun routeNoteArrow(
             } else {
                 emptyList()
             }
+            // 行间墨迹中线（规则第 10 条）：折点候选与侧边出线高度共用同一份结果。
+            // 框与目标行不在同一行时（真机 id=331：框落在上方隔行的行侧空白里，
+            // 引线从框左边横出去、穿到目标行），这条中线也必须能作为侧边出口高度；
+            // 否则侧边只能在障碍边 ±2px 处取点（贴着一行字脚抹过去）。
+            val gapMidYs = arrowGapMidYs(
+                nearObstacles,
+                // 挨着本行的框：行间空隙也只在这一段（横段的横向范围）里量，
+                // 邻批注的字同样算「上一行的下缘」。
+                bandLeft = if (besideRow) runLeft else Float.NEGATIVE_INFINITY,
+                bandRight = if (besideRow) runRight else Float.POSITIVE_INFINITY,
+                extraInk = if (besideRow) otherInk else emptyList(),
+            ).sortedBy { abs(it - midY) }
+            // 只取落在框高内的中线：框外的中线不能夹回框边当出口高度（那会造出一条
+            // 框边上的伪走廊）；落在框里的才是真正的行间走廊，可以直接从侧边横出去。
+            val crossSideYs = if (besideRow) {
+                emptyList()
+            } else {
+                gapMidYs
+                    .filter { it > bubble.top + NOTE_GEOM_EPS && it < bubble.bottom - NOTE_GEOM_EPS }
+                    .distinct()
+            }
             // 高亮标注的箭头**一律停在行盒边框上**（规则第 9 条，2026-11-01 用户定口「没有例外」）：
             // 框与行盒搭在一起时也不许退回字墨迹，箭头尖宁可被框盖住，也不能扎进高亮底色。
             // 高亮底色与行框并不逐像素对齐（真机 313：底色下边 1202、行框下边 1199.2），
@@ -5013,17 +5051,9 @@ internal fun routeNoteArrow(
                 // 有真中线时不再留「框边让出 liftPad」那一条：它离行盒太近，横线会贴着字头走。
                 gapYs = listOfNotNull(
                     // 隔行、且与原文横向完全错开的批注：横段贴着框边走，竖段才够长（见函数说明）。
-                    interlineLeaderY(bubble, box, lineBoxes, anchor),
-                ) + liftYs + sideMidYs + ownEdgeMidYs +
-                    arrowGapMidYs(
-                        nearObstacles,
-                        // 挨着本行的框：行间空隙也只在这一段（横段的横向范围）里量，
-                        // 邻批注的字同样算「上一行的下缘」。
-                        bandLeft = if (besideRow) runLeft else Float.NEGATIVE_INFINITY,
-                        bandRight = if (besideRow) runRight else Float.POSITIVE_INFINITY,
-                        extraInk = if (besideRow) otherInk else emptyList(),
-                    ).sortedBy { abs(it - midY) } + tailYs,
-                sideYs = besideSideYs,
+                    interlineLeaderY(bubble, box, lineBoxes, rowRect),
+                ) + liftYs + sideMidYs + ownEdgeMidYs + gapMidYs + tailYs,
+                sideYs = besideSideYs + crossSideYs,
                 box = entryBox,
                 headBand = headBand,
                 // 指到哪个字，就从那个字的边上进：它自己不算「穿字」。整行字高不齐时
@@ -5590,9 +5620,10 @@ internal fun routeNoteArrow(
         }
         var out: ArrowPath? = null
         // 至少有一个目标几何上够得着页边距 L（在框正上 / 正下、竖段外向画得下箭头），
-        // 只是直竖段被障碍挡住。只有这种情况下才走下面的绕行，不能把「框根本不贴页边」
-        // 的目标也硬用页边距侧出兜走。
+        // 只是直竖段被障碍挡住；或者原文折行、框横向跨过正文但页边那一头没伸进空白。
+        // 只有这两种情况才走下面的侧出绕行，不能把普通单行、框也不贴页边的目标硬用页边距兜走。
         var blockedLeg = false
+        var wrappedNeedsMarginDetour = false
         // 端字（行末 / 行首字）不在共享 targets 里，这里补上：页边距 L 从它的行盒边框横着停进去。
         val allTargets = targets + listOfNotNull(marginEndTarget)
         for (t in allTargets) {
@@ -5617,6 +5648,10 @@ internal fun routeNoteArrow(
             // 放行（2026-12-16 用户定口，折行选区）。
             val outward = (xExit - xEntry) * marginSide
             if (outward < shortTail - NOTE_GEOM_EPS) {
+                // 2027-01-01 用户定口：原文折行时优先从左右页边距走线，再横向指向原文。
+                // 折行选区的框常常横跨整行、页边那一头没伸进空白；此时仍可从框朝页边
+                // 的那条竖边横出去，沿页边空白竖下，再横着停在端字行盒边框上。
+                if (!singleRowSelection && verticalArrow) wrappedNeedsMarginDetour = true
                 trace?.add(
                     "marginLeg: 目标(${g.left},${g.top},${g.right},${g.bottom}) 竖段外向=$outward" +
                         " < 画箭头长=$shortTail（框的页边距那头没伸进空白），拒",
@@ -5640,13 +5675,14 @@ internal fun routeNoteArrow(
             trace?.add("marginLeg: 命中页边距 L")
             return out
         }
-        if (!blockedLeg) {
+        if (!blockedLeg && !wrappedNeedsMarginDetour) {
             trace?.add("marginLeg: 没有可用路径")
             return null
         }
-        // 直竖段被别的旁注框堵住时，改从框朝页边那一侧的竖边横着出去、沿页边空白里
-        // 绕到障碍外侧竖直下行，再横着停在端字行盒朝页边那一侧的边框上（2026-12-27 用户定口：
-        // 走页边距通道的引线必须从侧面横向指向行首 / 行末原文，不能先绕到原文上方再竖下来）。
+        // 直竖段被别的旁注框堵住（或折行选区的框没伸进页边空白）时，改从框朝页边那一侧的
+        // 竖边横着出去、沿页边空白里绕到障碍外侧竖直下行，再横着停在端字行盒朝页边那一侧的
+        // 边框上（2026-12-27 用户定口：走页边距通道的引线必须从侧面横向指向行首 / 行末原文，
+        // 不能先绕到原文上方再竖下来；2027-01-01 折行选区同样走这条）。
         val sideRight = marginSide > 0
         val sideEdge = if (sideRight) bubble.right else bubble.left
         val bandYA = bubble.top + pad
@@ -5892,15 +5928,16 @@ internal fun routeNoteArrow(
             addAll(inkRects)
         }
         for (t in targets) {
-            val edgeY = interlineLeaderY(bubble, t.box, lineBoxes, anchor) ?: continue
-            val above = bubble.bottom <= anchor.top + NOTE_GEOM_EPS
-            // 横段的横向范围：竖段只能落在选区上（下面 [verticalGapCentres] 就在选区跨度里找字缝），
-            // 横段于是从选区那一头走到框朝原文那条边。只量这一段正上方 / 正下方看得见的东西——
-            // 别处更靠下的字不该把横段拽过去（口径同 [buildTargets] 的 upBottom / downTop）。
-            // [interlineLeaderY] 已经保证框与选区横向完全错开，两侧只会出现一边。
-            val bubbleRightOf = bubble.left >= anchor.right - NOTE_GEOM_EPS
-            val runLo = if (bubbleRightOf) anchor.left else bubble.right
-            val runHi = if (bubbleRightOf) bubble.left else anchor.right
+            val edgeY = interlineLeaderY(bubble, t.box, lineBoxes, rowRect) ?: continue
+            val above = bubble.bottom <= rowRect.top + NOTE_GEOM_EPS
+            // 横段的横向范围：竖段只能落在目标行选区上（下面 [verticalGapCentres] 就在
+            // 目标行选区跨度里找字缝），横段于是从选区那一头走到框朝原文那条边。
+            // 只量这一段正上方 / 正下方看得见的东西——别处更靠下的字不该把横段拽过去
+            // （口径同 [buildTargets] 的 upBottom / downTop）。
+            // [interlineLeaderY] 已经保证框与目标行选区横向完全错开，两侧只会出现一边。
+            val bubbleRightOf = bubble.left >= rowRect.right - NOTE_GEOM_EPS
+            val runLo = if (bubbleRightOf) rowRect.left else bubble.right
+            val runHi = if (bubbleRightOf) bubble.left else rowRect.right
             fun overRun(r: Rect): Boolean = r.right > runLo && r.left < runHi
             // 规则第 10 条：在行间穿行的横段走**两行正中间**（见 [arrowGapMidYs]）。
             // 框有底 / 边框时中线进不了框（那一截会被框盖住），贴框边是唯一放得下的位置；
@@ -5923,7 +5960,7 @@ internal fun routeNoteArrow(
             // 出口：§0.4 第 1 条——第一段必须垂直于它离开的那条框边。
             // 横段落在框外（框底以下 / 框顶以上）时从底边 / 顶边**竖着**出去一小截再横；落在框的
             // 行距里（透明框借的那一截）时从**侧边横着**出去。
-            val toLeft = anchor.center.x < bubble.center.x
+            val toLeft = rowRect.center.x < bubble.center.x
             val sideX = if (toLeft) bubble.left else bubble.right
             // 沿底边 / 顶边量 0.5em 内缩（另一边是页边距 / 更远的字）。
             val exitX = if (toLeft) bubble.left + pad else bubble.right - pad
@@ -5943,14 +5980,14 @@ internal fun routeNoteArrow(
             // 竖段只能落在选区上，且优先落在「离选区角 0.5em」那条带里（规则第 4 条）：
             // 带里找不到干净的字缝时才退到带外（选区里其它字缝——箭头指着选区边框的观感
             // 是用户在「尝试」那条里指出的问题）。
-            val em = cornerRowEm(anchor, t.glyph)
-            val bandLo = cornerAnchor.left + em * 0.5f
-            val bandHi = cornerAnchor.right - em * 0.5f
-            val gaps = verticalGapCentres(anchor.left, anchor.right, nearY, yEntry, t.obstacleRects)
+            val em = cornerRowEm(rowRect, t.glyph)
+            val bandLo = rowRect.left + em * 0.5f
+            val bandHi = rowRect.right - em * 0.5f
+            val gaps = verticalGapCentres(rowRect.left, rowRect.right, nearY, yEntry, t.obstacleRects)
             val inBand = LinkedHashSet<Float>()
-            inBand += clampInset(bandLo, bandHi, anchor.center.x)
+            inBand += clampInset(bandLo, bandHi, rowRect.center.x)
             inBand += gaps.filter { it >= bandLo && it <= bandHi }
-            val outside = gaps.filter { (it < bandLo || it > bandHi) && it in anchor.left..anchor.right }
+            val outside = gaps.filter { (it < bandLo || it > bandHi) && it in rowRect.left..rowRect.right }
             // 规则第 4 条：收角带里有干净的字缝就用它，带外只当兜底——带外那一条虽然近一点，
             // 箭头就指到选区边上了（读者看到的是「引线在指边框」）。
             // 需要「先竖出去一小截」时才补那个折点：横段就在框边上时省掉它。

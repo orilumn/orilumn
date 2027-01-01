@@ -314,6 +314,14 @@ internal fun noteSlotCandidates(
         val rects = inkOnLine(ink.arrowRects.ifEmpty { ink.rects }, line) ?: return
         val inkLeft = rects.minOf { it.left }
         val inkRight = rects.maxOf { it.right }
+        // 本条划线标注在这一行的落墨带（[NoteInk.underlineRects]）铺到字的 advance 盒；
+        // 末字是「。」等窄墨迹标点时，带边比字墨迹宽出半格。侧位 1rem 从读者看得见的
+        // 带边量起，否则框会贴住带边，引线横段只剩几像素（真机 id=335：字墨迹 415.4、
+        // 带边 446.3，按字墨迹量通道只剩 10.8px）。高亮带已作为障碍切进空白区，只有
+        // 不带高亮带的划线标注要在这里补量；带只在伸进本侧空白时参与取边。
+        val bandRects = inkOnLine(ink.underlineRects, line)
+        val visibleLeft = if (bandRects != null) minOf(inkLeft, bandRects.minOf { it.left }) else inkLeft
+        val visibleRight = if (bandRects != null) maxOf(inkRight, bandRects.maxOf { it.right }) else inkRight
         val rank = if (designated.getValue(side) == lineIndex) 0 else 1
         val prefRank = if (side == NoteSide.LEFT) leftPrefRank else rightPrefRank
         // 2026-12-26 用户定口：单行选区的行左 / 行右批注，原文不贴这一侧的行首 / 行末时，
@@ -333,8 +341,9 @@ internal fun noteSlotCandidates(
                 if (area.right > inkLeft + NOTE_GEOM_EPS) continue
                 // 左侧：框右缘 = 区右缘 − 留白（§3.3）。留白从区的可见边界量起：
                 // 区内边界就是字墨迹 / 高亮 / 其他障碍的边；不让框贴到区边，把引线留白挤没。
+                // 本条的落墨带比字墨迹更靠外时，以带边为准（与右侧同口径）。
                 fun tryLeft(gapPx: Float): List<NoteSlotCandidate> {
-                    val edge = area.right - gapPx
+                    val edge = minOf(area.right, visibleLeft) - gapPx
                     if (edge - area.left <= 1f) return emptyList()
                     val slots = ArrayList<NoteSlotCandidate>(2)
                     addSideRegionSlots(
@@ -360,9 +369,10 @@ internal fun noteSlotCandidates(
                 out += chosen
             } else {
                 if (area.left < inkRight - NOTE_GEOM_EPS) continue
-                // 右侧：框左缘 = 区左缘 + 留白（§3.3），同理从区的可见边界量起。
+                // 右侧：框左缘 = 区左缘 + 留白（§3.3），同理从区的可见边界量起；本条落墨带
+                // 比字墨迹更靠外时，以带边为准（行末标点的 advance 空白不能把通道吃掉）。
                 fun tryRight(gapPx: Float): List<NoteSlotCandidate> {
-                    val edge = area.left + gapPx
+                    val edge = maxOf(area.left, visibleRight) + gapPx
                     if (area.right - edge <= 1f) return emptyList()
                     val slots = ArrayList<NoteSlotCandidate>(2)
                     addSideRegionSlots(
@@ -1012,11 +1022,11 @@ private fun addVertical(
                 }
             }
             if (box.complete) {
-                // 默认左对齐（§3.3）：框左缘对齐锚行选区左缘；整句在那儿放不下时**贴空白区左界**，
-                // 不贴右界——贴右界会在框左边留出一段没用的空白，与同页其他批注的左侧 margin 不一致
-                // （2026-12-22 真机 ch=373「真正」：整句 692 宽、区 152→901.5，夹到右头 219.5，
-                // 离第 16 行字尾 67.5；「就像」「修复」都贴左界、距离 0）。
-                val left = if (ax1 + box.width > hi) lo else max(lo, ax1)
+                // 最大重叠（§3.3）：默认框左缘对齐锚行选区左缘；整句在那儿放不下时只向左挪
+                // 到刚好放进区右界（右缘贴 `hi`），不再整块弹到区左界——后者会让框完全离开
+                // 锚行选区（2027-01-01 真机 id=331：区 415.4→1819.9、锚行选区 1623.2→1715.9，
+                // 旧实现落 415.4→770.9，与新落点相比几乎不罩住选区）。
+                val left = max(lo, min(ax1, hi - box.width))
                 val top = verticalTop(area, anchorBaseline, box.lines, box.height, isAbove, metrics, estimated)
                 val v = VerticalSlot(
                     if (isAbove) NoteSide.ABOVE else NoteSide.BELOW,

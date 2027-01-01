@@ -114,4 +114,77 @@ class NoteLeaderInkGapTest {
         assertEquals("没给留白就贴框边：$old", 112f, old[0].y, 0.5f)
         assertTrue("让开以后横段真的离字更远：$old → $pts", pts[0].y > old[0].y)
     }
+
+    /**
+     * 真机 id=331：「写动态仅需两三字」选区跨末两行、框在新规则下落在上一行右侧空白；
+     * 引线隔行指向末行行首。两处必须同时成立：
+     * 1. 横向段走在上一行与下一行**墨迹正中间**（旧实现贴着上一行字脚 1693.5）；
+     * 2. 箭头停在本行字顶外 2px，不被上一行选区末端那条不同 x 的波浪线拉停在 1823。
+     * 多行选区的整段包围盒横跨整行，但「横向错开」和「竖段落在选区上」只能按目标行量。
+     */
+    @Test
+    fun `multiline selection leader runs on the interline ink mid and ignores another line's underline`() {
+        fun glyphRow(y0: Float, x0: Float, x1: Float): List<Rect> = buildList {
+            var x = x0
+            var first = true
+            while (x < x1) {
+                val w = if (first && x0 == 126f) 43f else 40f
+                val r = min(x + w, x1)
+                if (r > x) add(rect(x, y0, r, y0 + 40f))
+                x += 46f
+                first = false
+            }
+        }
+        val line12 = rect(125f, 1636f, 446.3f, 1704f)
+        val line13 = rect(215f, 1704f, 1715.9f, 1772f)
+        val line14 = rect(125f, 1772f, 1715.9f, 1840f)
+        val line15 = rect(125f, 1840f, 1715.9f, 1908f)
+        val g12 = glyphRow(1651.4625f, 126f, 415.4f)
+        val g13 = glyphRow(1719.4625f, 216f, 1714f)
+        val g14 = glyphRow(1787.4625f, 126f, 1600f) + listOf(
+            rect(1623.2f, 1787.4625f, 1666f, 1827.4625f),
+            rect(1669f, 1787.4625f, 1715.9f, 1827.4625f),
+        )
+        val target = rect(126f, 1855.4625f, 169f, 1895.4625f)
+        val g15 = listOf(target) + glyphRow(1855.4625f, 172f, 1714f)
+        val select14 = rect(1623.2f, 1772f, 1715.9f, 1840f)
+        val select15 = rect(125f, 1840f, 170.9f, 1908f)
+        val band14 = rect(1623.2f, 1824f, 1715.9f, 1836f)
+        val band15 = rect(125f, 1901f, 170.9f, 1908f)
+        val selected = listOf(
+            rect(1623.2f, 1787.4625f, 1666f, 1827.4625f),
+            rect(1669f, 1787.4625f, 1715.9f, 1827.4625f),
+            target,
+        )
+        val arrow = routeNoteArrow(
+            bubble = rect(1464.4f, 1648.3f, 1819.9f, 1703.7f),
+            inkRects = selected,
+            glyphs = g12 + g13 + g14 + g15,
+            lineH = 55.4f,
+            side = NoteSide.ABOVE,
+            lineBoxes = listOf(line12, line13, line14, line15),
+            targetInk = listOf(select15),
+            rowBoxEntry = true,
+            underlineBands = listOf(band14, band15),
+            pageLines = listOf(band14, band15),
+            cornerInk = listOf(select15),
+            noteLines = 1,
+            bubbleSolid = false,
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val pts = arrowPoints(arrow!!)
+        val mid = ((1651.4625f + 40f) + 1719.4625f) * 0.5f
+        val horizontal = pts.windowed(2).filter { kotlin.math.abs(it[0].y - it[1].y) < 0.01f }
+        assertTrue("应有水平横段：$pts", horizontal.isNotEmpty())
+        for ((a, b) in horizontal) {
+            assertEquals("横段应走在两行墨迹中线：$pts a=$a b=$b mid=$mid", mid, a.y, 0.5f)
+            assertEquals("横段保持水平：$pts", a.y, b.y, 0.01f)
+        }
+        val tip = pts.last()
+        assertEquals("箭头停在目标字顶外侧 2px：$pts", target.top - 2f, tip.y, 1f)
+        assertTrue("不再被上一行的波浪线拉停在 1823：$pts", tip.y > 1850f)
+        val beforeTip = pts[pts.size - 2]
+        assertEquals("末段竖着扎进目标行：$pts", beforeTip.x, tip.x, 0.01f)
+        assertTrue("竖段落在目标行选区上：x=${tip.x}", tip.x in select15.left..select15.right)
+    }
 }

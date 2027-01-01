@@ -170,6 +170,109 @@ class NoteBlankPlacementRegressionsTest {
     }
 
     @Test
+    fun `行末标点的落墨带比字墨迹宽时侧位从带边留出 1rem 且引线够长`() {
+        // 真机 id=335（2027-01-01）：修订（划线）+ 批注，行末「。」的墨迹只到 415.4，
+        // 落墨带铺到整字格右缘 446.3。划线不会进 highlightBands 障碍，旧候选只按字墨迹
+        // 415.4 量 1rem，框边落在 457.1，离带边只剩约 10.8px，横线短得几乎看不见、
+        // 还被 `shortTail` 判成画不下而绕成框顶 stub。侧位必须从本条自己的落墨带边量。
+        val body = 57.22f
+        val m = NoteMetrics(NoteStyle.forBody(body), framed = false)
+        val lines = listOf(
+            NoteTextLine(
+                rect = rect(215f, 1024f, 1715.9f, 1092f),
+                blockId = 0,
+                index = 0,
+                charFirst = 0,
+                charLast = 30,
+                baseline = 1077.5f,
+                inkTop = 1038f,
+                inkBottom = 1086.5f,
+                inkLeft = 216f,
+                inkRight = 1714f,
+            ),
+            NoteTextLine(
+                rect = rect(125f, 1092f, 446.3f, 1160f),
+                blockId = 0,
+                index = 1,
+                charFirst = 0,
+                charLast = 30,
+                baseline = 1145.5f,
+                inkTop = 1104f,
+                inkBottom = 1155f,
+                inkLeft = 133f,
+                inkRight = 415.4f,
+            ),
+            NoteTextLine(
+                rect = rect(215f, 1160f, 1715.9f, 1228f),
+                blockId = 1,
+                index = 2,
+                charFirst = 31,
+                charLast = 60,
+                baseline = 1213.5f,
+                inkTop = 1174.5f,
+                inkBottom = 1217.5f,
+                inkLeft = 216f,
+                inkRight = 1714f,
+            ),
+        )
+        val textInk = listOf(
+            rect(216f, 1038f, 1714f, 1086.5f),
+            rect(133f, 1104f, 415.4f, 1155f),
+            rect(216f, 1174.5f, 1714f, 1217.5f),
+        )
+        val band = rect(354.5f, 1092f, 446.3f, 1160f)
+        val underline = rect(354.5f, 1151.5f, 446.3f, 1155.5f)
+        val period = rect(401.4f, 1136.46f, 415.4f, 1149.46f)
+        val notes = listOf(
+            NoteInk(
+                annotationId = 335L,
+                text = "此处原书排版漏了句号和换行",
+                argb = 0xff8a2be2.toInt(),
+                rects = listOf(band),
+                arrowRects = listOf(period),
+                rowBoxEntry = true,
+                underlineRects = listOf(underline),
+                charStart = 18,
+                charEnd = 31,
+            ),
+        )
+        val bubble = noteBubblePlacements(
+            noteInk = notes,
+            obstacles = NoteObstacles(textInk = textInk, textLines = lines, arrowInk = listOf(period)),
+            contentLeft = 0f,
+            contentRight = 1840f,
+            contentBottom = 1300f,
+            pageRight = 1840f,
+            fontPx = body,
+            pageBottom = 1300f,
+            noteFramed = false,
+            contentTop = 1086.5f,
+        ).single()
+        assertFalse("不能退回小图标：$bubble", bubble.compact)
+        assertEquals("框左缘从落墨带右缘 446.3 再留 1rem（透明框扣内缩）", 446.3f + m.nearGapX, bubble.leftPx, 0.5f)
+        assertEquals(
+            "可见字缘离落墨带边正好 1rem",
+            446.3f + m.sideGap,
+            bubble.leftPx + m.padX,
+            0.5f,
+        )
+        val arrow = bubble.arrow
+        assertTrue("应从框左侧画一条水平直线，实际=$arrow", arrow is NoteArrow.Straight)
+        val straight = arrow as NoteArrow.Straight
+        assertEquals("起点落在框左边", bubble.leftPx, straight.start.x, 0.5f)
+        assertEquals("终点停在落墨带边", 446.3f, straight.end.x, 0.5f)
+        assertEquals("横线水平", straight.start.y, straight.end.y, 0.01f)
+        assertTrue(
+            "横线落在锚行竖向范围内：y=${straight.start.y}",
+            straight.start.y in 1092f..1160f,
+        )
+        assertTrue(
+            "横段要有足够长度，不再只剩几像素：${straight.end.x - straight.start.x}",
+            straight.start.x - straight.end.x >= m.nearGapX - 1f,
+        )
+    }
+
+    @Test
     fun `上方角位从上一行可见字缘再留出 1rem`() {
         // 真机「晨曦」：选区在带缩进的行，上一行末字墨迹到 420，右上区的左界就是 420。
         // 旧逻辑把框左缘夹到区界 420，直接贴住上一行文字；现在还要从区界再留 1rem。

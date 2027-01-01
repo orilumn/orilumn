@@ -689,7 +689,6 @@ private fun DesktopRoot(
         mutableStateOf(
             settingsStore.load().also {
                 orilumn.reader.engine.skia.SkiaRenderConfig.setTextCoverageLut(it.textCoverageLut)
-                orilumn.reader.engine.skia.SkiaRenderConfig.setSongtiHorizontalEmbolden(it.songtiHorizontalEmbolden)
                 orilumn.reader.engine.skia.SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(it.songtiHorizontalEmboldenStrength)
             },
         )
@@ -769,7 +768,6 @@ private fun DesktopRoot(
     fun persistSettings(next: ReaderSettings) {
         // 渲染配置先于状态提交：重组立即读到新代次，页栅格/覆盖层随之重画（不重排版）。
         orilumn.reader.engine.skia.SkiaRenderConfig.setTextCoverageLut(next.textCoverageLut)
-        orilumn.reader.engine.skia.SkiaRenderConfig.setSongtiHorizontalEmbolden(next.songtiHorizontalEmbolden)
         orilumn.reader.engine.skia.SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(next.songtiHorizontalEmboldenStrength)
         settings = next
         val seq = settingsPersistOrder.next()
@@ -798,7 +796,6 @@ private fun DesktopRoot(
         val b = openBook
         val effective = withContext(Dispatchers.IO) { settingsPersist.effectiveFor(b?.id) }
         orilumn.reader.engine.skia.SkiaRenderConfig.setTextCoverageLut(effective.textCoverageLut)
-        orilumn.reader.engine.skia.SkiaRenderConfig.setSongtiHorizontalEmbolden(effective.songtiHorizontalEmbolden)
         orilumn.reader.engine.skia.SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(effective.songtiHorizontalEmboldenStrength)
         settings = effective
         readerSettingsBook = b?.id

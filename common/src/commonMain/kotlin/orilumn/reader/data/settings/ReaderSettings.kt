@@ -127,15 +127,10 @@ data class ReaderSettings(
      */
     val cffStemDarkening: Boolean = true,
     /**
-     * 宋体横画增强（全局，实验开关，**默认关闭**）：仅对宋体类（Songti STSong SimSun 思源宋体
-     * Noto Serif CJK 等）实际解析到的字形生效，纵向轻微双落墨加厚横画而不加宽竖画。
-     * 只改绘制像素，不改字宽、断行与分页；切换后不重排，靠渲染代次作废页栅格与覆盖层。
-     */
-    val songtiHorizontalEmbolden: Boolean = false,
-    /**
-     * 宋体横画增强的幅度倍率（全局，默认 1.0 = 基准幅度）：
-     * 范围 [MIN_SONGTI_EMBOLDEN_STRENGTH]..[MAX_SONGTI_EMBOLDEN_STRENGTH]，只影响纵向扩边量，
-     * 同样只改绘制像素、不改字宽/断行/分页；`ReaderSettingsPanel` 界面显示为百分比。
+     * 宋体横画增强幅度（全局，0.0..1.0，**默认 0 = 关闭**）：仅对宋体类（Songti STSong SimSun
+     * 思源宋体 Noto Serif CJK 等）实际解析到的字形生效，纵向轻微双落墨加厚横画而不加宽竖画。
+     * 只改绘制像素，不改字宽、断行与分页；修改后不重排，靠渲染代次作废页栅格与覆盖层。
+     * `ReaderSettingsPanel` 界面滑块显示 0..100（0 = 不增强，100 = 基准幅度）。
      */
     val songtiHorizontalEmboldenStrength: Float = DEFAULT_SONGTI_EMBOLDEN_STRENGTH,
 
@@ -531,7 +526,6 @@ data class ReaderSettings(
         // 注意布尔中性值一律是 false：两边清成同一值即可忽略差异（默认 true 的也用 false 清）。
         textCoverageLut = false,
         cffStemDarkening = false,
-        songtiHorizontalEmbolden = false,
         songtiHorizontalEmboldenStrength = DEFAULT_SONGTI_EMBOLDEN_STRENGTH,
         // 底栏按钮显隐：只改工具栏画什么，不进版式（面板走 onCommitLight）。
         showToolbarBookmark = false,
@@ -615,10 +609,13 @@ data class ReaderSettings(
         const val MIN_NOTE_FONT_SCALE = 0.5f
         const val MAX_NOTE_FONT_SCALE = 2.0f
 
-        /** 宋体横画增强幅度倍率（1.0 = 基准约 0.012em 纵向扩边）的上下限，面板与存档共用。 */
-        const val DEFAULT_SONGTI_EMBOLDEN_STRENGTH = 1.0f
-        const val MIN_SONGTI_EMBOLDEN_STRENGTH = 0.2f
-        const val MAX_SONGTI_EMBOLDEN_STRENGTH = 3.0f
+        /**
+         * 宋体横画增强幅度（0 = 不增强，1 = 基准约 0.012em 纵向扩边）的上下限，
+         * 面板与存档共用；面板显示为 0..100（百分比口径）。
+         */
+        const val DEFAULT_SONGTI_EMBOLDEN_STRENGTH = 0.0f
+        const val MIN_SONGTI_EMBOLDEN_STRENGTH = 0.0f
+        const val MAX_SONGTI_EMBOLDEN_STRENGTH = 1.0f
 
         /** 划线默认色槽：不透明红；其余四格为常用深色，保证细线清晰。 */
         val DEFAULT_UNDERLINE_COLOR_SLOTS: List<Int> = listOf(
@@ -879,12 +876,9 @@ data class ReaderSettings(
                     adjacentPunctSingleWidth = SettingsJson.optBoolean(o, "adjacentPunctSingleWidth", d.adjacentPunctSingleWidth),
                     textCoverageLut = SettingsJson.optBoolean(o, "textCoverageLut", d.textCoverageLut),
                     cffStemDarkening = SettingsJson.optBoolean(o, "cffStemDarkening", d.cffStemDarkening),
-                    songtiHorizontalEmbolden = SettingsJson.optBoolean(o, "songtiHorizontalEmbolden", d.songtiHorizontalEmbolden),
-                    songtiHorizontalEmboldenStrength = SettingsJson.optDouble(
-                        o, "songtiHorizontalEmboldenStrength", d.songtiHorizontalEmboldenStrength.toDouble(),
-                    ).toFloat().takeIf { it.isFinite() }
-                        ?.coerceIn(MIN_SONGTI_EMBOLDEN_STRENGTH, MAX_SONGTI_EMBOLDEN_STRENGTH)
-                        ?: DEFAULT_SONGTI_EMBOLDEN_STRENGTH,
+                    // 宋体横画增强已并入单个幅度滑块（0..1，0 = 关闭）：旧实验格式带已删除的
+                    // 独立开关 `songtiHorizontalEmbolden`，整组作废回到新默认 0。
+                    songtiHorizontalEmboldenStrength = migrateSongtiHorizontalEmboldenStrength(o, d.songtiHorizontalEmboldenStrength),
                     schemaVersion = CURRENT_SCHEMA_VERSION,
                 )
             } catch (_: Exception) {
@@ -893,6 +887,20 @@ data class ReaderSettings(
         }
     }
 }
+/**
+ * 宋体横画增强幅度读档：新语义只有 `songtiHorizontalEmboldenStrength`（0..1，0 = 关闭）。
+ * 旧实验格式还带独立开关 `songtiHorizontalEmbolden`：整组作废，回到新默认（0），避免旧档
+ * 默认幅度 1.0 在开关关着时误开增强，也避免旧开关键名留在新存档里。
+ * 越界夹到 [MIN_SONGTI_EMBOLDEN_STRENGTH, MAX_SONGTI_EMBOLDEN_STRENGTH]，非法值回落默认。
+ */
+private fun migrateSongtiHorizontalEmboldenStrength(o: JsonObject, default: Float): Float {
+    if (o.containsKey("songtiHorizontalEmbolden")) return default
+    val raw = SettingsJson.optDoubleOrNull(o, "songtiHorizontalEmboldenStrength")?.toFloat()
+        ?: return default
+    if (!raw.isFinite()) return default
+    return raw.coerceIn(ReaderSettings.MIN_SONGTI_EMBOLDEN_STRENGTH, ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH)
+}
+
 /**
  * 段间距旧档（百分比 0..1000，100 = 原书节奏）→ 新模型绝对值 em（0..2）。
  *

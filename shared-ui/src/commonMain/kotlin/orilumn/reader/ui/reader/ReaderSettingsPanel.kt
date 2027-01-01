@@ -393,21 +393,17 @@ fun ReaderSettingsPanel(
                             if (cffStemDarkeningSupported) onCommitLight(s.copy(cffStemDarkening = !s.cffStemDarkening))
                         },
                     ),
-                    // 第 14 个键 = 宋体横画增强（正文页渲染在 index 13）：实验开关，只改像素，
-                    // 走无重排提交；仅对宋体类字体生效。
-                    ItemKey(onEnter = { onCommitLight(s.copy(songtiHorizontalEmbolden = !s.songtiHorizontalEmbolden)) }),
-                    // 第 15 个键 = 宋体横画增强幅度（正文页渲染在 index 14）：只在开关打开时可调；
-                    // 与开关同走无重排提交，拖动中由宿主轻预览，松手落盘。
+                    // 第 14 个键 = 宋体横画增强（正文页渲染在 index 13）：幅度滑块 0..100
+                    // （0 = 不增强，100 = 基准），只改像素，走无重排提交；仅对宋体类字体生效。
                     sliderKey(
                         s.songtiHorizontalEmboldenStrength * 100.0,
-                        ReaderSettings.MIN_SONGTI_EMBOLDEN_STRENGTH * 100.0,
-                        ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH * 100.0,
+                        0.0,
+                        100.0,
                         10.0,
                         apply = { v ->
                             onCommitLight(s.copy(songtiHorizontalEmboldenStrength = (v / 100.0).toFloat()))
                         },
                         fmt = { "${it.roundToInt()}%" },
-                        enabled = s.songtiHorizontalEmbolden,
                     ),
                 )
             }
@@ -1186,7 +1182,7 @@ private fun TextPage(
     /** 族 → 展示名（调用方由 fontEntries 预建；缺席回退族名本身，另给 CSS 通用族 3 个中文标签）。 */
     fontDisplayByFamily: Map<String, String>,
 ) {
-    val labelW = sliderLabelWidth(listOf("字号", "字间距", "混排字距", "增强幅度"), p)
+    val labelW = sliderLabelWidth(listOf("字号", "字间距", "混排字距", "宋体横画增强"), p)
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
         // 七个字体槽（衬线/无衬线/等宽/楷体/仿宋全局；标题/正文按书私有）；每行下钻字体面板。
         FONT_FIELDS.forEachIndexed { i, (label, key) ->
@@ -1242,25 +1238,13 @@ private fun TextPage(
                 subtitle = "仅影响 OTF/CFF 字体，修改后需重启应用生效",
             )
         }
-        // 宋体横画增强（实验，默认关闭）：仅对实际解析到的宋体类字体纵向轻微加厚横画，
-        // 不改竖画宽度/字宽/分页；只改像素，走无重排提交。
-        item {
-            SetSwitch(
-                "宋体横画增强（实验）",
-                s.songtiHorizontalEmbolden,
-                { commitLight(s.copy(songtiHorizontalEmbolden = it)) },
-                p,
-                nav = nav,
-                index = 13,
-                subtitle = "仅对宋体类字体生效，只改显示，不改排版与分页；下方可调幅度",
-            )
-        }
-        // 增强幅度（默认 100%）：只在开关打开时可调；拖动中实时轻预览，松手落盘。
+        // 宋体横画增强（幅度 0..100，默认 0 = 关闭）：仅对实际解析到的宋体类字体纵向轻微加厚
+        // 横画，不改竖画宽度/字宽/分页；只改像素，走无重排提交。拖动中实时轻预览，松手落盘。
         item {
             UiSliderRow(
-                label = "增强幅度",
-                min = ReaderSettings.MIN_SONGTI_EMBOLDEN_STRENGTH * 100.0,
-                max = ReaderSettings.MAX_SONGTI_EMBOLDEN_STRENGTH * 100.0,
+                label = "宋体横画增强",
+                min = 0.0,
+                max = 100.0,
                 step = 10.0,
                 value = s.songtiHorizontalEmboldenStrength * 100.0,
                 fmt = { "${it.roundToInt()}%" },
@@ -1271,10 +1255,9 @@ private fun TextPage(
                     commitLight(s.copy(songtiHorizontalEmboldenStrength = (v / 100.0).toFloat()))
                 },
                 p = p,
-                enabled = s.songtiHorizontalEmbolden,
                 labelWidth = labelW,
                 nav = nav,
-                index = 14,
+                index = 13,
             )
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }

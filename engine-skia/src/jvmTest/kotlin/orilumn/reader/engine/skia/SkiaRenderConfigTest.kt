@@ -16,15 +16,13 @@ class SkiaRenderConfigTest {
     @Before
     fun resetBefore() {
         SkiaRenderConfig.setTextCoverageLut(true)
-        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
-        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1f)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0f)
     }
 
     @After
     fun resetAfter() {
         SkiaRenderConfig.setTextCoverageLut(true)
-        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
-        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1f)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0f)
     }
 
     @Test
@@ -44,33 +42,21 @@ class SkiaRenderConfigTest {
     }
 
     @Test
-    fun `songti horizontal embolden defaults off and advances generation`() {
-        assertFalse("宋体横画增强默认关闭", SkiaRenderConfig.songtiHorizontalEmboldenEnabled)
+    fun `songti strength defaults to 0 and advances generation on change`() {
+        assertEquals("宋体横画增强默认关闭", 0f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
         val g0 = SkiaRenderConfig.generation
-        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
-        assertEquals("重复写 false 不推进", g0, SkiaRenderConfig.generation)
-        SkiaRenderConfig.setSongtiHorizontalEmbolden(true)
-        assertEquals(g0 + 1, SkiaRenderConfig.generation)
-        assertTrue(SkiaRenderConfig.songtiHorizontalEmboldenEnabled)
-        SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
-        assertEquals(g0 + 2, SkiaRenderConfig.generation)
-        assertFalse(SkiaRenderConfig.songtiHorizontalEmboldenEnabled)
-    }
-
-    @Test
-    fun `songti strength defaults to 1 and advances generation on change`() {
-        assertEquals(1f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
-        val g0 = SkiaRenderConfig.generation
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0f)
+        assertEquals("重复写 0f 不推进", g0, SkiaRenderConfig.generation)
         SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1f)
-        assertEquals("重复写 1f 不推进", g0, SkiaRenderConfig.generation)
-        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1.5f)
         assertEquals(g0 + 1, SkiaRenderConfig.generation)
-        assertEquals(1.5f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
-        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1.5f)
-        assertEquals("重复写 1.5f 不推进", g0 + 1, SkiaRenderConfig.generation)
+        assertEquals(1f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1f)
+        assertEquals("重复写 1f 不推进", g0 + 1, SkiaRenderConfig.generation)
         SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0.5f)
         assertEquals(g0 + 2, SkiaRenderConfig.generation)
         assertEquals(0.5f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1.5f)
+        assertEquals("上限 100%", 1f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
         SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(Float.NaN)
         assertEquals("非有限值按 0 处理", 0f, SkiaRenderConfig.songtiHorizontalEmboldenStrength, 0f)
     }

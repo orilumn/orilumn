@@ -55,8 +55,8 @@ object SettingsScope {
         // 全局槽只挑字族，字重由排版主题按角色决定；正文 / 标题两槽仍按书私有，见 [PRIVATE]。
         "fontCode", "fontSerif", "fontSans", "fontKaiti", "fontFangsong",
         // 渲染层像素开关：文字覆盖率 LUT（默认开）、OTF/CFF 笔画增强（默认开、需重启）、
-        // 宋体横画增强（实验，默认关）及其幅度。全局读者偏好（换书沿用），不进版式字段（不参与分页键）。
-        "textCoverageLut", "cffStemDarkening", "songtiHorizontalEmbolden", "songtiHorizontalEmboldenStrength",
+        // 宋体横画增强幅度（0 = 关闭）。全局读者偏好（换书沿用），不进版式字段（不参与分页键）。
+        "textCoverageLut", "cffStemDarkening", "songtiHorizontalEmboldenStrength",
         // 旁注画法（折叠 / 描边 / 底色 / 文字用色）：只改覆盖层怎么画（嵌入激活时折叠态进版式）。
         // 批注嵌入开关本身是全局读者偏好（换书沿用）；是否进版式见 `withoutNonLayout`。
         "noteEmbed", "noteCollapseAll", "noteBorder", "noteBackground", "noteTextSameColor",
@@ -190,7 +190,6 @@ fun ReaderSettings.withGlobalFrom(next: ReaderSettings): ReaderSettings = copy(
     fontFangsong = next.fontFangsong,
     textCoverageLut = next.textCoverageLut,
     cffStemDarkening = next.cffStemDarkening,
-    songtiHorizontalEmbolden = next.songtiHorizontalEmbolden,
     songtiHorizontalEmboldenStrength = next.songtiHorizontalEmboldenStrength,
     noteEmbed = next.noteEmbed,
     noteCollapseAll = next.noteCollapseAll,

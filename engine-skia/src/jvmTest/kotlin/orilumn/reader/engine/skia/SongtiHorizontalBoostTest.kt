@@ -23,12 +23,14 @@ class SongtiHorizontalBoostTest {
     fun setUp() {
         SkiaRenderConfig.setTextCoverageLut(false)
         SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1f)
     }
 
     @After
     fun tearDown() {
         SkiaRenderConfig.setTextCoverageLut(true)
         SkiaRenderConfig.setSongtiHorizontalEmbolden(false)
+        SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(1f)
     }
 
     @Test
@@ -57,7 +59,12 @@ class SongtiHorizontalBoostTest {
             assertFalse("开关默认关闭", SkiaRenderConfig.songtiHorizontalEmboldenEnabled)
             assertEquals(0f, SongtiHorizontalBoost.verticalDilationPx(f), 0f)
             SkiaRenderConfig.setSongtiHorizontalEmbolden(true)
-            assertTrue("宋体字体开开关后应产生纵向扩边", SongtiHorizontalBoost.verticalDilationPx(f) > 0f)
+            val base = SongtiHorizontalBoost.verticalDilationPx(f)
+            assertTrue("宋体字体开开关后应产生纵向扩边", base > 0f)
+            SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(2f)
+            assertEquals("幅度倍率应等比放大纵向扩边", base * 2f, SongtiHorizontalBoost.verticalDilationPx(f), 1e-4f)
+            SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0.5f)
+            assertEquals("幅度倍率应等比缩小纵向扩边", base * 0.5f, SongtiHorizontalBoost.verticalDilationPx(f), 1e-4f)
         } finally {
             f.close()
         }

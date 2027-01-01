@@ -101,6 +101,7 @@ class LayoutParamKeyTest {
         assertEquals(base, hash(ReaderSettings.DEFAULT.copy(textCoverageLut = false)))
         assertEquals(base, hash(ReaderSettings.DEFAULT.copy(cffStemDarkening = true)))
         assertEquals(base, hash(ReaderSettings.DEFAULT.copy(songtiHorizontalEmbolden = true)))
+        assertEquals(base, hash(ReaderSettings.DEFAULT.copy(songtiHorizontalEmboldenStrength = 1.7f)))
     }
 
     @Test

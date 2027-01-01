@@ -15,8 +15,8 @@ import org.jetbrains.skia.Font
 internal object SongtiHorizontalBoost {
 
     /**
-     * 纵向扩边总量（em）：同一字形在 y±δ/2 各画一遍，总扩边约 δ。
-     * 正文约 46px 时 ≈ 0.55px，先给一个可感知但不糊内白的保守档位。
+     * 基准纵向扩边总量（em，强度 1.0）：同一字形在 y±δ/2 各画一遍，总扩边约 δ。
+     * 正文约 46px 时 ≈ 0.55px；实际值再乘 [SkiaRenderConfig.songtiHorizontalEmboldenStrength]。
      */
     const val DILATION_EM: Float = 0.012f
 
@@ -36,11 +36,13 @@ internal object SongtiHorizontalBoost {
         return LATIN_TOKENS.any { lower.contains(it) }
     }
 
-    /** 该字体需要做的纵向扩边总像素；非宋体或开关关闭时返回 0。 */
+    /** 该字体需要做的纵向扩边总像素；非宋体、开关关闭或幅度为 0 时返回 0。 */
     internal fun verticalDilationPx(font: Font?): Float {
         if (font == null || !SkiaRenderConfig.songtiHorizontalEmboldenEnabled) return 0f
         val family = runCatching { font.typeface?.familyName }.getOrNull()
         if (!isSongtiFamily(family)) return 0f
-        return font.size.coerceAtLeast(1f) * DILATION_EM
+        val strength = SkiaRenderConfig.songtiHorizontalEmboldenStrength
+        if (!strength.isFinite() || strength <= 0f) return 0f
+        return font.size.coerceAtLeast(1f) * DILATION_EM * strength
     }
 }

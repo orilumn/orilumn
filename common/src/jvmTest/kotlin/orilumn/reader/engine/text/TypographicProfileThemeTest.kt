@@ -225,7 +225,8 @@ class TypographicProfileThemeTest {
             // 代码槽 + 通用族替换（衬线/无衬线）也是全局项：切主题一律不碰。
             fontCode = "Mono", fontSerif = "ReaderSerif", fontSans = "ReaderSans",
             fontKaiti = "ReaderKaiti", fontFangsong = "ReaderFangsong",
-            textCoverageLut = false, cffStemDarkening = true, songtiHorizontalEmbolden = true,
+            textCoverageLut = false, cffStemDarkening = true,
+            songtiHorizontalEmbolden = true, songtiHorizontalEmboldenStrength = 1.5f,
         )
         for (theme in listOf("modern", "traditional")) {
             val s = TypographicProfile.withLayoutTheme(dirty, theme)

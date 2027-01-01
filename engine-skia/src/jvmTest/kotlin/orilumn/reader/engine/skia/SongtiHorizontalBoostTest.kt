@@ -49,6 +49,20 @@ class SongtiHorizontalBoostTest {
     }
 
     @Test
+    fun `localized family names are inspected before deciding songti`() {
+        assertTrue(
+            "默认英文族名不命中、中文族名命中也要识别（屏显臻宋）",
+            SongtiHorizontalBoost.isSongtiFamilyNames(listOf("Clear Han Serif", "屏显臻宋")),
+        )
+        assertTrue(SongtiHorizontalBoost.isSongtiFamilyNames(listOf("????", "屏显臻宋")))
+        assertFalse(
+            "任一本地化族名是仿宋即排除",
+            SongtiHorizontalBoost.isSongtiFamilyNames(listOf("Some Song", "Fake", "仿宋")),
+        )
+        assertFalse(SongtiHorizontalBoost.isSongtiFamilyNames(listOf("Clear Han Serif", "????")))
+    }
+
+    @Test
     fun `songti strength defaults off and dilation follows font family and strength`() {
         val songti = findSongtiTypeface()
         assumeTrue("宿主没有宋体类测试字体，跳过像素用例", songti != null)

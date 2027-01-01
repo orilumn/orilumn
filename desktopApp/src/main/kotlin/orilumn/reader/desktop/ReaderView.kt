@@ -161,6 +161,8 @@ fun ReaderView(
     // 前者喂宿主构造，后者是重排判定基线。
     var layoutSnapshot by remember(book) { mutableStateOf(settings) }
     var externalPos by remember(book) { mutableStateOf<ReaderPos?>(null) }
+    /** 本次外部推送是否属于跳转导航：只有跳转导航才点亮等待动画，重排落位不点亮。 */
+    var externalJump by remember(book) { mutableStateOf(false) }
     var contentRevision by remember(book) { mutableStateOf(0) }
     /**
      * 审阅视图开关（与平板同规则：**按书记住**，没切换过 = 普通阅读视图）。
@@ -252,9 +254,10 @@ fun ReaderView(
             currentPos ?: snapshotFlow { currentPos }.filterNotNull().first()
         // 引擎重排落位推送（设置两段式与视口重排共用）：刷版本号 + 定位到含锚字符的新页，
         // NonCancellable 保证已完成的重排不被 effect 重启吞掉。
-        suspend fun pushLanding(landing: ReaderPos) {
+        suspend fun pushLanding(landing: ReaderPos, jump: Boolean = false) {
             withContext(NonCancellable) {
                 currentPos = landing
+                externalJump = jump
                 externalPos = landing
                 contentRevision++
                 orilumn.reader.io.Logger.w("Orilumn.Desktop",
@@ -506,6 +509,7 @@ fun ReaderView(
             // 桌面不提供亮度调节（没有背光控制通路）：手势整组禁用，设置面板也不出现亮度页。
             brightnessAdjustable = false,
             externalPos = externalPos,
+            externalJump = externalJump,
             contentRevision = contentRevision,
             // 面板打开时按键留给面板，阅读面不翻页；面板关闭回阅读面即重夺焦点。
             keysEnabled = !settingsOpen && panelPage == null,
@@ -643,7 +647,7 @@ fun ReaderView(
                         scope.launch {
                             val target = desktopHost?.jumpToChar(bookmark.chapter, bookmark.charStart)
                                 ?: return@launch
-                            pushLanding(target)
+                            pushLanding(target, jump = true)
                         }
                     },
                     chapterTitles = panelChapterTitles,
@@ -667,7 +671,7 @@ fun ReaderView(
                         scope.launch {
                             val target = desktopHost?.jumpToChar(annotation.chapter, annotation.charStart)
                                 ?: return@launch
-                            pushLanding(target)
+                            pushLanding(target, jump = true)
                         }
                     },
                     chapterTitles = panelChapterTitles,
@@ -698,7 +702,7 @@ fun ReaderView(
                         scope.launch {
                             val target = desktopHost?.jumpToChar(revision.chapter, revision.charStart)
                                 ?: return@launch
-                            pushLanding(target)
+                            pushLanding(target, jump = true)
                         }
                     },
                     // 行摘要与正文审阅视图取同一份审阅空间数据（绿 `**` / 红 `## ` / ¶ 都在）。

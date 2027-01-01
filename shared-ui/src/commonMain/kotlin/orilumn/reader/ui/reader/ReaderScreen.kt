@@ -227,6 +227,11 @@ fun ReaderScreen(
      */
     externalEpoch: Int = 0,
     /**
+     * 本次外部推送是否属于跳转导航（目录/书签/标注/修订等）：只有跳转导航才在推送→结算
+     * 在途期间点亮等待动画；排版参数重排等原位刷新推送为 false，不能盖出等待过场。
+     */
+    externalJump: Boolean = false,
+    /**
      * 宿主清单跳转（目录/书签/标注/修订）点击→推送在途：阅读面据此点亮等待动画——
      * 真等待在宿主 IO 解析（开章排页），发生在 external 推送**之前**，漏斗钩子赶不上；
      * 推送后显隐交给 [externalInFlight] 结算，宿主经结算回调收回本旗（见 ReaderActivity 的 launchJump）。
@@ -1047,13 +1052,15 @@ fun ReaderScreen(
     val displayRevision = if (externalInFlight) heldRevision else effectiveRevision
 
     // 跳转等待画面（用户层唯一入口）：三个点亮源 OR——①宿主清单跳转点击→推送
-    // （hostJumpResolving，真等待在宿主 IO 解析）；②推送→结算（externalInFlight，与①无缝接力）；
+    // （hostJumpResolving，真等待在宿主 IO 解析）；②跳转推送→结算（externalInFlight 且
+    // externalJump，与①无缝接力；排版重排等原位刷新推送虽然也在途，但不点亮）；
     // ③shared-ui 自己的跳转（进度条/链接/章跳），漏斗起停钩子点亮。点亮后再等
-    // [JumpLoadingDelayMs] 才真显示：同章瞬落（几十毫秒）不闪屏，秒级重排才盖出来；
+    // [JumpLoadingDelayMs] 才真显示：同章瞬落（几十毫秒）不闪屏，秒级跳转才盖出来；
     // 翻页/封面/文字编辑各有自己的画面或不预期等待，不点亮。
     var jumpNavInFlight by remember { mutableStateOf(false) }
     var jumpLoadingVisible by remember { mutableStateOf(false) }
-    val jumpWaiting = hostJumpResolving || externalInFlight || jumpNavInFlight
+    val externalJumpInFlight = externalInFlight && externalJump
+    val jumpWaiting = hostJumpResolving || externalJumpInFlight || jumpNavInFlight
     LaunchedEffect(jumpWaiting) {
         if (jumpWaiting) {
             kotlinx.coroutines.delay(JumpLoadingDelayMs)

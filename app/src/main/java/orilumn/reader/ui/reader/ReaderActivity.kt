@@ -165,8 +165,15 @@ class ReaderActivity : ComponentActivity() {
      */
     private var externalEpoch by mutableIntStateOf(0)
 
-    /** 推送一次外部落位：位置与序号一起走，阅读面按二者认领。 */
-    private fun pushExternalPos(pos: ReaderPos) {
+    /**
+     * 本次外部推送是否属于跳转导航（目录/书签/标注/修订清单点击）：仅这类推送点亮跳转等待
+     * 动画；排版重排（调参/旋转/字体）、审阅开关、修订删除等原位刷新不点亮。
+     */
+    private var externalJump by mutableStateOf(false)
+
+    /** 推送一次外部落位：位置与序号一起走，阅读面按二者认领；[jump] 标记是否跳转导航。 */
+    private fun pushExternalPos(pos: ReaderPos, jump: Boolean = false) {
+        externalJump = jump
         externalPos = pos
         externalEpoch++
     }
@@ -523,6 +530,7 @@ class ReaderActivity : ComponentActivity() {
                     },
                     externalPos = externalPos,
                     externalEpoch = externalEpoch,
+                    externalJump = externalJump,
                     hostJumpResolving = hostJumpResolving,
                     onJumpSettled = { hostJumpResolving = false },
                     fallbackPos = currentPos,
@@ -950,7 +958,7 @@ class ReaderActivity : ComponentActivity() {
                     // 清单跳转是导航：改参锚点作废，下一次改参按新的当前页首取。
                     relayoutAnchor.release()
                     currentPos = target
-                    pushExternalPos(target)
+                    pushExternalPos(target, jump = true)
                 } else {
                     hostJumpResolving = false
                 }

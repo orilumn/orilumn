@@ -1642,6 +1642,33 @@ fun ReaderScreen(
     }
 
     /**
+     * 打开折叠批注的阅读浮窗：点小图标与折叠态点原文选区共用同一套内容、按钮与锚点叶度量。
+     * [lineTop]/[lineBottom] 是要避让的正文行屏幕边界，浮窗放在该行下方或上方。
+     */
+    fun openNotePopup(
+        target: Annotation,
+        text: String,
+        anchorX: Float,
+        lineTop: Float,
+        lineBottom: Float,
+    ) {
+        val shown = text.trim()
+        if (shown.isEmpty()) return
+        // 锚点叶已解析的缩进 / 行高 / 段距：与嵌入多行批注取同一份级联值。
+        val anchorMetrics = runCatching {
+            currentHost.noteAnchorMetrics(target.chapter, target.charStart, target.charEnd)
+        }.getOrNull()
+        readerPopup = ReaderPopupState(
+            text = shown,
+            anchorX = anchorX,
+            lineTop = lineTop,
+            lineBottom = lineBottom,
+            noteId = target.id,
+            anchorMetrics = anchorMetrics,
+        )
+    }
+
+    /**
      * 打开一条已有标注的编辑卡片，并把选区恢复成这条记录原来的字符范围。
      *
      * 编辑卡开着时选区不消失：读者可以先拖两端手柄改范围，再按 `确定` 把范围连同样式 / 批注
@@ -2275,11 +2302,28 @@ fun ReaderScreen(
         // 只看字符区间（与长按同一套命中），页边距上按不到任何行，自然也不会误开。
         val tappedAnnotation = openPos?.let { p ->
             if (annotationState.chapter != p.chapter) return@let null
-            charOffsetAt(p, xPx, yPx)?.let { annotationState.annotationAtOrNote(it) }
+            charOffsetAt(p, xPx, yPx)?.let { offset ->
+                annotationState.annotationAtOrNote(offset)?.let { it to offset }
+            }
         }
         if (tappedAnnotation != null) {
-            openAnnotationEdit(tappedAnnotation)
-            Logger.d("Orilumn.TAP", "tap x=${xPx.roundToInt()} y=${yPx.roundToInt()} → annotation card")
+            val (target, offset) = tappedAnnotation
+            val noteText = target.note?.trim().orEmpty()
+            if (settings.noteCollapseAll && noteText.isNotEmpty()) {
+                // 折叠批注：点原文选区与点小图标一样显示浮窗（编辑 / 删除在浮窗右上角）。
+                val lineBounds = openPos?.let { lineScreenBoundsAt(it, offset) }
+                openNotePopup(
+                    target = target,
+                    text = noteText,
+                    anchorX = xPx,
+                    lineTop = lineBounds?.start ?: yPx,
+                    lineBottom = lineBounds?.endInclusive ?: yPx,
+                )
+                Logger.d("Orilumn.TAP", "tap x=${xPx.roundToInt()} y=${yPx.roundToInt()} → note popup")
+            } else {
+                openAnnotationEdit(target)
+                Logger.d("Orilumn.TAP", "tap x=${xPx.roundToInt()} y=${yPx.roundToInt()} → annotation card")
+            }
             return
         }
         // 点按**改过的文字**直接开卡改它（审阅视图的红绿字、普通视图里改后的正文都算）。
@@ -4960,17 +5004,12 @@ fun ReaderScreen(
                             fromPos,
                             (target.charEnd - 1).coerceAtLeast(target.charStart),
                         )
-                        // 锚点叶已解析的缩进 / 行高 / 段距：与嵌入多行批注取同一份级联值。
-                        val anchorMetrics = runCatching {
-                            currentHost.noteAnchorMetrics(fromPos.chapter, target.charStart, target.charEnd)
-                        }.getOrNull()
-                        readerPopup = ReaderPopupState(
+                        openNotePopup(
+                            target = target,
                             text = bubble.text,
                             anchorX = bubble.leftPx + bubble.widthPx / 2f,
                             lineTop = minOf(bubbleTop, lineBounds?.start ?: bubbleTop),
                             lineBottom = maxOf(bubbleBottom, lineBounds?.endInclusive ?: bubbleBottom),
-                            noteId = target.id,
-                            anchorMetrics = anchorMetrics,
                         )
                     } else {
                         openAnnotationEdit(target)

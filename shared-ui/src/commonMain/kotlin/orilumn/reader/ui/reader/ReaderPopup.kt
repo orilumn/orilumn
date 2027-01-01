@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +40,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -128,6 +131,7 @@ internal fun ReaderPopup(
     noteLayout: NotePopupLayout? = null,
 ) {
     val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val marginPx = with(density) { 16.dp.toPx() }
     val gapPx = with(density) { 8.dp.toPx() }
     val screenW = with(density) { maxWidth.toPx() }
@@ -254,19 +258,54 @@ internal fun ReaderPopup(
                     )
                 } else {
                     // 硬换行分段：每段首行按锚点叶换算缩进、段间加换算段距；空段保留一个行高。
+                    // 行高盒不裁首尾（Trim.None），单行段与多行段高度同为一整行行高，
+                    // 段间再叠换算段距 ⇒ 两段之间仍有行间距（与嵌入批注的段距同口径）。
                     val indentSp: TextUnit = if (noteLayout.firstLineIndentPx > 0f) {
                         with(density) { noteLayout.firstLineIndentPx.toSp() }
                     } else {
                         TextUnit.Unspecified
                     }
+                    val baseParagraphStyle = textStyle.copy(
+                        lineHeightStyle = LineHeightStyle(
+                            alignment = LineHeightStyle.Alignment.Proportional,
+                            trim = LineHeightStyle.Trim.None,
+                        ),
+                    )
                     val paragraphStyle = if (indentSp != TextUnit.Unspecified) {
-                        textStyle.copy(textIndent = TextIndent(firstLine = indentSp))
+                        baseParagraphStyle.copy(textIndent = TextIndent(firstLine = indentSp))
                     } else {
-                        textStyle
+                        baseParagraphStyle
                     }
                     val gapDp = with(density) { noteLayout.paragraphGapPx.toDp() }
                     val lineHeightDp = with(density) { noteLayout.lineHeightPx.toDp() }
                     val paragraphs = state.text.split('\n')
+                    // Skia 在版宽 ≤ 文字宽 + 首行缩进时会直接丢弃缩进（单行不折行的短段最易触发）；
+                    // 按实测单行宽 + 缩进给每段一个明确版宽，受卡片内容宽封顶，短注文仍随内容收缩。
+                    val contentMaxPx = with(density) {
+                        (cardMaxWidthDp - 32.dp).coerceAtLeast(1.dp).toPx()
+                    }
+                    val paragraphWidthsDp = remember(state.text, textStyle, noteLayout, contentMaxPx) {
+                        if (noteLayout.firstLineIndentPx <= 0f) {
+                            emptyList()
+                        } else {
+                            paragraphs.map { paragraph ->
+                                if (paragraph.isEmpty()) {
+                                    null
+                                } else {
+                                    val intrinsic = textMeasurer.measure(
+                                        text = paragraph,
+                                        style = textStyle,
+                                        softWrap = false,
+                                        maxLines = 1,
+                                    ).size.width.toFloat()
+                                    val target = (intrinsic + noteLayout.firstLineIndentPx + 2f)
+                                        .coerceAtMost(contentMaxPx)
+                                        .coerceAtLeast(1f)
+                                    with(density) { target.toDp() }
+                                }
+                            }
+                        }
+                    }
                     paragraphs.forEachIndexed { index, paragraph ->
                         if (index > 0 && noteLayout.paragraphGapPx > 0) {
                             Spacer(Modifier.height(gapDp))
@@ -274,10 +313,12 @@ internal fun ReaderPopup(
                         if (paragraph.isEmpty()) {
                             Spacer(Modifier.height(lineHeightDp))
                         } else {
+                            val widthModifier = paragraphWidthsDp.getOrNull(index)?.let { Modifier.width(it) } ?: Modifier
                             Text(
                                 text = paragraph,
                                 color = fgColor,
                                 style = paragraphStyle,
+                                modifier = widthModifier,
                             )
                         }
                     }

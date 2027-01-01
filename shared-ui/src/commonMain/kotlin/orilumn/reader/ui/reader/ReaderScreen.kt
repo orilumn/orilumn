@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -412,6 +413,9 @@ fun ReaderScreen(
     val selection = remember(currentHost) { TextSelectionState() }
     // 选区浮动菜单是否显示：长按/拖手柄期间收起，抬手后才出现；点正文或翻页即消失。
     var selectionMenuVisible by remember { mutableStateOf(false) }
+    // 脚注弹窗（用户层浮层）：点脚注标记后显示注文，不离开当前页；点外部 / Esc 关闭。
+    var footnotePopup by remember(currentHost) { mutableStateOf<FootnotePopupState?>(null) }
+    val footnoteLookup = remember(currentHost) { JobSlot() }
     // 移动端放大镜的手指位置（null = 不显示）。桌面鼠标不显示（D-10）。
     var magnifierFinger by remember { mutableStateOf<Offset?>(null) }
     // 长按已有标注 / 单击旁注时打开的那一条（D-14 / D-28）；卡片不再需要锚点。
@@ -755,6 +759,8 @@ fun ReaderScreen(
     // 但跨页自动翻页可能在抬手瞬间仍在飞行：抬手已把菜单置 true，此时不能再无条件抹掉，
     // 否则「拖到页边松手」永远看不到菜单。无选区时照旧收起。
     LaunchedEffect(openPos) {
+        footnotePopup = null
+        footnoteLookup.job?.cancel()
         if (!selection.hasSelection) selectionMenuVisible = false
         // 翻页后编辑菜单不跟到新页；它锚定的是旧页上的那条记录。
         val wasEditing = editingAnnotation != null
@@ -1732,12 +1738,37 @@ fun ReaderScreen(
         val offset = charOffsetAt(p, xPx, yPx) ?: return false
         val target = currentHost.linkTargetAt(p.chapter, offset) ?: return false
         when (target) {
-            is LinkTarget.InBook -> scope.launch {
-                anchorFunnel.navigate(
-                    action = "open-link",
-                    read = { resolveNavPos("open-link") },
-                    commit = ::markPositionChanged,
-                ) { currentHost.openLink(target) }
+            is LinkTarget.InBook -> {
+                val chapter = p.chapter
+                val sliceStart = p.slice.charStart
+                // 脚注引用：先解析目标注文，命中则就近开浮层（不离开当前页）；
+                // 普通内链解析回 null 后仍走原来的锚页漏斗跳转。
+                footnoteLookup.job?.cancel()
+                footnoteLookup.job = scope.launch {
+                    val note = try {
+                        currentHost.footnoteAt(chapter, offset)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Logger.w("Orilumn.TAP", "footnote resolve failed ch=$chapter offset=$offset: ${e.message}")
+                        null
+                    }
+                    val cur = openPos
+                    if (cur == null || cur.chapter != chapter || cur.slice.charStart != sliceStart) {
+                        return@launch
+                    }
+                    if (note != null && note.text.isNotBlank()) {
+                        footnotePopup = FootnotePopupState(note.text, xPx, yPx)
+                    } else {
+                        scope.launch {
+                            anchorFunnel.navigate(
+                                action = "open-link",
+                                read = { resolveNavPos("open-link") },
+                                commit = ::markPositionChanged,
+                            ) { currentHost.openLink(target) }
+                        }
+                    }
+                }
             }
             is LinkTarget.External -> runCatching { uriHandler.openUri(target.url) }.onFailure {
                 Logger.w("Orilumn.TAP", "open external link failed: ${target.url}: ${it.message}")
@@ -2134,6 +2165,11 @@ fun ReaderScreen(
     }
 
     fun onTap(xPx: Float, yPx: Float, widthPx: Float) {
+        // 脚注弹窗开着时，正文点按只关弹窗（正常由浮层自己吞掉，这里是键盘/兜底入口）。
+        if (footnotePopup != null) {
+            footnotePopup = null
+            return
+        }
         // 动画播放期间不响应点按：会话在飞时画面正被动画独占（`slideFromPos`/
         // `slideTargetPos` 锁着两页），此时翻页/切栏/跳链接会让像素与数据错位。
         // 早先只有 `flipWithAnimation` 自己挡（beginProgrammatic 返回 false 即丢弃），
@@ -2144,6 +2180,7 @@ fun ReaderScreen(
             Logger.d("Orilumn.TAP", "tap IGNORED (flip session busy)")
             return
         }
+        footnoteLookup.job?.cancel()
         // 封面页点按：无链接命中，前进区回正文（走滑动动画，封面作 current 槽）、
         // 中部切栏，后退区无操作（封面已是第一页；退出走顶栏返回键）。
         if (coverVisible) {
@@ -2258,6 +2295,8 @@ fun ReaderScreen(
     // 批注输入框开着时：正文手势与键盘翻页都不响应（字打在框里，页面不许动）。
     // 输入条与菜单同开同关（D-27）：放在这里给「关掉后把焦点还给正文」用。
     val currentNoteBarOpen by rememberUpdatedState(selectionMenuVisible || editingAnnotation != null || textEditOpen)
+    // 脚注弹窗开着时：手势层在起手处就跳过（由浮层接管），滚轮不翻页。
+    val currentFootnotePopup by rememberUpdatedState(footnotePopup)
     LaunchedEffect(openPos, barsVisible, keysEnabled) {
         if (keysEnabled) focusRequester.requestFocus()
     }
@@ -3294,6 +3333,8 @@ fun ReaderScreen(
                         if (event.type != PointerEventType.Scroll) continue
                         val change = event.changes.firstOrNull() ?: continue
                         if (change.isConsumed) continue
+                        // 脚注弹窗开着：滚轮只留给弹窗卡片的内部滚动，不翻下面的页。
+                        if (currentFootnotePopup != null) continue
                         if (currentNoteBarOpen) {
                             // 指针压在卡片上：让给卡片自己（卡片里的滚动区 / 输入框）。
                             if (change.position.y >= sheetTopPxState) continue
@@ -3342,6 +3383,9 @@ fun ReaderScreen(
             .pointerInput(touchSlop) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    // 脚注弹窗开着：正文手势整轮不看（点外部关闭、卡片内滚动/点按都由浮层自己接住），
+                    // 免得长按计时/拖动在弹窗底下起选区或翻页。
+                    if (currentFootnotePopup != null) return@awaitEachGesture
                     // 开书等待画面期间整手势吞掉：此刻 openPos 还是 null，切栏/翻页若拿
                     // fallbackPos 抢跑，书没开完就把阅读面画到动画上（真机：点了一下动画、
                     // 阅读器 UI 叠出来）。落位后 openPos 非 null，手势自然恢复。
@@ -4130,6 +4174,10 @@ fun ReaderScreen(
     ) {
         val pxWidth = with(LocalDensity.current) { maxWidth.toPx() }
         val pxHeight = with(LocalDensity.current) { maxHeight.toPx() }
+        // 弹窗在外层 BoxWithConstraints 之后的内层 Box 里用；内层 BoxScope 会遮住
+        // BoxWithConstraintsScope 的隐式接收者，先把尺寸抄成局部值。
+        val popupMaxWidth = maxWidth
+        val popupMaxHeight = maxHeight
         // 结算时长按宽度放大（见 FlipController.settleScale）：程序化翻页拿不到手势 pageW。
         androidx.compose.runtime.SideEffect { ctl.pageWidthPx.floatValue = pxWidth }
         val bookmarkPullMaxPx = pxHeight * BookmarkPullMaxFraction
@@ -4202,6 +4250,13 @@ fun ReaderScreen(
                 .focusRequester(focusRequester)
                 .focusTarget()
                 .onPreviewKeyEvent { event ->
+                    // 脚注弹窗优先：Esc 关闭；其余按键也一并吞掉，不让底下翻页/切栏。
+                    if (currentFootnotePopup != null) {
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                            footnotePopup = null
+                        }
+                        return@onPreviewKeyEvent true
+                    }
                     if (!currentKeysEnabled || currentNoteBarOpen) return@onPreviewKeyEvent false
                     if (!barsVisible || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val count = barControls.size
@@ -4227,6 +4282,7 @@ fun ReaderScreen(
                     }
                 }
                 .onKeyEvent { event ->
+                    if (currentFootnotePopup != null) return@onKeyEvent false
                     if (!currentKeysEnabled) return@onKeyEvent false
                     if (currentNoteBarOpen) return@onKeyEvent false
                     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -5328,6 +5384,24 @@ fun ReaderScreen(
                 bgColor = Color(profile.bgColor),
                 inkColor = Color(profile.fgColor),
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // 脚注弹窗：盖在所有阅读面层之上（含上下栏 / 卡片 / 跳转遮罩），只显示注文，
+        // 背景与字色跟当前阅读外观（profile.bgColor/fgColor），字号跟正文。
+        footnotePopup?.let { popup ->
+            val textSizeSp = with(LocalDensity.current) { profile.bodyPx.toSp() }
+            val lineSizeSp = with(LocalDensity.current) {
+                (profile.bodyPx * (profile.lineSpacing?.takeIf { it > 0.5f } ?: 1.5f)).toSp()
+            }
+            FootnotePopup(
+                state = popup,
+                bgColor = Color(profile.bgColor),
+                fgColor = Color(profile.fgColor),
+                textStyle = TextStyle(fontSize = textSizeSp, lineHeight = lineSizeSp),
+                maxWidth = popupMaxWidth,
+                maxHeight = popupMaxHeight,
+                onDismiss = { if (footnotePopup === popup) footnotePopup = null },
             )
         }
 

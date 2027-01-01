@@ -55,4 +55,22 @@ class P4cLinkRangesTest {
         val block = p(text("看"), link("ch2.html#s", text("这里")), text("和"), link("#t", text("那儿")), text("结"))
         assertEquals(LinkRanges.ofLeaf(block), styled(block))
     }
+
+    @Test
+    fun `anchor ranges keep the owning a element`() {
+        val a = link("ch2.html#fn1", text("注"))
+        val block = p(text("前"), a)
+        val ranges = LinkRanges.ofLeafStyledWithAnchors(
+            block,
+            wsOf = { WhiteSpace.NORMAL },
+            isExcluded = { false },
+            isBlock = { false },
+            leafWs = WhiteSpace.NORMAL,
+        )
+        assertEquals(1, ranges.size)
+        assertEquals(1, ranges[0].start)
+        assertEquals(2, ranges[0].endExclusive)
+        assertEquals("ch2.html#fn1", ranges[0].href)
+        assertEquals(a, ranges[0].anchor)
+    }
 }

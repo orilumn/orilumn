@@ -207,7 +207,7 @@ class ChapterUnit(
     /** Tap-driven link ranges per block (`linkTargetAt`): ranges depend only on params (fresh
      *  cascade), the tap only selects the block. Keyed by [linkRangeKey]; cleared on
      *  [invalidateLayout]. */
-    val linkRangeCache = HashMap<Int, List<orilumn.reader.engine.layout.LinkRange>>()
+    val linkRangeCache = HashMap<Int, List<orilumn.reader.engine.layout.LinkAnchorRange>>()
     var linkRangeKey: Long? = null
 
     data class PageProduct(

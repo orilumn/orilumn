@@ -5176,13 +5176,22 @@ class LightPrepare(
      * the tap hit-test's offsets and these ranges can never drift. Empty for
      * replaceable/table leaves (they own no shaped text).
      */
-    fun linkRangesAt(blockIdx: Int): List<orilumn.reader.engine.layout.LinkRange> {
+    fun linkRangesAt(blockIdx: Int): List<orilumn.reader.engine.layout.LinkRange> =
+        linkAnchorRangesAt(blockIdx).map {
+            orilumn.reader.engine.layout.LinkRange(it.start, it.endExclusive, it.href)
+        }
+
+    /**
+     * Same styled link ranges as [linkRangesAt], with the owning `<a href>` markup node
+     * attached so footnote classification can inspect the anchor's semantic attributes.
+     */
+    fun linkAnchorRangesAt(blockIdx: Int): List<orilumn.reader.engine.layout.LinkAnchorRange> {
         if (totalBlocks <= 0) return emptyList()
         val el = markupLeaves[blockIdx.coerceIn(0, totalBlocks - 1)]
         if (orilumn.reader.engine.laying.NormalFlowLayout.isReplaceable(el) || el.tag == "table") return emptyList()
         val classify = lightClassify()
         val root = anonymousRunSourceAt(blockIdx) ?: el
-        return orilumn.reader.engine.layout.LinkRanges.ofLeafStyled(
+        return orilumn.reader.engine.layout.LinkRanges.ofLeafStyledWithAnchors(
             root,
             wsOf = { resolveStyle(it).whiteSpace },
             isExcluded = { hidden.isHidden(it) },

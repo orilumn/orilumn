@@ -5,6 +5,7 @@ import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.TocItem
 import orilumn.reader.data.revision.TextRevision
+import orilumn.reader.engine.FootnoteContent
 import orilumn.reader.engine.LinkTarget
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
@@ -440,6 +441,13 @@ interface ReaderHost {
      * 站外链接不经宿主，由阅读面交系统打开。
      */
     suspend fun openLink(target: LinkTarget.InBook): ReaderPos? = null
+
+    /**
+     * 脚注弹窗：章内 [charOffset] 点中的书内链接若是脚注/尾注引用，返回注文内容；
+     * 普通链接、外链或无法抽取时回 null（阅读面继续走 [linkTargetAt] / [openLink] 原路径）。
+     * 默认 null = 宿主尚未实现。
+     */
+    suspend fun footnoteAt(chapter: Int, charOffset: Int): FootnoteContent? = null
 
     /**
      * 当前页可视窗口的 `<img>` 插图几何（章节绝对 Y，与 pageLines 同一切片）。

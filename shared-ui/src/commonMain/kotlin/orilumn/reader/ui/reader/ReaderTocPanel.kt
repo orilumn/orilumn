@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import orilumn.reader.data.epub.TocItem
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
 
 /**
@@ -214,8 +215,8 @@ fun ReaderTocBody(
                         )
                     }
                 }
-                // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
-                PanelScrollbar(
+                // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [OverlayScrollbar]）。
+                OverlayScrollbar(
                     listState = listState,
                     itemCount = visibleRows.size,
                     color = p.text.copy(alpha = 0.30f),

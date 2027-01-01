@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -117,6 +118,7 @@ import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FileManagerScreen
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.reader.BackChip
@@ -1106,79 +1108,103 @@ fun ShelfScreen(
                     }
                 } else {
                     when (view) {
-                        ShelfView.Grid -> LazyVerticalGrid(
-                            // 列数跟着可用宽度增减；封面本身固定为档位换算出的宽度，窗口缩放不会改它。
-                            // 最小列宽就是封面宽，封面之间的间距下限由 horizontalArrangement 决定，
-                            // 沿用旧平板 4 列时的 16dp，不再把间距重复算进 minSize 撑出大空隙。
-                            columns = GridCells.Adaptive(minSize = coverWidth),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            items(books, key = { it.id }) { book ->
-                                val sel = book.id in selected
-                                val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
-                                val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
-                                    shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
-                                } else {
-                                    Modifier
-                                }
-                                BookCoverGridItem(
-                                    book = book,
-                                    selected = sel,
-                                    editMode = editMode,
-                                    enabled = shelfInteractive,
-                                    coverWidth = coverWidth,
-                                    coverCache = coverCache,
-                                    loadCover = host::loadCover,
-                                    dragModifier = dragModifier,
-                                    onClick = {
-                                        if (editMode) {
-                                            selected = if (sel) selected - book.id else selected + book.id
+                        ShelfView.Grid -> {
+                            val gridState = rememberLazyGridState()
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyVerticalGrid(
+                                    // 列数跟着可用宽度增减；封面本身固定为档位换算出的宽度，窗口缩放不会改它。
+                                    // 最小列宽就是封面宽，封面之间的间距下限由 horizontalArrangement 决定，
+                                    // 沿用旧平板 4 列时的 16dp，不再把间距重复算进 minSize 撑出大空隙。
+                                    state = gridState,
+                                    columns = GridCells.Adaptive(minSize = coverWidth),
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                ) {
+                                    items(books, key = { it.id }) { book ->
+                                        val sel = book.id in selected
+                                        val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
+                                        val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
+                                            shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
                                         } else {
-                                            // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
-                                            host.openBook(book)
+                                            Modifier
                                         }
-                                    },
-                                    onLongClick = {
-                                        selected = selected + book.id
-                                    },
+                                        BookCoverGridItem(
+                                            book = book,
+                                            selected = sel,
+                                            editMode = editMode,
+                                            enabled = shelfInteractive,
+                                            coverWidth = coverWidth,
+                                            coverCache = coverCache,
+                                            loadCover = host::loadCover,
+                                            dragModifier = dragModifier,
+                                            onClick = {
+                                                if (editMode) {
+                                                    selected = if (sel) selected - book.id else selected + book.id
+                                                } else {
+                                                    // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
+                                                    host.openBook(book)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                selected = selected + book.id
+                                            },
+                                        )
+                                    }
+                                }
+                                OverlayScrollbar(
+                                    gridState = gridState,
+                                    itemCount = books.size,
+                                    color = p.panelFg.copy(alpha = 0.30f),
+                                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
                                 )
                             }
                         }
-                        ShelfView.CoverList -> LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(books, key = { it.id }) { book ->
-                                val sel = book.id in selected
-                                val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
-                                val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
-                                    shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
-                                } else {
-                                    Modifier
-                                }
-                                CoverListRow(
-                                    book = book,
-                                    selected = sel,
-                                    editMode = editMode,
-                                    enabled = shelfInteractive,
-                                    coverCache = coverCache,
-                                    loadCover = host::loadCover,
-                                    dragModifier = dragModifier,
-                                    onClick = {
-                                        if (editMode) {
-                                            selected = if (sel) selected - book.id else selected + book.id
+                        ShelfView.CoverList -> {
+                            val listState = rememberLazyListState()
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    items(books, key = { it.id }) { book ->
+                                        val sel = book.id in selected
+                                        val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
+                                        val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
+                                            shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
                                         } else {
-                                            // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
-                                            host.openBook(book)
+                                            Modifier
                                         }
-                                    },
-                                    onLongClick = {
-                                        selected = selected + book.id
-                                    },
+                                        CoverListRow(
+                                            book = book,
+                                            selected = sel,
+                                            editMode = editMode,
+                                            enabled = shelfInteractive,
+                                            coverCache = coverCache,
+                                            loadCover = host::loadCover,
+                                            dragModifier = dragModifier,
+                                            onClick = {
+                                                if (editMode) {
+                                                    selected = if (sel) selected - book.id else selected + book.id
+                                                } else {
+                                                    // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
+                                                    host.openBook(book)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                selected = selected + book.id
+                                            },
+                                        )
+                                    }
+                                }
+                                OverlayScrollbar(
+                                    listState = listState,
+                                    itemCount = books.size,
+                                    color = p.panelFg.copy(alpha = 0.30f),
+                                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
                                 )
                             }
                         }

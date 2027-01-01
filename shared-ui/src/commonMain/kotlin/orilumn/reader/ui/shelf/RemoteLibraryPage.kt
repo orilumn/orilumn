@@ -88,6 +88,7 @@ import orilumn.reader.data.opds.acquisitionLinks
 import orilumn.reader.data.opds.authorText
 import orilumn.reader.data.opds.availableFormats
 import orilumn.reader.data.opds.buildSearchUrl
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.data.opds.coverHref
 import orilumn.reader.data.opds.epubAcquisition
 import orilumn.reader.data.opds.nextHref
@@ -760,121 +761,141 @@ private fun SourceList(
         return
     }
     if (view == ShelfView.Grid) {
-        // 与书架网格、目录网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽。
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = coverWidth),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            items(sources, key = { it.id }) { source ->
-                SourceGridItem(
-                    source = source,
-                    selected = source.id in selectedSourceIds,
-                    enabled = enabled,
-                    logo = logoOf(source),
-                    tileWidth = coverWidth,
-                    onClick = {
-                        if (selectedSourceIds.isNotEmpty()) onToggleSelect(source.id) else onOpen(source)
-                    },
-                    onLongClick = { onLongPressSelect(source.id) },
-                    onEdit = { onEdit(source) },
-                    p = p,
-                )
+        val gridState = remember { LazyGridState() }
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 与书架网格、目录网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽。
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Adaptive(minSize = coverWidth),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                items(sources, key = { it.id }) { source ->
+                    SourceGridItem(
+                        source = source,
+                        selected = source.id in selectedSourceIds,
+                        enabled = enabled,
+                        logo = logoOf(source),
+                        tileWidth = coverWidth,
+                        onClick = {
+                            if (selectedSourceIds.isNotEmpty()) onToggleSelect(source.id) else onOpen(source)
+                        },
+                        onLongClick = { onLongPressSelect(source.id) },
+                        onEdit = { onEdit(source) },
+                        p = p,
+                    )
+                }
             }
+            OverlayScrollbar(
+                gridState = gridState,
+                itemCount = sources.size,
+                color = p.panelFg.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
         }
     } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(sources, key = { it.id }) { source ->
-                val sel = source.id in selectedSourceIds
-                val selecting = selectedSourceIds.isNotEmpty()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            if (sel) p.pressed else p.panelCardBg,
-                            RoundedCornerShape(10.dp),
-                        )
-                        .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
-                        // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
-                        .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
-                        .combinedClickable(
-                            enabled = enabled,
-                            onClick = {
-                                if (selecting) onToggleSelect(source.id) else onOpen(source)
-                            },
-                            onLongClick = { onLongPressSelect(source.id) },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 有 logo 时行首加小图标；没有就保持原样（书库名本身就是行首文字）。
-                        val logo = logoOf(source)
-                        if (logo != null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(p.panelCardBg)
-                                    .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(
-                                    bitmap = logo,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Inside,
-                                    modifier = Modifier.fillMaxSize().padding(4.dp),
-                                )
+        val listState = remember { LazyListState() }
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(sources, key = { it.id }) { source ->
+                    val sel = source.id in selectedSourceIds
+                    val selecting = selectedSourceIds.isNotEmpty()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                if (sel) p.pressed else p.panelCardBg,
+                                RoundedCornerShape(10.dp),
+                            )
+                            .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
+                            // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
+                            .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
+                            .combinedClickable(
+                                enabled = enabled,
+                                onClick = {
+                                    if (selecting) onToggleSelect(source.id) else onOpen(source)
+                                },
+                                onLongClick = { onLongPressSelect(source.id) },
+                            )
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 有 logo 时行首加小图标；没有就保持原样（书库名本身就是行首文字）。
+                            val logo = logoOf(source)
+                            if (logo != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(p.panelCardBg)
+                                        .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = logo,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Inside,
+                                        modifier = Modifier.fillMaxSize().padding(4.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
                             }
-                            Spacer(Modifier.width(10.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = source.name,
-                                color = p.barFg,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = source.baseUrl,
-                                color = p.panelMuted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!source.username.isNullOrBlank()) {
-                                Spacer(Modifier.height(2.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "已设置登录账号",
+                                    text = source.name,
+                                    color = p.barFg,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = source.baseUrl,
                                     color = p.panelMuted,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!source.username.isNullOrBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "已设置登录账号",
+                                        color = p.panelMuted,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
+                            if (!selecting) {
+                                Text(
+                                    text = "编辑",
+                                    color = p.accent,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = enabled) { onEdit(source) }
+                                        .padding(horizontal = 7.dp, vertical = 6.dp),
                                 )
                             }
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
-                        if (!selecting) {
-                            Text(
-                                text = "编辑",
-                                color = p.accent,
-                                fontSize = 13.sp,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable(enabled = enabled) { onEdit(source) }
-                                    .padding(horizontal = 7.dp, vertical = 6.dp),
-                            )
                         }
                     }
                 }
             }
+            OverlayScrollbar(
+                listState = listState,
+                itemCount = sources.size,
+                color = p.panelFg.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
         }
     }
 }
@@ -1150,6 +1171,21 @@ private fun FeedBrowser(
                                 )
                             }
                         }
+                    }
+                    if (state.feed.isSingleCharIndex || effectiveView == ShelfView.Grid) {
+                        OverlayScrollbar(
+                            gridState = gridState,
+                            itemCount = entries.size,
+                            color = p.panelFg.copy(alpha = 0.30f),
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                        )
+                    } else {
+                        OverlayScrollbar(
+                            listState = listState,
+                            itemCount = entries.size,
+                            color = p.panelFg.copy(alpha = 0.30f),
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                        )
                     }
                 }
             }

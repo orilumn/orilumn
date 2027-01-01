@@ -61,6 +61,7 @@ import orilumn.reader.engine.skia.ANNOTATION_UNDERLINE_THICKNESS_EM
 import orilumn.reader.engine.skia.DecorKind
 import orilumn.reader.engine.skia.DecorStroke
 import orilumn.reader.engine.skia.decorWaveGeometry
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
 
 /**
@@ -312,8 +313,8 @@ fun ReaderAnnotationPanel(
                     }
                 }
             }
-            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
-            PanelScrollbar(
+            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [OverlayScrollbar]）。
+            OverlayScrollbar(
                 listState = listState,
                 itemCount = shownRows.size,
                 color = p.text.copy(alpha = 0.30f),

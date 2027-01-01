@@ -42,6 +42,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
 
 /** 书签面板键盘焦点：添加书签按钮位于列表行号之外，用 -1 表示。 */
@@ -332,8 +333,8 @@ fun ReaderBookmarkPanel(
                     }
                 }
             }
-            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
-            PanelScrollbar(
+            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [OverlayScrollbar]）。
+            OverlayScrollbar(
                 listState = listState,
                 itemCount = all.size,
                 color = p.text.copy(alpha = 0.30f),

@@ -42,6 +42,7 @@ import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.revision.CharDiff
 import orilumn.reader.engine.revision.ReviewOverlay
 import orilumn.reader.engine.revision.RevisionBlocks
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
 
 /**
@@ -306,8 +307,8 @@ fun ReaderRevisionPanel(
                     }
                 }
             }
-            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
-            PanelScrollbar(
+            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [OverlayScrollbar]）。
+            OverlayScrollbar(
                 listState = listState,
                 itemCount = shownRows.size,
                 color = p.text.copy(alpha = 0.30f),

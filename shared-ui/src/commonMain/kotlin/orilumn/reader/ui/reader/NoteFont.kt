@@ -1,10 +1,77 @@
 package orilumn.reader.ui.reader
 
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import orilumn.reader.data.font.FontEntry
+import orilumn.reader.data.font.SubfamilyMetric
 import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.engine.css.ReaderStylesheets
 import orilumn.reader.engine.text.FontSlots
 import orilumn.reader.engine.text.TypographicProfile
+import kotlin.math.abs
+
+/**
+ * 批注字体解析（渲染层·平台缝）：字族名（+ 导入字体的私有文件路径 + 字重）→ Compose 可用的 [FontFamily]。
+ *
+ * 用于批注浮窗等以 Compose 文本绘制的界面；页上旁注走自研引擎（[noteFontStackOf]），
+ * 两边取同一套设置字段，导入字体也按同一份字体清单解析。
+ *
+ * @param family 字族名（系统族或导入族的族名）
+ * @param filePath 导入字体的私有文件路径；系统族传 `null`
+ * @param weight 读者在字重页选的那一档（100..900）；`null` = 跟随字族自身默认。
+ * @return `null` = 解析失败（调用方回退界面默认字体：批注照样能读，不因缺字丢内容）
+ */
+internal expect fun composeFontFamily(family: String, filePath: String?, weight: Int?): FontFamily?
+
+/**
+ * 设置里的批注字体 → 直接交给 Compose `Text` 的字体。
+ *
+ * **空串 = 采用正文字体**（读者没给批注单独挑字）：按正文当前的可见字形解析——
+ * 1. 正文槽挑过族 → 用那一族（含字重）；
+ * 2. 没挑过 → 排版主题给正文声明的通用族（现代 = 无衬线、传统 = 衬线）；
+ *    读者在「衬线 / 无衬线（全局）」里挑过族时，与正文同一条通用族替换通道换族；
+ * 3. 「原书设置」→ `null`：正文由书的 CSS 决定，沿用基础样式（平台默认字体）。
+ */
+internal fun noteFontFamilyOf(
+    settings: ReaderSettings,
+    profile: TypographicProfile,
+    entries: List<FontEntry>,
+): FontFamily? {
+    if (settings.noteFont.isNotBlank()) {
+        return familyOf(settings.noteFont, settings.noteFontWeight, entries)
+    }
+    if (profile.fontBody.isNotBlank()) {
+        return familyOf(profile.fontBody, bodyWeightOf(profile), entries)
+    }
+    val generic = ReaderStylesheets.themeBodyFamily(profile.layoutTheme) ?: return null
+    val alias = profile.genericFontAliases[generic]
+    if (alias != null) {
+        familyOf(alias, THEME_BODY_WEIGHT, entries)?.let { return it }
+    }
+    return genericFamilyOf(generic)
+}
+
+/** 具体族名 → Compose 字体：导入族按文件路径、系统族按族名，字重一起带去做字形面匹配。 */
+private fun familyOf(family: String, weight: Int?, entries: List<FontEntry>): FontFamily? {
+    val w = weight?.takeIf { it in 100..900 }
+    val imported = entries.filterIsInstance<FontEntry.Imported>()
+        .filter { it.family == family && !SubfamilyMetric.italic(it.face.subfamily) }
+    val chosen = if (w == null) {
+        imported.firstOrNull()
+    } else {
+        imported.minByOrNull { abs(SubfamilyMetric.weight(it.face.subfamily) - w) }
+    } ?: entries.firstOrNull { it.family == family }
+    val path = (chosen as? FontEntry.Imported)?.face?.path
+    return composeFontFamily(family, path, w)
+}
+
+/** CSS 通用族关键字 → Compose 的通用族（平台候选链）；不认识的返回 `null`（不覆盖）。 */
+private fun genericFamilyOf(generic: String): FontFamily? = when (generic) {
+    "serif" -> FontFamily.Serif
+    "sans-serif" -> FontFamily.SansSerif
+    "monospace" -> FontFamily.Monospace
+    else -> null
+}
 
 /**
  * 批注字族栈（作者顺序，通用关键字原样保留由引擎展开）；空 = 不覆盖，用平台默认。

@@ -554,6 +554,43 @@ class BoxChapterLayouter(
         prepare
     }
 
+    /**
+     * 折叠批注浮窗的段落度量：按当前章结构定位批注锚点叶，并在当前 profile 的同一套级联下取它的
+     * 已解析字号 / 行高倍率 / 首行缩进 / 段前距（与 `buildNoteInjections` 给嵌入批注的 `base`
+     * 同源，方案 §8.5）。
+     *
+     * [renderedAnchor] 是渲染空间锚点（`noteAnchorOf` 的产物），与 `resolveNoteAnchors` 同尺；
+     * 结构未就绪或锚点落在表格行叶（首版不嵌入）时返回 null。
+     */
+    fun noteAnchorMetrics(
+        cssBundle: CssBundle?,
+        profile: TypographicProfile,
+        contentW: Int,
+        structure: ChapterStructureCache,
+        contentH: Int,
+        renderedAnchor: Int,
+    ): NoteAnchorMetrics? = structure.lock.withLock {
+        val leaves = structure.leaves
+        val starts = structure.globalCharStarts
+        if (leaves.isEmpty() || starts.size != leaves.size) return@withLock null
+        val idx = noteAnchorLeafIndex(leaves, starts, renderedAnchor)
+        if (idx < 0) return@withLock null
+        val leaf = leaves[idx]
+        if (isTableRowLeaf(leaf)) return@withLock null
+        val sheets = structure.parsedAuthorSheets ?: parseAuthorSheets(
+            cssBundle,
+            orilumn.reader.engine.css.CssViewport(contentW.coerceAtLeast(1), contentH.coerceAtLeast(1)),
+        ).also { structure.parsedAuthorSheets = it }
+        val engine = styleComputerFor(cssBundle, profile, sheets)
+        val base = engine.resolve(leaf, HashMap())
+        NoteAnchorMetrics(
+            fontSizePx = base.fontSizePx,
+            lineHeightRatio = base.lineHeightRatio,
+            textIndentPx = base.textIndentPx,
+            marginTopPx = base.margin.top,
+        )
+    }
+
     /** Parses the chapter's author CSS once into [StyleSheet]s (cached in [ChapterStructureCache]).
      *  P2: `@media` 按视口求值（排版点仅知版心宽，高度恒未知→高度查询丢弃，重轻两路同值）。
      *  同文本同视口全书只解一次（`sheetCache`，layouter 与 book 同寿，无 stale）：实测一书 1115 份

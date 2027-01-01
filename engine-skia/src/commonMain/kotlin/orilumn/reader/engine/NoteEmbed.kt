@@ -165,25 +165,37 @@ fun resolveNoteAnchors(
         .sortedWith(compareBy({ it.second }, { it.first.charStart }, { it.first.key }))
     val out = ArrayList<ResolvedNote>(ordered.size)
     for ((spec, anchor) in ordered) {
-        var idx = leafIndexAt(renderedStarts, anchor)
+        val idx = noteAnchorLeafIndex(leaves, renderedStarts, anchor)
         if (idx < 0) continue
-        var local = (anchor - renderedStarts[idx]).toInt().coerceAtLeast(0)
-        // 锚点正好压在叶首：被标注的原文在**前一叶**的末尾（修订在这一处拆了段 / 补了换行时
-        // 最常见）。批注挂在原文后面，落在前一叶尾才和原文同一行；留在后一叶就是下一行 /
-        // 下一段的开头（读者报「批注跑到下一行」）。前一叶没有字（图片 / 空叶）或两张叶里有
-        // 表格行时仍留在后一叶：前者无处可挂，后者首版不嵌入（方案 §10）。
-        if (local == 0 && idx > 0 && !isTableRowLeaf(leaves[idx])) {
-            val prevLen = (renderedStarts[idx] - renderedStarts[idx - 1]).toInt()
-            if (prevLen > 0 && !isTableRowLeaf(leaves[idx - 1])) {
-                idx -= 1
-                local = prevLen
-            }
-        }
+        val local = (anchor - renderedStarts[idx]).toInt().coerceAtLeast(0)
         // 表格行叶首版不支持（方案 §10）：行字符流由格内块拼出，注入点不同。
         if (isTableRowLeaf(leaves[idx])) continue
         out.add(ResolvedNote(leaves[idx], local, spec.text, spec.style, spec.key))
     }
     return out
+}
+
+/**
+ * 批注锚点落在哪张叶（[renderedStarts] 为渲染空间叶起点）。
+ *
+ * 锚点正好压在叶首时挂到前一叶叶尾：被标注的原文在**前一叶**的末尾（修订在这一处拆了段 /
+ * 补了换行时最常见）。批注挂在原文后面，落在前一叶尾才和原文同一行；留在后一叶就是下一行 /
+ * 下一段的开头（读者报「批注跑到下一行」）。前一叶没有字（图片 / 空叶）或两张叶里有表格行时
+ * 仍留在后一叶：前者无处可挂，后者首版不嵌入（方案 §10）。越界回 -1。
+ */
+internal fun noteAnchorLeafIndex(
+    leaves: List<MarkupElement>,
+    renderedStarts: LongArray,
+    anchor: Int,
+): Int {
+    if (leaves.isEmpty() || renderedStarts.size != leaves.size) return -1
+    var idx = leafIndexAt(renderedStarts, anchor)
+    if (idx < 0) return -1
+    if (anchor.toLong() == renderedStarts[idx] && idx > 0 && !isTableRowLeaf(leaves[idx])) {
+        val prevLen = (renderedStarts[idx] - renderedStarts[idx - 1]).toInt()
+        if (prevLen > 0 && !isTableRowLeaf(leaves[idx - 1])) idx -= 1
+    }
+    return idx
 }
 
 /** 叶是否落在表格行内（`tr` 自身或其祖先）：这类叶的文本是格内块拼接，首版不注入。 */
@@ -241,6 +253,20 @@ private fun leafIndexAt(starts: LongArray, offset: Int): Int {
     }
     return if (starts[lo] <= offset) lo else -1
 }
+
+/**
+ * 批注锚点叶的**已解析排版度量**（折叠批注浮窗与嵌入多行批注的段落口径共用，方案 §8.5）。
+ *
+ * 取的是当前这次排版级联下锚点叶的生效值（`noteComputedStyle` 的 `base` 同源）：
+ * 字号 / 首行缩进 / 段前距为 px，[lineHeightRatio] 为相对倍率。浮窗按批注字号比例换算：
+ * 缩进与段距乘 `批注字号 ÷ fontSizePx`，纯批注行高 = `round(批注字号 × lineHeightRatio)`。
+ */
+data class NoteAnchorMetrics(
+    val fontSizePx: Float,
+    val lineHeightRatio: Float,
+    val textIndentPx: Float,
+    val marginTopPx: Float,
+)
 
 /**
  * 把批注样式落成一个**独立的**计算样式（方案 §8）。

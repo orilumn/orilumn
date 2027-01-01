@@ -497,6 +497,7 @@ class ReaderActivity : ComponentActivity() {
                 ReaderScreen(
                     host = snapshot,
                     settings = effective,
+                    fontEntries = fontEntries,
                     statusBarInset = with(LocalDensity.current) { (statusInsetTopPx.intValue / density).dp },
                     // 底栏让位：工具栏可见时导航栏也显示，阅读页 edge-to-edge，不抬上去就被盖住。
                     navigationBarInset = with(LocalDensity.current) {

@@ -68,6 +68,7 @@ import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.annotation.AnnotationLineStyle
 import orilumn.reader.data.correction.CorrectionCandidate
 import orilumn.reader.data.correction.CorrectionRules
+import orilumn.reader.data.font.FontEntry
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.engine.LinkTarget
@@ -275,6 +276,13 @@ fun ReaderScreen(
      * 右上角图案随即出现 / 消失。只影响当前页图案，不重排、不重读正文。
      */
     bookmarksEpoch: Int = 0,
+    /**
+     * 统一字体列表（系统 + 导入）：只用来把「批注字体」的字族名解析成可绘制的字形。
+     *
+     * 批注浮窗用 Compose 文本绘制，需要按字体清单拿到导入字体文件；页上旁注仍走自研引擎。
+     * 缺省空表 = 导入族解析不到，退回系统默认字体。
+     */
+    fontEntries: List<FontEntry> = emptyList(),
 ) {
     val density = LocalDensity.current.density
     // 卡片收起时主动让输入框失焦（D-30）：不主动收，键盘会等卡片卸载才开始降，
@@ -303,6 +311,13 @@ fun ReaderScreen(
     // 旁注字体是**异步**装进池的（读者换字体 → 壳读文件装池 → 这里收到新代次），
     // 所以这个读数必须在组合里，不能只靠 `noteTextSpec` 判变化。
     val noteFontEpoch = NoteFontPool.epoch
+    // 批注浮窗走 Compose 文本：按笔记页的批注字体设置解析可绘制字族与字重（导入字体按清单路径）。
+    val noteFontFamily = remember(profile, settings.noteFont, settings.noteFontWeight, fontEntries) {
+        noteFontFamilyOf(settings, profile, fontEntries)
+    }
+    val noteFontWeight = remember(profile, settings.noteFont, settings.noteFontWeight) {
+        noteFontWeightOf(settings, profile)
+    }
     val selectionHandleRadiusPx = SELECTION_HANDLE_RADIUS_DP * density
     val selectionHandleHitPx = SELECTION_HANDLE_HIT_RADIUS_DP * density
     // 单指垂直亮度手势的左右边缘宽度（px）：固定 150dp，不再按 1/3 屏宽算。
@@ -413,8 +428,8 @@ fun ReaderScreen(
     val selection = remember(currentHost) { TextSelectionState() }
     // 选区浮动菜单是否显示：长按/拖手柄期间收起，抬手后才出现；点正文或翻页即消失。
     var selectionMenuVisible by remember { mutableStateOf(false) }
-    // 脚注弹窗（用户层浮层）：点脚注标记后显示注文，不离开当前页；点外部 / Esc 关闭。
-    var footnotePopup by remember(currentHost) { mutableStateOf<FootnotePopupState?>(null) }
+    // 阅读浮窗（用户层浮层）：脚注注文与折叠批注共用；点外部 / Esc 关闭。
+    var readerPopup by remember(currentHost) { mutableStateOf<ReaderPopupState?>(null) }
     val footnoteLookup = remember(currentHost) { JobSlot() }
     // 移动端放大镜的手指位置（null = 不显示）。桌面鼠标不显示（D-10）。
     var magnifierFinger by remember { mutableStateOf<Offset?>(null) }
@@ -759,7 +774,7 @@ fun ReaderScreen(
     // 但跨页自动翻页可能在抬手瞬间仍在飞行：抬手已把菜单置 true，此时不能再无条件抹掉，
     // 否则「拖到页边松手」永远看不到菜单。无选区时照旧收起。
     LaunchedEffect(openPos) {
-        footnotePopup = null
+        readerPopup = null
         footnoteLookup.job?.cancel()
         if (!selection.hasSelection) selectionMenuVisible = false
         // 翻页后编辑菜单不跟到新页；它锚定的是旧页上的那条记录。
@@ -1627,6 +1642,33 @@ fun ReaderScreen(
     }
 
     /**
+     * 打开折叠批注的阅读浮窗：点小图标与折叠态点原文选区共用同一套内容、按钮与锚点叶度量。
+     * [lineTop]/[lineBottom] 是要避让的正文行屏幕边界，浮窗放在该行下方或上方。
+     */
+    fun openNotePopup(
+        target: Annotation,
+        text: String,
+        anchorX: Float,
+        lineTop: Float,
+        lineBottom: Float,
+    ) {
+        val shown = text.trim()
+        if (shown.isEmpty()) return
+        // 锚点叶已解析的缩进 / 行高 / 段距：与嵌入多行批注取同一份级联值。
+        val anchorMetrics = runCatching {
+            currentHost.noteAnchorMetrics(target.chapter, target.charStart, target.charEnd)
+        }.getOrNull()
+        readerPopup = ReaderPopupState(
+            text = shown,
+            anchorX = anchorX,
+            lineTop = lineTop,
+            lineBottom = lineBottom,
+            noteId = target.id,
+            anchorMetrics = anchorMetrics,
+        )
+    }
+
+    /**
      * 打开一条已有标注的编辑卡片，并把选区恢复成这条记录原来的字符范围。
      *
      * 编辑卡开着时选区不消失：读者可以先拖两端手柄改范围，再按 `确定` 把范围连同样式 / 批注
@@ -1787,10 +1829,9 @@ fun ReaderScreen(
                         return@launch
                     }
                     if (note != null && note.text.isNotBlank()) {
-                        footnotePopup = FootnotePopupState(
+                        readerPopup = ReaderPopupState(
                             text = note.text,
                             anchorX = xPx,
-                            anchorY = yPx,
                             lineTop = lineBounds?.start ?: yPx,
                             lineBottom = lineBounds?.endInclusive ?: yPx,
                         )
@@ -2201,8 +2242,8 @@ fun ReaderScreen(
 
     fun onTap(xPx: Float, yPx: Float, widthPx: Float) {
         // 脚注弹窗开着时，正文点按只关弹窗（正常由浮层自己吞掉，这里是键盘/兜底入口）。
-        if (footnotePopup != null) {
-            footnotePopup = null
+        if (readerPopup != null) {
+            readerPopup = null
             return
         }
         // 动画播放期间不响应点按：会话在飞时画面正被动画独占（`slideFromPos`/
@@ -2261,11 +2302,28 @@ fun ReaderScreen(
         // 只看字符区间（与长按同一套命中），页边距上按不到任何行，自然也不会误开。
         val tappedAnnotation = openPos?.let { p ->
             if (annotationState.chapter != p.chapter) return@let null
-            charOffsetAt(p, xPx, yPx)?.let { annotationState.annotationAtOrNote(it) }
+            charOffsetAt(p, xPx, yPx)?.let { offset ->
+                annotationState.annotationAtOrNote(offset)?.let { it to offset }
+            }
         }
         if (tappedAnnotation != null) {
-            openAnnotationEdit(tappedAnnotation)
-            Logger.d("Orilumn.TAP", "tap x=${xPx.roundToInt()} y=${yPx.roundToInt()} → annotation card")
+            val (target, offset) = tappedAnnotation
+            val noteText = target.note?.trim().orEmpty()
+            if (settings.noteCollapseAll && noteText.isNotEmpty()) {
+                // 折叠批注：点原文选区与点小图标一样显示浮窗（编辑 / 删除在浮窗右上角）。
+                val lineBounds = openPos?.let { lineScreenBoundsAt(it, offset) }
+                openNotePopup(
+                    target = target,
+                    text = noteText,
+                    anchorX = xPx,
+                    lineTop = lineBounds?.start ?: yPx,
+                    lineBottom = lineBounds?.endInclusive ?: yPx,
+                )
+                Logger.d("Orilumn.TAP", "tap x=${xPx.roundToInt()} y=${yPx.roundToInt()} → note popup")
+            } else {
+                openAnnotationEdit(target)
+                Logger.d("Orilumn.TAP", "tap x=${xPx.roundToInt()} y=${yPx.roundToInt()} → annotation card")
+            }
             return
         }
         // 点按**改过的文字**直接开卡改它（审阅视图的红绿字、普通视图里改后的正文都算）。
@@ -2330,8 +2388,8 @@ fun ReaderScreen(
     // 批注输入框开着时：正文手势与键盘翻页都不响应（字打在框里，页面不许动）。
     // 输入条与菜单同开同关（D-27）：放在这里给「关掉后把焦点还给正文」用。
     val currentNoteBarOpen by rememberUpdatedState(selectionMenuVisible || editingAnnotation != null || textEditOpen)
-    // 脚注弹窗开着时：手势层在起手处就跳过（由浮层接管），滚轮不翻页。
-    val currentFootnotePopup by rememberUpdatedState(footnotePopup)
+    // 阅读浮窗开着时：手势层在起手处就跳过（由浮层接管），滚轮不翻页。
+    val currentReaderPopup by rememberUpdatedState(readerPopup)
     LaunchedEffect(openPos, barsVisible, keysEnabled) {
         if (keysEnabled) focusRequester.requestFocus()
     }
@@ -3369,7 +3427,7 @@ fun ReaderScreen(
                         val change = event.changes.firstOrNull() ?: continue
                         if (change.isConsumed) continue
                         // 脚注弹窗开着：滚轮只留给弹窗卡片的内部滚动，不翻下面的页。
-                        if (currentFootnotePopup != null) continue
+                        if (currentReaderPopup != null) continue
                         if (currentNoteBarOpen) {
                             // 指针压在卡片上：让给卡片自己（卡片里的滚动区 / 输入框）。
                             if (change.position.y >= sheetTopPxState) continue
@@ -3420,7 +3478,7 @@ fun ReaderScreen(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     // 脚注弹窗开着：正文手势整轮不看（点外部关闭、卡片内滚动/点按都由浮层自己接住），
                     // 免得长按计时/拖动在弹窗底下起选区或翻页。
-                    if (currentFootnotePopup != null) return@awaitEachGesture
+                    if (currentReaderPopup != null) return@awaitEachGesture
                     // 开书等待画面期间整手势吞掉：此刻 openPos 还是 null，切栏/翻页若拿
                     // fallbackPos 抢跑，书没开完就把阅读面画到动画上（真机：点了一下动画、
                     // 阅读器 UI 叠出来）。落位后 openPos 非 null，手势自然恢复。
@@ -4285,10 +4343,10 @@ fun ReaderScreen(
                 .focusRequester(focusRequester)
                 .focusTarget()
                 .onPreviewKeyEvent { event ->
-                    // 脚注弹窗优先：Esc 关闭；其余按键也一并吞掉，不让底下翻页/切栏。
-                    if (currentFootnotePopup != null) {
+                    // 阅读浮窗优先：Esc 关闭；其余按键也一并吞掉，不让底下翻页/切栏。
+                    if (currentReaderPopup != null) {
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                            footnotePopup = null
+                            readerPopup = null
                         }
                         return@onPreviewKeyEvent true
                     }
@@ -4317,7 +4375,7 @@ fun ReaderScreen(
                     }
                 }
                 .onKeyEvent { event ->
-                    if (currentFootnotePopup != null) return@onKeyEvent false
+                    if (currentReaderPopup != null) return@onKeyEvent false
                     if (!currentKeysEnabled) return@onKeyEvent false
                     if (currentNoteBarOpen) return@onKeyEvent false
                     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -4928,14 +4986,34 @@ fun ReaderScreen(
                     publishOnly = publishOnly,
                 )
             }
-            // 点旁注 = 打开这条标注的操作栏与输入框（有文字就带出来，可改可删）。
+            // 点旁注：文字框 = 直接打开这条标注的操作栏与输入框（有文字就带出来，可改可删）；
+            // 折叠成小图标的批注先用阅读浮窗显示批注正文（右上角带编辑 / 删除按钮），不直接弹键盘。
             // 翻页动画进行中不响应（旁注跟着页走，滑动/卷曲的页面上点一下不该弹编辑态）。
             // 选区恢复成这条标注的范围：编辑时两端手柄仍在，可以直接改范围。
-            val openNote: (Long) -> Unit = { id ->
+            val openNote: (NoteBubble) -> Unit = { bubble ->
                 val target = annotationState.annotationsFor(fromPos.chapter)
-                    ?.firstOrNull { it.id == id }
+                    ?.firstOrNull { it.id == bubble.annotationId }
                 if (target != null && !ctl.isBusy()) {
-                    openAnnotationEdit(target)
+                    if (bubble.compact) {
+                        val translateY = pageLayerTranslateY(shiftNow, bookmarkPull.value)
+                        val bubbleTop = bubble.topPx + translateY
+                        val bubbleH = if (bubble.heightPx > 0f) bubble.heightPx else bubble.widthPx * 0.64f
+                        val bubbleBottom = bubbleTop + bubbleH
+                        // 浮窗避让正文行：并上小图标实际占位，行上 / 行下都放得开才不压住原文。
+                        val lineBounds = lineScreenBoundsAt(
+                            fromPos,
+                            (target.charEnd - 1).coerceAtLeast(target.charStart),
+                        )
+                        openNotePopup(
+                            target = target,
+                            text = bubble.text,
+                            anchorX = bubble.leftPx + bubble.widthPx / 2f,
+                            lineTop = minOf(bubbleTop, lineBounds?.start ?: bubbleTop),
+                            lineBottom = maxOf(bubbleBottom, lineBounds?.endInclusive ?: bubbleBottom),
+                        )
+                    } else {
+                        openAnnotationEdit(target)
+                    }
                 }
             }
 
@@ -5422,21 +5500,64 @@ fun ReaderScreen(
             )
         }
 
-        // 脚注弹窗：盖在所有阅读面层之上（含上下栏 / 卡片 / 跳转遮罩），只显示注文，
+        // 阅读浮窗：盖在所有阅读面层之上（含上下栏 / 卡片 / 跳转遮罩），只显示注文或批注文字，
         // 背景与字色跟当前阅读外观（profile.bgColor/fgColor），字号跟正文。
-        footnotePopup?.let { popup ->
-            val textSizeSp = with(LocalDensity.current) { profile.bodyPx.toSp() }
-            val lineSizeSp = with(LocalDensity.current) {
-                (profile.bodyPx * (profile.lineSpacing?.takeIf { it > 0.5f } ?: 1.5f)).toSp()
+        // 折叠批注的浮窗右上角多出编辑（打开批注卡 + 键盘）与删除按钮。
+        readerPopup?.let { popup ->
+            val popupDensity = LocalDensity.current
+            // 批注浮窗采用笔记页定义的批注字体、字重与字号（默认 0.72 正文 × 批注字号倍率）。
+            val notePx = profile.bodyPx * NOTE_BUBBLE_FONT_RATIO * settings.noteFontScale
+            val popupNoteLayout = if (popup.noteId != null) {
+                // 段落缩进 / 段距 / 行高与嵌入多行批注同一套锚点叶换算（单行不缩进）。
+                notePopupLayoutOf(popup.text, notePx, popup.anchorMetrics)
+            } else {
+                null
             }
-            FootnotePopup(
+            val popupTextStyle = if (popupNoteLayout != null) {
+                val noteLineSp = with(popupDensity) { popupNoteLayout.lineHeightPx.toSp() }
+                TextStyle(
+                    fontSize = with(popupDensity) { notePx.toSp() },
+                    lineHeight = noteLineSp,
+                    fontFamily = noteFontFamily,
+                    fontWeight = noteFontWeight,
+                )
+            } else {
+                val textSizeSp = with(popupDensity) { profile.bodyPx.toSp() }
+                val lineSizeSp = with(popupDensity) {
+                    (profile.bodyPx * (profile.lineSpacing?.takeIf { it > 0.5f } ?: 1.5f)).toSp()
+                }
+                TextStyle(fontSize = textSizeSp, lineHeight = lineSizeSp)
+            }
+            val popupNote = popup.noteId?.let { id ->
+                openPos?.chapter?.let { ch ->
+                    annotationState.annotationsFor(ch)?.firstOrNull { it.id == id }
+                }
+            }
+            ReaderPopup(
                 state = popup,
                 bgColor = Color(profile.bgColor),
                 fgColor = Color(profile.fgColor),
-                textStyle = TextStyle(fontSize = textSizeSp, lineHeight = lineSizeSp),
+                textStyle = popupTextStyle,
                 maxWidth = popupMaxWidth,
                 maxHeight = popupMaxHeight,
-                onDismiss = { if (footnotePopup === popup) footnotePopup = null },
+                onDismiss = { if (readerPopup === popup) readerPopup = null },
+                onEditNote = if (popup.noteId != null) {
+                    {
+                        if (readerPopup === popup) readerPopup = null
+                        popupNote?.let { openAnnotationEdit(it) }
+                    }
+                } else {
+                    null
+                },
+                onDeleteNote = if (popup.noteId != null) {
+                    {
+                        if (readerPopup === popup) readerPopup = null
+                        popupNote?.let { deleteAnnotation(it) }
+                    }
+                } else {
+                    null
+                },
+                noteLayout = popupNoteLayout,
             )
         }
 

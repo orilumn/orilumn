@@ -9632,7 +9632,7 @@ internal fun rememberNoteTextSizer(spec: NoteTextSpec, poolEpoch: Long = 0L): No
 @Composable
 internal fun NoteBubbleHitAreas(
     bubbles: List<NoteBubble>,
-    onOpen: (Long) -> Unit,
+    onOpen: (NoteBubble) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (bubbles.isEmpty()) return
@@ -9652,7 +9652,7 @@ internal fun NoteBubbleHitAreas(
                             )
                         }
                         .size(with(d) { hit.toDp() })
-                        .clickable { onOpen(b.annotationId) },
+                        .clickable { onOpen(b) },
                 )
             } else {
                 val h = if (b.heightPx > 0f) b.heightPx else b.maxLines * b.fontPx * NOTE_BUBBLE_LINE_RATIO
@@ -9661,7 +9661,7 @@ internal fun NoteBubbleHitAreas(
                         .offset { IntOffset(b.leftPx.roundToInt(), b.topPx.roundToInt()) }
                         .width(with(d) { b.widthPx.toDp() })
                         .height(with(d) { h.toDp() })
-                        .clickable { onOpen(b.annotationId) },
+                        .clickable { onOpen(b) },
                 )
             }
         }

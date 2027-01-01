@@ -7,6 +7,7 @@ import orilumn.reader.data.epub.TocItem
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.FootnoteContent
 import orilumn.reader.engine.LinkTarget
+import orilumn.reader.engine.NoteAnchorMetrics
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.paging.BookPageNumber
@@ -314,6 +315,13 @@ interface ReaderHost {
      * 默认 null = 宿主没有嵌入引擎，行为与未实现前一致。
      */
     fun noteKeyAt(chapter: Int, displayOffset: Int): Long? = null
+
+    /**
+     * 折叠批注浮窗的段落度量（用户层浮窗与嵌入多行批注同口径，方案 §8.5）：
+     * 取 [start, endExclusive)（展示空间标注区间，与 [annotationsForChapter] 同尺）对应锚点叶的
+     * 已解析字号、行高倍率、首行缩进与段前距。默认 null = 宿主未实现或本章结构未就绪。
+     */
+    fun noteAnchorMetrics(chapter: Int, start: Int, endExclusive: Int): NoteAnchorMetrics? = null
 
     /**
      * 全书标注（标注清单用）：按章序、章内起点升序；读取失败返回空表。

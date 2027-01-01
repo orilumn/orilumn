@@ -1796,6 +1796,44 @@ fun backwardEntryAnchorChar(unit: ChapterUnit, markup: MarkupElement): Int =
     fun noteKeyAtDisplay(chapter: Int, display: Int): Long? =
         noteDisplayMap(chapter)?.keyAt(display)
 
+    /**
+     * 折叠批注浮窗的段落度量：按展示空间标注区间 [start, endExclusive)（与
+     * `annotationsForChapter` 同尺）回到原书锚点，再取锚点叶在当前 profile 下的已解析字号 /
+     * 行高倍率 / 首行缩进 / 段前距（与嵌入多行批注同一份级联，方案 §8.5）。宿主不支持或本章
+     * 结构未就绪时返回 null，浮窗退回默认行高。
+     */
+    fun noteAnchorMetrics(chapter: Int, start: Int, endExclusive: Int): NoteAnchorMetrics? {
+        val unit = unitAt(chapter) ?: return null
+        val markup = unit.markup ?: return null
+        val bc = layouter as? BoxChapterLayouter ?: return null
+        if (viewW <= 0 || viewH <= 0) return null
+        val contentWidth = (viewW - profile.marginLeft - profile.marginRight).coerceAtLeast(16)
+        val contentHeight = (viewH - profile.marginTop - profile.marginBottom).coerceAtLeast(16)
+        val range = originalRange(chapter, start, endExclusive)
+        val originalEnd = if (range.isEmpty()) range.first else range.last + 1
+        val renderedAnchor = noteAnchorOf(chapter, originalEnd).coerceAtLeast(0)
+        val cache = unit.structureCache
+        val hasStructure = cache.lock.withLock {
+            cache.leaves.isNotEmpty() && cache.globalCharStarts.size == cache.leaves.size
+        }
+        if (!hasStructure) {
+            // 极端降级（快照命中且结构被驱逐）：先补一次轻准备把叶表 / 起点建好。
+            val ok = runCatching {
+                bc.prepareLight(
+                    markup, unit.cssBundle, profile, contentWidth, cache, contentHeight,
+                    onStructureComputed = { h, cw, chh -> saveUnitStructure(unit, h, cw, chh) },
+                    href = chapterHrefOf(unit),
+                    notes = notesForLayout(chapter),
+                    toRendered = { noteAnchorOf(chapter, it) },
+                )
+            }.isSuccess
+            if (!ok) return null
+        }
+        return bc.noteAnchorMetrics(
+            unit.cssBundle, profile, contentWidth, cache, contentHeight, renderedAnchor,
+        )
+    }
+
     /** 原书区间 → **展示**区间（区间起点不吞掉锚在它上面的批注，末端不含锚在同一处的批注）。 */
     fun renderedRange(chapter: Int, start: Int, endExclusive: Int): IntRange {
         val rr = renderRangeOf(chapter, start, endExclusive)

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  WinMsiBundler 仍会把标准 en WXL 写进配置目录并可能选为主 WXL。
+  Culture 与 MsiInstallerStrings_zh_CN.wxl 统一为 zh-cn；完整中文串只保留在后者，
+  本文件留空，避免 light 加载同 Culture 的两份文件时出现重复 String Id。
+-->
+<WixLocalization Culture="zh-cn" xmlns="http://schemas.microsoft.com/wix/2006/localization" Codepage="936"/>

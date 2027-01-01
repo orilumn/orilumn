@@ -1,5 +1,3 @@
-import org.gradle.api.file.Directory
-import org.gradle.api.provider.Provider
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
@@ -72,7 +70,7 @@ compose.desktop {
         nativeDistributions {
             packageName = "Orilumn"
             packageVersion = providers.gradleProperty("orilumn.versionName").get()
-            description = "Orilumn"
+            description = "跨平台 EPUB 阅读器，自研排版与翻页引擎"
             vendor = "Orilumn"
             // 打包格式按当前 OS 选：Dmg 仅 macOS 合法，Deb/Rpm 仅 Linux 合法，Msi 仅 Windows 合法
             // （jpackage 对不支持的格式会直接失败，故不能无条件列全）。
@@ -104,6 +102,16 @@ compose.desktop {
                 // macOS 打包插件要求版本号 MAJOR > 0（"0.1.2" 非法），此处单独覆写；
                 // 与 Android versionName 对应，待发 1.x 后可删掉该覆写。
                 packageVersion = "3.0"
+                // 声明简体中文为应用本地化语言；CFBundleDevelopmentRegion 由打包资源 Provider
+                // 生成 Info.plist 后改为 zh_CN（Compose 固定写成 English）。
+                infoPlist {
+                    extraKeysRawXml = """
+                        <key>CFBundleLocalizations</key>
+                        <array>
+                          <string>zh_CN</string>
+                        </array>
+                    """.trimIndent()
+                }
             }
             linux {
                 iconFile.set(project.file("src/main/resources/icon.png"))
@@ -158,23 +166,40 @@ compose.desktop {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Linux DEB/RPM：给 .desktop 的 Exec 补 %F，让文件管理器把选中的 EPUB 传进来
+// 安装包资源中文化（Linux .desktop / Windows MSI / macOS DMG 与 Info.plist）
 //
-// jpackage 自带的 template.desktop 只有 `Exec=APPLICATION_LAUNCHER`（没有文件占位符），
-// 即便配了文件关联，从「打开方式」/双击启动也不会把路径交给应用。Compose 插件没有暴露
-// Linux 的 --resource-dir 覆盖开关，只把资源目录硬编码在任务私有字段 jpackageResources。
-// 这里把该字段换成自己的 Provider：插件在 prepareWorkingDir 里会先清空资源目录再调
-// jpackage，故 Provider 每次取值时把仓内的 linux/Orilumn.desktop 放回资源目录，保证清空
-// 之后、读取 --resource-dir 参数之前模板一定在位。
+// Compose 插件没有暴露 Linux/macOS/Windows 的 --resource-dir 覆盖开关，只把资源目录
+// 硬编码在任务私有字段 jpackageResources。这里把该字段换成自己的 Provider：插件在
+// prepareWorkingDir 里会先清空资源目录再调 jpackage，故 Provider 每次取值时把仓内
+// 对应平台的资源放回资源目录，保证清空之后、读取 --resource-dir 参数之前资源一定在位。
+//
+// - Linux DEB/RPM：给 .desktop 的 Exec 补 %F，让文件管理器把选中的 EPUB 传进来。
+//   jpackage 自带的 template.desktop 只有 `Exec=APPLICATION_LAUNCHER`（没有文件占位符），
+//   即便配了文件关联，从「打开方式」/双击启动也不会把路径交给应用。
+// - Windows MSI：jpackage 的 WiX 对话框文案与 WiXUI 内置界面都按运行时 locale 选语言。
+//   WinMsiBundler 会把 de/en/ja/zh_CN 四个标准 WXL 全部写进配置目录，再按运行时 locale
+//   选其中一个作为主 WXL 并只把它的 Culture 传给 light 的 -cultures；light 会加载所有
+//   Culture 被选中的 -loc 文件，重复的 String Id 会报错。因此把四个标准 WXL 的 Culture
+//   都固定成 zh-cn、只在 zh_CN 文件里放完整中文串（其余三个留空），无论构建机是什么
+//   locale，主 Culture 都是 zh-cn，界面文案与 WixUI_zh-CN.wxl 内置对话框文案都走中文；
+//   overrides.wxi 再把 Product/@Language 从默认 1033 改成简体中文 2052。
+// - macOS：DMG 没有传统安装向导，覆盖 DMGsetup.scpt 把「应用程序」别名与匹配名改成中文
+//   （安装位置仍为 /Applications）。Info.plist 由 Compose 在清空资源目录之后生成，且
+//   CFBundleDevelopmentRegion 固定写成 English；Provider 后续取值时幂等改写为 zh_CN，
+//   不覆盖 Compose 写入的其余内容，CFBundleLocalizations 则由 infoPlist.extraKeysRawXml 追加。
 // ---------------------------------------------------------------------------
 val linuxDesktopTemplate = file("linux/Orilumn.desktop")
-val linuxJpackageResources = layout.buildDirectory.dir("compose/tmp/linux-jpackage-resources")
-val linuxJpackageResourcesProvider: Provider<Directory> = providers.provider {
-    val dir = linuxJpackageResources.get().asFile
-    dir.mkdirs()
-    linuxDesktopTemplate.copyTo(File(dir, "Orilumn.desktop"), overwrite = true)
-    linuxJpackageResources.get()
-}
+val macDmgSetupTemplate = file("macos/DMGsetup.scpt")
+val windowsResourceFiles = listOf(
+    "overrides.wxi",
+    "MsiInstallerStrings_de.wxl",
+    "MsiInstallerStrings_en.wxl",
+    "MsiInstallerStrings_ja.wxl",
+    "MsiInstallerStrings_zh_CN.wxl",
+).map { file("windows/$it") }
+val macBundleDevelopmentRegionRegex = Regex(
+    """(<key>\s*CFBundleDevelopmentRegion\s*</key>\s*<string>)\s*English\s*(</string>)""",
+)
 
 tasks.withType<AbstractJPackageTask>().configureEach {
     // 只在 Msi 任务上加：Linux 的 deb/rpm 与 macOS 的 dmg 不认这个参数，jpackage 会直接报错。
@@ -182,11 +207,52 @@ tasks.withType<AbstractJPackageTask>().configureEach {
     if (name.endsWith("Msi")) {
         freeArgs.add("--win-shortcut-prompt")
     }
-    if (targetFormat == TargetFormat.Deb || targetFormat == TargetFormat.Rpm) {
-        inputs.file(linuxDesktopTemplate)
-        val field = AbstractJPackageTask::class.java.getDeclaredField("jpackageResources")
-        field.isAccessible = true
-        field.set(this, linuxJpackageResourcesProvider)
+
+    val format = targetFormat
+    val currentOs = org.gradle.internal.os.OperatingSystem.current()
+    // 每个任务用自己的资源目录，避免并行时互相清空/覆盖。
+    val jpackageResourcesDir = layout.buildDirectory.dir("compose/tmp/${name}-jpackage-resources")
+    val field = AbstractJPackageTask::class.java.getDeclaredField("jpackageResources")
+    field.isAccessible = true
+
+    when {
+        format == TargetFormat.Deb || format == TargetFormat.Rpm -> {
+            inputs.file(linuxDesktopTemplate)
+            field.set(this, providers.provider {
+                val dir = jpackageResourcesDir.get().asFile
+                dir.mkdirs()
+                linuxDesktopTemplate.copyTo(File(dir, "Orilumn.desktop"), overwrite = true)
+                jpackageResourcesDir.get()
+            })
+        }
+        format == TargetFormat.Msi -> {
+            inputs.files(windowsResourceFiles)
+            field.set(this, providers.provider {
+                val dir = jpackageResourcesDir.get().asFile
+                dir.mkdirs()
+                windowsResourceFiles.forEach { it.copyTo(File(dir, it.name), overwrite = true) }
+                jpackageResourcesDir.get()
+            })
+        }
+        currentOs.isMacOsX && (format == TargetFormat.Dmg || format == TargetFormat.AppImage) -> {
+            inputs.file(macDmgSetupTemplate)
+            field.set(this, providers.provider {
+                val dir = jpackageResourcesDir.get().asFile
+                dir.mkdirs()
+                macDmgSetupTemplate.copyTo(File(dir, "DMGsetup.scpt"), overwrite = true)
+                // Compose 在 Provider 写资源之后才生成 Info.plist；后续取值时再把固定的
+                // English 幂等改成 zh_CN，不覆盖 Compose 写入的其余键。
+                val plist = File(dir, "Info.plist")
+                if (plist.isFile) {
+                    val original = plist.readText(Charsets.UTF_8)
+                    val updated = macBundleDevelopmentRegionRegex.replace(original) { match ->
+                        match.groupValues[1] + "zh_CN" + match.groupValues[2]
+                    }
+                    if (updated != original) plist.writeText(updated, Charsets.UTF_8)
+                }
+                jpackageResourcesDir.get()
+            })
+        }
     }
 }
 

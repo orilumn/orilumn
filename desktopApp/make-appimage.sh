@@ -55,7 +55,7 @@ cat > "$APPDIR/$NAME.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=$NAME
-Comment=$NAME
+Comment=跨平台 EPUB 阅读器，自研排版与翻页引擎
 Exec=$NAME %F
 Icon=$NAME
 Terminal=false

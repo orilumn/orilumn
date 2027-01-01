@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Orilumn</string>
+    <string name="app_description">跨平台 EPUB 阅读器，自研排版与翻页引擎</string>
     <string name="bookshelf_placeholder">书架（待搭建）</string>
 </resources>

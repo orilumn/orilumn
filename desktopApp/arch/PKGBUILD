@@ -50,7 +50,7 @@ package() {
 [Desktop Entry]
 Type=Application
 Name=Orilumn
-Comment=跨平台 EPUB 阅读器
+Comment=跨平台 EPUB 阅读器，自研排版与翻页引擎
 Exec=orilumn %F
 Icon=orilumn
 Terminal=false

@@ -85,8 +85,12 @@ internal class GlyphPainter(
             val y = baseY - st.shiftEm * fs
             val paint = Paint().apply { color = alphaArgb }
             // 逐字一个字符：Skia 无从整形，量宽（裸 cmap）与落位天然自洽（见类 KDoc）。
-            drawOblique(canvas, y, st.oblique) {
-                canvas.drawString(text.subSequence(i, i + 1).toString(), x, y, st.font, paint)
+            // 覆盖率 LUT：与 [LineWindowDrawer] 的批量路径同一条字形覆盖率曲线。
+            val bounds = TextCoverageLut.glyphRunBounds(st.font, y, x, x)
+            TextCoverageLut.draw(canvas, bounds, alphaArgb) {
+                drawOblique(canvas, y, st.oblique) {
+                    canvas.drawString(text.subSequence(i, i + 1).toString(), x, y, st.font, paint)
+                }
             }
         }
     }

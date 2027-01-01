@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -185,6 +186,10 @@ internal fun RemoteLibraryPage(
     onSourceListChange: (List<BookSource>) -> Unit,
     onToggleSourceSelect: (Long) -> Unit,
     onLongPressSourceSelect: (Long) -> Unit,
+    focusedKey: ShelfFocusKey? = null,
+    onFocusKeysChange: (List<ShelfFocusKey>) -> Unit = {},
+    activation: ShelfFocusActivation? = null,
+    onOverlayChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = appPalette()
@@ -584,6 +589,69 @@ internal fun RemoteLibraryPage(
 
     BackHandler(enabled = pageActive && enabled && activeSource != null) { goBackToSources() }
 
+    // 弹窗打开时向宿主报备：焦点导航暂停并清空，Esc 交给弹窗自己处理。
+    val overlayOpen = editor != null || searchQuery != null || detailEntry != null || dupQueue.isNotEmpty()
+    LaunchedEffect(overlayOpen) { onOverlayChange(overlayOpen) }
+
+    // 宿主顶栏/底栏之外的当前页可聚焦目标（书库列表/目录条目）；列表顺序与渲染顺序一致。
+    val visibleFeedState = if (feedState is OpdsUiState.Loading) lastLoaded ?: feedState else feedState
+    val focusKeys: List<ShelfFocusKey> = when {
+        activeSource == null && sources.isEmpty() -> if (enabled) listOf(ShelfFocusKey.RemoteAdd) else emptyList()
+        activeSource == null -> buildList {
+            if (enabled) {
+                sources.forEach { source ->
+                    add(ShelfFocusKey.RemoteSource(source.id))
+                    // 选中态下整行点按是勾选，编辑入口先收起（列表行隐藏编辑）。
+                    if (selectedSourceIds.isEmpty()) add(ShelfFocusKey.RemoteSourceEdit(source.id))
+                }
+            }
+        }
+        !enabled -> emptyList()
+        visibleFeedState is OpdsUiState.Failed -> listOf(ShelfFocusKey.RemoteRetry)
+        visibleFeedState is OpdsUiState.Loaded -> {
+            val feed = visibleFeedState.feed
+            val entries = feed.entries
+            buildList {
+                entries.forEachIndexed { index, entry ->
+                    // 单字索引用独立小网格，无导航链接的字格不可点，跳过以免焦点落在死格上。
+                    if (!feed.isSingleCharIndex || entry.navigationHref != null) {
+                        add(ShelfFocusKey.RemoteEntry(index))
+                    }
+                }
+            }
+        }
+        else -> emptyList()
+    }
+    LaunchedEffect(focusKeys) { onFocusKeysChange(focusKeys) }
+
+    LaunchedEffect(activation?.token) {
+        val act = activation ?: return@LaunchedEffect
+        if (!enabled) return@LaunchedEffect
+        when (val key = act.key) {
+            is ShelfFocusKey.RemoteSource -> {
+                sources.firstOrNull { it.id == key.id }?.let { source ->
+                    if (selectedSourceIds.isNotEmpty()) onToggleSourceSelect(source.id) else openSource(source)
+                }
+            }
+            is ShelfFocusKey.RemoteSourceEdit -> {
+                sources.firstOrNull { it.id == key.id }?.let { source ->
+                    savingSource = false
+                    editor = source.toEditorState()
+                }
+            }
+            ShelfFocusKey.RemoteAdd -> {
+                savingSource = false
+                editor = SourceEditorState()
+            }
+            ShelfFocusKey.RemoteRetry -> reloadToken++
+            is ShelfFocusKey.RemoteEntry -> {
+                val entries = (visibleFeedState as? OpdsUiState.Loaded)?.feed?.entries
+                entries?.getOrNull(key.index)?.let { openEntryOrDetail(it) }
+            }
+            else -> Unit
+        }
+    }
+
     fun saveEditor() {
         val state = editor ?: return
         if (savingSource) return
@@ -632,6 +700,7 @@ internal fun RemoteLibraryPage(
                 onToggleSelect = onToggleSourceSelect,
                 onLongPressSelect = onLongPressSourceSelect,
                 onAdd = { savingSource = false; editor = SourceEditorState() },
+                focusedKey = focusedKey,
                 p = p,
             )
         } else {
@@ -647,6 +716,7 @@ internal fun RemoteLibraryPage(
                 onRefresh = { reloadToken++ },
                 // 书籍条目（无导航链接）点按开详情弹窗，目录条目照旧进目录。
                 onOpenEntry = { openEntryOrDetail(it) },
+                focusedKey = focusedKey,
                 p = p,
             )
         }
@@ -730,6 +800,7 @@ private fun SourceList(
     onToggleSelect: (Long) -> Unit,
     onLongPressSelect: (Long) -> Unit,
     onAdd: () -> Unit,
+    focusedKey: ShelfFocusKey?,
     p: AppPalette,
 ) {
     if (sources.isEmpty()) {
@@ -747,10 +818,13 @@ private fun SourceList(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
+                val addFocused = focusedKey == ShelfFocusKey.RemoteAdd
+                val addShape = RoundedCornerShape(8.dp)
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
+                        .clip(addShape)
+                        .border(1.dp, if (addFocused) p.accent else p.panelBorder, addShape)
+                        .background(if (addFocused) p.pressed else Color.Transparent)
                         .clickable(enabled = enabled, onClick = onAdd)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
@@ -762,6 +836,14 @@ private fun SourceList(
     }
     if (view == ShelfView.Grid) {
         val gridState = remember { LazyGridState() }
+        val focusedSourceIdx = sources.indexOfFirst {
+            focusedKey == ShelfFocusKey.RemoteSource(it.id) || focusedKey == ShelfFocusKey.RemoteSourceEdit(it.id)
+        }
+        LaunchedEffect(focusedKey, sources) {
+            if (focusedSourceIdx >= 0 && gridState.layoutInfo.visibleItemsInfo.none { it.index == focusedSourceIdx }) {
+                gridState.scrollToItem(focusedSourceIdx)
+            }
+        }
         Box(modifier = Modifier.fillMaxSize()) {
             // 与书架网格、目录网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽。
             LazyVerticalGrid(
@@ -784,6 +866,8 @@ private fun SourceList(
                         },
                         onLongClick = { onLongPressSelect(source.id) },
                         onEdit = { onEdit(source) },
+                        focused = focusedKey == ShelfFocusKey.RemoteSource(source.id),
+                        editFocused = focusedKey == ShelfFocusKey.RemoteSourceEdit(source.id),
                         p = p,
                     )
                 }
@@ -797,6 +881,14 @@ private fun SourceList(
         }
     } else {
         val listState = remember { LazyListState() }
+        val focusedSourceIdx = sources.indexOfFirst {
+            focusedKey == ShelfFocusKey.RemoteSource(it.id) || focusedKey == ShelfFocusKey.RemoteSourceEdit(it.id)
+        }
+        LaunchedEffect(focusedKey, sources) {
+            if (focusedSourceIdx >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == focusedSourceIdx }) {
+                listState.scrollToItem(focusedSourceIdx)
+            }
+        }
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
@@ -807,14 +899,16 @@ private fun SourceList(
                 items(sources, key = { it.id }) { source ->
                     val sel = source.id in selectedSourceIds
                     val selecting = selectedSourceIds.isNotEmpty()
+                    val rowFocused = focusedKey == ShelfFocusKey.RemoteSource(source.id)
+                    val rowShape = RoundedCornerShape(10.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                if (sel) p.pressed else p.panelCardBg,
-                                RoundedCornerShape(10.dp),
+                                if (sel || rowFocused) p.pressed else p.panelCardBg,
+                                rowShape,
                             )
-                            .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (rowFocused) p.accent else p.panelBorder, rowShape)
                             // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
                             .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
                             .combinedClickable(
@@ -876,12 +970,16 @@ private fun SourceList(
                             Spacer(Modifier.width(6.dp))
                             // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
                             if (!selecting) {
+                                val editFocused = focusedKey == ShelfFocusKey.RemoteSourceEdit(source.id)
+                                val editShape = RoundedCornerShape(6.dp)
                                 Text(
                                     text = "编辑",
                                     color = p.accent,
                                     fontSize = 13.sp,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(editShape)
+                                        .then(if (editFocused) Modifier.border(1.dp, p.accent, editShape) else Modifier)
+                                        .background(if (editFocused) p.pressed else Color.Transparent)
                                         .clickable(enabled = enabled) { onEdit(source) }
                                         .padding(horizontal = 7.dp, vertical = 6.dp),
                                 )
@@ -915,6 +1013,8 @@ private fun SourceGridItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onEdit: () -> Unit,
+    focused: Boolean = false,
+    editFocused: Boolean = false,
     p: AppPalette,
 ) {
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
@@ -930,6 +1030,7 @@ private fun SourceGridItem(
                         Modifier
                     }
                 )
+                .then(if (focused) Modifier.border(1.dp, p.accent, RoundedCornerShape(8.dp)) else Modifier)
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(modifier = Modifier.width(tileWidth)) {
@@ -962,13 +1063,14 @@ private fun SourceGridItem(
                     )
                 }
                 // 右下角编辑按钮：独立点击点，与整瓦片的勾选/进入互不干扰。
+                val editShape = RoundedCornerShape(6.dp)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(p.barBg)
-                        .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
+                        .clip(editShape)
+                        .background(if (editFocused) p.pressed else p.barBg)
+                        .border(1.dp, if (editFocused) p.accent else p.panelBorder, editShape)
                         .clickable(enabled = enabled, onClick = onEdit)
                         .padding(4.dp),
                 ) {
@@ -1019,6 +1121,7 @@ private fun FeedBrowser(
     coverWidth: Dp,
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
+    focusedKey: ShelfFocusKey?,
     p: AppPalette,
 ) {
     val scope = rememberCoroutineScope()
@@ -1075,10 +1178,13 @@ private fun FeedBrowser(
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(16.dp))
+                        val retryFocused = focusedKey == ShelfFocusKey.RemoteRetry
+                        val retryShape = RoundedCornerShape(8.dp)
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
+                                .clip(retryShape)
+                                .border(1.dp, if (retryFocused) p.accent else p.panelBorder, retryShape)
+                                .background(if (retryFocused) p.pressed else Color.Transparent)
                                 .clickable(enabled = enabled, onClick = onRefresh)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
@@ -1098,6 +1204,19 @@ private fun FeedBrowser(
                 // 不用另控滚动位置；切换视图也各回顶部，与既往行为一致。
                 val gridState = remember(state.finalUrl) { LazyGridState() }
                 val listState = remember(state.finalUrl) { LazyListState() }
+                val focusedEntryIndex = (focusedKey as? ShelfFocusKey.RemoteEntry)?.index
+                LaunchedEffect(focusedKey, state.finalUrl, entries.size) {
+                    val index = focusedEntryIndex ?: return@LaunchedEffect
+                    if (index !in entries.indices) return@LaunchedEffect
+                    val useGrid = state.feed.isSingleCharIndex || effectiveView == ShelfView.Grid
+                    if (useGrid) {
+                        if (gridState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                            gridState.scrollToItem(index)
+                        }
+                    } else if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                        listState.scrollToItem(index)
+                    }
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (entries.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1115,10 +1234,11 @@ private fun FeedBrowser(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            items(entries) { entry ->
+                            itemsIndexed(entries) { index, entry ->
                                 OpdsCharCell(
                                     entry = entry,
                                     enabled = enabled,
+                                    focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
@@ -1134,7 +1254,7 @@ private fun FeedBrowser(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            items(entries) { entry ->
+                            itemsIndexed(entries) { index, entry ->
                                 val coverHref = entry.coverHref
                                 if (coverHref != null) {
                                     // 可见条目组合即触发抓取（内存→磁盘→网络）；Lazy 只组合可见屏，天然限流。
@@ -1145,6 +1265,7 @@ private fun FeedBrowser(
                                     enabled = enabled,
                                     tileWidth = coverWidth,
                                     cover = coverHref?.let { coverCache.peek(it) },
+                                    focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
@@ -1157,7 +1278,7 @@ private fun FeedBrowser(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            itemsIndexed(entries) { _, entry ->
+                            itemsIndexed(entries) { index, entry ->
                                 val coverHref = entry.coverHref
                                 if (coverHref != null) {
                                     LaunchedEffect(coverHref) { ensureCover(coverHref) }
@@ -1166,6 +1287,7 @@ private fun FeedBrowser(
                                     entry = entry,
                                     enabled = enabled,
                                     cover = coverHref?.let { coverCache.peek(it) },
+                                    focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
@@ -1199,18 +1321,20 @@ private fun OpdsEntryRow(
     enabled: Boolean,
     cover: ImageBitmap?,
     onClick: () -> Unit,
+    focused: Boolean = false,
     p: AppPalette,
 ) {
     val hasNavigation = entry.navigationHref != null
     val formats = entry.availableFormats
     // 整行可点：目录条目进目录、书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
     val canClick = enabled
+    val rowShape = RoundedCornerShape(10.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(p.panelCardBg)
-            .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
+            .clip(rowShape)
+            .background(if (focused) p.pressed else p.panelCardBg)
+            .border(1.dp, if (focused) p.accent else p.panelBorder, rowShape)
             .clickable(enabled = canClick, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
@@ -1311,16 +1435,19 @@ private fun OpdsEntryGridItem(
     tileWidth: Dp,
     cover: ImageBitmap?,
     onClick: () -> Unit,
+    focused: Boolean = false,
     p: AppPalette,
 ) {
     // 整格可点：书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
     val canClick = enabled
     val monogram = entry.title.firstOrNull { !it.isWhitespace() }?.toString().orEmpty()
+    val itemShape = RoundedCornerShape(8.dp)
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
                 .width(tileWidth)
+                .then(if (focused) Modifier.border(1.dp, p.accent, itemShape) else Modifier)
                 .clickable(enabled = canClick, onClick = onClick),
         ) {
             Box(
@@ -1513,16 +1640,18 @@ private fun OpdsCharCell(
     entry: OpdsEntry,
     enabled: Boolean,
     onClick: () -> Unit,
+    focused: Boolean = false,
     p: AppPalette,
 ) {
     val canClick = enabled && entry.navigationHref != null
+    val cellShape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(p.panelCardBg)
-            .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
+            .clip(cellShape)
+            .background(if (focused) p.pressed else p.panelCardBg)
+            .border(1.dp, if (focused) p.accent else p.panelBorder, cellShape)
             .clickable(enabled = canClick, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

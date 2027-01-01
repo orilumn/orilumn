@@ -300,6 +300,7 @@ class ReaderActivity : ComponentActivity() {
         effective = settingsPersist.effectiveFor(bookId)
         // 渲染配置必须先于首次排版写入：覆盖率 LUT 随生效设置恢复，首次分页/绘制即按同一口径。
         SkiaRenderConfig.setTextCoverageLut(effective.textCoverageLut)
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(effective.songtiHorizontalEmbolden)
         profile = TypographicProfile.build(effective, dpDensity)
         // 审阅视图按**这本书**上次的选择落位（本书私有设置；没切换过 = 普通阅读视图）。
         // 必须在建引擎之前取：`initialReviewMode` 决定开书直接落在哪套空间（省一次白排）。
@@ -1062,6 +1063,7 @@ class ReaderActivity : ComponentActivity() {
         // 先同步渲染配置再提交 effective：后面的重排/重绘与缓存失效都按新代次生效，
         // 且状态提交后的重组能立刻读到新代次（页栅格/覆盖层随之失效）。
         SkiaRenderConfig.setTextCoverageLut(next.textCoverageLut)
+        SkiaRenderConfig.setSongtiHorizontalEmbolden(next.songtiHorizontalEmbolden)
         effective = next
         profile = TypographicProfile.build(next, dpDensity)
         // 字重不在此下发：它已是 UI 层（tier 44）声明，随 profile 进级联即生效。

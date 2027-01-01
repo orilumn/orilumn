@@ -3,7 +3,8 @@ package orilumn.reader.engine.skia
 /**
  * 进程级渲染配置（渲染层·基础设施）：只描述「字形怎么栅格」，不是样式声明。
  *
- * 目前只有文字覆盖率 LUT 一个开关：源自用户层设置 `ReaderSettings.textCoverageLut`
+ * 两个像素级开关：文字覆盖率 LUT（`ReaderSettings.textCoverageLut`）与仅对宋体类字体生效的
+ * 横画增强（`ReaderSettings.songtiHorizontalEmbolden`，实验）。二者都源自用户层设置
  * （全局、非版式字段），宿主在排版前写入本对象；渲染层（[TextCoverageLut]、[GlyphPainter]、
  * [LineWindowDrawer]、[NoteTextLayout]）只读。
  *
@@ -22,10 +23,16 @@ object SkiaRenderConfig {
     private var coverageLut: Boolean = true
 
     @Volatile
+    private var songtiHorizontalEmbolden: Boolean = false
+
+    @Volatile
     private var gen: Long = 0L
 
     /** 当前是否开启文字覆盖率 LUT。 */
     val textCoverageLut: Boolean get() = coverageLut
+
+    /** 当前是否开启宋体横画增强（实验，默认关）。 */
+    val songtiHorizontalEmboldenEnabled: Boolean get() = songtiHorizontalEmbolden
 
     /** 配置代次：值每变一次 +1。 */
     val generation: Long get() = gen
@@ -35,6 +42,15 @@ object SkiaRenderConfig {
         synchronized(this) {
             if (coverageLut == enabled) return
             coverageLut = enabled
+            gen++
+        }
+    }
+
+    /** 宿主写入宋体横画增强开关；值真变才推进 [generation]。 */
+    fun setSongtiHorizontalEmbolden(enabled: Boolean) {
+        synchronized(this) {
+            if (songtiHorizontalEmbolden == enabled) return
+            songtiHorizontalEmbolden = enabled
             gen++
         }
     }

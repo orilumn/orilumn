@@ -100,6 +100,7 @@ class LayoutParamKeyTest {
         val base = hash(ReaderSettings.DEFAULT)
         assertEquals(base, hash(ReaderSettings.DEFAULT.copy(textCoverageLut = false)))
         assertEquals(base, hash(ReaderSettings.DEFAULT.copy(cffStemDarkening = true)))
+        assertEquals(base, hash(ReaderSettings.DEFAULT.copy(songtiHorizontalEmbolden = true)))
     }
 
     @Test

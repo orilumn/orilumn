@@ -53,7 +53,7 @@ class SettingsLayoutScopeTest {
         // 横向内缩变（方案 §8.3），但那是章级版式（引擎按章作废，见方案 §8.4），整书判定仍须相等。
         "noteBorder", "noteBackground", "noteTextSameColor",
         // 光栅化像素开关：只改字形渲染，不改版面/分页（面板走无重排提交，靠渲染代次刷页栅格）。
-        "textCoverageLut", "cffStemDarkening",
+        "textCoverageLut", "cffStemDarkening", "songtiHorizontalEmbolden",
         // 开书探针的只读读数：只给面板显示，不参与渲染。
         "probeIndent", "probeLineSpacing", "probeParagraphSpacing", "probeLetterSpacing",
     )
@@ -138,6 +138,7 @@ class SettingsLayoutScopeTest {
         "probeLetterSpacing" -> s.copy(probeLetterSpacing = if (s.probeLetterSpacing == null) 0.05 else null)
         "textCoverageLut" -> s.copy(textCoverageLut = !s.textCoverageLut)
         "cffStemDarkening" -> s.copy(cffStemDarkening = !s.cffStemDarkening)
+        "songtiHorizontalEmbolden" -> s.copy(songtiHorizontalEmbolden = !s.songtiHorizontalEmbolden)
 
         "lineSpacing" -> s.copy(lineSpacing = (s.lineSpacing ?: 1.5) + 0.13)
         "firstLineIndent" -> s.copy(firstLineIndent = (s.firstLineIndent ?: 0.0) + 0.11)

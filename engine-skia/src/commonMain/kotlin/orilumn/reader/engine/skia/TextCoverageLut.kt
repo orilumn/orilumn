@@ -82,16 +82,48 @@ internal object TextCoverageLut {
      * @param bounds 图层边界（画布坐标，**含在任何斜切/平移之前**，调用方按字形包围盒放宽）。
      *   取太紧会裁掉字的溢出/斜体顶；宁可略宽。
      */
-    inline fun draw(canvas: Canvas, bounds: Rect, inkArgb: Int, block: () -> Unit) {
-        if (!SkiaRenderConfig.textCoverageLut || !enabled || inkArgb ushr 24 != 0xFF) {
+    inline fun draw(
+        canvas: Canvas,
+        bounds: Rect,
+        inkArgb: Int,
+        font: Font? = null,
+        block: () -> Unit,
+    ) {
+        val opaque = inkArgb ushr 24 == 0xFF
+        val lut = opaque && SkiaRenderConfig.textCoverageLut && enabled
+        val boostPx = if (opaque) SongtiHorizontalBoost.verticalDilationPx(font) else 0f
+        if (!lut && boostPx <= 0f) {
             block()
             return
         }
-        val saveCount = canvas.saveLayer(bounds, Paint().apply { colorFilter = lutFilter })
+        val half = boostPx / 2f
+        val layerBounds = if (boostPx > 0f) {
+            Rect.makeLTRB(bounds.left, bounds.top - half, bounds.right, bounds.bottom + half)
+        } else {
+            bounds
+        }
+        val saveCount = if (lut) canvas.saveLayer(layerBounds, Paint().apply { colorFilter = lutFilter }) else -1
         try {
+            if (boostPx > 0f) {
+                // 纵向双落墨：上、下各偏移半档，叠合后只加厚横画（竖画宽度不变）。
+                drawShifted(canvas, -half, block)
+                drawShifted(canvas, half, block)
+            } else {
+                block()
+            }
+        } finally {
+            if (lut) canvas.restoreToCount(saveCount)
+        }
+    }
+
+    /** 在竖直方向平移 [dy] 后执行一次绘制，保证画布状态复原。 */
+    inline fun drawShifted(canvas: Canvas, dy: Float, block: () -> Unit) {
+        canvas.save()
+        try {
+            canvas.translate(0f, dy)
             block()
         } finally {
-            canvas.restoreToCount(saveCount)
+            canvas.restore()
         }
     }
 }

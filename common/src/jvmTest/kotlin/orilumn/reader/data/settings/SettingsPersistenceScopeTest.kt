@@ -309,6 +309,7 @@ class SettingsPersistenceScopeTest {
         "fontFangsong" -> s.copy(fontFangsong = "ProbeFangsong")
         "textCoverageLut" -> s.copy(textCoverageLut = !s.textCoverageLut)
         "cffStemDarkening" -> s.copy(cffStemDarkening = !s.cffStemDarkening)
+        "songtiHorizontalEmbolden" -> s.copy(songtiHorizontalEmbolden = !s.songtiHorizontalEmbolden)
         else -> error("全局集合新增了字段 [$field]，但本测试还没有它的探针")
     }
 

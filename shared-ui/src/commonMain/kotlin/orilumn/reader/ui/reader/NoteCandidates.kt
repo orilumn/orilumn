@@ -1022,11 +1022,11 @@ private fun addVertical(
                 }
             }
             if (box.complete) {
-                // 默认左对齐（§3.3）：框左缘对齐锚行选区左缘；整句在那儿放不下时**贴空白区左界**，
-                // 不贴右界——贴右界会在框左边留出一段没用的空白，与同页其他批注的左侧 margin 不一致
-                // （2026-12-22 真机 ch=373「真正」：整句 692 宽、区 152→901.5，夹到右头 219.5，
-                // 离第 16 行字尾 67.5；「就像」「修复」都贴左界、距离 0）。
-                val left = if (ax1 + box.width > hi) lo else max(lo, ax1)
+                // 最大重叠（§3.3）：默认框左缘对齐锚行选区左缘；整句在那儿放不下时只向左挪
+                // 到刚好放进区右界（右缘贴 `hi`），不再整块弹到区左界——后者会让框完全离开
+                // 锚行选区（2027-01-01 真机 id=331：区 415.4→1819.9、锚行选区 1623.2→1715.9，
+                // 旧实现落 415.4→770.9，与新落点相比几乎不罩住选区）。
+                val left = max(lo, min(ax1, hi - box.width))
                 val top = verticalTop(area, anchorBaseline, box.lines, box.height, isAbove, metrics, estimated)
                 val v = VerticalSlot(
                     if (isAbove) NoteSide.ABOVE else NoteSide.BELOW,

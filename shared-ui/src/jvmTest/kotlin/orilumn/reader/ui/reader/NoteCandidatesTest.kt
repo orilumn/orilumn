@@ -773,10 +773,10 @@ class NoteCandidatesTest {
     }
 
     @Test
-    fun `正上框左缘对齐选区，整句放不下时贴空白区左界`() {
-        // 2026-12-22 用户定口：夹不进时贴**空白区左界**，不贴右界。贴右界会在框左边留出
-        // 一段没用的空白，与同页其他批注的左侧 margin 对不上（真机 ch=373「真正」：整句
-        // 692 宽、区 152→901.5，夹到右头 219.5、离第 16 行字尾 67.5；「就像」「修复」都贴左界）。
+    fun `正上框左缘对齐选区，放不下时只向左挪到区右界`() {
+        // 2027-01-01 定口：框按「与原文最大程度重叠」落位——默认左缘对齐选区左缘；
+        // 整句在那儿放不下时只向左挪到刚好放进区右界，不再整块弹到区左界（那样会
+        // 完全离开锚行选区；真机 id=331：区 415.4→1819.9、选区 1623.2→1715.9）。
         val lines = listOf(
             NoteTextLine(rect(0f, 0f, 600f, 40f), blockId = 0, index = 0, inkRight = 100f),
             line(40f, 80f, blockId = 1, index = 1),
@@ -794,7 +794,9 @@ class NoteCandidatesTest {
             listOf(region(0, NoteRegionKind.LINE_SIDE, rect(100f, 0f, 200f, 40f), lineIndex = 0)),
         ).first()
         assertEquals(NoteSlotClass.SKIP_LINE, tight.slotClass)
-        assertEquals("整句在选区左缘那儿放不下 → 贴空白区左界", 100f, tight.rect.left, 0.01f)
+        assertEquals("整句在选区左缘放不下 → 右缘贴区右界，左移最少", 200f, tight.rect.right, 0.01f)
+        assertTrue("不是整块弹到区左界：left=${tight.rect.left}", tight.rect.left > 100f)
+        assertTrue("仍尽量罩住选区：left=${tight.rect.left}", tight.rect.left < 180f)
 
         val loose = candidates(
             note,

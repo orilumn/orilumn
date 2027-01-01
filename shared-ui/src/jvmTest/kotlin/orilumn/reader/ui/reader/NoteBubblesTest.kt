@@ -4073,6 +4073,28 @@ class NoteBubblesTest {
     }
 
     @Test
+    fun `underline note ignores another line's underline at a different x`() {
+        // 真机 id=331：目标在末行，上一行选区末端的波浪线纵向距离落在行高容差内、
+        // 横向却隔着整行。旧过滤只看 y，把别人的线并进禁触带，箭头被拉停在上一行线上。
+        // 只认与目标字横向相交的划线，箭头应回到目标字顶外侧 2px。
+        val glyph = rect(260f, 200f, 300f, 240f)
+        val lineBox = rect(0f, 190f, 600f, 258f)
+        val ownUnderline = rect(260f, 244f, 300f, 248f)
+        val otherLineUnderline = rect(500f, 176f, 600f, 186f)
+        val arrow = routeNoteArrow(
+            bubble = rect(140f, 20f, 420f, 60f),
+            inkRects = listOf(glyph),
+            lineBoxes = listOf(lineBox),
+            side = NoteSide.ABOVE_RIGHT,
+            rowBoxEntry = true,
+            underlineBands = listOf(ownUnderline, otherLineUnderline),
+        )
+        assertTrue("应画得出箭头", arrow != null)
+        val tip = arrowPoints(arrow!!).last()
+        assertEquals("箭头停在目标字顶外侧，不被别处的划线拉走", 198f, tip.y, 0.01f)
+    }
+
+    @Test
     fun `underline note from above stops just over the ink`() {
         // 从上往下进：只避开墨迹（下划线在字下方，不挡上面），停在字顶外 2px = 98。
         val bubble = rect(140f, 20f, 420f, 60f)

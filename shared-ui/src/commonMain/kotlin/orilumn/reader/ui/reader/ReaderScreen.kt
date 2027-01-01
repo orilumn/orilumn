@@ -68,6 +68,7 @@ import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.annotation.AnnotationLineStyle
 import orilumn.reader.data.correction.CorrectionCandidate
 import orilumn.reader.data.correction.CorrectionRules
+import orilumn.reader.data.font.FontEntry
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.data.settings.ReaderSettings
 import orilumn.reader.engine.LinkTarget
@@ -275,6 +276,13 @@ fun ReaderScreen(
      * 右上角图案随即出现 / 消失。只影响当前页图案，不重排、不重读正文。
      */
     bookmarksEpoch: Int = 0,
+    /**
+     * 统一字体列表（系统 + 导入）：只用来把「批注字体」的字族名解析成可绘制的字形。
+     *
+     * 批注浮窗用 Compose 文本绘制，需要按字体清单拿到导入字体文件；页上旁注仍走自研引擎。
+     * 缺省空表 = 导入族解析不到，退回系统默认字体。
+     */
+    fontEntries: List<FontEntry> = emptyList(),
 ) {
     val density = LocalDensity.current.density
     // 卡片收起时主动让输入框失焦（D-30）：不主动收，键盘会等卡片卸载才开始降，
@@ -303,6 +311,13 @@ fun ReaderScreen(
     // 旁注字体是**异步**装进池的（读者换字体 → 壳读文件装池 → 这里收到新代次），
     // 所以这个读数必须在组合里，不能只靠 `noteTextSpec` 判变化。
     val noteFontEpoch = NoteFontPool.epoch
+    // 批注浮窗走 Compose 文本：按笔记页的批注字体设置解析可绘制字族与字重（导入字体按清单路径）。
+    val noteFontFamily = remember(profile, settings.noteFont, settings.noteFontWeight, fontEntries) {
+        noteFontFamilyOf(settings, profile, fontEntries)
+    }
+    val noteFontWeight = remember(profile, settings.noteFont, settings.noteFontWeight) {
+        noteFontWeightOf(settings, profile)
+    }
     val selectionHandleRadiusPx = SELECTION_HANDLE_RADIUS_DP * density
     val selectionHandleHitPx = SELECTION_HANDLE_HIT_RADIUS_DP * density
     // 单指垂直亮度手势的左右边缘宽度（px）：固定 150dp，不再按 1/3 屏宽算。
@@ -5445,9 +5460,25 @@ fun ReaderScreen(
         // 背景与字色跟当前阅读外观（profile.bgColor/fgColor），字号跟正文。
         // 折叠批注的浮窗右上角多出编辑（打开批注卡 + 键盘）与删除按钮。
         readerPopup?.let { popup ->
-            val textSizeSp = with(LocalDensity.current) { profile.bodyPx.toSp() }
-            val lineSizeSp = with(LocalDensity.current) {
-                (profile.bodyPx * (profile.lineSpacing?.takeIf { it > 0.5f } ?: 1.5f)).toSp()
+            val popupDensity = LocalDensity.current
+            val popupTextStyle = if (popup.noteId != null) {
+                // 批注浮窗采用笔记页定义的批注字体、字重与字号（默认 0.72 正文 × 批注字号倍率）。
+                val notePx = profile.bodyPx * NOTE_BUBBLE_FONT_RATIO * settings.noteFontScale
+                val noteLineSp = with(popupDensity) {
+                    (notePx * NOTE_BUBBLE_LINE_RATIO).toSp()
+                }
+                TextStyle(
+                    fontSize = with(popupDensity) { notePx.toSp() },
+                    lineHeight = noteLineSp,
+                    fontFamily = noteFontFamily,
+                    fontWeight = noteFontWeight,
+                )
+            } else {
+                val textSizeSp = with(popupDensity) { profile.bodyPx.toSp() }
+                val lineSizeSp = with(popupDensity) {
+                    (profile.bodyPx * (profile.lineSpacing?.takeIf { it > 0.5f } ?: 1.5f)).toSp()
+                }
+                TextStyle(fontSize = textSizeSp, lineHeight = lineSizeSp)
             }
             val popupNote = popup.noteId?.let { id ->
                 openPos?.chapter?.let { ch ->
@@ -5458,7 +5489,7 @@ fun ReaderScreen(
                 state = popup,
                 bgColor = Color(profile.bgColor),
                 fgColor = Color(profile.fgColor),
-                textStyle = TextStyle(fontSize = textSizeSp, lineHeight = lineSizeSp),
+                textStyle = popupTextStyle,
                 maxWidth = popupMaxWidth,
                 maxHeight = popupMaxHeight,
                 onDismiss = { if (readerPopup === popup) readerPopup = null },

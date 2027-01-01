@@ -488,6 +488,7 @@ fun ReaderView(
         ReaderScreen(
             host = snapshot,
             settings = settings,
+            fontEntries = fontEntries,
             nightActive = settings.scheme == "night",
             onBack = onBack,
             onNight = {

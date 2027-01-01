@@ -8,6 +8,7 @@ import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.data.epub.TocItem
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.BookDocumentController
+import orilumn.reader.engine.NoteAnchorMetrics
 import orilumn.reader.engine.NotePush
 import orilumn.reader.engine.NoteSpec
 import orilumn.reader.engine.revision.InlineMarkup
@@ -256,6 +257,10 @@ class TabletReaderHost(
     /** 点按嵌入批注文字开卡用：这一展示偏移属于哪条批注。 */
     override fun noteKeyAt(chapter: Int, displayOffset: Int): Long? =
         controller.noteKeyAtDisplay(chapter, displayOffset)
+
+    /** 折叠批注浮窗段落度量：锚点叶已解析的字号 / 行高 / 缩进 / 段距（与嵌入批注同源）。 */
+    override fun noteAnchorMetrics(chapter: Int, start: Int, endExclusive: Int): NoteAnchorMetrics? =
+        controller.noteAnchorMetrics(chapter, start, endExclusive)
 
     /** 选区上的行内结构（渲染空间，相对选区起点）：卡片回显标记文字用。 */
     override fun textEditSpans(chapter: Int, start: Int, endExclusive: Int): List<InlineMarkup.StyleSpan>? =

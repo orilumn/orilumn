@@ -4960,12 +4960,17 @@ fun ReaderScreen(
                             fromPos,
                             (target.charEnd - 1).coerceAtLeast(target.charStart),
                         )
+                        // 锚点叶已解析的缩进 / 行高 / 段距：与嵌入多行批注取同一份级联值。
+                        val anchorMetrics = runCatching {
+                            currentHost.noteAnchorMetrics(fromPos.chapter, target.charStart, target.charEnd)
+                        }.getOrNull()
                         readerPopup = ReaderPopupState(
                             text = bubble.text,
                             anchorX = bubble.leftPx + bubble.widthPx / 2f,
                             lineTop = minOf(bubbleTop, lineBounds?.start ?: bubbleTop),
                             lineBottom = maxOf(bubbleBottom, lineBounds?.endInclusive ?: bubbleBottom),
                             noteId = target.id,
+                            anchorMetrics = anchorMetrics,
                         )
                     } else {
                         openAnnotationEdit(target)
@@ -5461,12 +5466,16 @@ fun ReaderScreen(
         // 折叠批注的浮窗右上角多出编辑（打开批注卡 + 键盘）与删除按钮。
         readerPopup?.let { popup ->
             val popupDensity = LocalDensity.current
-            val popupTextStyle = if (popup.noteId != null) {
-                // 批注浮窗采用笔记页定义的批注字体、字重与字号（默认 0.72 正文 × 批注字号倍率）。
-                val notePx = profile.bodyPx * NOTE_BUBBLE_FONT_RATIO * settings.noteFontScale
-                val noteLineSp = with(popupDensity) {
-                    (notePx * NOTE_BUBBLE_LINE_RATIO).toSp()
-                }
+            // 批注浮窗采用笔记页定义的批注字体、字重与字号（默认 0.72 正文 × 批注字号倍率）。
+            val notePx = profile.bodyPx * NOTE_BUBBLE_FONT_RATIO * settings.noteFontScale
+            val popupNoteLayout = if (popup.noteId != null) {
+                // 段落缩进 / 段距 / 行高与嵌入多行批注同一套锚点叶换算（单行不缩进）。
+                notePopupLayoutOf(popup.text, notePx, popup.anchorMetrics)
+            } else {
+                null
+            }
+            val popupTextStyle = if (popupNoteLayout != null) {
+                val noteLineSp = with(popupDensity) { popupNoteLayout.lineHeightPx.toSp() }
                 TextStyle(
                     fontSize = with(popupDensity) { notePx.toSp() },
                     lineHeight = noteLineSp,
@@ -5509,6 +5518,7 @@ fun ReaderScreen(
                 } else {
                     null
                 },
+                noteLayout = popupNoteLayout,
             )
         }
 

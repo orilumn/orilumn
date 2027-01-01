@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -37,9 +39,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import orilumn.reader.engine.NoteAnchorMetrics
 import orilumn.reader.ui.icons.AppIcons
 import kotlin.math.roundToInt
 
@@ -57,7 +62,48 @@ internal data class ReaderPopupState(
     val lineTop: Float,
     val lineBottom: Float,
     val noteId: Long? = null,
+    /** 折叠批注浮窗的锚点叶排版度量（方案 §8.5）；null = 未取到，按默认行高排版。 */
+    val anchorMetrics: NoteAnchorMetrics? = null,
 )
+
+/**
+ * 折叠批注浮窗的段落排版值（用户层，与嵌入多行批注同一套换算口径，方案 §8.5）：
+ * 行高、每段首行缩进与硬换行段间距，单位 px。
+ */
+internal data class NotePopupLayout(
+    val lineHeightPx: Int,
+    val firstLineIndentPx: Float,
+    val paragraphGapPx: Int,
+)
+
+/**
+ * 由锚点叶度量换算浮窗段落排版（与 `noteComputedStyle` / `NoteParagraphPlan` 同式）：
+ * - 行高：一律按 `round(批注字号 × 锚点叶行高倍率)`，单段多行折行也同此值；
+ * - 首行缩进 / 段间距：仅多行批注（含硬换行）按 `批注字号 ÷ 锚点叶字号` 换算，单行归零。
+ */
+internal fun notePopupLayoutOf(
+    text: String,
+    notePx: Float,
+    metrics: NoteAnchorMetrics?,
+): NotePopupLayout {
+    val lineRatio = metrics?.lineHeightRatio?.takeIf { it > 0f } ?: NOTE_BUBBLE_LINE_RATIO
+    val lineHeightPx = (notePx * lineRatio).roundToInt().coerceAtLeast(1)
+    val ratio = if (metrics != null && metrics.fontSizePx > 0f) {
+        notePx / metrics.fontSizePx
+    } else {
+        0f
+    }
+    val multiLine = '\n' in text
+    return NotePopupLayout(
+        lineHeightPx = lineHeightPx,
+        firstLineIndentPx = if (multiLine && ratio > 0f) metrics!!.textIndentPx * ratio else 0f,
+        paragraphGapPx = if (multiLine && ratio > 0f) {
+            (metrics!!.marginTopPx * ratio).roundToInt().coerceAtLeast(0)
+        } else {
+            0
+        },
+    )
+}
 
 /**
  * 阅读浮窗（用户层）：脚注注文与折叠批注共用的就近浮层，背景/文字随当前阅读外观
@@ -78,6 +124,8 @@ internal fun ReaderPopup(
     onDismiss: () -> Unit,
     onEditNote: (() -> Unit)? = null,
     onDeleteNote: (() -> Unit)? = null,
+    /** 折叠批注浮窗的段落排版；null = 脚注（整段原样单 Text）。 */
+    noteLayout: NotePopupLayout? = null,
 ) {
     val density = LocalDensity.current
     val marginPx = with(density) { 16.dp.toPx() }
@@ -198,11 +246,42 @@ internal fun ReaderPopup(
                         bottom = 12.dp,
                     ),
             ) {
-                Text(
-                    text = state.text,
-                    color = fgColor,
-                    style = textStyle,
-                )
+                if (noteLayout == null) {
+                    Text(
+                        text = state.text,
+                        color = fgColor,
+                        style = textStyle,
+                    )
+                } else {
+                    // 硬换行分段：每段首行按锚点叶换算缩进、段间加换算段距；空段保留一个行高。
+                    val indentSp: TextUnit = if (noteLayout.firstLineIndentPx > 0f) {
+                        with(density) { noteLayout.firstLineIndentPx.toSp() }
+                    } else {
+                        TextUnit.Unspecified
+                    }
+                    val paragraphStyle = if (indentSp != TextUnit.Unspecified) {
+                        textStyle.copy(textIndent = TextIndent(firstLine = indentSp))
+                    } else {
+                        textStyle
+                    }
+                    val gapDp = with(density) { noteLayout.paragraphGapPx.toDp() }
+                    val lineHeightDp = with(density) { noteLayout.lineHeightPx.toDp() }
+                    val paragraphs = state.text.split('\n')
+                    paragraphs.forEachIndexed { index, paragraph ->
+                        if (index > 0 && noteLayout.paragraphGapPx > 0) {
+                            Spacer(Modifier.height(gapDp))
+                        }
+                        if (paragraph.isEmpty()) {
+                            Spacer(Modifier.height(lineHeightDp))
+                        } else {
+                            Text(
+                                text = paragraph,
+                                color = fgColor,
+                                style = paragraphStyle,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

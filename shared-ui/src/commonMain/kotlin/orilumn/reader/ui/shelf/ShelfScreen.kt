@@ -984,6 +984,8 @@ fun ShelfScreen(
             Key.DirectionDown -> found + cols
             Key.PageUp -> found - pageStep
             Key.PageDown -> found + pageStep
+            Key.MoveHome -> 0
+            Key.MoveEnd -> count - 1
             else -> return false
         }
         if (next in 0 until count) browseBookId = books[next].id
@@ -1118,7 +1120,8 @@ fun ShelfScreen(
                                 when (event.key) {
                                     Key.DirectionLeft, Key.DirectionRight,
                                     Key.DirectionUp, Key.DirectionDown,
-                                    Key.PageUp, Key.PageDown -> moveBrowseBookFocus(event.key)
+                                    Key.PageUp, Key.PageDown,
+                                    Key.MoveHome, Key.MoveEnd -> moveBrowseBookFocus(event.key)
                                     Key.Enter, Key.NumPadEnter, Key.Spacebar -> openBrowseFocusedBook()
                                     else -> false
                                 }

@@ -3,6 +3,7 @@ package orilumn.reader.engine.skia
 import orilumn.reader.engine.css.DecorationLine
 import orilumn.reader.engine.css.DecorationStyle
 import orilumn.reader.engine.css.TextAlign
+import orilumn.reader.engine.laying.BaselineShift
 import orilumn.reader.engine.laying.DecorationPaint
 import orilumn.reader.engine.laying.TextDecorationRun
 import org.jetbrains.skia.Bitmap
@@ -57,7 +58,11 @@ class TextDecorationPaintTest {
         monospace = false,
     )
 
-    private fun line(text: String, vararg paints: DecorationPaint): DrawLine {
+    private fun line(
+        text: String,
+        vararg paints: DecorationPaint,
+        baselineShifts: List<BaselineShift> = emptyList(),
+    ): DrawLine {
         val fontSizePx = 16f
         return DrawLine(
             text = text,
@@ -75,6 +80,7 @@ class TextDecorationPaintTest {
             letterSpacingEm = 0f,
             lineWidthPx = contentWidth,
             inkColor = textInk,
+            baselineShifts = baselineShifts,
             decorationRuns = if (paints.isEmpty()) {
                 emptyList()
             } else {
@@ -348,6 +354,27 @@ class TextDecorationPaintTest {
         val text = "gggggggggggg"
         val on = render(listOf(line(text, deco(DecorationLine.LINE_THROUGH, skipInk = true, thicknessPx = 2f))))
         assertEquals("规范：skip-ink 只作用于下划线/上划线", 1, runsInRow(on, midRow(redRows(on)), ::isRed))
+    }
+
+    @Test
+    fun `上标位移后的字形按实际位置取样_下划线不被误切`() {
+        // 降部 `g` 与下划线相交，但整段上标抬升后不再压线；若取样仍用未位移的字形，
+        // 中间会被整段切掉只剩左右两点（脚注上标链接的可见症状）。
+        val text = "gggggggg"
+        val shifted = line(
+            text,
+            deco(DecorationLine.UNDERLINE, skipInk = true, thicknessPx = 2f),
+            baselineShifts = listOf(BaselineShift(0, text.length, 0.33f)),
+        )
+        val bmp = render(listOf(shifted))
+        assertEquals("上标抬升后下划线应保持一整段", 1, runsInRow(bmp, midRow(redRows(bmp)), ::isRed))
+    }
+
+    @Test
+    fun `CJK 符号范围按全部区间判定_圈号不参与 skip-ink 取样`() {
+        // Chromium 的区间表非升序（首对是 0x2695..0x2696），逐对全扫才认得出 ①（0x2460）。
+        assertTrue("圈号 ① 属 CJK 符号，不应被 skip-ink 切墨", !canSkipInk(0x2460))
+        assertTrue("拉丁降部 g 仍应参与 skip-ink 取样", canSkipInk('g'.code))
     }
 
     // ---- 零回归：装饰不移动字形 ----

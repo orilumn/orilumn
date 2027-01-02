@@ -66,7 +66,7 @@ private val AppPaletteLight = AppPalette(
     panelCardBg = Color(0xFFF2EFE8),
     divider = Color(0xFFE2DED5),
     accent = Color(0xFFA87832),
-    pressed = Color(0xFFFFA500),
+    pressed = focusHighlightColor(false),
     placeholderBg = Color(0xFFEDEAE2),
     placeholderFg = Color(0xFF8A8378),
 )
@@ -82,7 +82,7 @@ private val AppPaletteDark = AppPalette(
     panelCardBg = Color(0xFF2B2B2E),
     divider = Color(0xFF323236),
     accent = Color(0xFFC8A15A),
-    pressed = Color(0x80FFA500),
+    pressed = focusHighlightColor(true),
     placeholderBg = Color(0xFF303034),
     placeholderFg = Color(0xFF8A8A8A),
 )

@@ -156,7 +156,8 @@ private const val FmFocusReclaimTickMs = 100L
  *
  * 桌面键盘焦点选择（[desktop]）：延续书架的焦点选择状态——[startInFocusSelection]
  * 为真（从书架焦点选择进入）时进页即带中间遮罩、焦点落在返回书架；焦点选择内
- * 方向键 / Tab 在外围控件间循环，Esc 切回中间目录/文件列表；列表内方向键与
+ * 方向键 / Tab 在外围控件间循环（上下按返回书架、上级目录、底栏三行切换），
+ * Esc 切回中间目录/文件列表；列表内方向键与
  * PgUp/PgDn/Home/End 移动条目焦点，回车进目录或勾选文件，空格勾选/取消，Esc
  * 再切回外围焦点选择。返回书架用键盘操作时书架的焦点选择状态保持不变。
  */
@@ -624,38 +625,48 @@ fun FileManagerScreen(
             }
             onBar -> {
                 val current = fmFocusKey?.takeIf { it in barTargets } ?: fmDefaultBarTarget ?: return false
-                val header = barTargets.filter { it == FmFocusKey.Back || it == FmFocusKey.Up }
-                val bottom = barTargets.filter {
-                    it == FmFocusKey.ViewToggle || it == FmFocusKey.SelectAll ||
-                        it == FmFocusKey.Invert || it == FmFocusKey.Action
-                }
+                // 外围控件按实际屏幕行分行（用户层·共享 UI）：顶栏的返回书架在最上一行，
+                // 上级目录单独一行，底栏工具一行；上下箭头跨行切换，左右只在当前行内循环。
+                val rows = listOf(
+                    barTargets.filter { it == FmFocusKey.Back },
+                    barTargets.filter { it == FmFocusKey.Up },
+                    barTargets.filter {
+                        it == FmFocusKey.ViewToggle || it == FmFocusKey.SelectAll ||
+                            it == FmFocusKey.Invert || it == FmFocusKey.Action
+                    },
+                ).filter { it.isNotEmpty() }
+                val allTargets = rows.flatten()
+                val currentRowIndex = rows.indexOfFirst { current in it }.coerceAtLeast(0)
+                val currentColumnIndex = rows.getOrNull(currentRowIndex)?.indexOf(current)?.coerceAtLeast(0) ?: 0
                 fun stepIn(row: List<FmFocusKey>, forward: Boolean): FmFocusKey {
                     if (row.isEmpty()) return current
                     val idx = row.indexOf(current)
                     if (idx < 0) return row.first()
                     return row[if (forward) (idx + 1) % row.size else (idx - 1 + row.size) % row.size]
                 }
-                val onHeader = current == FmFocusKey.Back || current == FmFocusKey.Up
                 fun land(key: FmFocusKey) {
                     fmFocusMode = true
                     fmFocusKey = key
                     handled = true
                 }
                 when (event.key) {
-                    Key.DirectionLeft -> land(stepIn(if (onHeader) header else bottom, forward = false))
-                    Key.DirectionRight -> land(stepIn(if (onHeader) header else bottom, forward = true))
+                    Key.DirectionLeft -> land(stepIn(rows[currentRowIndex], forward = false))
+                    Key.DirectionRight -> land(stepIn(rows[currentRowIndex], forward = true))
                     Key.DirectionUp, Key.DirectionDown -> {
                         val forward = event.key == Key.DirectionDown
-                        land(
-                            when {
-                                header.isEmpty() -> stepIn(bottom, forward)
-                                bottom.isEmpty() -> stepIn(header, forward)
-                                onHeader -> bottom.first()
-                                else -> header.first()
-                            },
-                        )
+                        if (rows.size <= 1) {
+                            land(stepIn(rows.firstOrNull().orEmpty(), forward))
+                        } else {
+                            val nextRow = if (forward) {
+                                (currentRowIndex + 1) % rows.size
+                            } else {
+                                (currentRowIndex - 1 + rows.size) % rows.size
+                            }
+                            val target = rows[nextRow]
+                            land(target[currentColumnIndex.coerceIn(0, target.lastIndex)])
+                        }
                     }
-                    Key.Tab -> land(stepIn(header + bottom, forward = !event.isShiftPressed))
+                    Key.Tab -> land(stepIn(allTargets, forward = !event.isShiftPressed))
                     Key.Enter, Key.NumPadEnter, Key.Spacebar -> when (current) {
                         FmFocusKey.Back -> if (!busy) {
                             onClose(false)

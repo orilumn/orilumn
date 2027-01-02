@@ -31,7 +31,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * 开书等待画面（用户层）：屏幕中央一排平排的美术字「阅读是美的」——阅/读大、是/的收小、美最大，
+ * 开书等待画面（用户层）：屏幕中央一排平排的美术字「品鉴阅读之美」——品/鉴/之收小、阅/读较大、美最大，
  * 每个字逐个起跳连成一道波（跳幅随字放大，「美」跳得最高）；「美」字用彩虹色渐变填充点睛。
  *
  * [ReaderScreen] 两类等待点亮它：开书（`openPos == null` 且未失败），与跳转在途
@@ -58,11 +58,12 @@ fun OpeningLoading(
     val density = LocalDensity.current
     // 字面规格：字号与跳幅（跳幅随字放大，「美」跳得最高）；字面平排不倾斜。
     val chars = listOf(
+        CharSpec('品', 17f, 8f, inkColor, false),
+        CharSpec('鉴', 17f, 8f, inkColor, false),
         CharSpec('阅', 30f, 12f, inkColor, false),
         CharSpec('读', 30f, 16f, inkColor, false),
-        CharSpec('是', 17f, 8f, inkColor, false),
+        CharSpec('之', 17f, 8f, inkColor, false),
         CharSpec('美', 54f, 24f, Color.Unspecified, true),
-        CharSpec('的', 17f, 8f, inkColor, false),
     )
     Box(
         modifier = modifier.fillMaxSize().background(bgColor),

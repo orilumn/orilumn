@@ -721,16 +721,17 @@ fun ShelfScreen(
         }
     }
 
-    // 桌面书架分浏览态（默认）与焦点选择态：浏览态默认把焦点放在第一本书，方向键与
-    // PgUp/PgDn 在书籍间切换，空格/回车打开当前书（不再用左右键切书架/远程书库）；
-    // 按 Esc 进入焦点选择态只聚焦顶栏与底栏控件：左右与 Tab 在全部控件间循环，上下在
-    // 两栏间切换，回车/空格确认后回到浏览态；抽屉/菜单/文件管理器/弹窗打开时不接管按键。
+    // 桌面书架分浏览态（默认）与焦点选择态：浏览态与编辑态都把焦点放在当前书上，方向键与
+    // PgUp/PgDn 在书籍间切换，空格选中/取消当前书，浏览态回车打开当前书（不再用左右键切
+    // 书架/远程书库）；按 Esc 进入焦点选择态只聚焦顶栏与底栏控件：左右与 Tab 在全部控件间
+    // 循环，上下在两栏间切换，回车/空格确认后回到浏览态；抽屉/菜单/文件管理器/弹窗打开时
+    // 不接管按键。
     val shelfFocusRequester = remember { FocusRequester() }
     var focusMode by remember { mutableStateOf(false) }
     var focusedKey by remember { mutableStateOf<ShelfFocusKey?>(null) }
-    // 浏览态的书籍焦点（按书 id 记忆；列表换序仍跟同一本，书被筛掉/删掉时回到第一本）。
+    // 浏览/编辑态的书籍焦点（按书 id 记忆；列表换序仍跟同一本，书被筛掉/删掉时回到第一本）。
     var browseBookId by remember { mutableStateOf<Long?>(null) }
-    val browseBookNavActive = isDesktop && onShelfPage && !editMode && !focusMode && books.isNotEmpty()
+    val browseBookNavActive = isDesktop && onShelfPage && !focusMode && books.isNotEmpty()
     var remoteOverlayOpen by remember { mutableStateOf(false) }
     var activationSeq by remember { mutableStateOf(0) }
     var remoteActivation by remember { mutableStateOf<ShelfFocusActivation?>(null) }
@@ -747,13 +748,13 @@ fun ShelfScreen(
             remoteActivation = null
         }
     }
-    // 浏览态默认焦点落在第一本书；筛掉/删掉当前书后回到第一本。
-    LaunchedEffect(isDesktop, onShelfPage, books, editMode) {
+    // 浏览/编辑态默认焦点落在第一本书；筛掉/删掉当前书后回到第一本。
+    LaunchedEffect(isDesktop, onShelfPage, books) {
         if (!isDesktop) {
             browseBookId = null
             return@LaunchedEffect
         }
-        if (!onShelfPage || editMode) return@LaunchedEffect
+        if (!onShelfPage) return@LaunchedEffect
         if (books.isEmpty()) {
             browseBookId = null
         } else if (browseBookId == null || books.none { it.id == browseBookId }) {
@@ -903,9 +904,9 @@ fun ShelfScreen(
             focusedKey = defaultFocusKey
         }
     }
-    // 浏览态焦点落在视口外的书目时把对应条目滚进可见区（完整可见才不滚）。
-    LaunchedEffect(isDesktop, onShelfPage, editMode, focusMode, browseBookId, books, view) {
-        if (!isDesktop || !onShelfPage || editMode || focusMode) return@LaunchedEffect
+    // 浏览/编辑态焦点落在视口外的书目时把对应条目滚进可见区（完整可见才不滚）。
+    LaunchedEffect(isDesktop, onShelfPage, focusMode, browseBookId, books, view) {
+        if (!isDesktop || !onShelfPage || focusMode) return@LaunchedEffect
         val id = browseBookId ?: return@LaunchedEffect
         val index = books.indexOfFirst { it.id == id }
         if (index < 0) return@LaunchedEffect
@@ -945,7 +946,7 @@ fun ShelfScreen(
         return 1
     }
 
-    /** 浏览态方向键 / PgUp / PgDn 切换当前书；到边界停在当前书。 */
+    /** 浏览/编辑态方向键 / PgUp / PgDn 切换当前书；到边界停在当前书。 */
     fun moveBrowseBookFocus(key: Key): Boolean {
         if (!browseBookNavActive) return false
         val count = books.size
@@ -988,11 +989,19 @@ fun ShelfScreen(
         return true
     }
 
-    /** 浏览态空格 / 回车打开当前焦点书。 */
+    /** 浏览态回车打开当前焦点书；编辑态不开书。 */
     fun openBrowseFocusedBook(): Boolean {
-        if (!browseBookNavActive) return false
+        if (!browseBookNavActive || editMode) return false
         val book = books.firstOrNull { it.id == browseBookId } ?: return false
         host.openBook(book)
+        return true
+    }
+
+    /** 浏览/编辑态空格选中或取消当前焦点书；取消掉最后一本自动退回浏览态。 */
+    fun toggleBrowseFocusedBookSelection(): Boolean {
+        if (!browseBookNavActive) return false
+        val book = books.firstOrNull { it.id == browseBookId } ?: return false
+        selected = if (book.id in selected) selected - book.id else selected + book.id
         return true
     }
 
@@ -1118,7 +1127,8 @@ fun ShelfScreen(
                                     Key.DirectionUp, Key.DirectionDown,
                                     Key.PageUp, Key.PageDown,
                                     Key.MoveHome, Key.MoveEnd -> moveBrowseBookFocus(event.key)
-                                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> openBrowseFocusedBook()
+                                    Key.Enter, Key.NumPadEnter -> openBrowseFocusedBook()
+                                    Key.Spacebar -> toggleBrowseFocusedBookSelection()
                                     else -> false
                                 }
                             }
@@ -1539,6 +1549,7 @@ fun ShelfScreen(
                                             dragModifier = dragModifier,
                                             onClick = {
                                                 if (editMode) {
+                                                    browseBookId = book.id
                                                     selected = if (sel) selected - book.id else selected + book.id
                                                 } else {
                                                     browseBookId = book.id
@@ -1547,6 +1558,7 @@ fun ShelfScreen(
                                                 }
                                             },
                                             onLongClick = {
+                                                browseBookId = book.id
                                                 selected = selected + book.id
                                             },
                                         )
@@ -1587,6 +1599,7 @@ fun ShelfScreen(
                                             dragModifier = dragModifier,
                                             onClick = {
                                                 if (editMode) {
+                                                    browseBookId = book.id
                                                     selected = if (sel) selected - book.id else selected + book.id
                                                 } else {
                                                     browseBookId = book.id
@@ -1595,6 +1608,7 @@ fun ShelfScreen(
                                                 }
                                             },
                                             onLongClick = {
+                                                browseBookId = book.id
                                                 selected = selected + book.id
                                             },
                                         )

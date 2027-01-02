@@ -75,8 +75,8 @@ class SongtiHorizontalBoostTest {
             assertTrue("宋体字体拉满幅度后应产生纵向扩边", base > 0f)
             SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0.5f)
             assertEquals("幅度应等比缩小纵向扩边", base * 0.5f, SongtiHorizontalBoost.verticalDilationPx(f), 1e-4f)
-            SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(3f)
-            assertEquals("上限 3 对应原 300%", base * 3f, SongtiHorizontalBoost.verticalDilationPx(f), 1e-4f)
+            SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(2f)
+            assertEquals("上限 2 对应原 200%", base * 2f, SongtiHorizontalBoost.verticalDilationPx(f), 1e-4f)
             SkiaRenderConfig.setSongtiHorizontalEmboldenStrength(0f)
             assertEquals("幅度 0 表示不增强", 0f, SongtiHorizontalBoost.verticalDilationPx(f), 0f)
         } finally {
@@ -121,6 +121,21 @@ class SongtiHorizontalBoostTest {
         val boxHigh = inkBox(high)
         assertEquals("增强不得改变字宽（low）", boxOff.width, boxLow.width)
         assertEquals("增强不得改变字宽（high）", boxOff.width, boxHigh.width)
+    }
+
+    @Test
+    fun `strength 1_2 through 2 still changes pixels`() {
+        val songti = findSongtiTypeface()
+        assumeTrue("宿主没有含测试汉字的宋体字体，跳过像素用例", songti != null)
+        val inks = listOf(1.2f, 1.4f, 1.6f, 1.8f, 2.0f).map { s ->
+            s to inkSum(renderGlyph(songti!!, "一", strength = s))
+        }
+        for (i in 1 until inks.size) {
+            assertTrue(
+                "幅度 ${inks[i - 1].first}→${inks[i].first} 必须真的改变像素（${inks[i - 1].second}→${inks[i].second}）",
+                inks[i].second > inks[i - 1].second,
+            )
+        }
     }
 
     @Test

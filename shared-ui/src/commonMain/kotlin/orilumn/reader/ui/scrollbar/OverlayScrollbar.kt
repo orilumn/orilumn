@@ -4,7 +4,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -82,6 +84,29 @@ internal fun OverlayScrollbar(
         modifier = modifier,
         geometry = { minThumb -> gridScrollbarGeometry(gridState, itemCount, minThumb) },
         onScroll = { delta -> gridState.scroll { scrollBy(delta) } },
+    )
+}
+
+/**
+ * 普通滚动容器（`verticalScroll`）的浮层滚动条：用于弹层菜单等不能用懒列表的场景
+ * （例如 Material DropdownMenu 会向内容请求固有尺寸，LazyColumn 不支持）。
+ * ScrollState 自带视口与可滚总长，几何是精确值，不靠行高估算。
+ */
+@Composable
+internal fun OverlayScrollbar(
+    scrollState: ScrollState,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    OverlayScrollbar(
+        isScrollInProgress = scrollState.isScrollInProgress,
+        canScrollForward = scrollState.canScrollForward,
+        canScrollBackward = scrollState.canScrollBackward,
+        itemCount = 1,
+        color = color,
+        modifier = modifier,
+        geometry = { minThumb -> scrollStateScrollbarGeometry(scrollState, minThumb) },
+        onScroll = { delta -> scrollState.scrollBy(delta) },
     )
 }
 
@@ -226,6 +251,21 @@ private fun gridScrollbarGeometry(
         gridState.firstVisibleItemScrollOffset.toDouble())
         .toFloat()
         .coerceIn(0f, maxScroll)
+    return ScrollbarGeom(viewport, maxScroll, thumbH, scrolled)
+}
+
+/** 普通滚动容器滚动条几何一帧（px）：视口高、可滚长度、滑块高、当前滚动量。 */
+private fun scrollStateScrollbarGeometry(
+    scrollState: ScrollState,
+    minThumb: Float,
+): ScrollbarGeom? {
+    val viewport = scrollState.viewportSize.toFloat()
+    if (viewport <= 0f) return null
+    val maxScroll = scrollState.maxValue.toFloat()
+    if (maxScroll <= 0f) return null
+    val total = viewport + maxScroll
+    val thumbH = (viewport * viewport / total).coerceAtLeast(minThumb).coerceAtMost(viewport)
+    val scrolled = scrollState.value.toFloat().coerceIn(0f, maxScroll)
     return ScrollbarGeom(viewport, maxScroll, thumbH, scrolled)
 }
 

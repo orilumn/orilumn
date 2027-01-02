@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -2937,46 +2939,44 @@ private fun ShelfTagDropdown(
                     Text("反选", color = p.panelFg)
                 }
             }
-            val listState = rememberLazyListState()
+            val scrollState = rememberScrollState()
             Box(modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(vertical = 2.dp),
                 ) {
-                    item(key = "untagged") {
-                        val untaggedFocused = rowIndex == 1
-                        TagMenuAction(
-                            focused = untaggedFocused,
-                            hold = kbHold,
-                            onHover = { rowIndex = 1 },
-                            onClick = {
-                                rowIndex = 1
-                                onToggle(ShelfTagFilter.Untagged)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(if (untaggedFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text("未分类", color = p.panelFg, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                            TagStateMark(
-                                if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
-                                else TagSelectState.Unchecked,
-                                size = 22.dp,
-                            )
-                        }
+                    val untaggedFocused = rowIndex == 1
+                    TagMenuAction(
+                        focused = untaggedFocused,
+                        hold = kbHold,
+                        onHover = { rowIndex = 1 },
+                        onClick = {
+                            rowIndex = 1
+                            onToggle(ShelfTagFilter.Untagged)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (untaggedFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("未分类", color = p.panelFg, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        TagStateMark(
+                            if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
+                            else TagSelectState.Unchecked,
+                            size = 22.dp,
+                        )
                     }
                     if (rows.isEmpty()) {
-                        item(key = "empty") {
-                            Text(
-                                text = "还没有分类",
-                                color = p.panelMuted,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
-                        }
+                        Text(
+                            text = "还没有分类",
+                            color = p.panelMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
                     } else {
-                        itemsIndexed(rows, key = { _, tag -> tag.id }) { index, tag ->
+                        rows.forEachIndexed { index, tag ->
                             val row = index + 2
                             val rowFocused = rowIndex == row
                             TagMenuAction(
@@ -3010,8 +3010,7 @@ private fun ShelfTagDropdown(
                     }
                 }
                 OverlayScrollbar(
-                    listState = listState,
-                    itemCount = 1 + maxOf(1, rows.size),
+                    scrollState = scrollState,
                     color = p.panelFg.copy(alpha = 0.30f),
                     modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
                 )

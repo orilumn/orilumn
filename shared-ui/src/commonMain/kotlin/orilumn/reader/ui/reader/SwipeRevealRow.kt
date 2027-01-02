@@ -93,7 +93,7 @@ private val SwipeLeftRubberDp = 56.dp
  * @param onOpenChange 换行展开 / 收回时调用（传 null 即收起全部）
  * @param action 这行左滑露出的主操作（最右）；null = 这行没有左滑（点选与纵向滚动照旧）
  * @param secondaryAction 主操作左边再露一个次操作；给了就把行程加宽一倍，两个按钮随手势等分露出宽度
- * @param modifier 作用在最外层（行背景、悬停、键盘焦点环都挂这里）
+ * @param modifier 作用在最外层（行背景、悬停、键盘焦点底色都挂这里）
  * @param content 行体：自己负责内边距与点按，宽度撑满、高度按内容
  */
 @Composable

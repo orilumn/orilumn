@@ -1,7 +1,6 @@
 package orilumn.reader.ui.panel
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -58,7 +57,6 @@ internal fun RowScope.BottomBarToolItem(
         Box(
             modifier = Modifier
                 .clip(shape)
-                .then(if (focused) Modifier.border(1.dp, p.accent, shape) else Modifier)
                 .background(if ((pressed && enabled) || focused) p.pressed else Color.Transparent)
                 .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 6.dp),

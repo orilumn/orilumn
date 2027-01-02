@@ -823,7 +823,7 @@ private fun SourceList(
                 Box(
                     modifier = Modifier
                         .clip(addShape)
-                        .border(1.dp, if (addFocused) p.accent else p.panelBorder, addShape)
+                        .border(1.dp, p.panelBorder, addShape)
                         .background(if (addFocused) p.pressed else Color.Transparent)
                         .clickable(enabled = enabled, onClick = onAdd)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -908,7 +908,7 @@ private fun SourceList(
                                 if (sel || rowFocused) p.pressed else p.panelCardBg,
                                 rowShape,
                             )
-                            .border(1.dp, if (rowFocused) p.accent else p.panelBorder, rowShape)
+                            .border(1.dp, p.panelBorder, rowShape)
                             // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
                             .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
                             .combinedClickable(
@@ -978,7 +978,6 @@ private fun SourceList(
                                     fontSize = 13.sp,
                                     modifier = Modifier
                                         .clip(editShape)
-                                        .then(if (editFocused) Modifier.border(1.dp, p.accent, editShape) else Modifier)
                                         .background(if (editFocused) p.pressed else Color.Transparent)
                                         .clickable(enabled = enabled) { onEdit(source) }
                                         .padding(horizontal = 7.dp, vertical = 6.dp),
@@ -1030,7 +1029,7 @@ private fun SourceGridItem(
                         Modifier
                     }
                 )
-                .then(if (focused) Modifier.border(1.dp, p.accent, RoundedCornerShape(8.dp)) else Modifier)
+                .background(if (focused) p.pressed else Color.Transparent, RoundedCornerShape(8.dp))
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(modifier = Modifier.width(tileWidth)) {
@@ -1070,7 +1069,7 @@ private fun SourceGridItem(
                         .padding(4.dp)
                         .clip(editShape)
                         .background(if (editFocused) p.pressed else p.barBg)
-                        .border(1.dp, if (editFocused) p.accent else p.panelBorder, editShape)
+                        .border(1.dp, p.panelBorder, editShape)
                         .clickable(enabled = enabled, onClick = onEdit)
                         .padding(4.dp),
                 ) {
@@ -1183,7 +1182,7 @@ private fun FeedBrowser(
                         Box(
                             modifier = Modifier
                                 .clip(retryShape)
-                                .border(1.dp, if (retryFocused) p.accent else p.panelBorder, retryShape)
+                                .border(1.dp, p.panelBorder, retryShape)
                                 .background(if (retryFocused) p.pressed else Color.Transparent)
                                 .clickable(enabled = enabled, onClick = onRefresh)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1334,7 +1333,7 @@ private fun OpdsEntryRow(
             .fillMaxWidth()
             .clip(rowShape)
             .background(if (focused) p.pressed else p.panelCardBg)
-            .border(1.dp, if (focused) p.accent else p.panelBorder, rowShape)
+            .border(1.dp, p.panelBorder, rowShape)
             .clickable(enabled = canClick, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
@@ -1447,7 +1446,7 @@ private fun OpdsEntryGridItem(
         Column(
             modifier = Modifier
                 .width(tileWidth)
-                .then(if (focused) Modifier.border(1.dp, p.accent, itemShape) else Modifier)
+                .background(if (focused) p.pressed else Color.Transparent, itemShape)
                 .clickable(enabled = canClick, onClick = onClick),
         ) {
             Box(
@@ -1651,7 +1650,7 @@ private fun OpdsCharCell(
             .aspectRatio(1f)
             .clip(cellShape)
             .background(if (focused) p.pressed else p.panelCardBg)
-            .border(1.dp, if (focused) p.accent else p.panelBorder, cellShape)
+            .border(1.dp, p.panelBorder, cellShape)
             .clickable(enabled = canClick, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

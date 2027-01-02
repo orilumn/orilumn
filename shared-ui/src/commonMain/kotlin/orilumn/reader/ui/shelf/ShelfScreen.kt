@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -144,7 +143,6 @@ import orilumn.reader.ui.theme.SelectionGold
 import orilumn.reader.ui.theme.SelectedScrim
 import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
-import orilumn.reader.ui.theme.focusFrame
 import orilumn.reader.ui.theme.selectionFrame
 import orilumn.reader.ui.theme.uiScrimColor
 
@@ -1190,13 +1188,6 @@ fun ShelfScreen(
                                         fontSize = 13.sp,
                                         modifier = Modifier
                                             .clip(refreshShape)
-                                            .then(
-                                                if (refreshFocused) {
-                                                    Modifier.border(1.dp, p.accent, refreshShape)
-                                                } else {
-                                                    Modifier
-                                                },
-                                            )
                                             .background(if (refreshFocused) p.pressed else Color.Transparent)
                                             .clickable(enabled = shelfInteractive) { remoteRefreshToken++ }
                                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1255,9 +1246,6 @@ fun ShelfScreen(
                                     color = p.barFg,
                                     modifier = Modifier
                                         .clip(sortShape)
-                                        .then(
-                                            if (sortFocused) Modifier.border(1.dp, p.accent, sortShape) else Modifier,
-                                        )
                                         .background(if (sortFocused) p.pressed else Color.Transparent)
                                         .clickable(enabled = shelfInteractive) {
                                             val next = sort.next()
@@ -2072,7 +2060,6 @@ private fun PageSwitchButton(
         modifier = modifier
             .size(width = 24.dp, height = 32.dp)
             .clip(shape)
-            .then(if (focused) Modifier.border(1.dp, p.accent, shape) else Modifier)
             .background(if ((pressed && enabled) || focused) p.pressed else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -2177,13 +2164,6 @@ private fun BookCoverGridItem(
                         Modifier
                     }
                 )
-                .then(
-                    if (focused) {
-                        Modifier.focusFrame(cornerRadius = 8.dp, color = p.accent)
-                    } else {
-                        Modifier
-                    }
-                )
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(
@@ -2258,13 +2238,6 @@ private fun CoverListRow(
                     Modifier
                 }
             )
-            .then(
-                if (focused) {
-                    Modifier.focusFrame(cornerRadius = 10.dp, color = p.accent)
-                } else {
-                    Modifier
-                }
-            )
             .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2333,7 +2306,6 @@ private fun ShelfTagFilterControl(
             color = p.barFg,
             modifier = Modifier
                 .clip(shape)
-                .then(if (focused) Modifier.border(1.dp, p.accent, shape) else Modifier)
                 .background(if (focused) p.pressed else Color.Transparent)
                 .clickable(enabled = enabled) { onOpen() }
                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -2500,9 +2472,6 @@ private fun ShelfTagDropdown(
                     modifier = Modifier
                         .weight(1f)
                         .clip(itemShape)
-                        .then(
-                            if (selectAllFocused) Modifier.border(1.dp, p.accent, itemShape) else Modifier,
-                        )
                         .background(if (selectAllFocused) p.pressed else Color.Transparent),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2526,9 +2495,6 @@ private fun ShelfTagDropdown(
                     modifier = Modifier
                         .weight(1f)
                         .clip(itemShape)
-                        .then(
-                            if (invertFocused) Modifier.border(1.dp, p.accent, itemShape) else Modifier,
-                        )
                         .background(if (invertFocused) p.pressed else Color.Transparent),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2562,9 +2528,6 @@ private fun ShelfTagDropdown(
                 modifier = Modifier
                     .then(if (untaggedFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
                     .clip(itemShape)
-                    .then(
-                        if (untaggedFocused) Modifier.border(1.dp, p.accent, itemShape) else Modifier,
-                    )
                     .background(if (untaggedFocused) p.pressed else Color.Transparent),
                 onClick = {
                     rowIndex = 1
@@ -2602,9 +2565,6 @@ private fun ShelfTagDropdown(
                         modifier = Modifier
                             .then(if (rowFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
                             .clip(itemShape)
-                            .then(
-                                if (rowFocused) Modifier.border(1.dp, p.accent, itemShape) else Modifier,
-                            )
                             .background(if (rowFocused) p.pressed else Color.Transparent),
                         onClick = {
                             rowIndex = row

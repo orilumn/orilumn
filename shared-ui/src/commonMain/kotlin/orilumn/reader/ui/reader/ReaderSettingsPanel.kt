@@ -1696,8 +1696,8 @@ private fun PresetCell(
     index: Int,
     modifier: Modifier = Modifier,
 ) {
-    // 格底色是主题预览色、不能直接盖底：焦点高亮走书架同一套（主题色描边 + 浅底），
-    // 垫在外框上（内缩 4dp 留出描边气口）。内格同样禁默认指示，高亮只走 active 单源。
+    // 格底色是主题预览色、不能直接盖底：焦点高亮走统一浅底，垫在外框上（内缩 4dp）。
+    // 内格同样禁默认指示，高亮只走 active 单源。
     val clickSrc = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
@@ -1748,11 +1748,7 @@ private fun PingButton(
             .background(if (flash || active) app.pressed else p.cardBg)
             .border(
                 1.dp,
-                when {
-                    flash -> PanelGold
-                    active -> app.accent
-                    else -> p.cardBorder
-                },
+                if (flash) PanelGold else p.cardBorder,
                 shape,
             )
             .clickable(onClick = onClick, interactionSource = clickSrc, indication = null)

@@ -224,9 +224,7 @@ fun ReaderBars(
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                         .then(
                             if (isFocused(ReaderMath.BarControl.Progress)) {
-                                Modifier
-                                    .background(p.pressed, progressFocusShape)
-                                    .border(1.dp, p.accent, progressFocusShape)
+                                Modifier.background(p.pressed, progressFocusShape)
                             } else {
                                 Modifier
                             },
@@ -295,7 +293,7 @@ fun BackChip(label: String = "书架", focused: Boolean = false, onClick: () -> 
         modifier = Modifier
             .padding(end = 12.dp)
             .clip(shape)
-            .border(if (focused) 1.5.dp else 1.dp, if (focused) p.accent else p.barFg.copy(alpha = 0.35f), shape)
+            .border(1.dp, p.barFg.copy(alpha = 0.35f), shape)
             .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -324,7 +322,6 @@ private fun BarTextBtn(label: String, onClick: () -> Unit, focused: Boolean = fa
         text = label, color = p.barFg, fontSize = 12.sp,
         modifier = Modifier
             .clip(shape)
-            .then(if (focused) Modifier.border(1.dp, p.accent, shape) else Modifier)
             .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -353,7 +350,6 @@ private fun BarTool(
     Column(
         modifier = Modifier
             .clip(shape)
-            .then(if (focused) Modifier.border(1.dp, p.accent, shape) else Modifier)
             .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)

@@ -156,6 +156,16 @@ fun ReaderTocBody(
         }
         bodyFr.requestFocus()
     }
+    // 顶栏页签行按 ↓ 回到目录列表：落在记得的有效行，没有就首行。
+    rememberPanelEnterBelowHeader(nav) {
+        if (visibleRows.isEmpty()) return@rememberPanelEnterBelowHeader false
+        val target = nav.activeIdx?.takeIf { it in visibleRows.indices }
+            ?: targetVisible.takeIf { it in visibleRows.indices }
+            ?: 0
+        nav.land(target)
+        scope.ensureListVisible(listState, target, 0)
+        true
+    }
 
     Column(
         modifier = Modifier
@@ -163,7 +173,15 @@ fun ReaderTocBody(
             .focusRequester(bodyFr)
             .focusTarget()
             .panelKeyEvents(
-                onUp = { moveActive(-1) },
+                onUp = {
+                    val a = nav.activeIdx
+                    if (a == null || a <= 0) {
+                        // 列表首行（或空列表）向上进入顶栏页签行。
+                        nav.landAux(panelTabKeyOf(ReaderPanelPage.Toc))
+                    } else {
+                        moveActive(-1)
+                    }
+                },
                 onDown = { moveActive(1) },
                 onEnter = {
                     nav.activeIdx?.takeIf { it in visibleRows.indices }
@@ -171,10 +189,14 @@ fun ReaderTocBody(
                 },
                 onEscape = onDismiss,
                 onPgUp = {
-                    scope.pagePanelList(listState, nav, visibleRows.size, -1, pageThrottle)
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, visibleRows.size, -1, pageThrottle)
+                    }
                 },
                 onPgDn = {
-                    scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
+                    }
                 },
                 onSpace = {
                     // 空格属于键盘导航：持有高亮，避免光标静止时悬停把焦点认领到别的行。

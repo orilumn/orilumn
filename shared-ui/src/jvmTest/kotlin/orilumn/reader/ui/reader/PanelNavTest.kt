@@ -71,4 +71,52 @@ class PanelNavTest {
         assertEquals(AnnotationFilter.Highlight, stepAnnotationFilter(AnnotationFilter.Underline, false))
         assertEquals(AnnotationFilter.Underline, stepAnnotationFilter(AnnotationFilter.Note, false))
     }
+
+    @Test
+    fun stepAnnotationLayer_movesAcrossHeaderFilterListAndClampsEnds() {
+        // 三层：页签行 ↔ 筛选行 ↔ 笔记列表；上下到头停在边界，不跨出面板。
+        assertEquals(
+            AnnotationPanelLayer.Filter,
+            stepAnnotationLayer(AnnotationPanelLayer.Header, down = true, hasFilter = true),
+        )
+        assertEquals(
+            AnnotationPanelLayer.List,
+            stepAnnotationLayer(AnnotationPanelLayer.Filter, down = true, hasFilter = true),
+        )
+        assertEquals(
+            AnnotationPanelLayer.List,
+            stepAnnotationLayer(AnnotationPanelLayer.List, down = true, hasFilter = true),
+        )
+        assertEquals(
+            AnnotationPanelLayer.Filter,
+            stepAnnotationLayer(AnnotationPanelLayer.List, down = false, hasFilter = true),
+        )
+        assertEquals(
+            AnnotationPanelLayer.Header,
+            stepAnnotationLayer(AnnotationPanelLayer.Filter, down = false, hasFilter = true),
+        )
+        assertEquals(
+            AnnotationPanelLayer.Header,
+            stepAnnotationLayer(AnnotationPanelLayer.Header, down = false, hasFilter = true),
+        )
+        // 没有筛选行（加载中）时页签行直接与列表相邻。
+        assertEquals(
+            AnnotationPanelLayer.List,
+            stepAnnotationLayer(AnnotationPanelLayer.Header, down = true, hasFilter = false),
+        )
+        assertEquals(
+            AnnotationPanelLayer.Header,
+            stepAnnotationLayer(AnnotationPanelLayer.List, down = false, hasFilter = false),
+        )
+    }
+
+    @Test
+    fun annotationFilterKey_mapsEachFilterRoundTrip() {
+        for (f in AnnotationFilter.entries) {
+            assertEquals(f, annotationFilterOfKey(annotationFilterKey(f)))
+        }
+        assertNull(annotationFilterOfKey("filter:Unknown"))
+        assertNull(annotationFilterOfKey("tab:Annotations"))
+        assertNull(annotationFilterOfKey(null))
+    }
 }

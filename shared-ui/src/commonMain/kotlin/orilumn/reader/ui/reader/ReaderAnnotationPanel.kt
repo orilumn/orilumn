@@ -176,13 +176,44 @@ fun ReaderAnnotationPanel(
         }
     }
 
-    /** 切换类型筛选：清掉旧筛选下的高亮，由定位效应落到新清单的当前章首条。 */
-    fun selectFilter(next: AnnotationFilter) {
-        if (next == filter) return
-        filter = next
-        nav.activeIdx = null
-        nav.clearAux()
+    fun inFilterRow(): Boolean = annotationFilterOfKey(nav.auxKey) != null
+
+    /**
+     * 切换类型筛选：清掉旧筛选下的行高亮，由定位效应落到新清单的当前章首条。
+     * 键盘操作持有筛选行焦点（kbHold），鼠标点选只认领同一焦点态、不压住悬停。
+     */
+    fun selectFilter(next: AnnotationFilter, viaKeyboard: Boolean = true) {
+        val key = annotationFilterKey(next)
+        if (next != filter) {
+            filter = next
+            nav.activeIdx = null
+        }
+        if (viaKeyboard) nav.landAux(key) else nav.hoverAux(key)
         bodyFr.requestFocus()
+    }
+
+    /** 从筛选行 / 头部回到笔记列表：落记得的有效行，否则落当前章定位或首行。 */
+    fun landListFromAbove(): Boolean {
+        if (itemCount == 0) return false
+        val target = nav.activeIdx?.takeIf { it in 0 until itemCount }
+            ?: targetVisible.takeIf { it in 0 until itemCount }
+            ?: 0
+        nav.land(target)
+        scope.ensureListVisible(listState, target, 0)
+        bodyFr.requestFocus()
+        return true
+    }
+
+    rememberPanelEnterBelowHeader(nav) {
+        if (loaded == null) return@rememberPanelEnterBelowHeader false
+        when (stepAnnotationLayer(AnnotationPanelLayer.Header, down = true, hasFilter = true)) {
+            AnnotationPanelLayer.Filter -> {
+                nav.landAux(annotationFilterKey(filter))
+                true
+            }
+            AnnotationPanelLayer.List -> landListFromAbove()
+            AnnotationPanelLayer.Header -> false
+        }
     }
 
     // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
@@ -194,7 +225,8 @@ fun ReaderAnnotationPanel(
         if (positioned && positionedFilter == filter) return@LaunchedEffect
         positioned = true
         positionedFilter = filter
-        nav.clearAux()
+        // 从筛选行切筛选或已进入顶栏时保留对应焦点；首次打开则清掉辅助焦点落回清单。
+        if (!inFilterRow() && !isPanelHeaderKey(nav.auxKey)) nav.clearAux()
         nav.activeIdx = if (targetVisible >= 0) targetVisible else shownRows.indices.firstOrNull()
         bodyFr.requestFocus()
     }
@@ -226,31 +258,86 @@ fun ReaderAnnotationPanel(
             .focusRequester(bodyFr)
             .focusTarget()
             .panelKeyEvents(
-                onUp = { moveActive(-1) },
-                onDown = { moveActive(1) },
+                onUp = {
+                    when {
+                        inFilterRow() -> {
+                            // 筛选行 ↑ → 顶栏页签行。
+                            nav.landAux(panelTabKeyOf(ReaderPanelPage.Annotations))
+                        }
+                        nav.auxKey == null -> {
+                            val a = nav.activeIdx
+                            if (a == null || a <= 0) {
+                                // 列表首行 ↑ → 筛选行（加载中无筛选行时 → 顶栏页签行）。
+                                when (stepAnnotationLayer(
+                                    AnnotationPanelLayer.List,
+                                    down = false,
+                                    hasFilter = loaded != null,
+                                )) {
+                                    AnnotationPanelLayer.Filter ->
+                                        nav.landAux(annotationFilterKey(filter))
+                                    AnnotationPanelLayer.Header ->
+                                        nav.landAux(panelTabKeyOf(ReaderPanelPage.Annotations))
+                                    AnnotationPanelLayer.List -> {}
+                                }
+                            } else {
+                                moveActive(-1)
+                            }
+                        }
+                    }
+                },
+                onDown = {
+                    when {
+                        inFilterRow() -> landListFromAbove()
+                        nav.auxKey == null -> moveActive(1)
+                    }
+                },
                 onEnter = {
-                    // 标题行回车 = 展开 / 折叠该章；标注行回车 = 跳转。
-                    when (val row = nav.activeIdx?.let { shownRows.getOrNull(it) }) {
-                        is AnnotationPanelRow.Header -> toggleChapter(row.chapter)
-                        is AnnotationPanelRow.Item -> onJump(row.annotation)
-                        null -> {}
+                    if (inFilterRow()) {
+                        val target = annotationFilterOfKey(nav.auxKey)
+                        if (target != null) {
+                            if (target != filter) selectFilter(target)
+                            else nav.landAux(annotationFilterKey(target))
+                        }
+                    } else {
+                        // 标题行回车 = 展开 / 折叠该章；标注行回车 = 跳转。
+                        when (val row = nav.activeIdx?.let { shownRows.getOrNull(it) }) {
+                            is AnnotationPanelRow.Header -> toggleChapter(row.chapter)
+                            is AnnotationPanelRow.Item -> onJump(row.annotation)
+                            null -> {}
+                        }
                     }
                 },
                 onEscape = onDismiss,
                 onLeft = {
-                    if (loaded != null) selectFilter(stepAnnotationFilter(filter, forward = false))
+                    if (inFilterRow()) selectFilter(stepAnnotationFilter(filter, forward = false))
                 },
                 onRight = {
-                    if (loaded != null) selectFilter(stepAnnotationFilter(filter, forward = true))
+                    if (inFilterRow()) selectFilter(stepAnnotationFilter(filter, forward = true))
                 },
-                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
-                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onPgUp = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle)
+                    }
+                },
+                onPgDn = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle)
+                    }
+                },
                 onSpace = {
-                    // 章标题上按空格折叠/展开本卷；章内条目上按空格折叠所在章，
-                    // 当前条目被隐藏，焦点回到它的父项目（章标题行）。
-                    // 空格属于键盘导航：持有高亮，避免静止光标下的悬停抢走焦点。
-                    nav.kbHold = true
-                    nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
+                    if (inFilterRow()) {
+                        val target = annotationFilterOfKey(nav.auxKey)
+                        if (target != null) {
+                            if (target != filter) selectFilter(target)
+                            else nav.landAux(annotationFilterKey(target))
+                        }
+                    } else if (nav.auxKey == null) {
+                        // 章标题上按空格折叠/展开本卷；章内条目上按空格折叠所在章，
+                        // 当前条目被隐藏，焦点回到它的父项目（章标题行）。
+                        // 空格属于键盘导航：持有高亮，避免静止光标下的悬停抢走焦点。
+                        nav.kbHold = true
+                        nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
+                    }
                 },
                 onKeyHandled = { nav.kbHold = true },
             )
@@ -261,7 +348,9 @@ fun ReaderAnnotationPanel(
             AnnotationFilterRow(
                 selected = filter,
                 palette = p,
-                onSelect = ::selectFilter,
+                nav = nav,
+                hold = nav.kbHold,
+                onSelect = { entry -> selectFilter(entry, viaKeyboard = false) },
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -413,6 +502,34 @@ internal fun stepAnnotationFilter(current: AnnotationFilter, forward: Boolean): 
     return filters[(index + step + filters.size) % filters.size]
 }
 
+/** 笔记面板的纵向三层：顶栏页签行、筛选行、下面的笔记列表。 */
+internal enum class AnnotationPanelLayer { Header, Filter, List }
+
+/**
+ * 笔记面板上下方向键的层级步进（纯逻辑）：三层按 Header ↔ Filter ↔ List 顺序移动，
+ * 到头不再越界；没有筛选行时跳过 Filter。列表内部移动行仍由 PanelNav 处理，只在首行向上跨层。
+ */
+internal fun stepAnnotationLayer(
+    current: AnnotationPanelLayer,
+    down: Boolean,
+    hasFilter: Boolean,
+): AnnotationPanelLayer {
+    val layers = if (hasFilter) {
+        listOf(AnnotationPanelLayer.Header, AnnotationPanelLayer.Filter, AnnotationPanelLayer.List)
+    } else {
+        listOf(AnnotationPanelLayer.Header, AnnotationPanelLayer.List)
+    }
+    val idx = layers.indexOf(current).coerceAtLeast(0)
+    val next = (idx + if (down) 1 else -1).coerceIn(0, layers.lastIndex)
+    return layers[next]
+}
+
+/** 笔记筛选格在共用焦点态 [PanelNav.auxKey] 中的键名。 */
+internal fun annotationFilterKey(filter: AnnotationFilter): String = "filter:${filter.name}"
+
+internal fun annotationFilterOfKey(key: String?): AnnotationFilter? =
+    if (key == null) null else AnnotationFilter.entries.firstOrNull { annotationFilterKey(it) == key }
+
 /** 筛选行的四格，顺序固定（点按或左右方向键切换）。 */
 private val ANNOTATION_FILTERS: List<AnnotationFilter> = AnnotationFilter.entries.toList()
 
@@ -420,6 +537,8 @@ private val ANNOTATION_FILTERS: List<AnnotationFilter> = AnnotationFilter.entrie
 private fun AnnotationFilterRow(
     selected: AnnotationFilter,
     palette: Palette,
+    nav: PanelNav,
+    hold: Boolean,
     onSelect: (AnnotationFilter) -> Unit,
 ) {
     Row(
@@ -431,18 +550,24 @@ private fun AnnotationFilterRow(
         ANNOTATION_FILTERS.forEachIndexed { index, entry ->
             if (index > 0) Spacer(Modifier.width(6.dp))
             val on = entry == selected
+            val shape = RoundedCornerShape(7.dp)
+            val focused = nav.isAuxActive(annotationFilterKey(entry))
             Text(
                 text = entry.label,
                 color = if (on) palette.focusAccent else palette.muted2,
                 fontSize = 13.sp,
                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (on) palette.rowActive else Color.Transparent, RoundedCornerShape(7.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onSelect(entry) }
+                    .clip(shape)
+                    .systemHover(
+                        active = focused,
+                        shape = shape,
+                        rest = if (on) palette.selBg else Color.Transparent,
+                        hold = hold,
+                        onHover = { nav.hoverAux(annotationFilterKey(entry)) },
+                    )
+                    .focusProperties { canFocus = false }
+                    .plainClickable { onSelect(entry) }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
         }

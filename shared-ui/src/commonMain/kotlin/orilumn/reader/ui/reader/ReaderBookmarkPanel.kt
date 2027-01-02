@@ -214,13 +214,22 @@ fun ReaderBookmarkPanel(
         }
     }
 
+    fun enterHeader() = nav.landAux(panelTabKeyOf(ReaderPanelPage.Bookmarks))
+
+    // 顶栏页签行按 ↓ 回到书签内容最上面的「添加书签」按钮行。
+    rememberPanelEnterBelowHeader(nav) {
+        nav.land(BookmarkAddFocus)
+        true
+    }
+
     // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
     LaunchedEffect(Unit) { bodyFr.requestFocus() }
     // 打开时把高亮落到当前阅读章的第一条（滚动位置已由初始下标就位）。
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
         positioned = true
-        nav.clearAux()
+        // 读取完成时可能已把焦点移到顶栏，不能把头部焦点抢回清单；重试失败态已消失则正常清掉。
+        if (!isPanelHeaderKey(nav.auxKey)) nav.clearAux()
         nav.activeIdx = if (firstInChapter >= 0) firstInChapter
         else all.indices.firstOrNull() ?: BookmarkAddFocus
         bodyFr.requestFocus()
@@ -232,16 +241,42 @@ fun ReaderBookmarkPanel(
             .focusRequester(bodyFr)
             .focusTarget()
             .panelKeyEvents(
-                onUp = { moveFocus(false) },
-                onDown = { moveFocus(true) },
+                onUp = {
+                    if (loadFailed && loaded == null) {
+                        when {
+                            nav.isAuxActive("retry") -> nav.land(BookmarkAddFocus)
+                            else -> enterHeader()
+                        }
+                    } else if (nav.isRowActive(BookmarkAddFocus)) {
+                        // 添加书签按钮行再向上进入顶栏页签行。
+                        enterHeader()
+                    } else {
+                        moveFocus(false)
+                    }
+                },
+                onDown = {
+                    if (loadFailed && loaded == null) {
+                        if (!nav.isAuxActive("retry")) nav.landAux("retry")
+                    } else {
+                        moveFocus(true)
+                    }
+                },
                 onEnter = {
                     if (loadFailed && loaded == null && nav.isAuxActive("retry")) reloadTick++
                     else if (nav.isRowActive(BookmarkAddFocus)) addCurrent()
                     else activeBookmark()?.let(onJump)
                 },
                 onEscape = onDismiss,
-                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
-                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onPgUp = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle)
+                    }
+                },
+                onPgDn = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle)
+                    }
+                },
                 onKeyHandled = { nav.kbHold = true },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。

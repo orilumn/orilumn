@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +58,13 @@ class PanelNav(
      * 非 null 时高亮归它，行高亮让位；落行/悬停行即清空。空串表示无辅助焦点。
      */
     var auxKey: String? by mutableStateOf(null)
+
+    /**
+     * 侧边抽屉当前页内容登记的入口：头部页签行按 ↓ 进入本页下一层（笔记页是筛选行，
+     * 其余页是内容列表）。返回 true 表示焦点已落位；false 时保持头部焦点。
+     */
+    var enterBelowHeader: (() -> Boolean)? = null
+
     var kbHold: Boolean
         get() = hold.value
         set(value) { hold.value = value }
@@ -446,6 +454,19 @@ internal val LocalPanelFocusVisible = compositionLocalOf { true }
  * 列表体取它而不是各自新建 PanelNav，于是悬停页签与键盘落行争的是同一个唯一高亮。
  */
 internal val LocalPanelNav = compositionLocalOf<PanelNav?> { null }
+
+/** 内容面板向共用 [PanelNav] 登记「头部按 ↓ 进入本页下一层」的入口，随组合更新/释放。 */
+@Composable
+internal fun rememberPanelEnterBelowHeader(nav: PanelNav, handler: () -> Boolean) {
+    val latest by rememberUpdatedState(handler)
+    DisposableEffect(nav) {
+        val registered: () -> Boolean = { latest() }
+        nav.enterBelowHeader = registered
+        onDispose {
+            if (nav.enterBelowHeader === registered) nav.enterBelowHeader = null
+        }
+    }
+}
 
 /**
  * 设置面板焦点画法（用户层·共享 UI）：只铺主题色底（[appPalette] 的 pressed），

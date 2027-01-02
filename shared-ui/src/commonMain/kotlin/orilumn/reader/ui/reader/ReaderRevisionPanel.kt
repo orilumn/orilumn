@@ -207,13 +207,33 @@ fun ReaderRevisionPanel(
         }
     }
 
+    // 顶栏页签行按 ↓ 回到修订内容：失败落重试链接，有行时落记得的有效行否则首行。
+    rememberPanelEnterBelowHeader(nav) {
+        when {
+            loadFailed && loaded == null -> {
+                nav.landAux("retry")
+                true
+            }
+            itemCount == 0 -> false
+            else -> {
+                val target = nav.activeIdx?.takeIf { it in 0 until itemCount }
+                    ?: targetVisible.takeIf { it in 0 until itemCount }
+                    ?: 0
+                nav.land(target)
+                scope.ensureListVisible(listState, target, 0)
+                true
+            }
+        }
+    }
+
     // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
     LaunchedEffect(Unit) { bodyFr.requestFocus() }
     // 打开时把高亮落到当前阅读章的第一条修改（滚动位置已由初始下标就位，与笔记清单同口径）。
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
         positioned = true
-        nav.clearAux()
+        // 读取完成时可能已把焦点移到顶栏，不能把头部焦点抢回清单；重试失败态已消失则正常清掉。
+        if (!isPanelHeaderKey(nav.auxKey)) nav.clearAux()
         nav.activeIdx = if (targetVisible >= 0) targetVisible else shownRows.indices.firstOrNull()
         bodyFr.requestFocus()
     }
@@ -224,8 +244,27 @@ fun ReaderRevisionPanel(
             .focusRequester(bodyFr)
             .focusTarget()
             .panelKeyEvents(
-                onUp = { moveActive(-1) },
-                onDown = { moveActive(1) },
+                onUp = {
+                    if (loadFailed && loaded == null) {
+                        // 重试链接上方就是顶栏页签行。
+                        nav.landAux(panelTabKeyOf(ReaderPanelPage.Revisions))
+                    } else {
+                        val a = nav.activeIdx
+                        if (a == null || a <= 0) {
+                            // 列表首行（或空列表）向上进入顶栏页签行。
+                            nav.landAux(panelTabKeyOf(ReaderPanelPage.Revisions))
+                        } else {
+                            moveActive(-1)
+                        }
+                    }
+                },
+                onDown = {
+                    if (loadFailed && loaded == null) {
+                        if (!nav.isAuxActive("retry")) nav.landAux("retry")
+                    } else {
+                        moveActive(1)
+                    }
+                },
                 onEnter = {
                     // 标题行回车 = 展开 / 折叠该章；修订行回车 = 跳转。
                     if (loadFailed && loaded == null && nav.isAuxActive("retry")) {
@@ -239,14 +278,24 @@ fun ReaderRevisionPanel(
                     }
                 },
                 onEscape = onDismiss,
-                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
-                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onPgUp = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle)
+                    }
+                },
+                onPgDn = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle)
+                    }
+                },
                 onSpace = {
                     // 章标题上按空格折叠/展开本卷；章内条目上按空格折叠所在章，
                     // 当前条目被隐藏，焦点回到它的父项目（章标题行）。
                     // 空格属于键盘导航：持有高亮，避免静止光标下的悬停抢走焦点。
-                    nav.kbHold = true
-                    nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
+                    if (nav.auxKey == null) {
+                        nav.kbHold = true
+                        nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
+                    }
                 },
                 onKeyHandled = { nav.kbHold = true },
             )

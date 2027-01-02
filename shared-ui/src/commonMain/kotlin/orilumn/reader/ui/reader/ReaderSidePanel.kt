@@ -44,6 +44,24 @@ fun cyclePanelPage(current: ReaderPanelPage, forward: Boolean): ReaderPanelPage 
     return pages[(index + step + pages.size) % pages.size]
 }
 
+/** 顶栏页签在共用焦点态 [PanelNav.auxKey] 中的键名。 */
+internal fun panelTabKeyOf(page: ReaderPanelPage): String = "tab:${page.name}"
+
+/** 顶栏一行（四页页签 + 关闭）的焦点顺序：左右方向键只在本行首尾循环。 */
+internal val PanelHeaderKeys: List<String> =
+    ReaderPanelPage.entries.map(::panelTabKeyOf) + "close"
+
+/** 头部行左右步进：在当前行内循环，不跨到内容区。 */
+internal fun stepPanelHeaderFocus(current: String?, forward: Boolean): String {
+    val keys = PanelHeaderKeys
+    val idx = keys.indexOf(current)
+    if (idx < 0) return if (forward) keys.first() else keys.last()
+    val step = if (forward) 1 else -1
+    return keys[(idx + step + keys.size) % keys.size]
+}
+
+internal fun isPanelHeaderKey(key: String?): Boolean = key != null && key in PanelHeaderKeys
+
 /**
  * 阅读侧边抽屉（用户层·共享 UI）：目录、书签、笔记与修订清单共用右侧设置面板的抽屉外壳，
  * 遮罩、滑入滑出和停靠逻辑不再另起一套；顶部四页控件与 ✕ 由调用方塞进壳的头部。
@@ -66,7 +84,6 @@ fun ReaderSidePanel(
     // 头部页签 / 关闭与列表体共用同一份 PanelNav：悬停与键盘争的是唯一高亮，
     // 页签或关闭被认领时列表行高亮自动让位，反之亦然。
     val nav = remember { PanelNav() }
-    fun tabKeyOf(target: ReaderPanelPage): String = "tab:${target.name}"
     fun switchPage(target: ReaderPanelPage) {
         if (target != page) {
             nav.activeIdx = null
@@ -74,6 +91,20 @@ fun ReaderSidePanel(
             nav.kbHold = true
         }
         onPageChange(target)
+    }
+    fun activateHeader(key: String): Boolean = when {
+        key == "close" -> {
+            onDismiss()
+            true
+        }
+        key.startsWith("tab:") -> {
+            val target = ReaderPanelPage.entries.firstOrNull { panelTabKeyOf(it) == key }
+            if (target == null) false else {
+                switchPage(target)
+                true
+            }
+        }
+        else -> false
     }
     // 每次打开都给内容换一代：即使上一次收起尚在退场动画、内容还没卸载时立刻重开，
     // 列表也会像真正重挂一样重新落初始焦点，而不是留着旧的空下标。
@@ -102,28 +133,35 @@ fun ReaderSidePanel(
             .clearKbHoldOnMove { nav.releaseHold() }
             .onPreviewKeyEvent { event ->
                 if (!visible || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.key == Key.Tab) {
+                    switchPage(cyclePanelPage(page, forward = !event.isShiftPressed))
+                    return@onPreviewKeyEvent true
+                }
+                val aux = nav.auxKey
+                if (!isPanelHeaderKey(aux) || aux == null) {
+                    return@onPreviewKeyEvent false
+                }
                 when (event.key) {
-                    Key.Tab -> {
-                        switchPage(cyclePanelPage(page, forward = !event.isShiftPressed))
+                    Key.DirectionLeft -> {
+                        nav.landAux(stepPanelHeaderFocus(aux, forward = false))
                         true
                     }
-                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
-                        val aux = nav.auxKey ?: return@onPreviewKeyEvent false
-                        when {
-                            aux == "close" -> {
-                                onDismiss()
-                                true
-                            }
-                            aux.startsWith("tab:") -> {
-                                val target = ReaderPanelPage.entries.firstOrNull { tabKeyOf(it) == aux }
-                                if (target == null) false else {
-                                    switchPage(target)
-                                    true
-                                }
-                            }
-                            else -> false
-                        }
+                    Key.DirectionRight -> {
+                        nav.landAux(stepPanelHeaderFocus(aux, forward = true))
+                        true
                     }
+                    Key.DirectionUp -> {
+                        nav.kbHold = true
+                        true
+                    }
+                    Key.DirectionDown -> {
+                        nav.kbHold = true
+                        nav.enterBelowHeader?.invoke() ?: false
+                        // 不论内容层是否有落点，头部都消费这次下键，不穿透成列表动作。
+                        true
+                    }
+                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> activateHeader(aux)
+                    Key.PageUp, Key.PageDown, Key.MoveHome, Key.MoveEnd -> true
                     else -> false
                 }
             },
@@ -144,36 +182,36 @@ fun ReaderSidePanel(
                         label = "目录",
                         selected = page == ReaderPanelPage.Toc,
                         p = p,
-                        focused = nav.isAuxActive(tabKeyOf(ReaderPanelPage.Toc)),
+                        focused = nav.isAuxActive(panelTabKeyOf(ReaderPanelPage.Toc)),
                         hold = nav.kbHold,
-                        onHover = { nav.hoverAux(tabKeyOf(ReaderPanelPage.Toc)) },
+                        onHover = { nav.hoverAux(panelTabKeyOf(ReaderPanelPage.Toc)) },
                     ) { switchPage(ReaderPanelPage.Toc) }
                     sep()
                     PageTab(
                         label = "书签",
                         selected = page == ReaderPanelPage.Bookmarks,
                         p = p,
-                        focused = nav.isAuxActive(tabKeyOf(ReaderPanelPage.Bookmarks)),
+                        focused = nav.isAuxActive(panelTabKeyOf(ReaderPanelPage.Bookmarks)),
                         hold = nav.kbHold,
-                        onHover = { nav.hoverAux(tabKeyOf(ReaderPanelPage.Bookmarks)) },
+                        onHover = { nav.hoverAux(panelTabKeyOf(ReaderPanelPage.Bookmarks)) },
                     ) { switchPage(ReaderPanelPage.Bookmarks) }
                     sep()
                     PageTab(
                         label = "笔记",
                         selected = page == ReaderPanelPage.Annotations,
                         p = p,
-                        focused = nav.isAuxActive(tabKeyOf(ReaderPanelPage.Annotations)),
+                        focused = nav.isAuxActive(panelTabKeyOf(ReaderPanelPage.Annotations)),
                         hold = nav.kbHold,
-                        onHover = { nav.hoverAux(tabKeyOf(ReaderPanelPage.Annotations)) },
+                        onHover = { nav.hoverAux(panelTabKeyOf(ReaderPanelPage.Annotations)) },
                     ) { switchPage(ReaderPanelPage.Annotations) }
                     sep()
                     PageTab(
                         label = "修订",
                         selected = page == ReaderPanelPage.Revisions,
                         p = p,
-                        focused = nav.isAuxActive(tabKeyOf(ReaderPanelPage.Revisions)),
+                        focused = nav.isAuxActive(panelTabKeyOf(ReaderPanelPage.Revisions)),
                         hold = nav.kbHold,
-                        onHover = { nav.hoverAux(tabKeyOf(ReaderPanelPage.Revisions)) },
+                        onHover = { nav.hoverAux(panelTabKeyOf(ReaderPanelPage.Revisions)) },
                     ) { switchPage(ReaderPanelPage.Revisions) }
                 }
                 Text("✕", color = p.text, fontSize = 18.sp, modifier = Modifier

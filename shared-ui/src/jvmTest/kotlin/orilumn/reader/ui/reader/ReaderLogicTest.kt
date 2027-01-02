@@ -186,6 +186,29 @@ class ReaderLogicTest {
     }
 
     @Test
+    fun stepPanelHeaderFocus_cyclesTabsAndCloseWithinRow() {
+        val toc = panelTabKeyOf(ReaderPanelPage.Toc)
+        val bm = panelTabKeyOf(ReaderPanelPage.Bookmarks)
+        val note = panelTabKeyOf(ReaderPanelPage.Annotations)
+        val rev = panelTabKeyOf(ReaderPanelPage.Revisions)
+        assertEquals(bm, stepPanelHeaderFocus(toc, forward = true))
+        assertEquals(note, stepPanelHeaderFocus(bm, forward = true))
+        assertEquals(rev, stepPanelHeaderFocus(note, forward = true))
+        assertEquals("close", stepPanelHeaderFocus(rev, forward = true))
+        // 行内首尾回绕，不跨出顶栏这一行。
+        assertEquals(toc, stepPanelHeaderFocus("close", forward = true))
+        assertEquals("close", stepPanelHeaderFocus(toc, forward = false))
+        assertEquals(bm, stepPanelHeaderFocus(note, forward = false))
+        assertEquals(rev, stepPanelHeaderFocus("close", forward = false))
+        assertEquals(toc, stepPanelHeaderFocus(null, forward = true))
+        assertEquals("close", stepPanelHeaderFocus(null, forward = false))
+        assertEquals(true, isPanelHeaderKey("close"))
+        assertEquals(true, isPanelHeaderKey(note))
+        assertEquals(false, isPanelHeaderKey("filter:All"))
+        assertEquals(false, isPanelHeaderKey(null))
+    }
+
+    @Test
     fun keyAction_mapsVerticalArrowsPageKeysAndSpace() {
         // 桌面翻页习惯：上/PageUp 上一页，下/PageDown/空格下一页。
         assertEquals(

@@ -133,13 +133,18 @@ fun ReaderBookmarkPanel(
         LazyListState(firstVisibleItemIndex = (firstInChapter - 1).coerceAtLeast(0))
     }
     val scope = rememberCoroutineScope()
-    val nav = remember { PanelNav() }
+    val navFallback = remember { PanelNav() }
+    val nav = LocalPanelNav.current ?: navFallback
     val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
     var positioned by remember { mutableStateOf(false) }
 
     /** 上下箭头循环：添加书签按钮 ↔ 书签列表（行内移动与首尾回绕同一环）。 */
     fun moveFocus(forward: Boolean) {
+        if (loadFailed && loaded == null) {
+            if (nav.isAuxActive("retry")) nav.land(BookmarkAddFocus) else nav.landAux("retry")
+            return
+        }
         val target = stepBookmarkFocus(nav.activeIdx, itemCount, forward)
         nav.land(target)
         if (target >= 0) scope.ensureListVisible(listState, target, if (forward) 1 else -1)
@@ -172,7 +177,6 @@ fun ReaderBookmarkPanel(
             val idx = next.indexOfFirst { it.id == saved.id }
             if (idx >= 0) {
                 nav.activeIdx = idx
-                nav.releaseHold()
                 listState.animateScrollToItem(idx)
             }
             notice = if (existed) "这一页已经加过书签了" else "已添加书签"
@@ -216,9 +220,9 @@ fun ReaderBookmarkPanel(
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
         positioned = true
+        nav.clearAux()
         nav.activeIdx = if (firstInChapter >= 0) firstInChapter
         else all.indices.firstOrNull() ?: BookmarkAddFocus
-        nav.releaseHold()
         bodyFr.requestFocus()
     }
 
@@ -231,12 +235,14 @@ fun ReaderBookmarkPanel(
                 onUp = { moveFocus(false) },
                 onDown = { moveFocus(true) },
                 onEnter = {
-                    if (nav.activeIdx == BookmarkAddFocus) addCurrent()
+                    if (loadFailed && loaded == null && nav.isAuxActive("retry")) reloadTick++
+                    else if (nav.isRowActive(BookmarkAddFocus)) addCurrent()
                     else activeBookmark()?.let(onJump)
                 },
                 onEscape = onDismiss,
                 onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
                 onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onKeyHandled = { nav.kbHold = true },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -252,7 +258,7 @@ fun ReaderBookmarkPanel(
             Box(
                 modifier = Modifier
                     .background(
-                        if (nav.activeIdx == BookmarkAddFocus) p.rowActive else Color.Transparent,
+                        if (nav.isRowActive(BookmarkAddFocus)) p.rowActive else Color.Transparent,
                         RoundedCornerShape(8.dp),
                     )
                     .panelHover(nav, BookmarkAddFocus),
@@ -286,14 +292,20 @@ fun ReaderBookmarkPanel(
             when {
                 loadFailed && loaded == null -> Column(modifier = Modifier.padding(24.dp)) {
                     Text("读取失败", color = p.muted, fontSize = 14.sp)
+                    val retryShape = RoundedCornerShape(4.dp)
                     Text(
                         "点这里重试",
                         color = p.focusAccent,
                         fontSize = 14.sp,
                         modifier = Modifier
                             .padding(top = 8.dp)
-                            .systemHover(active = false, shape = RoundedCornerShape(4.dp))
-                            .plainClickable { reloadTick++ },
+                            .panelFocus(nav.isAuxActive("retry"), retryShape)
+                            .focusHover(hold = nav.kbHold, onHover = { nav.hoverAux("retry") })
+                            .focusProperties { canFocus = false }
+                            .plainClickable {
+                                reloadTick++
+                                bodyFr.requestFocus()
+                            },
                     )
                 }
 
@@ -319,7 +331,7 @@ fun ReaderBookmarkPanel(
                             bookmark = bookmark,
                             chapterTitle = chapterTitles[bookmark.chapter]
                                 ?: "第 ${bookmark.chapter + 1} 章",
-                            active = nav.activeIdx == i,
+                            active = nav.isRowActive(i),
                             palette = p,
                             nav = nav,
                             index = i,

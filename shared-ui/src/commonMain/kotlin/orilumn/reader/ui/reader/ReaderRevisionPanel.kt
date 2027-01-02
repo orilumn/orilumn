@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.graphics.Color
@@ -134,7 +135,8 @@ fun ReaderRevisionPanel(
         LazyListState(firstVisibleItemIndex = (targetVisible - 1).coerceAtLeast(0))
     }
     val scope = rememberCoroutineScope()
-    val nav = remember { PanelNav() }
+    val navFallback = remember { PanelNav() }
+    val nav = LocalPanelNav.current ?: navFallback
     val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
     var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
@@ -145,8 +147,14 @@ fun ReaderRevisionPanel(
     }
     var positioned by remember { mutableStateOf(false) }
 
-    fun moveActive(dir: Int) = nav.move(dir, 1, itemCount, { true }) {
-        scope.ensureListVisible(listState, it, dir)
+    fun moveActive(dir: Int) {
+        if (loadFailed && loaded == null) {
+            nav.landAux("retry")
+            return
+        }
+        nav.move(dir, 1, itemCount, { true }) {
+            scope.ensureListVisible(listState, it, dir)
+        }
     }
 
     fun clampActive() {
@@ -205,8 +213,8 @@ fun ReaderRevisionPanel(
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
         positioned = true
+        nav.clearAux()
         nav.activeIdx = if (targetVisible >= 0) targetVisible else shownRows.indices.firstOrNull()
-        nav.releaseHold()
         bodyFr.requestFocus()
     }
 
@@ -220,10 +228,14 @@ fun ReaderRevisionPanel(
                 onDown = { moveActive(1) },
                 onEnter = {
                     // 标题行回车 = 展开 / 折叠该章；修订行回车 = 跳转。
-                    when (val row = nav.activeIdx?.let { shownRows.getOrNull(it) }) {
-                        is RevisionPanelRow.Header -> toggleChapter(row.chapter)
-                        is RevisionPanelRow.Item -> onJump(row.revision)
-                        null -> {}
+                    if (loadFailed && loaded == null && nav.isAuxActive("retry")) {
+                        reloadTick++
+                    } else {
+                        when (val row = nav.activeIdx?.let { shownRows.getOrNull(it) }) {
+                            is RevisionPanelRow.Header -> toggleChapter(row.chapter)
+                            is RevisionPanelRow.Item -> onJump(row.revision)
+                            null -> {}
+                        }
                     }
                 },
                 onEscape = onDismiss,
@@ -236,6 +248,7 @@ fun ReaderRevisionPanel(
                     nav.kbHold = true
                     nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
                 },
+                onKeyHandled = { nav.kbHold = true },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -244,14 +257,20 @@ fun ReaderRevisionPanel(
             when {
                 loadFailed && loaded == null -> Column(modifier = Modifier.padding(24.dp)) {
                     Text("读取失败", color = p.muted, fontSize = 14.sp)
+                    val retryShape = RoundedCornerShape(4.dp)
                     Text(
                         "点这里重试",
                         color = p.focusAccent,
                         fontSize = 14.sp,
                         modifier = Modifier
                             .padding(top = 8.dp)
-                            .systemHover(active = false, shape = RoundedCornerShape(4.dp))
-                            .plainClickable { reloadTick++ },
+                            .panelFocus(nav.isAuxActive("retry"), retryShape)
+                            .focusHover(hold = nav.kbHold, onHover = { nav.hoverAux("retry") })
+                            .focusProperties { canFocus = false }
+                            .plainClickable {
+                                reloadTick++
+                                bodyFr.requestFocus()
+                            },
                     )
                 }
 
@@ -291,7 +310,7 @@ fun ReaderRevisionPanel(
                                 RevisionListRow(
                                     revision = revision,
                                     excerpt = excerptOf?.let { of -> remember(revision) { of(revision) } },
-                                    active = nav.activeIdx == i,
+                                    active = nav.isRowActive(i),
                                     palette = p,
                                     nav = nav,
                                     index = i,

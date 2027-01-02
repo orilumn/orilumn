@@ -6,9 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -239,7 +237,7 @@ fun FontLibraryPanel(
     // 按钮区（导入行/独立开关）固定在列表上方，不进滚动区：翻页/滚动只走字体行。
     // LazyColumn 只装字体行；懒索引 = 行号 - fixedCount，两处换算（本文件跟随效应 +
     // 调用方 listPosOf）各自加减，键盘 activeIdx 仍用行号。
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(modifier = modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
         rows.take(fixedCount).forEachIndexed { i, row ->
             when (row) {
                 // 首行开关（书架同口径：标当前态——列出中标"显示"，未列出标"隐藏"）。
@@ -563,7 +561,7 @@ private fun FontManageRow(
         openKey = openKey,
         onOpenChange = onOpenChange,
         modifier = Modifier
-            .panelFocus(nav.activeIdx == index)
+            .panelFocus(nav.isRowActive(index))
             .panelHover(nav, index),
         action = if (swipeEnabled) actionLabel?.let { label ->
             tone?.let {
@@ -653,8 +651,16 @@ private fun FontImportPair(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (showLocal) FontImportAction(AppIcons.Add, "本地导入", p, onClick = onLocal, focused = focusedKey == "local")
-            FontImportAction(EyeIcon, if (hiddenShown) "显示" else "隐藏", p, onClick = onToggleHidden, focused = focusedKey == "toggle")
+            if (showLocal) {
+                FontImportAction(
+                    AppIcons.Add, "本地导入", p, onClick = onLocal, focused = focusedKey == "local",
+                    hold = nav.kbHold, onHover = { nav.hoverAux("local") },
+                )
+            }
+            FontImportAction(
+                EyeIcon, if (hiddenShown) "显示" else "隐藏", p, onClick = onToggleHidden, focused = focusedKey == "toggle",
+                hold = nav.kbHold, onHover = { nav.hoverAux("toggle") },
+            )
         }
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(p.borderSoft))
     }
@@ -677,20 +683,27 @@ private val EyeIcon: ImageVector = ImageVector.Builder(
 ).build()
 
 @Composable
-private fun FontImportAction(icon: ImageVector, label: String, p: Palette, onClick: () -> Unit, focused: Boolean = false) {
+private fun FontImportAction(
+    icon: ImageVector,
+    label: String,
+    p: Palette,
+    onClick: () -> Unit,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val hovered by interaction.collectIsHoveredAsState()
-    val active = focused || hovered
+    val active = focused
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
-            // 高亮只到按钮：悬停/Tab 聚焦亮本钮，不整行背底；焦点走设置面板统一画法。
+            // 高亮只到按钮：悬停与 Tab 聚焦共用同一焦点态（auxKey），不整行背底。
             .panelFocus(active, shape)
             .then(
                 if (pressed && !active) Modifier.background(Color(0x12000000), shape) else Modifier,
             )
-            .hoverable(interaction)
+            .focusHover(hold = hold, onHover = onHover)
             // 按钮不抢焦点（同管理行：回车留给抽屉导航，不被按钮当"再点一次"吃掉）。
             .focusProperties { canFocus = false }
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -721,7 +734,7 @@ private fun FontToggleRow(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .panelFocus(focused || nav.activeIdx == index)
+            .panelFocus(focused || nav.isRowActive(index))
             .panelHover(nav, index)
             // 开关不抢焦点（同管理行：焦点永远留在抽屉容器，回车才到得了导航）。
             .focusProperties { canFocus = false }

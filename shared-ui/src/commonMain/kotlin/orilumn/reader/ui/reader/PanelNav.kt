@@ -9,17 +9,17 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.RectangleShape
@@ -47,19 +47,53 @@ import kotlin.time.TimeSource
  * 条目模型差异由调用方以 lambda 传入（[move]/[resolve] 的 `isValid`、`count`、`stride`，
  * 跟随滚动的 `listPosOf` 映射），本文件只收敛状态 + 扫描 + 滚动 + 悬停四件套。
  */
-class PanelNav {
+class PanelNav(
+    private val hold: MutableState<Boolean> = mutableStateOf(false),
+) {
     var activeIdx: Int? by mutableStateOf(null)
-    var kbHold: Boolean by mutableStateOf(false)
+
+    /**
+     * 与行共用同一焦点态的辅助控件键（如设置面板头部返回/关闭、字体页按钮区）：
+     * 非 null 时高亮归它，行高亮让位；落行/悬停行即清空。空串表示无辅助焦点。
+     */
+    var auxKey: String? by mutableStateOf(null)
+    var kbHold: Boolean
+        get() = hold.value
+        set(value) { hold.value = value }
+
+    /** 该行当前是否持有唯一高亮。 */
+    fun isRowActive(i: Int): Boolean = auxKey == null && activeIdx == i
+
+    /** 辅助控件是否持有唯一高亮。 */
+    fun isAuxActive(key: String): Boolean = auxKey == key
 
     /** 键盘落位：认领高亮并持有（屏蔽悬停）。 */
     fun land(i: Int) {
         activeIdx = i
+        auxKey = null
+        kbHold = true
+    }
+
+    /** 键盘落位到辅助控件（头部按钮/字体页按钮环）。 */
+    fun landAux(key: String) {
+        auxKey = key
         kbHold = true
     }
 
     /** 悬停认领：只挪高亮，不持有。 */
     fun hoverAt(i: Int) {
         activeIdx = i
+        auxKey = null
+    }
+
+    /** 悬停认领辅助控件。 */
+    fun hoverAux(key: String) {
+        auxKey = key
+    }
+
+    /** 回到行焦点（清掉辅助控件抢占，保留 activeIdx 记忆）。 */
+    fun clearAux() {
+        auxKey = null
     }
 
     /** 鼠标真动：交还悬停。 */
@@ -322,11 +356,24 @@ fun Modifier.systemHover(
     shape: Shape = RectangleShape,
     rest: Color = Color.Transparent,
     enabled: Boolean = true,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
+    hoverKey: Any? = null,
+    onHoverChange: ((Boolean) -> Unit)? = null,
 ): Modifier {
     val app = appPalette()
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
-    val highlighted = active || (enabled && hovered)
+    val claim by rememberUpdatedState(onHover)
+    val hoverChange by rememberUpdatedState(onHoverChange)
+    // 传入 onHover 即统一焦点模式：悬停只认领外部焦点，底色只由 active 决定；
+    // 未传的纯鼠标控件（无键盘焦点系统）才自己吃这一层悬停底色。
+    val unified = onHover != null
+    val highlighted = active || (enabled && hovered && !unified)
+    LaunchedEffect(hovered) { hoverChange?.invoke(enabled && hovered) }
+    LaunchedEffect(hovered, hold, hoverKey, enabled, unified) {
+        if (enabled && hovered && !hold && unified) claim?.invoke()
+    }
     return this
         .then(if (enabled) Modifier.hoverable(src) else Modifier)
         .background(if (highlighted) app.pressed else rest, shape)
@@ -342,11 +389,22 @@ fun Modifier.systemHoverTint(
     shape: Shape = RectangleShape,
     enabled: Boolean = true,
     alpha: Float = 0.45f,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
+    hoverKey: Any? = null,
+    onHoverChange: ((Boolean) -> Unit)? = null,
 ): Modifier {
     val app = appPalette()
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
-    val highlighted = active || (enabled && hovered)
+    val claim by rememberUpdatedState(onHover)
+    val hoverChange by rememberUpdatedState(onHoverChange)
+    val unified = onHover != null
+    val highlighted = active || (enabled && hovered && !unified)
+    LaunchedEffect(hovered) { hoverChange?.invoke(enabled && hovered) }
+    LaunchedEffect(hovered, hold, hoverKey, enabled, unified) {
+        if (enabled && hovered && !hold && unified) claim?.invoke()
+    }
     return this
         .then(if (enabled) Modifier.hoverable(src) else Modifier)
         .drawWithContent {
@@ -360,11 +418,34 @@ fun Modifier.systemHoverTint(
         }
 }
 
+/** 只做悬停认领、不画底色的统一焦点修饰：底色常由外层统一画（如整行/圆角卡片）。 */
+@Composable
+fun Modifier.focusHover(
+    enabled: Boolean = true,
+    hold: Boolean = false,
+    hoverKey: Any? = null,
+    onHover: () -> Unit,
+): Modifier {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    val claim by rememberUpdatedState(onHover)
+    LaunchedEffect(hovered, hold, hoverKey, enabled) {
+        if (enabled && hovered && !hold) claim()
+    }
+    return this.then(if (enabled) Modifier.hoverable(src) else Modifier)
+}
+
 /**
  * 焦点画法是否可见：无物理键盘的设备（平板触摸）不画焦点行高亮，避免被误认成第二个选中项。
  * 由设置面板按 `hasKeyboard` 提供；缺省 true（桌面恒有键盘）。
  */
 internal val LocalPanelFocusVisible = compositionLocalOf { true }
+
+/**
+ * 侧边抽屉头部（页签 / 关闭）与列表体共用的焦点状态：由 ReaderSidePanel 提供，
+ * 列表体取它而不是各自新建 PanelNav，于是悬停页签与键盘落行争的是同一个唯一高亮。
+ */
+internal val LocalPanelNav = compositionLocalOf<PanelNav?> { null }
 
 /**
  * 设置面板焦点画法（用户层·共享 UI）：只铺主题色底（[appPalette] 的 pressed），
@@ -379,16 +460,4 @@ internal fun Modifier.panelFocus(
     val app = appPalette()
     val show = active && LocalPanelFocusVisible.current
     return this.background(if (show) app.pressed else Color.Transparent, shape)
-}
-
-/**
- * 键盘焦点环（F4a 从 `ReaderSettingsPanel.kt` 搬出共用）：鼠标点按可聚焦按钮获得焦点时的
- * 反馈，沿用设置面板统一焦点画法（主题色底）。挂在 clickable 之后。
- */
-@Composable
-internal fun Modifier.kbRing(): Modifier {
-    var focused by remember { mutableStateOf(false) }
-    return this
-        .onFocusChanged { focused = it.isFocused }
-        .panelFocus(focused, RoundedCornerShape(6.dp))
 }

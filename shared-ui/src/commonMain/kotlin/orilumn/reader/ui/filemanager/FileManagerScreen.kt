@@ -86,6 +86,7 @@ import orilumn.reader.ui.reader.PageTab
 import orilumn.reader.ui.reader.Palette
 import orilumn.reader.ui.reader.panelFocus
 import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.focusHover
 import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.reader.readerPanelPalette
@@ -1068,6 +1069,8 @@ private fun FileOperationProgressDialog(
                     onClick = onDone,
                     active = true,
                     p = p,
+                    hold = keys.kbHold,
+                    onHover = { keys.hoverAt(0) },
                 )
             }
         },
@@ -1172,14 +1175,18 @@ private fun ImportConfirmDialog(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
+                    val dupIndex = controls.indexOf("dup")
+                    val freshIndex = controls.indexOf("fresh")
                     ImportGroup(
                         label = FileManagerCopy.importDuplicateGroup(duplicates.size),
                         items = duplicates,
                         expanded = "dup" in expanded,
                         focused = current == "dup",
                         p = p,
+                        hold = keys.kbHold,
+                        onHover = { keys.hoverAt(dupIndex) },
                         onToggle = {
-                            keys.activeIndex = controls.indexOf("dup")
+                            keys.activeIndex = dupIndex
                             expanded = if ("dup" in expanded) expanded - "dup" else expanded + "dup"
                         },
                     )
@@ -1189,8 +1196,10 @@ private fun ImportConfirmDialog(
                         expanded = "fresh" in expanded,
                         focused = current == "fresh",
                         p = p,
+                        hold = keys.kbHold,
+                        onHover = { keys.hoverAt(freshIndex) },
                         onToggle = {
-                            keys.activeIndex = controls.indexOf("fresh")
+                            keys.activeIndex = freshIndex
                             expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
                         },
                     )
@@ -1200,13 +1209,17 @@ private fun ImportConfirmDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val importIndex = controls.indexOf("import")
+                    val cancelIndex = controls.indexOf("cancel")
                     DialogButton(
                         onClick = {
-                            keys.activeIndex = controls.indexOf("import")
+                            keys.activeIndex = importIndex
                             onImportAll()
                         },
                         active = current == "import",
                         p = p,
+                        hold = keys.kbHold,
+                        onHover = { keys.hoverAt(importIndex) },
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1218,11 +1231,13 @@ private fun ImportConfirmDialog(
                     }
                     DialogButton(
                         onClick = {
-                            keys.activeIndex = controls.indexOf("cancel")
+                            keys.activeIndex = cancelIndex
                             onCancel()
                         },
                         active = current == "cancel",
                         p = p,
+                        hold = keys.kbHold,
+                        onHover = { keys.hoverAt(cancelIndex) },
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1245,6 +1260,8 @@ private fun ImportGroup(
     expanded: Boolean,
     focused: Boolean,
     p: AppPalette,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
     onToggle: () -> Unit,
 ) {
     if (items.isEmpty()) return
@@ -1253,7 +1270,7 @@ private fun ImportGroup(
             modifier = Modifier
                 .fillMaxWidth()
                 .panelFocus(focused)
-                .systemHover(active = false)
+                .focusHover(hold = hold, onHover = onHover)
                 .plainClickable(onClick = onToggle)
                 .padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,

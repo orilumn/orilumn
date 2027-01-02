@@ -20,6 +20,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import orilumn.reader.ui.reader.LocalPanelFocusVisible
+import orilumn.reader.ui.reader.clearKbHoldOnMove
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.appPalette
 
@@ -60,7 +62,15 @@ internal class DialogKeyState {
 
     var activeIndex: Int by mutableStateOf(0)
 
+    /** 键盘导航期间屏蔽静止悬停的抢占，鼠标真实移动即交还；新弹窗初始即持有，避免静止光标抢默认项。 */
+    var kbHold: Boolean by mutableStateOf(true)
+
     internal var keyHandler: (KeyEvent) -> Boolean = { false }
+
+    /** 悬停认领：只挪高亮，不持有。 */
+    fun hoverAt(index: Int) {
+        activeIndex = index
+    }
 
     fun requestFocus() {
         runCatching { focusRequester.requestFocus() }
@@ -74,6 +84,7 @@ internal class DialogKeyState {
             i = ((i + delta) % count + count) % count
             if (isValid(i)) {
                 activeIndex = i
+                kbHold = true
                 return
             }
         }
@@ -82,8 +93,13 @@ internal class DialogKeyState {
     fun rootModifier(): Modifier = Modifier
         .focusRequester(focusRequester)
         .focusTarget()
+        .clearKbHoldOnMove { kbHold = false }
         .onPreviewKeyEvent { event ->
-            if (event.type == KeyEventType.KeyDown) keyHandler(event) else false
+            if (event.type == KeyEventType.KeyDown) {
+                val handled = keyHandler(event)
+                if (handled) kbHold = true
+                handled
+            } else false
         }
 }
 
@@ -123,14 +139,21 @@ internal fun DialogButton(
     enabled: Boolean = true,
     shape: Shape = RoundedCornerShape(8.dp),
     p: AppPalette = appPalette(),
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     content: @Composable BoxScope.(Boolean) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hoverSrc = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val hovered by hoverSrc.collectIsHoveredAsState()
+    val claim by rememberUpdatedState(onHover)
+    LaunchedEffect(hovered, hold, enabled) {
+        if (enabled && hovered && !hold) claim?.invoke()
+    }
     val showFocus = active && LocalPanelFocusVisible.current
-    val activeVisual = enabled && (showFocus || pressed || hovered)
+    // 传入 onHover 即统一焦点模式，底色只由 active 决定；未传的独立按钮仍可自己回应悬停。
+    val activeVisual = enabled && ((showFocus && (onHover == null || active)) || pressed || (hovered && onHover == null))
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 58.dp, minHeight = 40.dp)
@@ -160,6 +183,8 @@ internal fun DialogTextButton(
     enabled: Boolean = true,
     shape: Shape = RoundedCornerShape(8.dp),
     p: AppPalette = appPalette(),
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
 ) {
     DialogButton(
         onClick = onClick,
@@ -168,6 +193,8 @@ internal fun DialogTextButton(
         enabled = enabled,
         shape = shape,
         p = p,
+        hold = hold,
+        onHover = onHover,
     ) { highlighted ->
         Text(
             text = label,
@@ -243,6 +270,8 @@ internal fun ConfirmAlertDialog(
                 onClick = onConfirm,
                 active = keys.activeIndex == confirmIndex,
                 p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(confirmIndex) },
             )
         },
         dismissButton = if (showDismiss) {
@@ -252,6 +281,8 @@ internal fun ConfirmAlertDialog(
                     onClick = onDismiss,
                     active = keys.activeIndex == 0,
                     p = p,
+                    hold = keys.kbHold,
+                    onHover = { keys.hoverAt(0) },
                 )
             }
         } else {

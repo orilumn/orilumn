@@ -187,7 +187,17 @@ fun PanelHeader(
     onBack: (() -> Unit)? = null,
     backActive: Boolean = false,
     closeActive: Boolean = false,
+    hold: Boolean = false,
+    onBackHover: (() -> Unit)? = null,
+    onCloseHover: (() -> Unit)? = null,
+    /** 传入后头部返回/关闭与行共用同一焦点态（auxKey）：悬停认领、键盘落位同源。 */
+    nav: PanelNav? = null,
 ) {
+    val showBack = backActive || nav?.isAuxActive("back") == true
+    val showClose = closeActive || nav?.isAuxActive("close") == true
+    val held = hold || nav?.kbHold == true
+    val claimBack = onBackHover ?: nav?.let { { it.hoverAux("back") } }
+    val claimClose = onCloseHover ?: nav?.let { { it.hoverAux("close") } }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -201,7 +211,7 @@ fun PanelHeader(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .size(46.dp)
-                    .systemHover(backActive, RoundedCornerShape(6.dp))
+                    .systemHover(showBack, RoundedCornerShape(6.dp), hold = held, onHover = claimBack)
                     .focusProperties { canFocus = false }
                     .plainClickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
@@ -219,7 +229,7 @@ fun PanelHeader(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(10.dp)
-                .systemHover(closeActive, RoundedCornerShape(6.dp))
+                .systemHover(showClose, RoundedCornerShape(6.dp), hold = held, onHover = claimClose)
                 .focusProperties { canFocus = false }
                 .plainClickable(onClick = onClose),
         )
@@ -243,7 +253,7 @@ fun SetRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .panelFocus(enabled && nav.activeIdx == index)
+                .panelFocus(enabled && nav.isRowActive(index))
                 .alpha(if (enabled) 1f else 0.45f)
                 .clickable(enabled = enabled, interactionSource = clickSrc, indication = null, onClick = onTap)
                 .then(if (enabled) Modifier.panelHover(nav, index) else Modifier)
@@ -279,7 +289,7 @@ fun ThemeOpt(
     val clickSrc = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-            .panelFocus(nav.activeIdx == index)
+            .panelFocus(nav.isRowActive(index))
             .clickable(onClick = onClick, interactionSource = clickSrc, indication = null)
             .panelHover(nav, index).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
@@ -306,7 +316,7 @@ fun SetSwitch(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .panelFocus(enabled && nav.activeIdx == index)
+            .panelFocus(enabled && nav.isRowActive(index))
             .alpha(if (enabled) 1f else 0.45f)
             .clickable(enabled = enabled, interactionSource = clickSrc, indication = null) { onChange(!checked) }
             .then(if (enabled) Modifier.panelHover(nav, index) else Modifier)

@@ -108,7 +108,7 @@ internal fun PanelChapterHeaderRow(
     nav: PanelNav,
     index: Int,
 ) {
-    val active = nav.activeIdx == index
+    val active = nav.isRowActive(index)
     // 与清单行同口径：禁默认 ripple，唯一高亮只走 activeIdx（悬停认领 / 键盘共用）。
     val clickSrc = remember { MutableInteractionSource() }
     Row(

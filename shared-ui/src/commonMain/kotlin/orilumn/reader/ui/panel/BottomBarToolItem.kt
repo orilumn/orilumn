@@ -41,6 +41,8 @@ internal fun RowScope.BottomBarToolItem(
     enabled: Boolean = true,
     busy: Boolean = false,
     focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val p = appPalette()
@@ -56,7 +58,7 @@ internal fun RowScope.BottomBarToolItem(
     ) {
         Box(
             modifier = Modifier
-                .systemHover(active = (pressed && enabled) || focused, shape = shape, enabled = enabled)
+                .systemHover(active = (pressed && enabled) || focused, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
                 .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,

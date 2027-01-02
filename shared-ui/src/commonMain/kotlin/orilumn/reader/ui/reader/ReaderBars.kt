@@ -111,6 +111,10 @@ fun ReaderBars(
     showNight: Boolean = true,
     /** 键盘空间焦点：当前高亮的栏按钮下标（与 [ReaderMath.barControls] 同序），null = 未进入栏导航。 */
     focusIndex: Int? = null,
+    /** 键盘操作期间屏蔽静止悬停抢占；鼠标真动即交还。 */
+    hold: Boolean = false,
+    /** 鼠标悬停认领栏控件：与键盘共用同一个 [focusIndex] 焦点态。 */
+    onHoverFocus: (Int) -> Unit = {},
     /** 顶/底栏实测高度回抛（px）：阅读面据此把栏区落点的手势让给栏，不进翻页层。默认空实现。 */
     onTopBarSize: (androidx.compose.ui.unit.IntSize) -> Unit = {},
     onBottomBarSize: (androidx.compose.ui.unit.IntSize) -> Unit = {},
@@ -127,6 +131,12 @@ fun ReaderBars(
     )
     val focused = focusIndex?.let { controls.getOrNull(it) }
     fun isFocused(control: ReaderMath.BarControl) = focused == control
+    fun hoverControl(control: ReaderMath.BarControl): (() -> Unit)? {
+        val index = controls.indexOf(control)
+        return if (index >= 0) ({ onHoverFocus(index) }) else null
+    }
+    val progressIndex = controls.indexOf(ReaderMath.BarControl.Progress).takeIf { it >= 0 }
+    val hoverProgress: (() -> Unit)? = progressIndex?.let { idx -> { onHoverFocus(idx) } }
     val touchSlopPx = LocalViewConfiguration.current.touchSlop
     val currentOnTapOutside by rememberUpdatedState(onTapOutside)
     // 拖动中的位置（松手后先保留，等外部进度追上来再交还）：右端数字/页码实时跟手。
@@ -189,7 +199,12 @@ fun ReaderBars(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BackChip(onClick = onBack, focused = isFocused(ReaderMath.BarControl.Back))
+                        BackChip(
+                            onClick = onBack,
+                            focused = isFocused(ReaderMath.BarControl.Back),
+                            hold = hold,
+                            onHover = hoverControl(ReaderMath.BarControl.Back),
+                        )
                         Text(
                             text = bookTitle, color = p.barFg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
@@ -229,10 +244,17 @@ fun ReaderBars(
                                 Modifier
                             },
                         )
+                        .then(
+                            if (hoverProgress != null) {
+                                Modifier.focusHover(hold = hold, onHover = hoverProgress)
+                            } else {
+                                Modifier
+                            },
+                        )
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BarTextBtn("上一章", onPrev)
+                    BarTextBtn("上一章", onPrev, hold = hold, onHover = hoverProgress)
                     // 拖动中显示手指位置；松手后与圆点同口径：等外部进度追到附近再交还。
                     val shown = seekPreview?.takeIf { abs(it - fraction) > 0.02f } ?: fraction
                     ThinSlider(
@@ -240,6 +262,8 @@ fun ReaderBars(
                         onSeek = onSeek,
                         onDragFraction = { seekPreview = it },
                         modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                        hold = hold,
+                        onHover = hoverProgress,
                     )
                     // 有完整页码就写页码（与落位同一换算），否则退回百分比。
                     // 定宽右对齐：数字位数变化时滑块长度不跟着抖。
@@ -252,7 +276,7 @@ fun ReaderBars(
                         textAlign = TextAlign.End,
                         modifier = Modifier.widthIn(min = 42.dp),
                     )
-                    BarTextBtn("下一章", onNext)
+                    BarTextBtn("下一章", onNext, hold = hold, onHover = hoverProgress)
                 }
                 Row(
                     modifier = Modifier
@@ -260,19 +284,19 @@ fun ReaderBars(
                         .padding(top = 2.dp, bottom = 8.dp),
                     horizontalArrangement = Arrangement.SpaceAround,
                 ) {
-                    BarTool(BarIcons.Menu, "目录", onToc, focused = isFocused(ReaderMath.BarControl.Toc))
+                    BarTool(BarIcons.Menu, "目录", onToc, focused = isFocused(ReaderMath.BarControl.Toc), hold = hold, onHover = hoverControl(ReaderMath.BarControl.Toc))
                     // 书签 / 笔记 / 修订 / 审阅 / 夜间：读者可在设置 → 工具栏里逐个收起。
-                    if (showBookmark) BarTool(BarIcons.Bookmark, "书签", onBookmark, focused = isFocused(ReaderMath.BarControl.Bookmark))
-                    if (showNote) BarTool(BarIcons.Note, "笔记", onNote, focused = isFocused(ReaderMath.BarControl.Note))
+                    if (showBookmark) BarTool(BarIcons.Bookmark, "书签", onBookmark, focused = isFocused(ReaderMath.BarControl.Bookmark), hold = hold, onHover = hoverControl(ReaderMath.BarControl.Bookmark))
+                    if (showNote) BarTool(BarIcons.Note, "笔记", onNote, focused = isFocused(ReaderMath.BarControl.Note), hold = hold, onHover = hoverControl(ReaderMath.BarControl.Note))
                     // 修订紧挨笔记（两者同属「记录」），审阅再往右：点开才有改动痕迹。
                     if (showRevision) onRevision?.let {
-                        BarTool(BarIcons.Edit, "修订", it, focused = isFocused(ReaderMath.BarControl.Revision))
+                        BarTool(BarIcons.Edit, "修订", it, focused = isFocused(ReaderMath.BarControl.Revision), hold = hold, onHover = hoverControl(ReaderMath.BarControl.Revision))
                     }
                     if (showReview) onReview?.let {
-                        BarTool(BarIcons.Review, "审阅", it, active = reviewActive, focused = isFocused(ReaderMath.BarControl.Review))
+                        BarTool(BarIcons.Review, "审阅", it, active = reviewActive, focused = isFocused(ReaderMath.BarControl.Review), hold = hold, onHover = hoverControl(ReaderMath.BarControl.Review))
                     }
-                    if (showNight) BarTool(BarIcons.Moon, "夜间", onNight, active = nightActive, focused = isFocused(ReaderMath.BarControl.Night))
-                    BarTool(BarIcons.Gear, "设置", onSettings, focused = isFocused(ReaderMath.BarControl.Settings))
+                    if (showNight) BarTool(BarIcons.Moon, "夜间", onNight, active = nightActive, focused = isFocused(ReaderMath.BarControl.Night), hold = hold, onHover = hoverControl(ReaderMath.BarControl.Night))
+                    BarTool(BarIcons.Gear, "设置", onSettings, focused = isFocused(ReaderMath.BarControl.Settings), hold = hold, onHover = hoverControl(ReaderMath.BarControl.Settings))
                 }
                 // 让位放在深灰底之内：底继续铺到屏幕最底（导航栏透明时与它连成一片），
                 // 只把内容整体抬到导航栏上沿之上，避免被系统返回/主页/最近任务键盖住。
@@ -284,7 +308,13 @@ fun ReaderBars(
 
 /** 顶栏返回键：左侧用项目目录的左箭头图标，描边圆角，按下变灰。默认文案「书架」，去向后不是书架的调用方自带 label。 */
 @Composable
-fun BackChip(label: String = "书架", focused: Boolean = false, onClick: () -> Unit) {
+fun BackChip(
+    label: String = "书架",
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -294,7 +324,7 @@ fun BackChip(label: String = "书架", focused: Boolean = false, onClick: () -> 
             .padding(end = 12.dp)
             .clip(shape)
             .border(1.dp, if (focused) p.accent else p.barFg.copy(alpha = 0.35f), shape)
-            .systemHover(active = pressed || focused, shape = shape)
+            .systemHover(active = pressed || focused, shape = shape, hold = hold, onHover = onHover)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -313,7 +343,13 @@ fun BackChip(label: String = "书架", focused: Boolean = false, onClick: () -> 
 
 /** 底栏 "上一章/下一章" 纯文字按钮。 */
 @Composable
-private fun BarTextBtn(label: String, onClick: () -> Unit, focused: Boolean = false) {
+private fun BarTextBtn(
+    label: String,
+    onClick: () -> Unit,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
+) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -321,7 +357,7 @@ private fun BarTextBtn(label: String, onClick: () -> Unit, focused: Boolean = fa
     Text(
         text = label, color = p.barFg, fontSize = 12.sp,
         modifier = Modifier
-            .systemHover(active = pressed || focused, shape = shape)
+            .systemHover(active = pressed || focused, shape = shape, hold = hold, onHover = onHover)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -340,6 +376,8 @@ private fun BarTool(
     onClick: () -> Unit,
     active: Boolean = false,
     focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
 ) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
@@ -348,7 +386,7 @@ private fun BarTool(
     val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
-            .systemHover(active = pressed || focused, shape = shape)
+            .systemHover(active = pressed || focused, shape = shape, hold = hold, onHover = onHover)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -386,6 +424,8 @@ private fun ThinSlider(
     onSeek: (Float) -> Unit,
     onDragFraction: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
 ) {
     val p = appPalette()
     // 拖动中的本地位置：圆点实时跟手；onSeek 释放/离屏才回调。
@@ -403,6 +443,7 @@ private fun ThinSlider(
     BoxWithConstraints(
         modifier = modifier
             .height(26.dp)
+            .then(if (onHover != null) Modifier.focusHover(hold = hold, onHover = onHover) else Modifier)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDrag = { change, _ ->

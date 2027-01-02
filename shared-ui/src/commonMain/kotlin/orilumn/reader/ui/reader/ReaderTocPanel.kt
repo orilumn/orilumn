@@ -106,7 +106,8 @@ fun ReaderTocBody(
     val scope = rememberCoroutineScope()
     // 与设置共用同一套面板导航状态机（PanelNav）：activeIdx 共享高亮，kbHold 仲裁悬停。
     // 列表里都是可见行，导航直接用可见下标；移动/跟随滚动/悬停认领全部走共享实现。
-    val nav = remember { PanelNav() }
+    val navFallback = remember { PanelNav() }
+    val nav = LocalPanelNav.current ?: navFallback
     val pageThrottle = remember { PanelPageThrottle() }
     var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(visibleRows) {
@@ -146,13 +147,13 @@ fun ReaderTocBody(
     // 列表体随抽屉打开而组合、随退场动画结束而卸载，所以打开时的初始化就是 LaunchedEffect(Unit)。
     val bodyFr = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        // 共享高亮起点：静置鼠标所在行优先认领（行 hover effect 在动画期间认领），
-        // 无鼠标才落当前项/首行——键盘从鼠标行或当前项接着走，不是从顶部重来。
+        // 打开落点：当前阅读位置所在项，无则首行；新开抽屉由键盘焦点态持有，
+        // 静止鼠标不抢这处落点，指针真动后才由悬停认领行。
         if (nav.activeIdx == null) {
+            nav.clearAux()
             nav.activeIdx = (if (targetVisible >= 0) targetVisible else null)
                 ?: visibleRows.indices.firstOrNull()
         }
-        nav.releaseHold()
         bodyFr.requestFocus()
     }
 
@@ -180,6 +181,7 @@ fun ReaderTocBody(
                     nav.kbHold = true
                     nav.activeIdx?.let(::spaceVisibleRow)
                 },
+                onKeyHandled = { nav.kbHold = true },
             )
             // 点按消费（不抢焦点）：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -400,7 +402,7 @@ private fun TocRow(
 ) {
     // 当前项只标前景（系统强调字）：背景是焦点（悬停/键盘 activeIdx）的，两者各行其是、
     // 互不冒充——焦点行才有底色，当前行只有系统强调字。
-    val active = nav.activeIdx == index
+    val active = nav.isRowActive(index)
     // 行点按禁默认 ripple：框架自带悬停灰会和 active 高亮各行其是（鼠标一套灰、
     // 键盘一套米黄），唯一高亮只走 activeIdx（悬停认领/键盘共用）。
     val clickSrc = remember { MutableInteractionSource() }

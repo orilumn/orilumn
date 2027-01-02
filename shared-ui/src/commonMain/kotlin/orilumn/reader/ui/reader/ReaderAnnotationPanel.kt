@@ -134,7 +134,8 @@ fun ReaderAnnotationPanel(
         LazyListState(firstVisibleItemIndex = (targetVisible - 1).coerceAtLeast(0))
     }
     val scope = rememberCoroutineScope()
-    val nav = remember { PanelNav() }
+    val navFallback = remember { PanelNav() }
+    val nav = LocalPanelNav.current ?: navFallback
     val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
     var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
@@ -180,7 +181,7 @@ fun ReaderAnnotationPanel(
         if (next == filter) return
         filter = next
         nav.activeIdx = null
-        nav.releaseHold()
+        nav.clearAux()
         bodyFr.requestFocus()
     }
 
@@ -193,8 +194,8 @@ fun ReaderAnnotationPanel(
         if (positioned && positionedFilter == filter) return@LaunchedEffect
         positioned = true
         positionedFilter = filter
+        nav.clearAux()
         nav.activeIdx = if (targetVisible >= 0) targetVisible else shownRows.indices.firstOrNull()
-        nav.releaseHold()
         bodyFr.requestFocus()
     }
 
@@ -251,6 +252,7 @@ fun ReaderAnnotationPanel(
                     nav.kbHold = true
                     nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
                 },
+                onKeyHandled = { nav.kbHold = true },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -297,7 +299,7 @@ fun ReaderAnnotationPanel(
 
                             is AnnotationPanelRow.Item -> AnnotationListRow(
                                 annotation = row.annotation,
-                                active = nav.activeIdx == i,
+                                active = nav.isRowActive(i),
                                 palette = p,
                                 nav = nav,
                                 index = i,

@@ -206,6 +206,8 @@ internal fun RemoteLibraryPage(
     onLongPressSourceSelect: (Long) -> Unit,
     focusedKey: ShelfFocusKey? = null,
     onFocusKeysChange: (List<ShelfFocusKey>) -> Unit = {},
+    onHoverFocus: (ShelfFocusKey) -> Unit = {},
+    hold: Boolean = false,
     activation: ShelfFocusActivation? = null,
     onOverlayChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -719,6 +721,8 @@ internal fun RemoteLibraryPage(
                 onLongPressSelect = onLongPressSourceSelect,
                 onAdd = { savingSource = false; editor = SourceEditorState() },
                 focusedKey = focusedKey,
+                onHoverFocus = onHoverFocus,
+                hold = hold,
                 p = p,
             )
         } else {
@@ -735,6 +739,8 @@ internal fun RemoteLibraryPage(
                 // 书籍条目（无导航链接）点按开详情弹窗，目录条目照旧进目录。
                 onOpenEntry = { openEntryOrDetail(it) },
                 focusedKey = focusedKey,
+                onHoverFocus = onHoverFocus,
+                hold = hold,
                 p = p,
             )
         }
@@ -811,6 +817,8 @@ private fun SourceList(
     onLongPressSelect: (Long) -> Unit,
     onAdd: () -> Unit,
     focusedKey: ShelfFocusKey?,
+    onHoverFocus: (ShelfFocusKey) -> Unit = {},
+    hold: Boolean = false,
     p: AppPalette,
 ) {
     if (sources.isEmpty()) {
@@ -832,7 +840,13 @@ private fun SourceList(
                 val addShape = RoundedCornerShape(8.dp)
                 Box(
                     modifier = Modifier
-                        .systemHover(active = addFocused, shape = addShape, enabled = enabled)
+                        .systemHover(
+                            active = addFocused,
+                            shape = addShape,
+                            enabled = enabled,
+                            hold = hold,
+                            onHover = { onHoverFocus(ShelfFocusKey.RemoteAdd) },
+                        )
                         .border(1.dp, p.panelBorder, addShape)
                         .plainClickable(enabled = enabled, onClick = onAdd)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -877,6 +891,8 @@ private fun SourceList(
                         onEdit = { onEdit(source) },
                         focused = focusedKey == ShelfFocusKey.RemoteSource(source.id),
                         editFocused = focusedKey == ShelfFocusKey.RemoteSourceEdit(source.id),
+                        onHoverFocus = onHoverFocus,
+                        hold = hold,
                         p = p,
                     )
                 }
@@ -910,6 +926,7 @@ private fun SourceList(
                     val selecting = selectedSourceIds.isNotEmpty()
                     val rowFocused = focusedKey == ShelfFocusKey.RemoteSource(source.id)
                     val rowShape = RoundedCornerShape(10.dp)
+                    var editHovered by remember { mutableStateOf(false) }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -918,6 +935,9 @@ private fun SourceList(
                                 shape = rowShape,
                                 rest = p.panelCardBg,
                                 enabled = enabled,
+                                hold = hold,
+                                hoverKey = editHovered,
+                                onHover = { if (!editHovered) onHoverFocus(ShelfFocusKey.RemoteSource(source.id)) },
                             )
                             .border(1.dp, p.panelBorder, rowShape)
                             // 选中橙框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
@@ -988,7 +1008,15 @@ private fun SourceList(
                                     color = p.accent,
                                     fontSize = 13.sp,
                                     modifier = Modifier
-                                        .systemHover(active = editFocused, shape = editShape, enabled = enabled)
+                                        .systemHover(
+                                            active = editFocused,
+                                            shape = editShape,
+                                            enabled = enabled,
+                                            hold = hold,
+                                            hoverKey = editHovered,
+                                            onHover = { onHoverFocus(ShelfFocusKey.RemoteSourceEdit(source.id)) },
+                                            onHoverChange = { editHovered = it },
+                                        )
                                         .plainClickable(enabled = enabled) { onEdit(source) }
                                         .padding(horizontal = 7.dp, vertical = 6.dp),
                                 )
@@ -1024,8 +1052,11 @@ private fun SourceGridItem(
     onEdit: () -> Unit,
     focused: Boolean = false,
     editFocused: Boolean = false,
+    onHoverFocus: (ShelfFocusKey) -> Unit = {},
+    hold: Boolean = false,
     p: AppPalette,
 ) {
+    var editHovered by remember { mutableStateOf(false) }
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(
@@ -1039,7 +1070,14 @@ private fun SourceGridItem(
                         Modifier
                     }
                 )
-                .systemHoverTint(active = focused, shape = RoundedCornerShape(8.dp), enabled = enabled)
+                .systemHoverTint(
+                    active = focused,
+                    shape = RoundedCornerShape(8.dp),
+                    enabled = enabled,
+                    hold = hold,
+                    hoverKey = editHovered,
+                    onHover = { if (!editHovered) onHoverFocus(ShelfFocusKey.RemoteSource(source.id)) },
+                )
                 .plainCombinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(modifier = Modifier.width(tileWidth)) {
@@ -1077,7 +1115,16 @@ private fun SourceGridItem(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .systemHover(active = editFocused, shape = editShape, rest = p.barBg, enabled = enabled)
+                        .systemHover(
+                            active = editFocused,
+                            shape = editShape,
+                            rest = p.barBg,
+                            enabled = enabled,
+                            hold = hold,
+                            hoverKey = editHovered,
+                            onHover = { onHoverFocus(ShelfFocusKey.RemoteSourceEdit(source.id)) },
+                            onHoverChange = { editHovered = it },
+                        )
                         .border(1.dp, p.panelBorder, editShape)
                         .plainClickable(enabled = enabled, onClick = onEdit)
                         .padding(4.dp),
@@ -1130,6 +1177,8 @@ private fun FeedBrowser(
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
     focusedKey: ShelfFocusKey?,
+    onHoverFocus: (ShelfFocusKey) -> Unit = {},
+    hold: Boolean = false,
     p: AppPalette,
 ) {
     val scope = rememberCoroutineScope()
@@ -1190,7 +1239,13 @@ private fun FeedBrowser(
                         val retryShape = RoundedCornerShape(8.dp)
                         Box(
                             modifier = Modifier
-                                .systemHover(active = retryFocused, shape = retryShape, enabled = enabled)
+                                .systemHover(
+                                    active = retryFocused,
+                                    shape = retryShape,
+                                    enabled = enabled,
+                                    hold = hold,
+                                    onHover = { onHoverFocus(ShelfFocusKey.RemoteRetry) },
+                                )
                                 .border(1.dp, p.panelBorder, retryShape)
                                 .plainClickable(enabled = enabled, onClick = onRefresh)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1246,6 +1301,8 @@ private fun FeedBrowser(
                                     entry = entry,
                                     enabled = enabled,
                                     focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
+                                    hold = hold,
+                                    onHover = { onHoverFocus(ShelfFocusKey.RemoteEntry(index)) },
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
@@ -1273,6 +1330,8 @@ private fun FeedBrowser(
                                     tileWidth = coverWidth,
                                     cover = coverHref?.let { coverCache.peek(it) },
                                     focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
+                                    hold = hold,
+                                    onHover = { onHoverFocus(ShelfFocusKey.RemoteEntry(index)) },
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
@@ -1295,6 +1354,8 @@ private fun FeedBrowser(
                                     enabled = enabled,
                                     cover = coverHref?.let { coverCache.peek(it) },
                                     focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
+                                    hold = hold,
+                                    onHover = { onHoverFocus(ShelfFocusKey.RemoteEntry(index)) },
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
@@ -1329,6 +1390,8 @@ private fun OpdsEntryRow(
     cover: ImageBitmap?,
     onClick: () -> Unit,
     focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
     p: AppPalette,
 ) {
     val hasNavigation = entry.navigationHref != null
@@ -1339,7 +1402,7 @@ private fun OpdsEntryRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .systemHover(active = focused, shape = rowShape, rest = p.panelCardBg, enabled = canClick)
+            .systemHover(active = focused, shape = rowShape, rest = p.panelCardBg, enabled = canClick, hold = hold, onHover = onHover)
             .border(1.dp, p.panelBorder, rowShape)
             .plainClickable(enabled = canClick, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1442,6 +1505,8 @@ private fun OpdsEntryGridItem(
     cover: ImageBitmap?,
     onClick: () -> Unit,
     focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
     p: AppPalette,
 ) {
     // 整格可点：书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
@@ -1453,7 +1518,7 @@ private fun OpdsEntryGridItem(
         Column(
             modifier = Modifier
                 .width(tileWidth)
-                .systemHoverTint(active = focused, shape = itemShape, enabled = canClick)
+                .systemHoverTint(active = focused, shape = itemShape, enabled = canClick, hold = hold, onHover = onHover)
                 .plainClickable(enabled = canClick, onClick = onClick),
         ) {
             Box(
@@ -1639,7 +1704,13 @@ private fun OpdsEntryDetailDialog(
                                 active = chipFocused && LocalPanelFocusVisible.current,
                                 shape = chipShape,
                                 rest = if (orange) SelectionOrange else Color.Transparent,
-                                enabled = chipClickable,
+                                enabled = chipClickable && orange && downloadActionable,
+                                hold = keys.kbHold,
+                                onHover = if (orange && downloadActionable) {
+                                    { keys.hoverAt(0) }
+                                } else {
+                                    null
+                                },
                             )
                             .border(
                                 1.dp,
@@ -1679,6 +1750,8 @@ private fun OpdsEntryDetailDialog(
                     onClick = onDismiss,
                     active = closeFocused,
                     p = p,
+                    hold = keys.kbHold,
+                    onHover = { keys.hoverAt(controls.indexOf("close")) },
                 )
             }
         },
@@ -1695,6 +1768,8 @@ private fun OpdsCharCell(
     enabled: Boolean,
     onClick: () -> Unit,
     focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
     p: AppPalette,
 ) {
     val canClick = enabled && entry.navigationHref != null
@@ -1703,7 +1778,7 @@ private fun OpdsCharCell(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .systemHover(active = focused, shape = cellShape, rest = p.panelCardBg, enabled = canClick)
+            .systemHover(active = focused, shape = cellShape, rest = p.panelCardBg, enabled = canClick, hold = hold, onHover = onHover)
             .border(1.dp, p.panelBorder, cellShape)
             .plainClickable(enabled = canClick, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -1897,6 +1972,8 @@ private fun SourceEditorDialog(
                 active = keys.activeIndex == confirmIndex,
                 enabled = !saving,
                 p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(confirmIndex) },
             )
         },
         dismissButton = {
@@ -1906,6 +1983,8 @@ private fun SourceEditorDialog(
                 active = keys.activeIndex == cancelIndex,
                 enabled = !saving,
                 p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(cancelIndex) },
             )
         },
     )
@@ -2022,6 +2101,8 @@ private fun SearchDialog(
                 active = keys.activeIndex == confirmIndex,
                 enabled = canConfirm,
                 p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(confirmIndex) },
             )
         },
         dismissButton = {
@@ -2030,6 +2111,8 @@ private fun SearchDialog(
                 onClick = onDismiss,
                 active = keys.activeIndex == cancelIndex,
                 p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(cancelIndex) },
             )
         },
     )

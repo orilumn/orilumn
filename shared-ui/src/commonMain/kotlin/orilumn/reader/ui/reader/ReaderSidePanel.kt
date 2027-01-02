@@ -1,6 +1,5 @@
 package orilumn.reader.ui.reader
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -8,9 +7,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -56,6 +63,34 @@ fun ReaderSidePanel(
 ) {
     // 抽屉本体配色跟界面外壳；遮罩跟阅读夜间模式（夜间浅、日间深），两者各管各的。
     val p = readerPanelPalette(appPalette().dark)
+    // 头部页签 / 关闭与列表体共用同一份 PanelNav：悬停与键盘争的是唯一高亮，
+    // 页签或关闭被认领时列表行高亮自动让位，反之亦然。
+    val nav = remember { PanelNav() }
+    fun tabKeyOf(target: ReaderPanelPage): String = "tab:${target.name}"
+    fun switchPage(target: ReaderPanelPage) {
+        if (target != page) {
+            nav.activeIdx = null
+            nav.auxKey = null
+            nav.kbHold = true
+        }
+        onPageChange(target)
+    }
+    // 每次打开都给内容换一代：即使上一次收起尚在退场动画、内容还没卸载时立刻重开，
+    // 列表也会像真正重挂一样重新落初始焦点，而不是留着旧的空下标。
+    var session by remember { mutableStateOf(0) }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            nav.activeIdx = null
+            nav.auxKey = null
+            nav.kbHold = false
+        } else {
+            session++
+            nav.activeIdx = null
+            nav.auxKey = null
+            // 新开抽屉先由键盘焦点态持有，静止鼠标不得借挂载/重排抢走高亮，指针真动才交还。
+            nav.kbHold = true
+        }
+    }
     PanelDrawer(
         visible = visible,
         onDismiss = onDismiss,
@@ -63,13 +98,35 @@ fun ReaderSidePanel(
         dividerColor = p.borderSoft,
         scrimDarkBackground = scheme == "night",
         drawerFromStart = true,
-        drawerModifier = Modifier.onPreviewKeyEvent { event ->
-            if (!visible || event.type != KeyEventType.KeyDown || event.key != Key.Tab) {
-                return@onPreviewKeyEvent false
-            }
-            onPageChange(cyclePanelPage(page, forward = !event.isShiftPressed))
-            true
-        },
+        drawerModifier = Modifier
+            .clearKbHoldOnMove { nav.releaseHold() }
+            .onPreviewKeyEvent { event ->
+                if (!visible || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Tab -> {
+                        switchPage(cyclePanelPage(page, forward = !event.isShiftPressed))
+                        true
+                    }
+                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                        val aux = nav.auxKey ?: return@onPreviewKeyEvent false
+                        when {
+                            aux == "close" -> {
+                                onDismiss()
+                                true
+                            }
+                            aux.startsWith("tab:") -> {
+                                val target = ReaderPanelPage.entries.firstOrNull { tabKeyOf(it) == aux }
+                                if (target == null) false else {
+                                    switchPage(target)
+                                    true
+                                }
+                            }
+                            else -> false
+                        }
+                    }
+                    else -> false
+                }
+            },
         header = {
             Row(
                 modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
@@ -79,36 +136,69 @@ fun ReaderSidePanel(
                     modifier = Modifier.weight(1f).padding(start = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PageTab("目录", page == ReaderPanelPage.Toc, p) { onPageChange(ReaderPanelPage.Toc) }
-                    Text("|", color = p.muted2, fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 6.dp))
-                    PageTab("书签", page == ReaderPanelPage.Bookmarks, p) {
-                        onPageChange(ReaderPanelPage.Bookmarks)
+                    val sep: @Composable () -> Unit = {
+                        Text("|", color = p.muted2, fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp))
                     }
-                    Text("|", color = p.muted2, fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 6.dp))
-                    PageTab("笔记", page == ReaderPanelPage.Annotations, p) {
-                        onPageChange(ReaderPanelPage.Annotations)
-                    }
-                    Text("|", color = p.muted2, fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 6.dp))
-                    PageTab("修订", page == ReaderPanelPage.Revisions, p) {
-                        onPageChange(ReaderPanelPage.Revisions)
-                    }
+                    PageTab(
+                        label = "目录",
+                        selected = page == ReaderPanelPage.Toc,
+                        p = p,
+                        focused = nav.isAuxActive(tabKeyOf(ReaderPanelPage.Toc)),
+                        hold = nav.kbHold,
+                        onHover = { nav.hoverAux(tabKeyOf(ReaderPanelPage.Toc)) },
+                    ) { switchPage(ReaderPanelPage.Toc) }
+                    sep()
+                    PageTab(
+                        label = "书签",
+                        selected = page == ReaderPanelPage.Bookmarks,
+                        p = p,
+                        focused = nav.isAuxActive(tabKeyOf(ReaderPanelPage.Bookmarks)),
+                        hold = nav.kbHold,
+                        onHover = { nav.hoverAux(tabKeyOf(ReaderPanelPage.Bookmarks)) },
+                    ) { switchPage(ReaderPanelPage.Bookmarks) }
+                    sep()
+                    PageTab(
+                        label = "笔记",
+                        selected = page == ReaderPanelPage.Annotations,
+                        p = p,
+                        focused = nav.isAuxActive(tabKeyOf(ReaderPanelPage.Annotations)),
+                        hold = nav.kbHold,
+                        onHover = { nav.hoverAux(tabKeyOf(ReaderPanelPage.Annotations)) },
+                    ) { switchPage(ReaderPanelPage.Annotations) }
+                    sep()
+                    PageTab(
+                        label = "修订",
+                        selected = page == ReaderPanelPage.Revisions,
+                        p = p,
+                        focused = nav.isAuxActive(tabKeyOf(ReaderPanelPage.Revisions)),
+                        hold = nav.kbHold,
+                        onHover = { nav.hoverAux(tabKeyOf(ReaderPanelPage.Revisions)) },
+                    ) { switchPage(ReaderPanelPage.Revisions) }
                 }
                 Text("✕", color = p.text, fontSize = 18.sp, modifier = Modifier
                     .padding(10.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+                    .systemHover(
+                        active = nav.isAuxActive("close"),
+                        shape = RoundedCornerShape(6.dp),
+                        hold = nav.kbHold,
+                        onHover = { nav.hoverAux("close") },
+                    )
+                    .focusProperties { canFocus = false }
                     .plainClickable(onClick = onDismiss))
             }
         },
         content = {
-            when (page) {
-                ReaderPanelPage.Toc -> tocContent()
-                ReaderPanelPage.Bookmarks -> bookmarksContent()
-                ReaderPanelPage.Annotations -> annotationsContent()
-                ReaderPanelPage.Revisions -> revisionsContent()
+            key(session) {
+                CompositionLocalProvider(LocalPanelNav provides nav) {
+                    when (page) {
+                        ReaderPanelPage.Toc -> tocContent()
+                        ReaderPanelPage.Bookmarks -> bookmarksContent()
+                        ReaderPanelPage.Annotations -> annotationsContent()
+                        ReaderPanelPage.Revisions -> revisionsContent()
+                    }
+                }
             }
         },
     )
@@ -116,7 +206,15 @@ fun ReaderSidePanel(
 
 /** 顶条分段控件的一页：选中系统强调字加粗，未选中灰字；文件管理器等用户层页面复用同一视觉。 */
 @Composable
-internal fun PageTab(label: String, selected: Boolean, p: Palette, onClick: () -> Unit) {
+internal fun PageTab(
+    label: String,
+    selected: Boolean,
+    p: Palette,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Text(
         text = label,
         color = if (selected) p.focusAccent else p.muted2,
@@ -124,7 +222,13 @@ internal fun PageTab(label: String, selected: Boolean, p: Palette, onClick: () -
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+            .systemHover(
+                active = focused,
+                shape = RoundedCornerShape(6.dp),
+                hold = hold,
+                onHover = onHover,
+            )
+            .focusProperties { canFocus = false }
             .plainClickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp),
     )

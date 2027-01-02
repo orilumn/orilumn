@@ -53,7 +53,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -237,7 +236,9 @@ fun ReaderSettingsPanel(
         // 子页切换即重建列表；进入子页从首行开始，退回父页时回到进入子页的那一行。
         // 与目录同一套 PanelNav：activeIdx 共享高亮，kbHold 仲裁悬停，有效行 = 非 disabled。
         val listState = remember(current) { LazyListState() }
-        val nav = remember(current) { PanelNav().apply { activeIdx = returnFocus } }
+        // 键盘持有态跨子页保留：子页切换重建 PanelNav 但共享同一份 kbHold，静止悬停不能借机抢焦点。
+        val kbHoldState = remember { mutableStateOf(false) }
+        val nav = remember(current) { PanelNav(kbHoldState).apply { activeIdx = returnFocus } }
         fun push(sub: Sub) {
             backIndices.add(nav.activeIdx ?: 0)
             returnFocus = 0
@@ -250,20 +251,21 @@ fun ReaderSettingsPanel(
                 stack.removeAt(stack.lastIndex)
             }
         }
-        // 字体页按钮环焦点（null=字体区，activeIdx 生效；否则为环下标，上下箭头够不着按钮）：
-        // 环 = ‹返回/X/导入钮…，Tab 循环，按钮区左右切换，进字体页即复位。
-        var fontButtonFocus by remember { mutableStateOf<Int?>(null) }
         /** 字重下钻目标族（null=不在字重页；切子页即清）。 */
         var weightPickFamily by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(current) {
-            fontButtonFocus = null
             // 字重页进入时目标族保留（先设值后压栈，同一次重组；离页才清）。
             if (current != Sub.WeightPicker) weightPickFamily = null
         }
         LaunchedEffect(current, visible) {
             // 取焦点只在面板可见时：退出（visible=false）即便因子页栈重置导致 current 变化，
             // 也不得抢回焦点——否则正好压住阅读面的夺回（二级面板遮罩退出后方向键失灵即此）。
-            if (visible) drawerFr.requestFocus()
+            if (visible) {
+                kbHoldState.value = true
+                drawerFr.requestFocus()
+            } else {
+                kbHoldState.value = false
+            }
         }
         fun onEscape() {
             if (stack.size > 1) pop() else onDismiss()
@@ -765,11 +767,23 @@ fun ReaderSettingsPanel(
                     add("toggle" to { onCommitLight(s.copy(showHiddenFonts = !s.showHiddenFonts)) })
                 }
             } else emptyList()
+        /** 按钮区环下标（由共享焦点态 auxKey 换算；不在环内为 null）。 */
+        fun fontButtonIndex(): Int? = fontButtonRing.indexOfFirst { it.first == nav.auxKey }.takeIf { it >= 0 }
         /** 在按钮区：true（上下/回车/左右走环，不碰字体行）。 */
-        fun inFontButtons() = current == Sub.TextFont && fontButtonFocus != null
+        fun inFontButtons() = current == Sub.TextFont && fontButtonIndex() != null
+        /** 回车/空格触发当前辅助焦点：字体页按钮环或面板头部返回/关闭（与悬停同一焦点态）。 */
+        fun invokeAuxAction(key: String): Boolean {
+            if (current == Sub.TextFont) {
+                fontButtonRing.firstOrNull { it.first == key }?.let { it.second(); return true }
+            }
+            when (key) {
+                "back" -> { onEscape(); return true }
+                "close" -> { onDismiss(); return true }
+            }
+            return false
+        }
         /** 落字体行：清按钮焦点 + 高亮持有 + 跟随滚动（单步移动用，只越界才滚）。 */
         fun landFont(idx: Int, dir: Int) {
-            fontButtonFocus = null
             nav.land(idx)
             visible(idx, dir)
         }
@@ -789,7 +803,6 @@ fun ReaderSettingsPanel(
             if (fontStartIdx > last) return
             val f = focus.coerceIn(fontStartIdx, last)
             val t = top.coerceIn(fontStartIdx, last)
-            fontButtonFocus = null
             nav.land(f)
             scope.launch {
                 runCatching {
@@ -833,33 +846,45 @@ fun ReaderSettingsPanel(
             nav.move(dir, 1, keys.size, ::isEnabled, lo = fontStartIdx, wrap = true) { visible(it, dir) }
         else nav.move(dir, 1, keys.size, ::isEnabled, wrap = true) { visible(it, dir) }
         fun onEnterActive() {
-            if (inFontButtons()) {
-                fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.second?.invoke() }
+            val aux = nav.auxKey
+            if (aux != null) {
+                invokeAuxAction(aux)
                 return
             }
             nav.activeIdx?.let { keys.getOrNull(it)?.takeIf { k -> k.enabled }?.onEnter?.invoke() }
         }
         fun onLeftActive() {
-            if (inFontButtons()) {
+            val idx = fontButtonIndex()
+            if (idx != null) {
                 val n = fontButtonRing.size
-                if (n > 0) fontButtonFocus = (((fontButtonFocus ?: 0) - 1 + n) % n)
+                if (n > 0) nav.landAux(fontButtonRing[(idx - 1 + n) % n].first)
                 return
             }
+            // 头部返回/关闭持有焦点时没有左右动作，不去改隐在行后的旧行。
+            if (nav.auxKey != null) return
             nav.activeIdx?.let { keys.getOrNull(it)?.takeIf { k -> k.enabled }?.onLeft?.invoke() }
         }
         fun onRightActive() {
-            if (inFontButtons()) {
+            val idx = fontButtonIndex()
+            if (idx != null) {
                 val n = fontButtonRing.size
-                if (n > 0) fontButtonFocus = (((fontButtonFocus ?: 0) + 1) % n)
+                if (n > 0) nav.landAux(fontButtonRing[(idx + 1) % n].first)
                 return
             }
+            if (nav.auxKey != null) return
             nav.activeIdx?.let { keys.getOrNull(it)?.takeIf { k -> k.enabled }?.onRight?.invoke() }
         }
         /** Tab：按钮环循环（一轮末回字体区）；非字体页不管。 */
         fun onTabActive() {
             if (current != Sub.TextFont || fontButtonRing.isEmpty()) return
-            val cur = fontButtonFocus
-            fontButtonFocus = if (cur == null) 0 else if (cur + 1 < fontButtonRing.size) cur + 1 else null
+            val cur = fontButtonIndex()
+            if (cur == null) {
+                nav.landAux(fontButtonRing.first().first)
+            } else if (cur + 1 < fontButtonRing.size) {
+                nav.landAux(fontButtonRing[cur + 1].first)
+            } else {
+                nav.clearAux()
+            }
         }
         fun onUpActive() {
             val a = nav.activeIdx ?: return
@@ -904,6 +929,7 @@ fun ReaderSettingsPanel(
             drawerModifier = Modifier
                 .focusRequester(drawerFr)
                 .focusTarget()
+                .clearKbHoldOnMove { nav.releaseHold() }
                 .panelKeyEvents(
                     onUp = {
                         if (inFontButtons()) jumpFontTo(keys.lastIndex, keys.lastIndex)
@@ -931,6 +957,7 @@ fun ReaderSettingsPanel(
                             jumpFontTo(keys.lastIndex, keys.lastIndex)
                         }
                     },
+                    onKeyHandled = { nav.kbHold = true },
                 ),
             header = {
                 PanelHeader(
@@ -940,11 +967,8 @@ fun ReaderSettingsPanel(
                     onBack = if (stack.size > 1) {
                         { pop() }
                     } else null,
-                    // 字体页 Tab 环焦点态同行级高亮；按钮不抢焦点（回车留给导航）。
-                    backActive = current == Sub.TextFont &&
-                        fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first } == "back",
-                    closeActive = current == Sub.TextFont &&
-                        fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first } == "close",
+                    // 头部按钮与行共用焦点态（auxKey）：悬停/键盘落位同一高亮，回车触发。
+                    nav = nav,
                 )
             },
         ) {
@@ -988,9 +1012,10 @@ fun ReaderSettingsPanel(
                                 showLocalButton = canFontImport,
                                 showHidden = s.showHiddenFonts,
                                 onToggleHidden = { onCommitLight(s.copy(showHiddenFonts = !s.showHiddenFonts)) },
-                                importFocusedKey = fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first }
-                                    ?.takeIf { it == "local" || it == "toggle" },
-                                toggleFocused = fontButtonFocus?.let { fontButtonRing.getOrNull(it)?.first } == "toggle",
+                                importFocusedKey = nav.auxKey?.takeIf {
+                                    current == Sub.TextFont && (it == "local" || it == "toggle")
+                                },
+                                toggleFocused = current == Sub.TextFont && nav.auxKey == "toggle",
                                 onMouseMove = onMove,
                                 listState = listState,
                                 scanProgress = fontScanProgress,
@@ -1701,7 +1726,7 @@ private fun PresetCell(
     val clickSrc = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .panelFocus(nav.activeIdx == index, RoundedCornerShape(8.dp))
+            .panelFocus(nav.isRowActive(index), RoundedCornerShape(8.dp))
             .padding(4.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1735,7 +1760,7 @@ private fun PingButton(
 ) {
     val clickSrc = remember { MutableInteractionSource() }
     val app = appPalette()
-    val active = nav.activeIdx == index
+    val active = nav.isRowActive(index)
     val shape = RoundedCornerShape(8.dp)
     Text(
         label, color = when {
@@ -2211,7 +2236,7 @@ private fun AnnotationKindTabRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .panelFocus(nav.activeIdx == index)
+            .panelFocus(nav.isRowActive(index))
             .clickable(interactionSource = clickSrc, indication = null, onClick = onActivate)
             .panelHover(nav, index)
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -2252,7 +2277,7 @@ private fun AnnotationSlotSwatch(
                 color = if (selected) p.text else p.cardBorder,
                 shape = CircleShape,
             )
-            .systemHover(active = false, shape = CircleShape)
+            .focusProperties { canFocus = false }
             .plainClickable(onClick = onClick),
     )
 }
@@ -2302,7 +2327,7 @@ internal fun UiSliderRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .panelFocus(enabled && nav.activeIdx == index)
+            .panelFocus(enabled && nav.isRowActive(index))
             .padding(start = 16.dp, end = 16.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .then(if (enabled) Modifier.panelHover(nav, index) else Modifier),
@@ -2339,9 +2364,9 @@ private fun StepBtn(char: String, p: Palette, enabled: Boolean, onClick: () -> U
     Box(
         modifier = Modifier.size(30.dp).alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(6.dp))
-            .systemHover(active = false, shape = RoundedCornerShape(6.dp), rest = p.sliderBtn, enabled = enabled)
-            .plainClickable(enabled = enabled, onClick = onClick)
-            .kbRing(),
+            .background(p.sliderBtn, RoundedCornerShape(6.dp))
+            .focusProperties { canFocus = false }
+            .plainClickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Text(char, color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
 }

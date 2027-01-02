@@ -343,6 +343,8 @@ fun ReaderScreen(
     var barsVisible by remember { mutableStateOf(false) }
     // 上下栏的键盘空间焦点（null = 未进入栏导航）；栏收起 / 面板打开 / 卡片打开即清空。
     var barFocusIdx by remember { mutableStateOf<Int?>(null) }
+    // 键盘操作栏期间屏蔽静止悬停抢占；鼠标真动即交还。
+    var barKbHold by remember { mutableStateOf(false) }
     // 开面板前的收栏不走滑出动画；标记只在这一帧为真，宿主同步系统栏后立刻清掉，
     // 下次点屏幕中间收栏仍是原来的整体滑出。
     var instantBarsExit by remember { mutableStateOf(false) }
@@ -2402,7 +2404,10 @@ fun ReaderScreen(
     }
     // 栏收起、面板打开或卡片打开时不留栏焦点，下次开栏从首/尾重新进入。
     LaunchedEffect(barsVisible, currentNoteBarOpen, keysEnabled) {
-        if (!barsVisible || currentNoteBarOpen || !keysEnabled) barFocusIdx = null
+        if (!barsVisible || currentNoteBarOpen || !keysEnabled) {
+            barFocusIdx = null
+            barKbHold = false
+        }
     }
 
     // L1 滑动的引用包装（必须在上面几个局部函数声明之后——Kotlin 局部函数不可前向引用）。
@@ -4343,6 +4348,7 @@ fun ReaderScreen(
                 .fillMaxSize()
                 .focusRequester(focusRequester)
                 .focusTarget()
+                .clearKbHoldOnMove { barKbHold = false }
                 .onPreviewKeyEvent { event ->
                     // 阅读浮窗优先：Esc 关闭；其余按键也一并吞掉，不让底下翻页/切栏。
                     if (currentReaderPopup != null) {
@@ -4357,6 +4363,7 @@ fun ReaderScreen(
                     if (count == 0) return@onPreviewKeyEvent false
                     when (event.key) {
                         Key.DirectionLeft -> {
+                            barKbHold = true
                             if (activeBarControl() == ReaderMath.BarControl.Progress) {
                                 jumpChapter(-1)
                             } else {
@@ -4365,6 +4372,7 @@ fun ReaderScreen(
                             true
                         }
                         Key.DirectionRight -> {
+                            barKbHold = true
                             if (activeBarControl() == ReaderMath.BarControl.Progress) {
                                 jumpChapter(1)
                             } else {
@@ -4373,20 +4381,24 @@ fun ReaderScreen(
                             true
                         }
                         Key.DirectionUp -> {
+                            barKbHold = true
                             barFocusIdx = ReaderMath.stepBarFocusAcrossRows(barFocusIdx, barControls, down = false)
                             true
                         }
                         Key.DirectionDown -> {
+                            barKbHold = true
                             barFocusIdx = ReaderMath.stepBarFocusAcrossRows(barFocusIdx, barControls, down = true)
                             true
                         }
                         Key.Tab -> {
+                            barKbHold = true
                             barFocusIdx = ReaderMath.stepBarFocus(barFocusIdx, count, forward = !event.isShiftPressed)
                             true
                         }
                         Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
                             val control = activeBarControl()
                             if (control != null) {
+                                barKbHold = true
                                 activateBarControl(control)
                                 true
                             } else {
@@ -4410,7 +4422,10 @@ fun ReaderScreen(
                         ReaderMath.ReaderKeyAction.MiddleTap -> {
                             // Esc 开栏与书架同口径：立即把焦点落在顶栏最左的活动控件（返回），
                             // 不等方向键才出现焦点高亮。
-                            if (event.key == Key.Escape && !barsVisible) barFocusIdx = 0
+                            if (event.key == Key.Escape && !barsVisible) {
+                                barFocusIdx = 0
+                                barKbHold = true
+                            }
                             onTap(pxWidth / 2f, pxHeight / 2f, pxWidth)
                             true
                         }
@@ -4472,6 +4487,8 @@ fun ReaderScreen(
                 showReview = settings.showToolbarReview,
                 showNight = settings.showToolbarNight,
                 focusIndex = barFocusIdx,
+                hold = barKbHold,
+                onHoverFocus = { barFocusIdx = it },
                 onTopBarSize = { topBarH = it.height },
                 onBottomBarSize = { botBarH = it.height },
             )
@@ -5486,6 +5503,8 @@ fun ReaderScreen(
                 showReview = settings.showToolbarReview,
                 showNight = settings.showToolbarNight,
                 focusIndex = barFocusIdx,
+                hold = barKbHold,
+                onHoverFocus = { barFocusIdx = it },
                 onTopBarSize = { topBarH = it.height },
                 onBottomBarSize = { botBarH = it.height },
             )

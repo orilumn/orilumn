@@ -254,6 +254,7 @@ fun ReaderBookmarkPanel(
                 modifier = Modifier
                     .background(
                         if (nav.activeIdx == BookmarkAddFocus) p.rowActive else Color.Transparent,
+                        RoundedCornerShape(8.dp),
                     )
                     .panelHover(nav, BookmarkAddFocus),
             ) {

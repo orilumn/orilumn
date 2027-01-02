@@ -6,6 +6,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +17,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -276,14 +279,17 @@ internal val LocalPanelFocusVisible = compositionLocalOf { true }
 
 /**
  * 设置面板焦点画法（用户层·共享 UI）：只铺主题色底（[appPalette] 的 pressed），
- * 不套描边，也不做圆角。
+ * 不套描边；整行默认直角，本身带圆角的按钮传自己的 [shape]。
  * [active] 为小键盘/悬停共用的焦点态；未激活或设备无键盘时不画任何东西。
  */
 @Composable
-internal fun Modifier.panelFocus(active: Boolean): Modifier {
+internal fun Modifier.panelFocus(
+    active: Boolean,
+    shape: Shape = RectangleShape,
+): Modifier {
     val app = appPalette()
     val show = active && LocalPanelFocusVisible.current
-    return this.background(if (show) app.pressed else Color.Transparent)
+    return this.background(if (show) app.pressed else Color.Transparent, shape)
 }
 
 /**
@@ -295,5 +301,5 @@ internal fun Modifier.kbRing(): Modifier {
     var focused by remember { mutableStateOf(false) }
     return this
         .onFocusChanged { focused = it.isFocused }
-        .panelFocus(focused)
+        .panelFocus(focused, RoundedCornerShape(6.dp))
 }

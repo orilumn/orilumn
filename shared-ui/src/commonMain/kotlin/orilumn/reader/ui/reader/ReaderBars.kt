@@ -217,13 +217,14 @@ fun ReaderBars(
                     .background(p.barBg)
                     .onSizeChanged(onBottomBarSize),
             ) {
+                val progressFocusShape = RoundedCornerShape(6.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                         .then(
                             if (isFocused(ReaderMath.BarControl.Progress)) {
-                                Modifier.background(p.pressed)
+                                Modifier.background(p.pressed, progressFocusShape)
                             } else {
                                 Modifier
                             },
@@ -316,10 +317,11 @@ private fun BarTextBtn(label: String, onClick: () -> Unit, focused: Boolean = fa
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(6.dp)
     Text(
         text = label, color = p.barFg, fontSize = 12.sp,
         modifier = Modifier
-            .background(if (pressed || focused) p.pressed else Color.Transparent)
+            .background(if (pressed || focused) p.pressed else Color.Transparent, shape)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -343,9 +345,10 @@ private fun BarTool(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val iconColor = if (active) p.accent else p.barFg
+    val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
-            .background(if (pressed || focused) p.pressed else Color.Transparent)
+            .background(if (pressed || focused) p.pressed else Color.Transparent, shape)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),

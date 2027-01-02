@@ -1701,7 +1701,7 @@ private fun PresetCell(
     val clickSrc = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .panelFocus(nav.activeIdx == index)
+            .panelFocus(nav.activeIdx == index, RoundedCornerShape(8.dp))
             .padding(4.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1746,7 +1746,7 @@ private fun PingButton(
         modifier = modifier
             .then(
                 when {
-                    active && !flash -> Modifier.background(app.pressed)
+                    active && !flash -> Modifier.background(app.pressed, shape)
                     flash -> Modifier.background(app.pressed, shape)
                     else -> Modifier.background(p.cardBg, shape)
                 },

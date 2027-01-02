@@ -686,7 +686,7 @@ private fun FontImportAction(icon: ImageVector, label: String, p: Palette, onCli
     Box(
         modifier = Modifier
             // 高亮只到按钮：悬停/Tab 聚焦亮本钮，不整行背底；焦点走设置面板统一画法。
-            .panelFocus(active)
+            .panelFocus(active, shape)
             .then(
                 if (pressed && !active) Modifier.background(Color(0x12000000), shape) else Modifier,
             )

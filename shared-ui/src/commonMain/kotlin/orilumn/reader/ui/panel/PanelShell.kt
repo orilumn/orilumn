@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -198,7 +199,7 @@ fun PanelHeader(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .size(46.dp)
-                    .panelFocus(backActive)
+                    .panelFocus(backActive, RoundedCornerShape(6.dp))
                     .focusProperties { canFocus = false }
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
@@ -216,7 +217,7 @@ fun PanelHeader(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(10.dp)
-                .panelFocus(closeActive)
+                .panelFocus(closeActive, RoundedCornerShape(6.dp))
                 .focusProperties { canFocus = false }
                 .clickable(onClick = onClose),
         )

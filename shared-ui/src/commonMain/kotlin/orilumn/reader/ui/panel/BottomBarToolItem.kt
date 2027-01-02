@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.theme.appPalette
 
 /**
@@ -55,7 +56,7 @@ internal fun RowScope.BottomBarToolItem(
     ) {
         Box(
             modifier = Modifier
-                .background(if ((pressed && enabled) || focused) p.pressed else Color.Transparent, shape)
+                .systemHover(active = (pressed && enabled) || focused, shape = shape, enabled = enabled)
                 .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,

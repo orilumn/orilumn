@@ -118,6 +118,10 @@ import orilumn.reader.ui.panel.DialogTextButton
 import orilumn.reader.ui.panel.rememberDialogKeys
 import orilumn.reader.ui.reader.LocalPanelFocusVisible
 import orilumn.reader.ui.reader.panelFocus
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.plainCombinedClickable
+import orilumn.reader.ui.reader.systemHover
+import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.sampledImageBitmapOf
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
@@ -828,9 +832,9 @@ private fun SourceList(
                 val addShape = RoundedCornerShape(8.dp)
                 Box(
                     modifier = Modifier
+                        .systemHover(active = addFocused, shape = addShape, enabled = enabled)
                         .border(1.dp, p.panelBorder, addShape)
-                        .background(if (addFocused) p.pressed else Color.Transparent, addShape)
-                        .clickable(enabled = enabled, onClick = onAdd)
+                        .plainClickable(enabled = enabled, onClick = onAdd)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text("添加书库", color = p.barFg, fontSize = 14.sp)
@@ -909,14 +913,16 @@ private fun SourceList(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                if (sel || rowFocused) p.pressed else p.panelCardBg,
-                                rowShape,
+                            .systemHover(
+                                active = sel || rowFocused,
+                                shape = rowShape,
+                                rest = p.panelCardBg,
+                                enabled = enabled,
                             )
                             .border(1.dp, p.panelBorder, rowShape)
                             // 选中橙框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
                             .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
-                            .combinedClickable(
+                            .plainCombinedClickable(
                                 enabled = enabled,
                                 onClick = {
                                     if (selecting) onToggleSelect(source.id) else onOpen(source)
@@ -982,8 +988,8 @@ private fun SourceList(
                                     color = p.accent,
                                     fontSize = 13.sp,
                                     modifier = Modifier
-                                        .background(if (editFocused) p.pressed else Color.Transparent, editShape)
-                                        .clickable(enabled = enabled) { onEdit(source) }
+                                        .systemHover(active = editFocused, shape = editShape, enabled = enabled)
+                                        .plainClickable(enabled = enabled) { onEdit(source) }
                                         .padding(horizontal = 7.dp, vertical = 6.dp),
                                 )
                             }
@@ -1033,8 +1039,8 @@ private fun SourceGridItem(
                         Modifier
                     }
                 )
-                .background(if (focused) p.pressed else Color.Transparent, RoundedCornerShape(8.dp))
-                .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
+                .systemHoverTint(active = focused, shape = RoundedCornerShape(8.dp), enabled = enabled)
+                .plainCombinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(modifier = Modifier.width(tileWidth)) {
                 Box(
@@ -1071,9 +1077,9 @@ private fun SourceGridItem(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .background(if (editFocused) p.pressed else p.barBg, editShape)
+                        .systemHover(active = editFocused, shape = editShape, rest = p.barBg, enabled = enabled)
                         .border(1.dp, p.panelBorder, editShape)
-                        .clickable(enabled = enabled, onClick = onEdit)
+                        .plainClickable(enabled = enabled, onClick = onEdit)
                         .padding(4.dp),
                 ) {
                     Icon(
@@ -1184,9 +1190,9 @@ private fun FeedBrowser(
                         val retryShape = RoundedCornerShape(8.dp)
                         Box(
                             modifier = Modifier
+                                .systemHover(active = retryFocused, shape = retryShape, enabled = enabled)
                                 .border(1.dp, p.panelBorder, retryShape)
-                                .background(if (retryFocused) p.pressed else Color.Transparent, retryShape)
-                                .clickable(enabled = enabled, onClick = onRefresh)
+                                .plainClickable(enabled = enabled, onClick = onRefresh)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
                             Text("重试", color = p.barFg, fontSize = 14.sp)
@@ -1333,9 +1339,9 @@ private fun OpdsEntryRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (focused) p.pressed else p.panelCardBg, rowShape)
+            .systemHover(active = focused, shape = rowShape, rest = p.panelCardBg, enabled = canClick)
             .border(1.dp, p.panelBorder, rowShape)
-            .clickable(enabled = canClick, onClick = onClick)
+            .plainClickable(enabled = canClick, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1447,8 +1453,8 @@ private fun OpdsEntryGridItem(
         Column(
             modifier = Modifier
                 .width(tileWidth)
-                .background(if (focused) p.pressed else Color.Transparent, itemShape)
-                .clickable(enabled = canClick, onClick = onClick),
+                .systemHoverTint(active = focused, shape = itemShape, enabled = canClick)
+                .plainClickable(enabled = canClick, onClick = onClick),
         ) {
             Box(
                 modifier = Modifier
@@ -1624,23 +1630,24 @@ private fun OpdsEntryDetailDialog(
                 entry.availableFormats.forEach { format ->
                     val orange = format == "EPUB"
                     val chipFocused = orange && downloadActionable && downloadFocused
+                    val chipShape = RoundedCornerShape(6.dp)
+                    val chipClickable = orange && !local
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                when {
-                                    chipFocused && LocalPanelFocusVisible.current -> p.pressed
-                                    orange -> SelectionOrange
-                                    else -> Color.Transparent
-                                },
+                            .clip(chipShape)
+                            .systemHover(
+                                active = chipFocused && LocalPanelFocusVisible.current,
+                                shape = chipShape,
+                                rest = if (orange) SelectionOrange else Color.Transparent,
+                                enabled = chipClickable,
                             )
                             .border(
                                 1.dp,
                                 if (orange) SelectionOrange else p.panelBorder,
-                                RoundedCornerShape(6.dp),
+                                chipShape,
                             )
                             .then(
-                                if (orange && !local) Modifier.clickable(onClick = onDownloadClick) else Modifier
+                                if (chipClickable) Modifier.plainClickable(onClick = onDownloadClick) else Modifier
                             )
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
@@ -1696,9 +1703,9 @@ private fun OpdsCharCell(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .background(if (focused) p.pressed else p.panelCardBg, cellShape)
+            .systemHover(active = focused, shape = cellShape, rest = p.panelCardBg, enabled = canClick)
             .border(1.dp, p.panelBorder, cellShape)
-            .clickable(enabled = canClick, onClick = onClick),
+            .plainClickable(enabled = canClick, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(

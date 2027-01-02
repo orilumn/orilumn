@@ -56,6 +56,8 @@ import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.Palette
 import orilumn.reader.ui.reader.panelFocus
 import orilumn.reader.ui.reader.panelHover
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.uiScrimColor
 
@@ -199,9 +201,9 @@ fun PanelHeader(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .size(46.dp)
-                    .panelFocus(backActive, RoundedCornerShape(6.dp))
+                    .systemHover(backActive, RoundedCornerShape(6.dp))
                     .focusProperties { canFocus = false }
-                    .clickable(onClick = onBack),
+                    .plainClickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("‹", color = p.text, fontSize = 20.sp)
@@ -217,9 +219,9 @@ fun PanelHeader(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(10.dp)
-                .panelFocus(closeActive, RoundedCornerShape(6.dp))
+                .systemHover(closeActive, RoundedCornerShape(6.dp))
                 .focusProperties { canFocus = false }
-                .clickable(onClick = onClose),
+                .plainClickable(onClick = onClose),
         )
     }
 }

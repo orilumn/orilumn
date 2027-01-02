@@ -435,7 +435,7 @@ private fun TocRow(
                         .width(36.dp)
                         .height(toggleH)
                         .clip(RoundedCornerShape(4.dp))
-                        .clickable(onClick = onToggle),
+                        .plainClickable(onClick = onToggle),
                 ) {
                     Text(
                         text = if (expanded) "▾" else "▸",

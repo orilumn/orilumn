@@ -62,6 +62,8 @@ import orilumn.reader.ui.reader.ensureListVisible
 import orilumn.reader.ui.reader.panelFocus
 import orilumn.reader.ui.reader.panelHover
 import orilumn.reader.ui.reader.panelKeyEvents
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.appPalette
@@ -556,11 +558,13 @@ fun ShelfSettingsPanel(
                                 val host = networkServiceHost
                                 if (host != null && host.showsBackgroundSettings) {
                                     Spacer(Modifier.height(10.dp))
+                                    val buttonShape = RoundedCornerShape(6.dp)
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.CenterHorizontally)
-                                            .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
-                                            .clickable { host.openBackgroundSettings() }
+                                            .systemHover(active = false, shape = buttonShape)
+                                            .border(1.dp, p.borderSoft, buttonShape)
+                                            .plainClickable { host.openBackgroundSettings() }
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                     ) {
                                         Text("打开应用设置", color = p.text, fontSize = 13.sp)
@@ -653,7 +657,7 @@ private fun PortRow(
                         else Modifier.clip(shape).border(1.dp, baseBorder, shape),
                     )
                     .then(if (enabled) Modifier.panelHover(nav, randomIndex) else Modifier)
-                    .clickable(enabled = enabled, onClick = onRandom)
+                    .plainClickable(enabled = enabled, onClick = onRandom)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
             ) {
                 Text(
@@ -698,7 +702,8 @@ private fun AddressRow(
                         if (link != null) {
                             Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable(onClick = onOpen)
+                                .systemHover(active = false, shape = RoundedCornerShape(4.dp))
+                                .plainClickable(onClick = onOpen)
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                         } else {
                             Modifier

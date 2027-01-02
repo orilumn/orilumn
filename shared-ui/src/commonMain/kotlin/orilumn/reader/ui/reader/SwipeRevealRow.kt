@@ -254,7 +254,8 @@ private fun SwipeActionButton(
         modifier = modifier
             .fillMaxHeight()
             .background(action.tone.color)
-            .clickable(onClick = onClick),
+            .systemHover(active = false)
+            .plainClickable(onClick = onClick),
         contentAlignment = Alignment.CenterStart,
     ) {
         if (icon != null) {

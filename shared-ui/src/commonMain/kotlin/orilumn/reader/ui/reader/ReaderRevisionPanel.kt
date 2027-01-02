@@ -250,7 +250,8 @@ fun ReaderRevisionPanel(
                         fontSize = 14.sp,
                         modifier = Modifier
                             .padding(top = 8.dp)
-                            .clickable { reloadTick++ },
+                            .systemHover(active = false, shape = RoundedCornerShape(4.dp))
+                            .plainClickable { reloadTick++ },
                     )
                 }
 

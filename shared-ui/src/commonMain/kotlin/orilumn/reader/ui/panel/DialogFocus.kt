@@ -2,7 +2,9 @@ package orilumn.reader.ui.panel
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -121,18 +123,19 @@ internal fun DialogButton(
     enabled: Boolean = true,
     shape: Shape = RoundedCornerShape(8.dp),
     p: AppPalette = appPalette(),
-    content: @Composable BoxScope.() -> Unit,
+    content: @Composable BoxScope.(Boolean) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val hoverSrc = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val hovered by hoverSrc.collectIsHoveredAsState()
     val showFocus = active && LocalPanelFocusVisible.current
+    val activeVisual = enabled && (showFocus || pressed || hovered)
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 58.dp, minHeight = 40.dp)
-            .background(
-                if (enabled && (showFocus || pressed)) p.pressed else Color.Transparent,
-                shape,
-            )
+            .background(if (activeVisual) p.pressed else Color.Transparent, shape)
+            .then(if (enabled) Modifier.hoverable(hoverSrc) else Modifier)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -141,8 +144,10 @@ internal fun DialogButton(
             )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
-        content = content,
-    )
+    ) {
+        // 用系统高亮底包住内容；内容可按 activeVisual 调整前景色。
+        content(activeVisual)
+    }
 }
 
 /** 纯文字对话框按钮：沿用原 TextButton 的强调色文字与尺寸。 */
@@ -163,12 +168,12 @@ internal fun DialogTextButton(
         enabled = enabled,
         shape = shape,
         p = p,
-    ) {
+    ) { highlighted ->
         Text(
             text = label,
             color = when {
                 !enabled -> p.placeholderFg
-                active -> p.panelFg
+                highlighted -> p.panelFg
                 else -> p.accent
             },
             fontSize = 14.sp,

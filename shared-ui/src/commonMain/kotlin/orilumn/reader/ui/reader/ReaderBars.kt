@@ -294,7 +294,7 @@ fun BackChip(label: String = "书架", focused: Boolean = false, onClick: () -> 
             .padding(end = 12.dp)
             .clip(shape)
             .border(1.dp, if (focused) p.accent else p.barFg.copy(alpha = 0.35f), shape)
-            .background(if (pressed || focused) p.pressed else Color.Transparent)
+            .systemHover(active = pressed || focused, shape = shape)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -321,7 +321,7 @@ private fun BarTextBtn(label: String, onClick: () -> Unit, focused: Boolean = fa
     Text(
         text = label, color = p.barFg, fontSize = 12.sp,
         modifier = Modifier
-            .background(if (pressed || focused) p.pressed else Color.Transparent, shape)
+            .systemHover(active = pressed || focused, shape = shape)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -348,7 +348,7 @@ private fun BarTool(
     val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
-            .background(if (pressed || focused) p.pressed else Color.Transparent, shape)
+            .systemHover(active = pressed || focused, shape = shape)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),

@@ -344,7 +344,8 @@ private fun PopupIconButton(
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .systemHover(active = false, shape = CircleShape)
+            .plainClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

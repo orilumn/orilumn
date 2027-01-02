@@ -1,6 +1,9 @@
 package orilumn.reader.ui.reader
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -15,8 +18,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -269,6 +274,90 @@ internal fun Modifier.clearKbHoldOnMove(onMove: () -> Unit): Modifier = this.poi
             }
         }
     }
+}
+
+/**
+ * 无 Material 涟漪/悬停层的点按（用户层·共享）：鼠标悬停统一走 [systemHover] 或 [PanelNav]，
+ * 不再让框架默认浅灰悬停叠出第二套焦点。
+ */
+@Composable
+fun Modifier.plainClickable(
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+): Modifier {
+    val src = remember { MutableInteractionSource() }
+    return this.clickable(
+        interactionSource = src,
+        indication = null,
+        enabled = enabled,
+        onClick = onClick,
+    )
+}
+
+/** [plainClickable] 的长按版（书架书目、远程书库与条目共用）。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.plainCombinedClickable(
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+): Modifier {
+    val src = remember { MutableInteractionSource() }
+    return this.combinedClickable(
+        interactionSource = src,
+        indication = null,
+        enabled = enabled,
+        onLongClick = onLongClick,
+        onClick = onClick,
+    )
+}
+
+/**
+ * 鼠标悬停与键盘焦点共用的系统高亮底：激活（[active] 或悬停）时铺 [appPalette] 的 pressed，
+ * 否则回到 [rest] 底色；[enabled] 为 false 时不接悬停、只保留 [active] 的既有底色。
+ */
+@Composable
+fun Modifier.systemHover(
+    active: Boolean,
+    shape: Shape = RectangleShape,
+    rest: Color = Color.Transparent,
+    enabled: Boolean = true,
+): Modifier {
+    val app = appPalette()
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    val highlighted = active || (enabled && hovered)
+    return this
+        .then(if (enabled) Modifier.hoverable(src) else Modifier)
+        .background(if (highlighted) app.pressed else rest, shape)
+}
+
+/**
+ * 覆盖在内容之上的系统高亮蒙层：用于封面/瓦片这类底色会被内容盖住的卡片，
+ * 鼠标悬停与键盘焦点同样显示一层系统高亮色（按 [shape] 裁剪），[active] 为键盘焦点/选中态。
+ */
+@Composable
+fun Modifier.systemHoverTint(
+    active: Boolean,
+    shape: Shape = RectangleShape,
+    enabled: Boolean = true,
+    alpha: Float = 0.45f,
+): Modifier {
+    val app = appPalette()
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    val highlighted = active || (enabled && hovered)
+    return this
+        .then(if (enabled) Modifier.hoverable(src) else Modifier)
+        .drawWithContent {
+            drawContent()
+            if (highlighted) {
+                drawOutline(
+                    shape.createOutline(size, layoutDirection, this),
+                    app.pressed.copy(alpha = alpha),
+                )
+            }
+        }
 }
 
 /**

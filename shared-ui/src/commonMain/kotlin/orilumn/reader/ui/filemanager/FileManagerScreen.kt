@@ -37,7 +37,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -86,6 +85,9 @@ import orilumn.reader.ui.reader.BackChip
 import orilumn.reader.ui.reader.PageTab
 import orilumn.reader.ui.reader.Palette
 import orilumn.reader.ui.reader.panelFocus
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.systemHover
+import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.shelf.ShelfIcons
 import orilumn.reader.ui.theme.AppDialogMaxWidth
@@ -573,7 +575,14 @@ private fun LocalPage(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (canGoUp) {
-                IconButton(onClick = onUp) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+                        .plainClickable(onClick = onUp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         AppIcons.ArrowUpward,
                         contentDescription = FileManagerCopy.UP,
@@ -718,10 +727,10 @@ private fun EntryRow(
     // 目录行只负责进入下一级；文件行整行可切换选中。选中反馈是橙色描边 + 封面遮罩。
     // 点按不出 Material ripple：ripple 只会压一层慢半拍的动画（与面板各行一致，
     // 统一 indication = null）。目录仍保留一个方形勾选框作为选中入口，文件靠整行点按。
-    val rowSrc = remember { MutableInteractionSource() }
+    val rowEnabled = entry.isDirectory || selectable
     val rowClick = when {
-        entry.isDirectory -> Modifier.clickable(interactionSource = rowSrc, indication = null) { onOpen() }
-        selectable -> Modifier.clickable(interactionSource = rowSrc, indication = null) { onToggle() }
+        entry.isDirectory -> Modifier.plainClickable { onOpen() }
+        selectable -> Modifier.plainClickable { onToggle() }
         else -> Modifier
     }
     // 选中反馈：整行套橙色粗框，封面再压一层暗色遮罩；不再用「实心圆 + 打勾」，
@@ -733,7 +742,7 @@ private fun EntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
-            .then(if (selectedVisual) Modifier.background(p.pressed, rowShape) else Modifier)
+            .systemHover(active = selectedVisual, shape = rowShape, enabled = rowEnabled)
             .then(
                 if (selectedVisual) {
                     Modifier.selectionFrame(
@@ -796,7 +805,14 @@ private fun EntryRow(
             FolderSelectToggle(state = state, p = p, onClick = onToggle)
         }
         if (entry.isDirectory) {
-            IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+                    .plainClickable(onClick = onOpen),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(AppIcons.ChevronRight, contentDescription = FileManagerCopy.ENTER_FOLDER, tint = p.panelMuted)
             }
         }
@@ -824,10 +840,10 @@ private fun EntryGridCell(
         value = if (entry.isDirectory) null else host.coverForPath(entry.path)
     }
     val coverImage = cover
-    val cellSrc = remember { MutableInteractionSource() }
+    val cellEnabled = entry.isDirectory || selectable
     val cellClick = when {
-        entry.isDirectory -> Modifier.clickable(interactionSource = cellSrc, indication = null) { onOpen() }
-        selectable -> Modifier.clickable(interactionSource = cellSrc, indication = null) { onToggle() }
+        entry.isDirectory -> Modifier.plainClickable { onOpen() }
+        selectable -> Modifier.plainClickable { onToggle() }
         else -> Modifier
     }
     // 选中反馈：整格（封面 + 书名）压一层暗色遮罩，外面再套橙色粗框；
@@ -857,6 +873,7 @@ private fun EntryGridCell(
                     Modifier
                 }
             )
+            .systemHoverTint(active = false, shape = shape, enabled = cellEnabled)
             .then(cellClick)
             .padding(2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -949,11 +966,8 @@ private fun FolderSelectToggle(
         modifier = modifier
             .size(40.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            .systemHover(active = false, shape = RoundedCornerShape(10.dp))
+            .plainClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -1239,7 +1253,8 @@ private fun ImportGroup(
             modifier = Modifier
                 .fillMaxWidth()
                 .panelFocus(focused)
-                .clickable(onClick = onToggle)
+                .systemHover(active = false)
+                .plainClickable(onClick = onToggle)
                 .padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

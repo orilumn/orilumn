@@ -138,6 +138,10 @@ import orilumn.reader.ui.reader.familyNameComparator
 import orilumn.reader.ui.reader.BarIcons
 import orilumn.reader.ui.reader.LightFieldBg
 import orilumn.reader.ui.reader.readerPanelPalette
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.plainCombinedClickable
+import orilumn.reader.ui.reader.systemHover
+import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.reader.SwipeAction
 import orilumn.reader.ui.reader.SwipeActionTone
 import orilumn.reader.ui.reader.SwipeRevealRow
@@ -1199,8 +1203,8 @@ fun ShelfScreen(
                                         color = if (shelfInteractive) p.accent else p.panelMuted,
                                         fontSize = 13.sp,
                                         modifier = Modifier
-                                            .background(if (refreshFocused) p.pressed else Color.Transparent, refreshShape)
-                                            .clickable(enabled = shelfInteractive) { remoteRefreshToken++ }
+                                            .systemHover(active = refreshFocused, shape = refreshShape, enabled = shelfInteractive)
+                                            .plainClickable(enabled = shelfInteractive) { remoteRefreshToken++ }
                                             .padding(horizontal = 8.dp, vertical = 6.dp),
                                     )
                                 } else {
@@ -1256,8 +1260,8 @@ fun ShelfScreen(
                                     fontSize = 14.sp,
                                     color = p.barFg,
                                     modifier = Modifier
-                                        .background(if (sortFocused) p.pressed else Color.Transparent, sortShape)
-                                        .clickable(enabled = shelfInteractive) {
+                                        .systemHover(active = sortFocused, shape = sortShape, enabled = shelfInteractive)
+                                        .plainClickable(enabled = shelfInteractive) {
                                             val next = sort.next()
                                             sortName = next.name
                                             onPersistSort(next)
@@ -2054,12 +2058,12 @@ fun ShelfScreen(
                                                     onClick = { startInlineEdit(row) },
                                                 ),
                                             ) {
+                                                val rowClickable = tagRowOpenKey != "tag:${row.tagId}" && !isEditing
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clickable(
-                                                            enabled = tagRowOpenKey != "tag:${row.tagId}" && !isEditing,
-                                                        ) {
+                                                        .systemHover(active = false, enabled = rowClickable)
+                                                        .plainClickable(enabled = rowClickable) {
                                                             tagFocusRow = index
                                                             tagBottomFocus = 0
                                                             cycleTagRow(row.tagId)
@@ -2315,7 +2319,7 @@ private fun PageSwitchButton(
     Box(
         modifier = modifier
             .size(width = 24.dp, height = 32.dp)
-            .background(if ((pressed && enabled) || focused) p.pressed else Color.Transparent, shape)
+            .systemHover(active = (pressed && enabled) || focused, shape = shape, enabled = enabled)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -2419,7 +2423,8 @@ private fun BookCoverGridItem(
                         Modifier
                     }
                 )
-                .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
+                .systemHoverTint(active = focused, shape = shape, enabled = enabled)
+                .plainCombinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(
                 modifier = Modifier.width(coverWidth),
@@ -2451,11 +2456,11 @@ private fun BookCoverGridItem(
                     color = p.barFg,
                 )
             }
-            if (showSelected || focused) {
+            if (showSelected) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .then(if (showSelected) Modifier.clip(shape) else Modifier)
+                        .clip(shape)
                         .background(SelectedScrim),
                 )
             }
@@ -2485,7 +2490,7 @@ private fun CoverListRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(dragModifier)
-            .then(if (focused || showSelected) Modifier.background(p.pressed, rowShape) else Modifier)
+            .systemHover(active = focused || showSelected, shape = rowShape, enabled = enabled)
             .then(
                 if (showSelected) {
                     Modifier.selectionFrame(cornerRadius = 10.dp, color = SelectionOrange)
@@ -2493,7 +2498,7 @@ private fun CoverListRow(
                     Modifier
                 }
             )
-            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
+            .plainCombinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2560,8 +2565,8 @@ private fun ShelfTagFilterControl(
             fontSize = 14.sp,
             color = p.barFg,
             modifier = Modifier
-                .background(if (focused) p.pressed else Color.Transparent, shape)
-                .clickable(enabled = enabled) { onOpen() }
+                .systemHover(active = focused, shape = shape, enabled = enabled)
+                .plainClickable(enabled = enabled) { onOpen() }
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         )
         ShelfTagDropdown(

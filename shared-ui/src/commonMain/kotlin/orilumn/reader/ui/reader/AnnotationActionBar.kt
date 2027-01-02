@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -395,15 +396,15 @@ private fun ColorSlots(
         .takeIf { it >= 0 } ?: defaultSlot
     // 色槽不要点按水波纹：默认那层是方形、还会在圆外闪一下灰块。
     // 选中与否已经由双圈说清楚了，点下去不必再补一个动效。
-    val noRipple = remember { MutableInteractionSource() }
     Row(verticalAlignment = Alignment.CenterVertically) {
         colors.forEachIndexed { index, argb ->
             if (index > 0) Spacer(Modifier.width(COLOR_SLOT_GAP))
             Box(
                 modifier = Modifier
                     .size(COLOR_SLOT_BOX)
+                    .systemHover(active = false, shape = CircleShape)
                     .inUseRing(argb, inUse = index == inUseSlot)
-                    .clickable(interactionSource = noRipple, indication = null) { onPick(index) },
+                    .plainClickable { onPick(index) },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -476,14 +477,12 @@ private fun LineStyleRow(
         AnnotationLineStyle.entries.forEachIndexed { index, style ->
             if (index > 0) Spacer(Modifier.width(6.dp))
             val selected = style == current
+            val shape = RoundedCornerShape(8.dp)
             Box(
                 modifier = Modifier
                     .size(width = 40.dp, height = 26.dp)
-                    .background(
-                        if (selected) palette.rowActive else Color.Transparent,
-                        RoundedCornerShape(8.dp),
-                    )
-                    .clickable { onPick(style) }
+                    .systemHover(active = selected, shape = shape)
+                    .plainClickable { onPick(style) }
                     .drawBehind { drawLineStyleGlyph(style, color) },
             )
         }
@@ -553,7 +552,9 @@ private fun CorrectionRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .widthIn(max = CORRECTION_LABEL_MAX_WIDTH)
-                        .clickable { onPick(word.value) }
+                        .clip(RoundedCornerShape(6.dp))
+                        .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+                        .plainClickable { onPick(word.value) }
                         .padding(horizontal = CORRECTION_LABEL_PADDING, vertical = 7.dp),
                 )
             }
@@ -662,15 +663,13 @@ private fun MenuAction(
     // 虚掉的项仍是操作栏的一部分：点它**吞掉**本次点按，只显「不可用」，
     // 不能漏到下面去关卡片或翻页（点了没反应 ≠ 卡片自己消失）。
     val eatenInteraction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier
-            .background(
-                if (active) palette.rowActive else Color.Transparent,
-                RoundedCornerShape(8.dp),
-            )
+            .systemHover(active = active, shape = shape, enabled = enabled)
             .then(
                 if (enabled) {
-                    Modifier.clickable(onClick = onClick)
+                    Modifier.plainClickable(onClick = onClick)
                 } else {
                     Modifier.clickable(interactionSource = eatenInteraction, indication = null) {}
                 },

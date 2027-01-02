@@ -98,7 +98,9 @@ fun ReaderSidePanel(
                 }
                 Text("✕", color = p.text, fontSize = 18.sp, modifier = Modifier
                     .padding(10.dp)
-                    .clip(RoundedCornerShape(6.dp)).clickable(onClick = onDismiss))
+                    .clip(RoundedCornerShape(6.dp))
+                    .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+                    .plainClickable(onClick = onDismiss))
             }
         },
         content = {
@@ -122,7 +124,8 @@ internal fun PageTab(label: String, selected: Boolean, p: Palette, onClick: () -
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
+            .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+            .plainClickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp),
     )
 }

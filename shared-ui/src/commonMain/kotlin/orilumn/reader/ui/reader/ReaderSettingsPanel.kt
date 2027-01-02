@@ -2252,7 +2252,8 @@ private fun AnnotationSlotSwatch(
                 color = if (selected) p.text else p.cardBorder,
                 shape = CircleShape,
             )
-            .clickable(onClick = onClick),
+            .systemHover(active = false, shape = CircleShape)
+            .plainClickable(onClick = onClick),
     )
 }
 
@@ -2337,8 +2338,9 @@ internal fun UiSliderRow(
 private fun StepBtn(char: String, p: Palette, enabled: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier.size(30.dp).alpha(if (enabled) 1f else 0.45f)
-            .background(p.sliderBtn, RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clip(RoundedCornerShape(6.dp))
+            .systemHover(active = false, shape = RoundedCornerShape(6.dp), rest = p.sliderBtn, enabled = enabled)
+            .plainClickable(enabled = enabled, onClick = onClick)
             .kbRing(),
         contentAlignment = Alignment.Center,
     ) { Text(char, color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }

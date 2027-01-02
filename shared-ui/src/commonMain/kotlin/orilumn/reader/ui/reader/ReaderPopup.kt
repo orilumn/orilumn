@@ -330,11 +330,15 @@ internal fun ReaderPopup(
                     }
                 }
             }
-            OverlayScrollbar(
-                scrollState = scrollState,
-                color = fgColor.copy(alpha = 0.30f),
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
-            )
+            // 滚动条只作覆盖层：matchParentSize 不参与外层 Box 定高，
+            // 否则 fillMaxHeight 会把短注文/批注也撑满最大高度，下方留一大块空白。
+            Box(modifier = Modifier.matchParentSize()) {
+                OverlayScrollbar(
+                    scrollState = scrollState,
+                    color = fgColor.copy(alpha = 0.30f),
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                )
+            }
             }
         }
     }

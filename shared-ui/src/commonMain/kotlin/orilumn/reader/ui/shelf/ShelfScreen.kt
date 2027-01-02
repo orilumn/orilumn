@@ -1181,13 +1181,11 @@ fun ShelfScreen(
                                         modifier = Modifier.weight(1f).padding(start = 8.dp),
                                     )
                                     val refreshFocused = focusMode && focusedKey == ShelfFocusKey.TopRefresh
-                                    val refreshShape = RoundedCornerShape(6.dp)
                                     Text(
                                         text = "刷新",
                                         color = if (shelfInteractive) p.accent else p.panelMuted,
                                         fontSize = 13.sp,
                                         modifier = Modifier
-                                            .clip(refreshShape)
                                             .background(if (refreshFocused) p.pressed else Color.Transparent)
                                             .clickable(enabled = shelfInteractive) { remoteRefreshToken++ }
                                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1239,13 +1237,11 @@ fun ShelfScreen(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 val sortFocused = focusMode && focusedKey == ShelfFocusKey.TopSort
-                                val sortShape = RoundedCornerShape(8.dp)
                                 Text(
                                     text = sort.label() + " ▼",
                                     fontSize = 14.sp,
                                     color = p.barFg,
                                     modifier = Modifier
-                                        .clip(sortShape)
                                         .background(if (sortFocused) p.pressed else Color.Transparent)
                                         .clickable(enabled = shelfInteractive) {
                                             val next = sort.next()
@@ -2055,11 +2051,9 @@ private fun PageSwitchButton(
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = modifier
             .size(width = 24.dp, height = 32.dp)
-            .clip(shape)
             .background(if ((pressed && enabled) || focused) p.pressed else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -2200,7 +2194,7 @@ private fun BookCoverGridItem(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .clip(shape)
+                        .then(if (showSelected) Modifier.clip(shape) else Modifier)
                         .background(SelectedScrim),
                 )
             }
@@ -2230,7 +2224,13 @@ private fun CoverListRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(dragModifier)
-            .then(if (showSelected || focused) Modifier.background(p.pressed, rowShape) else Modifier)
+            .then(
+                when {
+                    focused -> Modifier.background(p.pressed)
+                    showSelected -> Modifier.background(p.pressed, rowShape)
+                    else -> Modifier
+                }
+            )
             .then(
                 if (showSelected) {
                     Modifier.selectionFrame(cornerRadius = 10.dp, color = SelectionGold)
@@ -2298,14 +2298,12 @@ private fun ShelfTagFilterControl(
     focused: Boolean = false,
 ) {
     val p = appPalette()
-    val shape = RoundedCornerShape(8.dp)
     Box {
         Text(
             text = "分类显示 ▼",
             fontSize = 14.sp,
             color = p.barFg,
             modifier = Modifier
-                .clip(shape)
                 .background(if (focused) p.pressed else Color.Transparent)
                 .clickable(enabled = enabled) { onOpen() }
                 .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -2361,7 +2359,6 @@ private fun ShelfTagDropdown(
     val p = appPalette()
     val shelfPanelPalette = readerPanelPalette(p.dark)
     val rows = remember(tags) { sortedShelfTags(tags) }
-    val itemShape = RoundedCornerShape(8.dp)
     // 键盘焦点行：0 = 「全选 / 反选」同一行，1 = 未分类，2.. = 各分类。
     // 左右只在第 0 行的两个控件间移动；上下按行移动，两个顶部控件算同一行。
     var rowIndex by remember { mutableStateOf(0) }
@@ -2471,7 +2468,6 @@ private fun ShelfTagDropdown(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .clip(itemShape)
                         .background(if (selectAllFocused) p.pressed else Color.Transparent),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2494,7 +2490,6 @@ private fun ShelfTagDropdown(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .clip(itemShape)
                         .background(if (invertFocused) p.pressed else Color.Transparent),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2527,7 +2522,6 @@ private fun ShelfTagDropdown(
                 },
                 modifier = Modifier
                     .then(if (untaggedFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
-                    .clip(itemShape)
                     .background(if (untaggedFocused) p.pressed else Color.Transparent),
                 onClick = {
                     rowIndex = 1
@@ -2564,7 +2558,6 @@ private fun ShelfTagDropdown(
                         },
                         modifier = Modifier
                             .then(if (rowFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
-                            .clip(itemShape)
                             .background(if (rowFocused) p.pressed else Color.Transparent),
                         onClick = {
                             rowIndex = row

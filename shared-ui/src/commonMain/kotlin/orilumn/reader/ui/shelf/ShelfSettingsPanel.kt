@@ -611,7 +611,7 @@ private fun PortRow(
                 modifier = Modifier
                     .width(96.dp)
                     .then(
-                        if (portActive) Modifier.panelFocus(true, shape)
+                        if (portActive) Modifier.panelFocus(true)
                         else Modifier
                             .clip(shape)
                             .background(
@@ -649,7 +649,7 @@ private fun PortRow(
             Box(
                 modifier = Modifier
                     .then(
-                        if (randomActive) Modifier.panelFocus(true, shape)
+                        if (randomActive) Modifier.panelFocus(true)
                         else Modifier.clip(shape).border(1.dp, baseBorder, shape),
                     )
                     .then(if (enabled) Modifier.panelHover(nav, randomIndex) else Modifier)

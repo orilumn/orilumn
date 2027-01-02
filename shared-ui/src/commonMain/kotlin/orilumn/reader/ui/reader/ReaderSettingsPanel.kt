@@ -1744,8 +1744,13 @@ private fun PingButton(
             else -> p.text
         }, fontSize = 14.sp,
         modifier = modifier
-            .clip(shape)
-            .background(if (flash || active) app.pressed else p.cardBg)
+            .then(
+                when {
+                    active && !flash -> Modifier.background(app.pressed)
+                    flash -> Modifier.background(app.pressed, shape)
+                    else -> Modifier.background(p.cardBg, shape)
+                },
+            )
             .border(
                 1.dp,
                 if (flash) PanelGold else p.cardBorder,
@@ -2332,7 +2337,7 @@ internal fun UiSliderRow(
 private fun StepBtn(char: String, p: Palette, enabled: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier.size(30.dp).alpha(if (enabled) 1f else 0.45f)
-            .clip(RoundedCornerShape(6.dp)).background(p.sliderBtn)
+            .background(p.sliderBtn, RoundedCornerShape(6.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .kbRing(),
         contentAlignment = Alignment.Center,

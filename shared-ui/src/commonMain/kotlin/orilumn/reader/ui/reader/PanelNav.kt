@@ -2,12 +2,10 @@ package orilumn.reader.ui.reader
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
@@ -277,30 +275,25 @@ internal fun Modifier.clearKbHoldOnMove(onMove: () -> Unit): Modifier = this.poi
 internal val LocalPanelFocusVisible = compositionLocalOf { true }
 
 /**
- * 设置面板焦点画法（用户层·共享 UI）：只铺主题色浅底（[appPalette] 的 pressed），
- * 不套描边，圆角默认 8dp，小按钮可传 6dp。
+ * 设置面板焦点画法（用户层·共享 UI）：只铺主题色底（[appPalette] 的 pressed），
+ * 不套描边，也不做圆角。
  * [active] 为小键盘/悬停共用的焦点态；未激活或设备无键盘时不画任何东西。
  */
 @Composable
-internal fun Modifier.panelFocus(
-    active: Boolean,
-    shape: RoundedCornerShape = RoundedCornerShape(8.dp),
-): Modifier {
+internal fun Modifier.panelFocus(active: Boolean): Modifier {
     val app = appPalette()
     val show = active && LocalPanelFocusVisible.current
-    return this
-        .clip(shape)
-        .background(if (show) app.pressed else Color.Transparent)
+    return this.background(if (show) app.pressed else Color.Transparent)
 }
 
 /**
  * 键盘焦点环（F4a 从 `ReaderSettingsPanel.kt` 搬出共用）：鼠标点按可聚焦按钮获得焦点时的
- * 反馈，沿用设置面板统一焦点画法（主题色浅底）。挂在 clickable 之后。
+ * 反馈，沿用设置面板统一焦点画法（主题色底）。挂在 clickable 之后。
  */
 @Composable
 internal fun Modifier.kbRing(): Modifier {
     var focused by remember { mutableStateOf(false) }
     return this
         .onFocusChanged { focused = it.isFocused }
-        .panelFocus(focused, RoundedCornerShape(6.dp))
+        .panelFocus(focused)
 }

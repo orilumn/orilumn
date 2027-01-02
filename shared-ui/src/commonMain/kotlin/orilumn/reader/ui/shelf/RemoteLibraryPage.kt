@@ -822,7 +822,6 @@ private fun SourceList(
                 val addShape = RoundedCornerShape(8.dp)
                 Box(
                     modifier = Modifier
-                        .clip(addShape)
                         .border(1.dp, p.panelBorder, addShape)
                         .background(if (addFocused) p.pressed else Color.Transparent)
                         .clickable(enabled = enabled, onClick = onAdd)
@@ -904,9 +903,15 @@ private fun SourceList(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                if (sel || rowFocused) p.pressed else p.panelCardBg,
-                                rowShape,
+                            .then(
+                                if (rowFocused) {
+                                    Modifier.background(p.pressed)
+                                } else {
+                                    Modifier.background(
+                                        if (sel) p.pressed else p.panelCardBg,
+                                        rowShape,
+                                    )
+                                },
                             )
                             .border(1.dp, p.panelBorder, rowShape)
                             // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
@@ -971,13 +976,11 @@ private fun SourceList(
                             // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
                             if (!selecting) {
                                 val editFocused = focusedKey == ShelfFocusKey.RemoteSourceEdit(source.id)
-                                val editShape = RoundedCornerShape(6.dp)
                                 Text(
                                     text = "编辑",
                                     color = p.accent,
                                     fontSize = 13.sp,
                                     modifier = Modifier
-                                        .clip(editShape)
                                         .background(if (editFocused) p.pressed else Color.Transparent)
                                         .clickable(enabled = enabled) { onEdit(source) }
                                         .padding(horizontal = 7.dp, vertical = 6.dp),
@@ -1029,7 +1032,7 @@ private fun SourceGridItem(
                         Modifier
                     }
                 )
-                .background(if (focused) p.pressed else Color.Transparent, RoundedCornerShape(8.dp))
+                .background(if (focused) p.pressed else Color.Transparent)
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(modifier = Modifier.width(tileWidth)) {
@@ -1067,8 +1070,10 @@ private fun SourceGridItem(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .clip(editShape)
-                        .background(if (editFocused) p.pressed else p.barBg)
+                        .then(
+                            if (editFocused) Modifier.background(p.pressed)
+                            else Modifier.background(p.barBg, editShape),
+                        )
                         .border(1.dp, p.panelBorder, editShape)
                         .clickable(enabled = enabled, onClick = onEdit)
                         .padding(4.dp),
@@ -1181,7 +1186,6 @@ private fun FeedBrowser(
                         val retryShape = RoundedCornerShape(8.dp)
                         Box(
                             modifier = Modifier
-                                .clip(retryShape)
                                 .border(1.dp, p.panelBorder, retryShape)
                                 .background(if (retryFocused) p.pressed else Color.Transparent)
                                 .clickable(enabled = enabled, onClick = onRefresh)
@@ -1331,8 +1335,10 @@ private fun OpdsEntryRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(rowShape)
-            .background(if (focused) p.pressed else p.panelCardBg)
+            .then(
+                if (focused) Modifier.background(p.pressed)
+                else Modifier.background(p.panelCardBg, rowShape),
+            )
             .border(1.dp, p.panelBorder, rowShape)
             .clickable(enabled = canClick, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1440,13 +1446,12 @@ private fun OpdsEntryGridItem(
     // 整格可点：书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
     val canClick = enabled
     val monogram = entry.title.firstOrNull { !it.isWhitespace() }?.toString().orEmpty()
-    val itemShape = RoundedCornerShape(8.dp)
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
                 .width(tileWidth)
-                .background(if (focused) p.pressed else Color.Transparent, itemShape)
+                .background(if (focused) p.pressed else Color.Transparent)
                 .clickable(enabled = canClick, onClick = onClick),
         ) {
             Box(
@@ -1648,8 +1653,10 @@ private fun OpdsCharCell(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(cellShape)
-            .background(if (focused) p.pressed else p.panelCardBg)
+            .then(
+                if (focused) Modifier.background(p.pressed)
+                else Modifier.background(p.panelCardBg, cellShape),
+            )
             .border(1.dp, p.panelBorder, cellShape)
             .clickable(enabled = canClick, onClick = onClick),
         contentAlignment = Alignment.Center,

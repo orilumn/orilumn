@@ -217,14 +217,13 @@ fun ReaderBars(
                     .background(p.barBg)
                     .onSizeChanged(onBottomBarSize),
             ) {
-                val progressFocusShape = RoundedCornerShape(6.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                         .then(
                             if (isFocused(ReaderMath.BarControl.Progress)) {
-                                Modifier.background(p.pressed, progressFocusShape)
+                                Modifier.background(p.pressed)
                             } else {
                                 Modifier
                             },
@@ -292,7 +291,6 @@ fun BackChip(label: String = "书架", focused: Boolean = false, onClick: () -> 
     Row(
         modifier = Modifier
             .padding(end = 12.dp)
-            .clip(shape)
             .border(1.dp, p.barFg.copy(alpha = 0.35f), shape)
             .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
@@ -317,11 +315,9 @@ private fun BarTextBtn(label: String, onClick: () -> Unit, focused: Boolean = fa
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val shape = RoundedCornerShape(6.dp)
     Text(
         text = label, color = p.barFg, fontSize = 12.sp,
         modifier = Modifier
-            .clip(shape)
             .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -346,10 +342,8 @@ private fun BarTool(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val iconColor = if (active) p.accent else p.barFg
-    val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
-            .clip(shape)
             .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)

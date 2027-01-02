@@ -252,10 +252,8 @@ fun ReaderBookmarkPanel(
             // 焦点高亮与清单行同走 rowActive；按钮本身不抢 Compose 焦点，键盘事件仍由面板容器接。
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
                     .background(
                         if (nav.activeIdx == BookmarkAddFocus) p.rowActive else Color.Transparent,
-                        RoundedCornerShape(8.dp),
                     )
                     .panelHover(nav, BookmarkAddFocus),
             ) {

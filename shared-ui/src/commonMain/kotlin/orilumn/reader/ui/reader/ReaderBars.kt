@@ -291,6 +291,7 @@ fun BackChip(label: String = "书架", focused: Boolean = false, onClick: () -> 
     Row(
         modifier = Modifier
             .padding(end = 12.dp)
+            .clip(shape)
             .border(1.dp, p.barFg.copy(alpha = 0.35f), shape)
             .background(if (pressed || focused) p.pressed else Color.Transparent)
             .scale(if (pressed) 0.92f else 1f)

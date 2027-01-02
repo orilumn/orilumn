@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -463,7 +465,7 @@ private val SlotOuterRing = Color(0xFF9A9A9A).copy(alpha = 0.45f)
 
 /**
  * 划线线型行：只画线、不写字（实线 / 波浪 / 虚线），线色 = 当前划线色。
- * 选中的那条垫一层 [Palette.rowActive]：点它只是**选中**，落笔还要点色槽或 `确定`（D-28）。
+ * 选中的那条垫一层浅强调色底：点它只是**选中**，落笔还要点色槽或 `确定`（D-28）。
  */
 @Composable
 private fun LineStyleRow(
@@ -481,7 +483,7 @@ private fun LineStyleRow(
             Box(
                 modifier = Modifier
                     .size(width = 40.dp, height = 26.dp)
-                    .background(if (selected) palette.rowActive else Color.Transparent, shape)
+                    .background(if (selected) actionActiveBg(palette) else Color.Transparent, shape)
                     .systemHover(active = false, shape = shape)
                     .plainClickable { onPick(style) }
                     .drawBehind { drawLineStyleGlyph(style, color) },
@@ -562,6 +564,10 @@ private fun CorrectionRow(
         }
     }
 }
+
+/** 标注操作栏当前项 / 选中线型的底色：浅强调色蒙层，比整块系统高亮底更轻。 */
+private fun actionActiveBg(palette: Palette): Color =
+    palette.focusAccent.copy(alpha = 0.18f)
 
 /** 单条候选词的显示宽度上限（超长候选只影响显示，提交的仍是完整文字）。 */
 private val CORRECTION_LABEL_MAX_WIDTH = 220.dp
@@ -664,14 +670,20 @@ private fun MenuAction(
     // 虚掉的项仍是操作栏的一部分：点它**吞掉**本次点按，只显「不可用」，
     // 不能漏到下面去关卡片或翻页（点了没反应 ≠ 卡片自己消失）。
     val eatenInteraction = remember { MutableInteractionSource() }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier
-            .background(if (active) palette.rowActive else Color.Transparent, shape)
-            .systemHover(active = false, shape = shape, enabled = enabled)
+            .background(if (active) actionActiveBg(palette) else Color.Transparent, shape)
+            .systemHover(active = false, shape = shape, enabled = enabled, pressed = pressed && enabled)
             .then(
                 if (enabled) {
-                    Modifier.plainClickable(onClick = onClick)
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = onClick,
+                    )
                 } else {
                     Modifier.clickable(interactionSource = eatenInteraction, indication = null) {}
                 },

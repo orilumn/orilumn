@@ -17,6 +17,7 @@ class SystemHighlightTest {
             Color(0xFF007AFF), // macOS default accent
             Color(0xFFB2D7FF), // macOS default text highlight
             Color(0xFFB299EC), // light system selection color
+            Color(0xFFFF9800), // Android app orange accent
         )
         val darkFg = Color(0xFFE8E8E8)
         val lightFg = Color(0xFF2B2B2B)
@@ -37,6 +38,7 @@ class SystemHighlightTest {
             Color(0xFF007AFF),
             Color(0xFFB2D7FF),
             Color(0xFFB299EC),
+            Color(0xFFFF9800),
         )
         val lightPanel = Color(0xFFFAF9F6)
         val darkPanel = Color(0xFF1C1C1E)

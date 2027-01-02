@@ -17,11 +17,11 @@ import orilumn.reader.engine.skia.LineWindowDrawer
 import orilumn.reader.engine.skia.PageBackground
 import orilumn.reader.engine.skia.PageImage
 
-/** 选区底色（ARGB）：半透明蓝，压不住文字。 */
-internal const val SELECTION_FILL_ARGB: Int = 0x405A9BFF
+/** 选区底色（ARGB）：半透明橙，压不住文字。 */
+internal const val SELECTION_FILL_ARGB: Int = 0x40FF9800
 
-/** 选区手柄颜色；白边在 [SelectionOverlay] 里单独画。 */
-internal const val SELECTION_HANDLE_ARGB: Int = 0xFF2F6FED.toInt()
+/** 选区手柄颜色（同应用橙色强调色）；白边在 [SelectionOverlay] 里单独画。 */
+internal const val SELECTION_HANDLE_ARGB: Int = 0xFFFF9800.toInt()
 
 internal const val SELECTION_HANDLE_RADIUS_DP: Float = 6f
 internal const val SELECTION_HANDLE_HIT_RADIUS_DP: Float = 22f
@@ -373,7 +373,7 @@ internal fun SelectionOverlay(
 /**
  * 选区底色与手柄的落墨（正文覆盖层与放大镜共用同一套画法）。
  *
- * 底色是半透明蓝，压不住文字；手柄先白边后实心，和正文里的落墨顺序一致。
+ * 底色是半透明橙，压不住文字；手柄先白边后实心，和正文里的落墨顺序一致。
  * 调用方负责把选区几何与文字画在**同一坐标系**里（放大镜就是在同一缩放层里叠画）。
  */
 internal fun DrawScope.drawSelectionGeometry(

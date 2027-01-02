@@ -16,7 +16,7 @@ data class Palette(
     val rowActive: Color, val focusAccent: Color, val cardBg: Color, val cardBorder: Color,
     val muted: Color, val muted2: Color, val chevron: Color,
     val switchTrack: Color, val sliderTrack: Color, val sliderBtn: Color,
-    val selBg: Color, val selText: Color, val selBorder: Color,
+    val selBorder: Color,
 )
 
 internal val PanelAccent = AccentOrange
@@ -28,10 +28,10 @@ internal val LightFieldBg = Color(0xFFE8E8E8)
 internal fun paletteFor(scheme: String): Palette = when (scheme) {
     "night" -> Palette(Color(0xFF1C1C1E), Color(0xFFE8E8E8), Color(0xFF2C2C2E), Color(0xFF2A2A2C),
         focusHighlightColor(true), focusAccentColor(true), Color(0xFF232326), Color(0xFF343438), Color(0xFF8A8A8A), Color(0xFF909090), Color(0xFF666666),
-        Color(0xFF4A4A4E), Color(0xFF3A3A3E), Color(0xFF2C2C2E), Color(0x33FF9800), AccentOrange, AccentOrange)
+        Color(0xFF4A4A4E), Color(0xFF3A3A3E), Color(0xFF2C2C2E), AccentOrange)
     else -> Palette(Color(0xFFFAF8F4), Color(0xFF2B2B2B), Color(0xFFECE9E2), Color(0xFFF0EDE6),
         focusHighlightColor(false), focusAccentColor(false), Color(0xFFFFFFFF), Color(0xFFE3DFD5), Color(0xFF999999), Color(0xFF888888), Color(0xFFBBBBBB),
-        Color(0xFFC9C4BA), Color(0xFFE7E3D9), Color(0xFFF0EDE6), Color(0x1FFF9800), AccentOrange, AccentOrange)
+        Color(0xFFC9C4BA), Color(0xFFE7E3D9), Color(0xFFF0EDE6), AccentOrange)
 }
 
 /** 面板调色只认界面外壳深浅；[scheme] 参数仍保留在面板签名里给阅读主题设置项用。 */

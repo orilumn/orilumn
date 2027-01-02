@@ -313,7 +313,7 @@ fun ShelfScreen(
     // 新增分类和左滑改名都在列表行里就地输入，共用一份选区与焦点请求。
     var tagInputSelection by remember { mutableStateOf(TextRange.Zero) }
     val renameFocusRequester = remember { FocusRequester() }
-    // 选区底色用批注输入框的半透明蓝；系统水滴手柄隐形，圆点按同一份文本布局自绘。
+    // 选区底色用批注输入框的半透明橙；系统水滴手柄隐形，圆点按同一份文本布局自绘。
     var tagInputLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var tagInputFocused by remember { mutableStateOf(false) }
     val tagListScrollState = rememberLazyListState()

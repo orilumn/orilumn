@@ -16,6 +16,9 @@ internal actual fun platformHighlightColor(dark: Boolean): Color? = when {
     else -> null
 }
 
+/** 桌面当前项仍跟随系统强调色并做对比度适配，不设固定覆盖。 */
+internal actual fun platformAccentColor(dark: Boolean): Color? = null
+
 private val osName: String = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
 
 private val windowsHighlightColor: Color? by lazy {

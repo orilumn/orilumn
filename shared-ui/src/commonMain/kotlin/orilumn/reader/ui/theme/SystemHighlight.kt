@@ -13,6 +13,12 @@ import kotlin.math.pow
  */
 internal expect fun platformHighlightColor(dark: Boolean): Color?
 
+/**
+ * 当前项文字用的平台强调色：桌面没有固定覆盖，仍由系统强调色经 [readableAccent] 适配；
+ * 安卓明确使用应用橙色，不再把橙色往黑/白混成暗棕或米白。
+ */
+internal expect fun platformAccentColor(dark: Boolean): Color?
+
 /** 取不到系统高亮色时的兜底（Windows / macOS 默认强调蓝）。 */
 private val FallbackHighlight = Color(0xFF0078D4)
 
@@ -37,6 +43,7 @@ internal fun focusHighlightColor(dark: Boolean): Color {
  * 保证同一套系统色相在普通行与焦点行上都读得清。
  */
 internal fun focusAccentColor(dark: Boolean): Color {
+    platformAccentColor(dark)?.let { return it }
     val base = platformHighlightColor(dark) ?: FallbackHighlight
     return readableAccent(base, dark)
 }

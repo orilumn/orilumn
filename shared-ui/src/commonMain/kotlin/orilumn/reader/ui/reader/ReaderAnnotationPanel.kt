@@ -563,7 +563,6 @@ private fun AnnotationFilterRow(
                     .systemHover(
                         active = focused,
                         shape = shape,
-                        rest = if (on) palette.selBg else Color.Transparent,
                         hold = hold,
                         onHover = { nav.hoverAux(annotationFilterKey(entry)) },
                     )

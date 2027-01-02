@@ -1,6 +1,8 @@
 package orilumn.reader.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -42,6 +44,12 @@ enum class ColorThemeMode {
 
 /** 全应用统一强调色：最鲜艳的橙色，与书架 / 远程书库当前页圆点同色；浅深主题一致。 */
 val AccentOrange = Color(0xFFFF9800)
+
+/** 全应用统一的文本选区配色：橙色手柄 + 半透明橙底，与正文选区同一套配色。 */
+private val OrangeTextSelectionColors = TextSelectionColors(
+    handleColor = AccentOrange,
+    backgroundColor = AccentOrange.copy(alpha = 0.25f),
+)
 
 /** 界面外壳统一调色板；面板与工具栏共用，避免书架 / 阅读面各自硬编码一套颜色。 */
 data class AppPalette(
@@ -148,6 +156,7 @@ fun OrilumnAppTheme(
     CompositionLocalProvider(
         LocalAppPalette provides palette,
         LocalPanelFocusVisible provides hasPhysicalKeyboard(),
+        LocalTextSelectionColors provides OrangeTextSelectionColors,
     ) {
         if (uiFontFamily == null) {
             MaterialTheme(colorScheme = scheme, content = content)

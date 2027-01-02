@@ -85,8 +85,8 @@ docker run --rm \
         set -eu
         pacman -U --noconfirm -dd "/pkg/$PKG_NAME" >/dev/null
         test -f /usr/share/applications/orilumn.desktop
-        grep -q '^Exec=orilumn %F$' /usr/share/applications/orilumn.desktop
-        grep -q '^MimeType=application/epub+zip;$' /usr/share/applications/orilumn.desktop
+        grep -q "^Exec=orilumn %F\$" /usr/share/applications/orilumn.desktop
+        grep -q "^MimeType=application/epub+zip;\$" /usr/share/applications/orilumn.desktop
         test -x /opt/orilumn/bin/Orilumn
         test -e /usr/bin/orilumn
         # 版本必须与 gradle.properties 派生的版本一致（pkgver-pkgrel）。

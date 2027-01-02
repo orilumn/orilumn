@@ -2,6 +2,7 @@ package orilumn.reader.ui.reader
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import orilumn.reader.ui.theme.AccentOrange
 import orilumn.reader.ui.theme.focusHighlightColor
 
 /**
@@ -17,7 +18,7 @@ data class Palette(
     val selBg: Color, val selText: Color, val selBorder: Color,
 )
 
-internal val PanelGold = Color(0xFFC8A15A)
+internal val PanelAccent = AccentOrange
 internal val PanelMut = Color(0xFF999999)
 
 /** 批注输入框与分类管理面板共用的浅灰底。 */
@@ -26,10 +27,10 @@ internal val LightFieldBg = Color(0xFFE8E8E8)
 internal fun paletteFor(scheme: String): Palette = when (scheme) {
     "night" -> Palette(Color(0xFF1C1C1E), Color(0xFFE8E8E8), Color(0xFF2C2C2E), Color(0xFF2A2A2C),
         focusHighlightColor(true), Color(0xFF232326), Color(0xFF343438), Color(0xFF8A8A8A), Color(0xFF909090), Color(0xFF666666),
-        Color(0xFF4A4A4E), Color(0xFF3A3A3E), Color(0xFF2C2C2E), Color(0xFF2A2018), Color(0xFFD9A94F), Color(0xFF8A5F1F))
+        Color(0xFF4A4A4E), Color(0xFF3A3A3E), Color(0xFF2C2C2E), Color(0x33FF9800), AccentOrange, AccentOrange)
     else -> Palette(Color(0xFFFAF8F4), Color(0xFF2B2B2B), Color(0xFFECE9E2), Color(0xFFF0EDE6),
         focusHighlightColor(false), Color(0xFFFFFFFF), Color(0xFFE3DFD5), Color(0xFF999999), Color(0xFF888888), Color(0xFFBBBBBB),
-        Color(0xFFC9C4BA), Color(0xFFE7E3D9), Color(0xFFF0EDE6), Color(0xFFFAF3E6), Color(0xFF8A5F1F), Color(0xFFC8A15A))
+        Color(0xFFC9C4BA), Color(0xFFE7E3D9), Color(0xFFF0EDE6), Color(0x1FFF9800), AccentOrange, AccentOrange)
 }
 
 /** 面板调色只认界面外壳深浅；[scheme] 参数仍保留在面板签名里给阅读主题设置项用。 */

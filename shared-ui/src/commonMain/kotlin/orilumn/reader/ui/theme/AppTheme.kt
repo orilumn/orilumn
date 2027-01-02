@@ -38,6 +38,9 @@ enum class ColorThemeMode {
     }
 }
 
+/** 全应用统一强调色：最鲜艳的橙色，与书架 / 远程书库当前页圆点同色；浅深主题一致。 */
+val AccentOrange = Color(0xFFFF9800)
+
 /** 界面外壳统一调色板；面板与工具栏共用，避免书架 / 阅读面各自硬编码一套颜色。 */
 data class AppPalette(
     val dark: Boolean,
@@ -65,7 +68,7 @@ private val AppPaletteLight = AppPalette(
     panelBorder = Color(0xFFE2DED5),
     panelCardBg = Color(0xFFF2EFE8),
     divider = Color(0xFFE2DED5),
-    accent = Color(0xFFA87832),
+    accent = AccentOrange,
     pressed = focusHighlightColor(false),
     placeholderBg = Color(0xFFEDEAE2),
     placeholderFg = Color(0xFF8A8378),
@@ -81,7 +84,7 @@ private val AppPaletteDark = AppPalette(
     panelBorder = Color(0xFF343438),
     panelCardBg = Color(0xFF2B2B2E),
     divider = Color(0xFF323236),
-    accent = Color(0xFFC8A15A),
+    accent = AccentOrange,
     pressed = focusHighlightColor(true),
     placeholderBg = Color(0xFF303034),
     placeholderFg = Color(0xFF8A8A8A),

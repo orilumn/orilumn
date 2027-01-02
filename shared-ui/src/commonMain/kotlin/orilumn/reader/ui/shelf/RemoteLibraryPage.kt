@@ -108,7 +108,7 @@ import orilumn.reader.ui.sampledImageBitmapOf
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.SelectedScrim
-import orilumn.reader.ui.theme.SelectionGold
+import orilumn.reader.ui.theme.SelectionOrange
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.selectionFrame
 
@@ -158,7 +158,7 @@ internal val OpdsFeed.isDirectoryFeed: Boolean
  * （书籍/作者/分类按字母排，混着「全部」这类个别条目也算）改画成围绕单个字的小网格、
  * 不出右箭头；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
- * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
+ * 底栏与确认弹窗），本页只渲染选中橙框并把点按/长按交回宿主。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
  */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -516,7 +516,7 @@ internal fun RemoteLibraryPage(
     }
 
     /**
-     * 下载一本远程书进本地书架：详情弹窗的格式按钮（EPUB 金色）点按启动，下载中再点即取消。
+     * 下载一本远程书进本地书架：详情弹窗的格式按钮（EPUB 橙色）点按启动，下载中再点即取消。
      * 只有带条目 id 且有 EPUB 下载链接的条目可下（首期只收 EPUB）；进度写
      * [downloads]（弹窗格式按钮显百分比），结果经 snackbar 反馈；临时文件由编排器负责清理。
      */
@@ -908,7 +908,7 @@ private fun SourceList(
                                 rowShape,
                             )
                             .border(1.dp, p.panelBorder, rowShape)
-                            // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
+                            // 选中橙框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
                             .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
                             .combinedClickable(
                                 enabled = enabled,
@@ -998,7 +998,7 @@ private fun SourceList(
 /**
  * 网格条目：2:3 占位瓦片——有 logo 显示 logo，缺失时书库名居中当图标；
  * 瓦片下方书库名与地址；瓦片右下角编辑按钮（独立点击点，与整瓦片勾选/进入不冲突）。
- * 选中样式与书架网格条目完全一致：金色粗框套整格（8dp）+ 约 38% 黑遮罩盖整格，无底色变化。
+ * 选中样式与书架网格条目完全一致：橙色粗框套整格（8dp）+ 约 38% 黑遮罩盖整格，无底色变化。
  */
 @Composable
 private fun SourceGridItem(
@@ -1019,10 +1019,10 @@ private fun SourceGridItem(
         Box(
             modifier = Modifier
                 .width(tileWidth)
-                // 金框套整格（瓦片+书库名+地址），与书架网格条目同款位置、颜色与圆角。
+                // 橙框套整格（瓦片+书库名+地址），与书架网格条目同款位置、颜色与圆角。
                 .then(
                     if (selected) {
-                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionGold)
+                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionOrange)
                     } else {
                         Modifier
                     }
@@ -1094,7 +1094,7 @@ private fun SourceGridItem(
                 overflow = TextOverflow.Ellipsis,
             )
             }
-            // 选中遮罩：整格压暗（瓦片+书库名+地址），与书架网格条目同款；金框已由 selectionFrame 画在格子边界外。
+            // 选中遮罩：整格压暗（瓦片+书库名+地址），与书架网格条目同款；橙框已由 selectionFrame 画在格子边界外。
             if (selected) {
                 Box(
                     modifier = Modifier
@@ -1485,13 +1485,13 @@ private fun OpdsEntryGridItem(
 /** 详情弹窗封面显示宽（2:3，解码目标宽同值）。 */
 private val DetailCoverWidth = 180.dp
 
-/** 金色填充格式按钮上的文字/勾色：金色与明暗主题无关（定值），深色字两主题都成立。 */
-private val GoldChipFg = Color(0xFF232323)
+/** 橙色填充格式按钮上的文字/勾色：橙色与明暗主题无关（定值），深色字两主题都成立。 */
+private val OrangeChipFg = Color(0xFF232323)
 
 /**
  * 书籍条目详情弹窗（用户层）：列表/网格点书籍条目（无导航链接）打开；目录条目保持点按进目录。
  * 显示标题、大封面、作者、标签与完整简介（不限行数）；弹窗下方的格式标签兼作下载按钮：
- * 目前只有 EPUB 金色填充可点（点按下载、下载中点按取消、已在本地置灰显勾），其余格式
+ * 目前只有 EPUB 橙色填充可点（点按下载、下载中点按取消、已在本地置灰显勾），其余格式
  * 虚显不可点——将来接入多格式下载后各格式在这里逐个出点击动作。
  * 封面按弹窗尺寸单独解码：内存缓存里是按网格档位采的小图、放大发糊；字节与网格共用
  * 同一份磁盘缓存（[OpdsCoverStore]），有盘直读、没盘走网络并落盘。
@@ -1572,7 +1572,7 @@ private fun OpdsEntryDetailDialog(
         },
         // 格式标签兼作下载按钮，放在 dismissButton 槽（AlertDialog 源码先调 dismiss、后调
         // confirm，行尾对齐）：标签在左、「关闭」在右。confirmButton 必传，这里留空。
-        // 只有 EPUB 金色填充可点（点按下载、下载中点按取消、已在本地置灰显勾）；其余格式虚显不可点。
+        // 只有 EPUB 橙色填充可点（点按下载、下载中点按取消、已在本地置灰显勾）；其余格式虚显不可点。
         confirmButton = {},
         dismissButton = {
             Row(
@@ -1580,41 +1580,41 @@ private fun OpdsEntryDetailDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 entry.availableFormats.forEach { format ->
-                    val gold = format == "EPUB"
+                    val orange = format == "EPUB"
                     val local = downloadState is EntryDownloadState.Local
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (gold) SelectionGold else Color.Transparent)
+                            .background(if (orange) SelectionOrange else Color.Transparent)
                             .border(
                                 1.dp,
-                                if (gold) SelectionGold else p.panelBorder,
+                                if (orange) SelectionOrange else p.panelBorder,
                                 RoundedCornerShape(6.dp),
                             )
                             .then(
-                                if (gold && !local) Modifier.clickable(onClick = onDownloadClick) else Modifier
+                                if (orange && !local) Modifier.clickable(onClick = onDownloadClick) else Modifier
                             )
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
-                        if (gold && local) {
+                        if (orange && local) {
                             Icon(
                                 AppIcons.Check,
                                 contentDescription = "已在本地",
-                                tint = GoldChipFg,
+                                tint = OrangeChipFg,
                                 modifier = Modifier.size(14.dp),
                             )
                         } else {
                             val progress = (downloadState as? EntryDownloadState.Downloading)?.progress
                             val total = progress?.total
                             Text(
-                                text = if (gold && progress != null && total != null && total > 0) {
+                                text = if (orange && progress != null && total != null && total > 0) {
                                     "$format ${(progress.written * 100) / total}%"
                                 } else {
                                     format
                                 },
-                                color = if (gold) GoldChipFg else p.placeholderFg,
+                                color = if (orange) OrangeChipFg else p.placeholderFg,
                                 fontSize = 12.sp,
-                                fontWeight = if (gold) FontWeight.Medium else FontWeight.Normal,
+                                fontWeight = if (orange) FontWeight.Medium else FontWeight.Normal,
                             )
                         }
                     }

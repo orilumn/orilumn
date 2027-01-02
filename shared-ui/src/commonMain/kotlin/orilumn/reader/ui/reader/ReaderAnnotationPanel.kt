@@ -431,7 +431,7 @@ private fun AnnotationFilterRow(
             val on = entry == selected
             Text(
                 text = entry.label,
-                color = if (on) PanelGold else palette.muted2,
+                color = if (on) PanelAccent else palette.muted2,
                 fontSize = 13.sp,
                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier

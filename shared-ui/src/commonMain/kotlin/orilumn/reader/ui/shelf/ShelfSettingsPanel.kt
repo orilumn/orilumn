@@ -54,7 +54,7 @@ import orilumn.reader.ui.panel.SetRow
 import orilumn.reader.ui.panel.SetSwitch
 import orilumn.reader.ui.panel.ThemeOpt
 import orilumn.reader.ui.reader.Palette
-import orilumn.reader.ui.reader.PanelGold
+import orilumn.reader.ui.reader.PanelAccent
 import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.UiSliderRow
 import orilumn.reader.ui.reader.clearKbHoldOnMove
@@ -687,7 +687,7 @@ private fun AddressRow(
             Text("访问地址", color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
             Text(
                 text = if (link != null) "http://$link" else "服务未启动",
-                color = if (link != null) PanelGold else p.muted2,
+                color = if (link != null) PanelAccent else p.muted2,
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

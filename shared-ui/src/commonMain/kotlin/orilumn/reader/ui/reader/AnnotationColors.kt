@@ -325,7 +325,7 @@ internal fun withAnnotationDefaultSlot(
  * 两类标注的色槽恢复出厂值（笔记页的「恢复默认颜色池」）。
  *
  * 只动十格颜色，不动默认格下标：新建标注用哪一格不归笔记页管（由浮动菜单决定），
- * 这一页也不显示金点。
+ * 这一页也不显示橙点。
  */
 internal fun withDefaultAnnotationColorSlots(settings: ReaderSettings): ReaderSettings = settings.copy(
     highlightColorSlots = ReaderSettings.DEFAULT_HIGHLIGHT_COLOR_SLOTS,

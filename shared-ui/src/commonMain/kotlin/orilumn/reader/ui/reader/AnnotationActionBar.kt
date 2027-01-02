@@ -382,7 +382,7 @@ private fun BarLayout(
  * 点一格即用该格颜色（回调带槽下标）。
  *
  * 「正在用」= 编辑时那条记录的颜色（能对上某一格时），否则是上次用的那一格。
- * 全栏只有这一种选中标记——不再有金边那种第二套画法。
+ * 全栏只有这一种选中标记——不再有橙边那种第二套画法。
  */
 @Composable
 private fun ColorSlots(
@@ -421,7 +421,7 @@ private fun ColorSlots(
  * 正在用的那一格：颜色圆外先一圈互补色、再一圈灰色半透明。
  *
  * 色槽本身常常很浅（高亮默认约 20% 透明度），单描一道边在浅色卡片上看不出来；互补色圈跟这格
- * 自己的颜色形成强对比，灰圈再把两圈与卡片底色隔开。不用金边，免得同一件事出现两种画法。
+ * 自己的颜色形成强对比，灰圈再把两圈与卡片底色隔开。不用橙边，免得同一件事出现两种画法。
  */
 private fun Modifier.inUseRing(argb: Int, inUse: Boolean): Modifier = drawBehind {
     if (!inUse) return@drawBehind

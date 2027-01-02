@@ -271,7 +271,7 @@ fun FontLibraryPanel(
                         is FontPanelRow.Import -> Unit
                         is FontPanelRow.FollowOriginal ->
                             // 跟随项（用户层）：当作一个字体行——与 Entry 同规格（名字行 + 副标题 +
-                            // 选中金点），稳坐导入区之下；不是字体，无左滑。
+                            // 选中橙点），稳坐导入区之下；不是字体，无左滑。
                             FontManageRow(followLabel, null, row.selected, null, null, nav, rowIndex, p,
                                 subtitle = followSubtitle, swipeEnabled = false, sourceLabel = null,
                                 onTap = { openKey = null; onSelect("") }, openKey = openKey,
@@ -349,7 +349,7 @@ private fun FontScanProgressBar(progress: FontScanProgress, p: Palette) {
         )
         Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().height(2.dp).background(p.borderSoft)) {
-            Box(Modifier.fillMaxWidth(frac).height(2.dp).background(PanelGold))
+            Box(Modifier.fillMaxWidth(frac).height(2.dp).background(PanelAccent))
         }
     }
 }
@@ -371,8 +371,8 @@ internal fun chineseFirstComparator(cmp: Comparator<String>): Comparator<String>
  * 斜体面不进列表（渲染按数值就近选面、斜体自然匹配，另见
  * `SkParagraphFactory.anchoredWeight`；斜体只在字体列表副标题出现）；点即提交
  * （族写入槽位 + 锚点落库）并停留本页，‹/Esc 返回字体列表。行复用无左滑 [FontManageRow]
- * （名字行 + 选中金点）；键盘键由调用方按同一顺序配（首档即键 0）。
- * 选中金色仅由调用方按"该族是否为本槽位当前字体"决定（非当前族传 null，即只留高亮）。
+ * （名字行 + 选中橙点）；键盘键由调用方按同一顺序配（首档即键 0）。
+ * 选中橙色仅由调用方按"该族是否为本槽位当前字体"决定（非当前族传 null，即只留高亮）。
  */
 @Composable
 internal fun WeightPickerPage(
@@ -529,7 +529,7 @@ fun subtitleGapPx(nameHeightPx: Int, minPx: Float, maxPx: Float): Float =
     (nameHeightPx * 0.08f).coerceIn(minPx, maxPx)
 
 /**
- * 管理行：真字形族名 + 副标题 + 选中金点 + iOS 式左滑（物理与手感见 [SwipeRevealRow]）：
+ * 管理行：真字形族名 + 副标题 + 选中橙点 + iOS 式左滑（物理与手感见 [SwipeRevealRow]）：
  * 文本与按钮一起滑，左滑至多露出按钮宽（橡皮筋超限），松手按方向惯性吸附开/合；
  * 同时只展开一行（[openKey] 仲裁，切换即弹簧收回）。
  * 点行 = 选择（隐藏组点行 = 取消隐藏）；鼠标拖拽同式。
@@ -602,7 +602,7 @@ private fun FontManageRow(
                     // 常规行 2dp 贴紧，高字形行最多 5dp，名/重聚拢成一体。
                     var nameH by remember { mutableIntStateOf(0) }
                     Box(modifier = Modifier.fillMaxWidth().onSizeChanged { nameH = it.height }) {
-                        FontPreviewText(entry, if (selected) PanelGold else p.text, 15.sp, Modifier.fillMaxWidth())
+                        FontPreviewText(entry, if (selected) PanelAccent else p.text, 15.sp, Modifier.fillMaxWidth())
                     }
                     if (subtitle != null) {
                         val density = LocalDensity.current
@@ -612,7 +612,7 @@ private fun FontManageRow(
                         Text(subtitle, color = p.muted, fontSize = 12.sp, lineHeight = 16.sp)
                     }
                 } else {
-                    Text(family, color = if (selected) PanelGold else p.text, fontSize = 15.sp,
+                    Text(family, color = if (selected) PanelAccent else p.text, fontSize = 15.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                     // 无字形条目（如跟随项）同样走副标题行，与 Entry 行同规格；
                     // 间隙取 2dp（与字形行 subtitleGapPx 下限一致）。
@@ -622,7 +622,7 @@ private fun FontManageRow(
                     }
                 }
             }
-            if (selected) Text("●", color = PanelGold, fontSize = 12.sp,
+            if (selected) Text("●", color = PanelAccent, fontSize = 12.sp,
                 modifier = Modifier.padding(start = 8.dp))
         }
     }

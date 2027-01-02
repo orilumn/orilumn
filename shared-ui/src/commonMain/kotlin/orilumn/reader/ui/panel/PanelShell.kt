@@ -50,7 +50,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import orilumn.reader.io.Logger
 import orilumn.reader.ui.icons.AppIcons
-import orilumn.reader.ui.reader.PanelGold
+import orilumn.reader.ui.reader.PanelAccent
 import orilumn.reader.ui.reader.PanelMut
 import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.Palette
@@ -282,7 +282,7 @@ fun ThemeOpt(
             .panelHover(nav, index).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 15.sp, color = if (selected) PanelGold else PanelMut,
+        Text(label, fontSize = 15.sp, color = if (selected) PanelAccent else PanelMut,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
     }
 }

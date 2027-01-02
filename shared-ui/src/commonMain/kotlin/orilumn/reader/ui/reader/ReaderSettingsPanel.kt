@@ -91,7 +91,7 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * S29 阅读设置抽屉：右停靠面板，复刻旧 `reader.html` 设置抽屉在控件与层级上的排布
- * （金色强调、--ui-* 调色板），平移自 Android `ReaderSettingsPanel`。
+ * （橙色强调、--ui-* 调色板），平移自 Android `ReaderSettingsPanel`。
  *
  * 平台接缝（相对 Android 版改动）：
  *  - 系统亮度读值（Android `Settings.System`）收敛为 [readSystemBrightness] 回调（0..100，默认 50）；
@@ -172,7 +172,7 @@ fun ReaderSettingsPanel(
     cffStemDarkeningSupported: Boolean = true,
     /**
      * 设备是否有物理键盘：无键盘时不画焦点高亮（[LocalPanelFocusVisible]）——键盘/悬停
-     * 共用的 active 高亮只在有键盘时有意义。选中值指示（金色边框/开关）不受影响。
+     * 共用的 active 高亮只在有键盘时有意义。选中值指示（橙色边框/开关）不受影响。
      * 缺省 true（桌面恒有键盘，零改动）。
      */
     hasKeyboard: Boolean = true,
@@ -1005,7 +1005,7 @@ fun ReaderSettingsPanel(
                                 val fam = weightPickFamily
                                 if (fam != null) {
                                     val opts = fontEntries.filter { it.family == fam }.weightChoices()
-                                    // 非本槽位当前字体只留键盘/悬停高亮，不标金色选中。
+                                    // 非本槽位当前字体只留键盘/悬停高亮，不标橙色选中。
                                     val isCurrent = fieldOf(s, slotKey) == fam
                                     WeightPickerPage(
                                         options = opts,
@@ -1048,7 +1048,7 @@ fun ReaderSettingsPanel(
                                     annotationColorKind = k
                                     annotationColorSlot = i
                                 },
-                                /** 刚才按过「恢复默认颜色池」：按钮短暂换成「已恢复」并金色高亮。 */
+                                /** 刚才按过「恢复默认颜色池」：按钮短暂换成「已恢复」并橙色高亮。 */
                                 resetFlash = colorPoolResetFlash,
                                 noteFontLabel = fieldOf(s, "noteFont").let {
                                     if (it.isEmpty()) followLabelOf("noteFont") else fontDisplayByFamily[it] ?: genericFamilyLabel(it)
@@ -1727,7 +1727,7 @@ private fun PingButton(
     p: Palette,
     modifier: Modifier = Modifier,
     red: Boolean = false,
-    /** 按下反馈：整块换成金色描边 + 高亮底，和「只是聚焦」区分开（见 [ColorPoolResetFlashMs]）。 */
+    /** 按下反馈：整块换成橙色描边 + 高亮底，和「只是聚焦」区分开（见 [ColorPoolResetFlashMs]）。 */
     flash: Boolean = false,
     onClick: () -> Unit,
     nav: PanelNav,
@@ -1739,7 +1739,7 @@ private fun PingButton(
     val shape = RoundedCornerShape(8.dp)
     Text(
         label, color = when {
-            flash -> PanelGold
+            flash -> PanelAccent
             red -> CancelRed
             else -> p.text
         }, fontSize = 14.sp,
@@ -1753,7 +1753,7 @@ private fun PingButton(
             )
             .border(
                 1.dp,
-                if (flash) PanelGold else p.cardBorder,
+                if (flash) PanelAccent else p.cardBorder,
                 shape,
             )
             .clickable(onClick = onClick, interactionSource = clickSrc, indication = null)
@@ -1861,8 +1861,8 @@ private fun AnimModePage(
  * （走 [previewLight]，只应用不落盘），松手再由 [commitLight] 落盘。
  * 最下方的「恢复默认颜色池」把两类十格一起恢复出厂值——**只恢复色槽**，不动下面那几项
  * 批注自己的样式（2026-11-04 用户定口：按钮名与作用范围要一致）；按完按钮会短暂变成
- * 「已恢复」并金色高亮，因为色槽本来就是出厂值时色块不会变，没有反馈就看不出按上了。
- * 默认色槽不归本页管（新建标注用哪一格由浮动菜单决定），所以这里没有金点、也没有默认按钮。
+ * 「已恢复」并橙色高亮，因为色槽本来就是出厂值时色块不会变，没有反馈就看不出按上了。
+ * 默认色槽不归本页管（新建标注用哪一格由浮动菜单决定），所以这里没有橙点、也没有默认按钮。
  * 所有改动走 [commitLight]（只改像素，不触发重排）。
  *
  * 「恢复默认颜色池」之后还有两项**旁注自己的样式**（2026-10-28 用户定口）：
@@ -1889,7 +1889,7 @@ private fun AnnotationColorPage(
     previewTypo: (ReaderSettings) -> Unit,
     onSelectKind: (AnnotationKind) -> Unit,
     onSelectSlot: (AnnotationKind, Int) -> Unit,
-    /** 「恢复默认颜色池」的按下反馈：true 时按钮文字换成「已恢复」并金色高亮。 */
+    /** 「恢复默认颜色池」的按下反馈：true 时按钮文字换成「已恢复」并橙色高亮。 */
     resetFlash: Boolean,
     /** 「批注字体」行右侧的展示名（空槽 = 采用正文字体；导入 / 系统族取本地化展示名）。 */
     noteFontLabel: String,
@@ -2219,7 +2219,7 @@ private fun AnnotationKindTabRow(
     ) {
         Text(
             label,
-            color = if (active) PanelGold else p.muted,
+            color = if (active) PanelAccent else p.muted,
             fontSize = 15.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
         )
@@ -2269,7 +2269,7 @@ internal fun UiSwitch(checked: Boolean, p: Palette) {
         modifier = Modifier
             .width(42.dp).height(24.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (checked) PanelGold else p.switchTrack),
+            .background(if (checked) PanelAccent else p.switchTrack),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Flat switch thumb: a single solid circle, no nesting/shadow.
@@ -2356,7 +2356,7 @@ private fun sliderLabelWidth(labels: List<String>, p: Palette): Dp {
 }
 
 /** Self-drawn thin-rail slider (flat version recreating the old .slider-track look):
- *  the thin rail (4dp) is centered, gold fills up to the current fraction, a solid round thumb moves with the drag;
+ *  the thin rail (4dp) is centered, orange fills up to the current fraction, a solid round thumb moves with the drag;
  *  calls back [onFraction] on each drag frame and [onFinish] on release. No Material big knob. */
 @Composable
 private fun UiSlider(
@@ -2415,14 +2415,14 @@ private fun UiSlider(
                 .clip(RoundedCornerShape(2.dp))
                 .background(railColor),
         )
-        // Gold fill
+        // Orange fill
         Box(
             modifier = Modifier
                 .offset(x = SliderThumbR)
                 .width(railW * frac).height(4.dp)
                 .align(Alignment.CenterStart)
                 .clip(RoundedCornerShape(2.dp))
-                .background(if (enabled) PanelGold else PanelGold.copy(alpha = 0.4f)),
+                .background(if (enabled) PanelAccent else PanelAccent.copy(alpha = 0.4f)),
         )
         // Solid round thumb
         Box(
@@ -2430,7 +2430,7 @@ private fun UiSlider(
                 .align(Alignment.CenterStart)
                 .offset(x = (maxWidth - SliderThumbSize) * frac)
                 .size(SliderThumbSize)
-                .background(if (enabled) PanelGold else PanelGold.copy(alpha = 0.4f), CircleShape),
+                .background(if (enabled) PanelAccent else PanelAccent.copy(alpha = 0.4f), CircleShape),
         )
     }
 }

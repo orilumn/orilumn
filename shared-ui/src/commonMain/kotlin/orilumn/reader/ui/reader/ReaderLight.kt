@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import orilumn.reader.data.settings.ReaderSettings
+import orilumn.reader.ui.theme.AccentOrange
 
 /**
  * S28 亮度/护眼遮罩（平移自 Android `BrightnessOverlayView` 语义）：
@@ -47,7 +48,7 @@ fun ReaderLightMask(light: ReaderSettings, modifier: Modifier = Modifier) {
 
 /**
  * 底部亮度手势滑块（平移自 `ReaderActivity.BrightnessGestureIndicator`）：单行深灰状态条 #303030
- * 与阅读底栏一致，横贯底部，中部细金色轨道 + 实心圆点，最右显示当前亮度值。
+ * 与阅读底栏一致，横贯底部，中部细橙色轨道 + 实心圆点，最右显示当前亮度值。
  */
 @Composable
 fun BrightnessGestureIndicator(ui: BrightnessGestureUi?, modifier: Modifier = Modifier) {
@@ -74,14 +75,14 @@ fun BrightnessGestureIndicator(ui: BrightnessGestureUi?, modifier: Modifier = Mo
                     .fillMaxWidth(frac).height(4.dp)
                     .align(Alignment.CenterStart)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(BrightGold),
+                    .background(AccentOrange),
             )
             Box(
                 Modifier
                     .align(Alignment.CenterStart)
                     .offset(x = maxWidth * frac - 9.dp)
                     .size(18.dp)
-                    .background(BrightGold, CircleShape),
+                    .background(AccentOrange, CircleShape),
             )
         }
         Text("${cur.brightness}%", color = BrightBarFg, fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp))
@@ -91,4 +92,3 @@ fun BrightnessGestureIndicator(ui: BrightnessGestureUi?, modifier: Modifier = Mo
 private val BrightBarBg = Color(0xFF303030)
 private val BrightBarFg = Color(0xFFF5F5F5)
 private val BrightTrack = Color(0x47FFFFFF)
-private val BrightGold = Color(0xFFC8A15A)

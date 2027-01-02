@@ -378,7 +378,7 @@ private val BarToolIconSize = 20.dp
 internal const val BarsAnim = 240
 
 /**
- * 底部阅读进度条（细轨 4dp + 金色实心圆点，同设置面板滑块风格）：点按/拖动定位，[onSeek] 仅在释放/离屏时回调一次。
+ * 底部阅读进度条（细轨 4dp + 橙色实心圆点，同设置面板滑块风格）：点按/拖动定位，[onSeek] 仅在释放/离屏时回调一次。
  */
 @Composable
 private fun ThinSlider(

@@ -137,17 +137,15 @@ import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.reader.SwipeAction
 import orilumn.reader.ui.reader.SwipeActionTone
 import orilumn.reader.ui.reader.SwipeRevealRow
+import orilumn.reader.ui.theme.AccentOrange
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.ColorThemeMode
-import orilumn.reader.ui.theme.SelectionGold
+import orilumn.reader.ui.theme.SelectionOrange
 import orilumn.reader.ui.theme.SelectedScrim
 import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.selectionFrame
 import orilumn.reader.ui.theme.uiScrimColor
-
-/** 页码圆点当前页色：用户定的鲜橙，浅深主题同色（主题 accent 偏青铜、不够橙）。 */
-private val PageDotOrange = Color(0xFFFF9800)
 
 /** 桌面书架焦点夺回间隔：点中节点卸载后方向键失效的死窗要短于人的反应时间；根盒已持焦点时 requestFocus 是空操作，空转开销可忽略。 */
 private val ShelfFocusReclaimTickMs = 100L
@@ -249,7 +247,7 @@ fun ShelfScreen(
     var remoteBackToken by remember { mutableStateOf(0) }
     var remoteRefreshToken by remember { mutableStateOf(0) }
     // 远程书库首页的选中态：与书架编辑态同一套交互（长按进选中、底栏全选/反选/删除、确认弹窗）。
-    // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染金框与回传点按。
+    // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染橙框与回传点按。
     var remoteSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
     var remoteSources by remember { mutableStateOf(emptyList<BookSource>()) }
     var remoteDeleteConfirm by remember { mutableStateOf(false) }
@@ -1305,7 +1303,7 @@ fun ShelfScreen(
                                         .padding(horizontal = 3.dp)
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(if (current) PageDotOrange else p.panelMuted),
+                                        .background(if (current) AccentOrange else p.panelMuted),
                                 )
                             }
                             if (isDesktop) {
@@ -2129,7 +2127,7 @@ private fun CoverThumb(
     }
 }
 
-/** 网格条目：2:3 封面 + 下方书名；编辑态整格压暗并套金色粗框，不再用封面角落的圆圈。 */
+/** 网格条目：2:3 封面 + 下方书名；编辑态整格压暗并套橙色粗框，不再用封面角落的圆圈。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun BookCoverGridItem(
@@ -2156,7 +2154,7 @@ private fun BookCoverGridItem(
                 .then(dragModifier)
                 .then(
                     if (showSelected) {
-                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionGold)
+                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionOrange)
                     } else {
                         Modifier
                     }
@@ -2205,7 +2203,7 @@ private fun BookCoverGridItem(
     }
 }
 
-/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑态整行套金色粗框、封面压暗。 */
+/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑态整行套橙色粗框、封面压暗。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun CoverListRow(
@@ -2230,7 +2228,7 @@ private fun CoverListRow(
             .then(if (focused || showSelected) Modifier.background(p.pressed, rowShape) else Modifier)
             .then(
                 if (showSelected) {
-                    Modifier.selectionFrame(cornerRadius = 10.dp, color = SelectionGold)
+                    Modifier.selectionFrame(cornerRadius = 10.dp, color = SelectionOrange)
                 } else {
                     Modifier
                 }

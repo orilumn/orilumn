@@ -287,7 +287,7 @@ fun ReaderBookmarkPanel(
                     Text("读取失败", color = p.muted, fontSize = 14.sp)
                     Text(
                         "点这里重试",
-                        color = PanelGold,
+                        color = PanelAccent,
                         fontSize = 14.sp,
                         modifier = Modifier
                             .padding(top = 8.dp)

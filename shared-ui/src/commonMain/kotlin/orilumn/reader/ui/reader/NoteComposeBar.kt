@@ -258,7 +258,7 @@ internal fun AnnotationSheet(
     // 两档颜色**必须分得开**（规格 §3.6）：成对的标记（真的会生效）淡化；
     // 没配上对的标记（解析时按字面落进正文）用强调色——读者一眼看出「这个写了不生效」。
     val markupDim = p.muted2
-    val markupWarn = PanelGold
+    val markupWarn = PanelAccent
     val visual = remember(dimMarkup, markupDim, markupWarn) {
         if (!dimMarkup) {
             VisualTransformation.None

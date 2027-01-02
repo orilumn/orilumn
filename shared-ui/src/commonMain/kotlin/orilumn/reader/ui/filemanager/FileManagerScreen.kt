@@ -578,8 +578,16 @@ fun FileManagerScreen(
                 .coerceAtLeast(1)
         }
         val next = when (key) {
-            Key.DirectionLeft -> cur - 1
-            Key.DirectionRight -> cur + 1
+            Key.DirectionLeft -> if (iconView) {
+                val rowStart = (cur / cols) * cols
+                val rowEnd = minOf(rowStart + cols, entries.size) - 1
+                if (cur == rowStart) rowEnd else cur - 1
+            } else null
+            Key.DirectionRight -> if (iconView) {
+                val rowStart = (cur / cols) * cols
+                val rowEnd = minOf(rowStart + cols, entries.size) - 1
+                if (cur == rowEnd) rowStart else cur + 1
+            } else null
             Key.DirectionUp -> cur - cols
             Key.DirectionDown -> cur + cols
             Key.PageUp -> cur - pageStep
@@ -588,7 +596,7 @@ fun FileManagerScreen(
             Key.MoveEnd -> entries.lastIndex
             else -> return false
         }
-        if (next in entries.indices) fmFocusKey = FmFocusKey.Entry(entries[next].path)
+        if (next != null && next in entries.indices) fmFocusKey = FmFocusKey.Entry(entries[next].path)
         return true
     }
     // 焦点夺回（与书架同款口径）：周期把焦点放回本页根容器，点按条目或底栏
@@ -1546,6 +1554,12 @@ private fun ImportConfirmDialog(
     }
     val keys = rememberDialogKeys(initialIndex = controls.lastIndex)
     val current = controls[keys.activeIndex.coerceIn(0, controls.lastIndex)]
+    // 实际屏幕行：重复组、新增组各占一行，底部「导入 / 取消」同一行。
+    val rows: List<List<String>> = buildList {
+        if (duplicates.isNotEmpty()) add(listOf("dup"))
+        if (fresh.isNotEmpty()) add(listOf("fresh"))
+        add(listOf("import", "cancel"))
+    }
     keys.keyHandler = { event ->
         when (event.key) {
             Key.Escape -> {
@@ -1556,12 +1570,23 @@ private fun ImportConfirmDialog(
                 keys.move(if (event.isShiftPressed) -1 else 1, controls.size)
                 true
             }
-            Key.DirectionUp, Key.DirectionLeft -> {
-                keys.move(-1, controls.size)
+            Key.DirectionLeft, Key.DirectionRight -> {
+                val rowIndex = rows.indexOfFirst { current in it }.coerceAtLeast(0)
+                val row = rows.getOrNull(rowIndex).orEmpty()
+                if (row.size > 1) {
+                    val idx = row.indexOf(current).coerceAtLeast(0)
+                    val step = if (event.key == Key.DirectionLeft) -1 else 1
+                    keys.activeIndex = controls.indexOf(row[(idx + step + row.size) % row.size])
+                }
                 true
             }
-            Key.DirectionDown, Key.DirectionRight -> {
-                keys.move(1, controls.size)
+            Key.DirectionUp, Key.DirectionDown -> {
+                val forward = event.key == Key.DirectionDown
+                val rowIndex = rows.indexOfFirst { current in it }.coerceAtLeast(0)
+                val col = rows.getOrNull(rowIndex)?.indexOf(current)?.coerceAtLeast(0) ?: 0
+                val nextRowIndex = ((rowIndex + if (forward) 1 else -1) + rows.size) % rows.size
+                val targetRow = rows[nextRowIndex]
+                keys.activeIndex = controls.indexOf(targetRow[col.coerceIn(0, targetRow.lastIndex)])
                 true
             }
             Key.Enter, Key.NumPadEnter, Key.Spacebar -> {

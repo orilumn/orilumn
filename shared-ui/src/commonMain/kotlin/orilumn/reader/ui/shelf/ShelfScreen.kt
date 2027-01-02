@@ -734,7 +734,7 @@ fun ShelfScreen(
     var focusedKey by remember { mutableStateOf<ShelfFocusKey?>(null) }
     var focusMode by remember { mutableStateOf(false) }
     var kbHold by remember { mutableStateOf(false) }
-    var remoteFocusKeys by remember { mutableStateOf<List<ShelfFocusKey>>(emptyList()) }
+    var remoteFocusRows by remember { mutableStateOf<List<List<ShelfFocusKey>>>(emptyList()) }
     var remoteOverlayOpen by remember { mutableStateOf(false) }
     var activationSeq by remember { mutableStateOf(0) }
     var remoteActivation by remember { mutableStateOf<ShelfFocusActivation?>(null) }
@@ -885,6 +885,7 @@ fun ShelfScreen(
     val focusKeys = topFocusKeys + bottomFocusKeys
     // 默认焦点落在顶栏最左侧的活动控件；顶栏无可聚焦控件时才退到底栏。
     val defaultFocusKey = topFocusKeys.firstOrNull() ?: bottomFocusKeys.firstOrNull()
+    val remoteFocusKeys = remoteFocusRows.flatten()
     val contentFocusKeys: List<ShelfFocusKey> =
         if (onShelfPage) books.map { ShelfFocusKey.Book(it.id) } else remoteFocusKeys
     val validFocusKeys = contentFocusKeys + focusKeys
@@ -972,8 +973,16 @@ fun ShelfScreen(
             }
         }
         val next = when (key) {
-            Key.DirectionLeft -> found - 1
-            Key.DirectionRight -> found + 1
+            Key.DirectionLeft -> if (view == ShelfView.Grid) {
+                val rowStart = (found / cols) * cols
+                val rowEnd = minOf(rowStart + cols, count) - 1
+                if (found == rowStart) rowEnd else found - 1
+            } else null
+            Key.DirectionRight -> if (view == ShelfView.Grid) {
+                val rowStart = (found / cols) * cols
+                val rowEnd = minOf(rowStart + cols, count) - 1
+                if (found == rowEnd) rowStart else found + 1
+            } else null
             Key.DirectionUp -> found - cols
             Key.DirectionDown -> found + cols
             Key.PageUp -> found - pageStep
@@ -982,25 +991,56 @@ fun ShelfScreen(
             Key.MoveEnd -> count - 1
             else -> return false
         }
-        if (next in 0 until count) focusedKey = ShelfFocusKey.Book(books[next].id)
+        if (next != null && next in 0 until count) focusedKey = ShelfFocusKey.Book(books[next].id)
         return true
     }
 
-    /** 远程内容区方向键在书库/条目等目标间移动（顺序与渲染一致）。 */
+    /** 远程内容区方向键按实际行布局移动：左右只在当前行内循环，上下跨行。 */
     fun moveRemoteContentFocus(key: Key): Boolean {
         if (!isDesktop || onShelfPage) return false
-        val keys = remoteFocusKeys
-        if (keys.isEmpty()) return false
+        val rows = remoteFocusRows.filter { it.isNotEmpty() }
+        if (rows.isEmpty()) return false
         focusMode = false
-        val cur = focusedKey?.let { keys.indexOf(it) }?.takeIf { it >= 0 }
-        val next = when (key) {
-            Key.DirectionLeft, Key.DirectionUp, Key.PageUp -> (cur ?: 0) - 1
-            Key.DirectionRight, Key.DirectionDown, Key.PageDown -> (cur ?: -1) + 1
-            Key.MoveHome -> 0
-            Key.MoveEnd -> keys.lastIndex
+        val curKey = focusedKey
+        val rowIndex = rows.indexOfFirst { curKey in it }
+        val colIndex = if (rowIndex >= 0) rows[rowIndex].indexOf(curKey) else -1
+        fun firstKey() = rows.first().firstOrNull()
+        fun lastKey() = rows.last().lastOrNull()
+        val target = when (key) {
+            Key.DirectionLeft, Key.DirectionRight -> {
+                if (rowIndex < 0) {
+                    if (key == Key.DirectionRight) firstKey() else null
+                } else {
+                    val row = rows[rowIndex]
+                    val step = if (key == Key.DirectionRight) 1 else -1
+                    row[((colIndex + step) % row.size + row.size) % row.size]
+                }
+            }
+            Key.DirectionUp, Key.DirectionDown -> {
+                val forward = key == Key.DirectionDown
+                if (rowIndex < 0) {
+                    if (forward) firstKey() else null
+                } else {
+                    val nextRow = if (forward) rowIndex + 1 else rowIndex - 1
+                    if (nextRow !in rows.indices) {
+                        null
+                    } else {
+                        val row = rows[nextRow]
+                        row[colIndex.coerceIn(0, row.lastIndex)]
+                    }
+                }
+            }
+            Key.PageUp, Key.PageDown -> {
+                val flat = rows.flatten()
+                val cur = curKey?.let { flat.indexOf(it) } ?: -1
+                if (cur < 0 && key == Key.PageUp) null
+                else flat.getOrNull(if (cur < 0) 0 else cur + if (key == Key.PageUp) -1 else 1)
+            }
+            Key.MoveHome -> firstKey()
+            Key.MoveEnd -> lastKey()
             else -> return false
         }
-        if (next in keys.indices) focusedKey = keys[next]
+        if (target != null) focusedKey = target
         return true
     }
 
@@ -1031,7 +1071,20 @@ fun ShelfScreen(
         focusedKey = targetBar[currentIndex.coerceIn(0, targetBar.lastIndex)]
     }
 
-    /** 左右方向键 / Tab / Shift+Tab 在顶栏与底栏全部控件间循环。 */
+    /** 左右方向键只在当前栏（顶栏或底栏）这一行内循环，不跨栏。 */
+    fun stepFocusInBar(forward: Boolean) {
+        val row = when {
+            focusedKey != null && focusedKey in topFocusKeys -> topFocusKeys
+            focusedKey != null && focusedKey in bottomFocusKeys -> bottomFocusKeys
+            else -> return
+        }
+        if (row.isEmpty()) return
+        val current = focusedKey?.let { row.indexOf(it).takeIf { i -> i >= 0 } }
+        val next = stepShelfFocusIndex(current, row.size, forward)
+        focusedKey = next?.let { row[it] }
+    }
+
+    /** Tab / Shift+Tab 在顶栏与底栏全部控件间循环。 */
     fun stepFocusAcrossBars(forward: Boolean) {
         if (focusKeys.isEmpty()) return
         val current = focusedKey?.let { key -> focusKeys.indexOf(key).takeIf { it >= 0 } }
@@ -1102,12 +1155,12 @@ fun ShelfScreen(
                                 } else when (event.key) {
                                     Key.DirectionLeft -> {
                                         focusMode = true
-                                        stepFocusAcrossBars(forward = false)
+                                        stepFocusInBar(forward = false)
                                         true
                                     }
                                     Key.DirectionRight -> {
                                         focusMode = true
-                                        stepFocusAcrossBars(forward = true)
+                                        stepFocusInBar(forward = true)
                                         true
                                     }
                                     Key.DirectionUp, Key.DirectionDown -> {
@@ -1747,7 +1800,7 @@ fun ShelfScreen(
                             },
                             onLongPressSourceSelect = { id -> remoteSelectedIds = remoteSelectedIds + id },
                             focusedKey = focusedKey,
-                            onFocusKeysChange = { remoteFocusKeys = it },
+                            onFocusRowsChange = { remoteFocusRows = it },
                             onHoverFocus = { key ->
                                 focusMode = false
                                 focusedKey = key
@@ -2784,13 +2837,13 @@ private fun ShelfTagDropdown(
                     val handled = when (event.key) {
                         Key.DirectionLeft -> {
                             if (rowIndex != 0) false else {
-                                actionIndex = 0
+                                actionIndex = if (actionIndex == 0) 1 else 0
                                 true
                             }
                         }
                         Key.DirectionRight -> {
                             if (rowIndex != 0) false else {
-                                actionIndex = 1
+                                actionIndex = if (actionIndex == 0) 1 else 0
                                 true
                             }
                         }

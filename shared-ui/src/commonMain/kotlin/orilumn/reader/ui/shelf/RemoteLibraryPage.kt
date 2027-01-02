@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -150,6 +151,18 @@ private sealed interface OpdsUiState {
     data class Failed(val message: String) : OpdsUiState
 }
 
+/** 自适应网格在当前可用宽度下的列数（与 GridCells.Adaptive 同口径）。 */
+private fun adaptiveGridColumnCount(
+    availableWidth: Dp,
+    minCell: Dp,
+    horizontalPadding: Dp,
+    gap: Dp,
+): Int {
+    if (!availableWidth.value.isFinite()) return 1
+    val usable = availableWidth - horizontalPadding * 2
+    return ((usable + gap) / (minCell + gap)).toInt().coerceAtLeast(1)
+}
+
 /** 目录内容判定：条目里有导航链接（进子目录）即视为非图书分类目录——仅列表模式呈现。 */
 internal val OpdsFeed.isDirectoryFeed: Boolean
     get() = entries.any { it.navigationHref != null }
@@ -205,7 +218,7 @@ internal fun RemoteLibraryPage(
     onToggleSourceSelect: (Long) -> Unit,
     onLongPressSourceSelect: (Long) -> Unit,
     focusedKey: ShelfFocusKey? = null,
-    onFocusKeysChange: (List<ShelfFocusKey>) -> Unit = {},
+    onFocusRowsChange: (List<List<ShelfFocusKey>>) -> Unit = {},
     onHoverFocus: (ShelfFocusKey) -> Unit = {},
     hold: Boolean = false,
     activation: ShelfFocusActivation? = null,
@@ -613,36 +626,9 @@ internal fun RemoteLibraryPage(
     val overlayOpen = editor != null || searchQuery != null || detailEntry != null || dupQueue.isNotEmpty()
     LaunchedEffect(overlayOpen) { onOverlayChange(overlayOpen) }
 
-    // 宿主顶栏/底栏之外的当前页可聚焦目标（书库列表/目录条目）；列表顺序与渲染顺序一致。
+    // 宿主顶栏/底栏之外的当前页可聚焦目标（书库列表/目录条目）；按实际渲染行分组，
+    // 宿主左右键只在同一行内循环、上下键跨行。
     val visibleFeedState = if (feedState is OpdsUiState.Loading) lastLoaded ?: feedState else feedState
-    val focusKeys: List<ShelfFocusKey> = when {
-        activeSource == null && sources.isEmpty() -> if (enabled) listOf(ShelfFocusKey.RemoteAdd) else emptyList()
-        activeSource == null -> buildList {
-            if (enabled) {
-                sources.forEach { source ->
-                    add(ShelfFocusKey.RemoteSource(source.id))
-                    // 选中态下整行点按是勾选，编辑入口先收起（列表行隐藏编辑）。
-                    if (selectedSourceIds.isEmpty()) add(ShelfFocusKey.RemoteSourceEdit(source.id))
-                }
-            }
-        }
-        !enabled -> emptyList()
-        visibleFeedState is OpdsUiState.Failed -> listOf(ShelfFocusKey.RemoteRetry)
-        visibleFeedState is OpdsUiState.Loaded -> {
-            val feed = visibleFeedState.feed
-            val entries = feed.entries
-            buildList {
-                entries.forEachIndexed { index, entry ->
-                    // 单字索引用独立小网格，无导航链接的字格不可点，跳过以免焦点落在死格上。
-                    if (!feed.isSingleCharIndex || entry.navigationHref != null) {
-                        add(ShelfFocusKey.RemoteEntry(index))
-                    }
-                }
-            }
-        }
-        else -> emptyList()
-    }
-    LaunchedEffect(focusKeys) { onFocusKeysChange(focusKeys) }
 
     LaunchedEffect(activation?.token) {
         val act = activation ?: return@LaunchedEffect
@@ -705,7 +691,53 @@ internal fun RemoteLibraryPage(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val focusRows: List<List<ShelfFocusKey>> = when {
+            activeSource == null && sources.isEmpty() ->
+                if (enabled) listOf(listOf(ShelfFocusKey.RemoteAdd)) else emptyList()
+            activeSource == null -> {
+                val selecting = selectedSourceIds.isNotEmpty()
+                fun sourceRowKeys(source: BookSource): List<ShelfFocusKey> = buildList {
+                    add(ShelfFocusKey.RemoteSource(source.id))
+                    // 选中态下整行点按是勾选，编辑入口先收起（列表行隐藏编辑）。
+                    if (!selecting) add(ShelfFocusKey.RemoteSourceEdit(source.id))
+                }
+                if (view == ShelfView.Grid) {
+                    val cols = adaptiveGridColumnCount(maxWidth, coverWidth, 16.dp, 16.dp)
+                    sources.chunked(cols).map { row -> row.flatMap(::sourceRowKeys) }
+                } else {
+                    sources.map(::sourceRowKeys)
+                }
+            }
+            !enabled -> emptyList()
+            visibleFeedState is OpdsUiState.Failed -> listOf(listOf(ShelfFocusKey.RemoteRetry))
+            visibleFeedState is OpdsUiState.Loaded -> {
+                val feed = visibleFeedState.feed
+                val entries = feed.entries
+                when {
+                    feed.isSingleCharIndex -> {
+                        val cols = adaptiveGridColumnCount(maxWidth, 80.dp, 16.dp, 16.dp)
+                        val rows = List((entries.size + cols - 1) / cols) { mutableListOf<ShelfFocusKey>() }
+                        entries.forEachIndexed { index, entry ->
+                            // 单字索引用独立小网格，无导航链接的字格不可点，跳过以免焦点落在死格上。
+                            if (entry.navigationHref != null) {
+                                rows.getOrNull(index / cols)?.add(ShelfFocusKey.RemoteEntry(index))
+                            }
+                        }
+                        rows.filter { it.isNotEmpty() }
+                    }
+                    (if (feed.isDirectoryFeed) ShelfView.CoverList else view) == ShelfView.Grid -> {
+                        val cols = adaptiveGridColumnCount(maxWidth, coverWidth, 16.dp, 16.dp)
+                        entries.withIndex().chunked(cols).map { row ->
+                            row.map { (index, _) -> ShelfFocusKey.RemoteEntry(index) }
+                        }
+                    }
+                    else -> entries.indices.map { index -> listOf(ShelfFocusKey.RemoteEntry(index)) }
+                }
+            }
+            else -> emptyList()
+        }
+        LaunchedEffect(focusRows) { onFocusRowsChange(focusRows) }
         val source = activeSource
         if (source == null) {
             SourceList(
@@ -1857,19 +1889,25 @@ private fun SourceEditorDialog(
                     focusActive()
                     true
                 }
-                Key.DirectionUp -> {
-                    keys.move(-1, 6)
-                    focusActive()
-                    true
-                }
-                Key.DirectionDown -> {
-                    keys.move(1, 6)
+                Key.DirectionUp, Key.DirectionDown -> {
+                    val forward = event.key == Key.DirectionDown
+                    val a = keys.activeIndex
+                    keys.activeIndex = if (a in fieldFrs.indices) {
+                        val next = a + if (forward) 1 else -1
+                        when {
+                            next in fieldFrs.indices -> next
+                            forward -> cancelIndex
+                            else -> confirmIndex
+                        }
+                    } else {
+                        if (forward) 0 else fieldFrs.lastIndex
+                    }
                     focusActive()
                     true
                 }
                 Key.DirectionLeft, Key.DirectionRight -> {
                     if (keys.activeIndex >= cancelIndex) {
-                        keys.move(if (event.key == Key.DirectionLeft) -1 else 1, 6)
+                        keys.activeIndex = if (keys.activeIndex == cancelIndex) confirmIndex else cancelIndex
                         focusActive()
                         true
                     } else {
@@ -2035,13 +2073,24 @@ private fun SearchDialog(
                 true
             }
             Key.DirectionUp, Key.DirectionDown -> {
-                move(if (event.key == Key.DirectionUp) -1 else 1)
+                keys.activeIndex = if (keys.activeIndex == 0) {
+                    if (event.key == Key.DirectionDown) cancelIndex
+                    else if (canConfirm) confirmIndex else cancelIndex
+                } else {
+                    0
+                }
                 focusActive()
                 true
             }
             Key.DirectionLeft, Key.DirectionRight -> {
-                if (keys.activeIndex > 0) {
-                    move(if (event.key == Key.DirectionLeft) -1 else 1)
+                if (keys.activeIndex >= cancelIndex) {
+                    val buttons = buildList {
+                        add(cancelIndex)
+                        if (canConfirm) add(confirmIndex)
+                    }
+                    val cur = buttons.indexOf(keys.activeIndex)
+                    val step = if (event.key == Key.DirectionLeft) -1 else 1
+                    keys.activeIndex = if (cur < 0) buttons.first() else buttons[(cur + step + buttons.size) % buttons.size]
                     focusActive()
                     true
                 } else {

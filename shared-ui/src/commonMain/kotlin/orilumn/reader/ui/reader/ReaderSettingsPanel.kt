@@ -640,7 +640,18 @@ fun ReaderSettingsPanel(
             )
             Sub.ReadingTheme -> buildList {
                 val n = allThemes.size
-                allThemes.forEach { t ->
+                allThemes.forEachIndexed { index, t ->
+                    fun moveInRow(forward: Boolean) {
+                        val rowStart = (index / GridCols) * GridCols
+                        val rowEnd = minOf(rowStart + GridCols, n) - 1
+                        val next = if (forward) {
+                            if (index == rowEnd) rowStart else index + 1
+                        } else {
+                            if (index == rowStart) rowEnd else index - 1
+                        }
+                        nav.land(next)
+                        scope.ensureListVisible(listState, listPosOf(next), if (forward) 1 else -1)
+                    }
                     add(ItemKey(
                         onEnter = {
                             onCommitTypography(
@@ -657,9 +668,9 @@ fun ReaderSettingsPanel(
                                 },
                             )
                         },
-                        // 网格内 ←→ 按格走，首尾循环（上下才跨段）。
-                        onLeft = { nav.move(-1, 1, n, { true }, wrap = true) { scope.ensureListVisible(listState, listPosOf(it), -1) } },
-                        onRight = { nav.move(1, 1, n, { true }, wrap = true) { scope.ensureListVisible(listState, listPosOf(it), 1) } },
+                        // 网格内 ←→ 只在当前行内循环（含末行不足 3 列）；上下才跨行。
+                        onLeft = { moveInRow(forward = false) },
+                        onRight = { moveInRow(forward = true) },
                     ))
                 }
                 add(ItemKey(onEnter = { onCommitTypography(s.copy(scheme = if (s.scheme == "night") "day" else "night")) }))
@@ -853,11 +864,22 @@ fun ReaderSettingsPanel(
             }
             nav.activeIdx?.let { keys.getOrNull(it)?.takeIf { k -> k.enabled }?.onEnter?.invoke() }
         }
+        /** 字体页按钮按实际所在行（头部返回/关闭一行、导入/开关一行）只在本行循环。 */
+        fun stepFontButtonInRow(forward: Boolean) {
+            val idx = fontButtonIndex() ?: return
+            val key = fontButtonRing[idx].first
+            val headerKeys = setOf("back", "close")
+            val rowKeys = fontButtonRing.map { it.first }.filter {
+                if (key in headerKeys) it in headerKeys else it !in headerKeys
+            }
+            if (rowKeys.size <= 1) return
+            val cur = rowKeys.indexOf(key).coerceAtLeast(0)
+            val step = if (forward) 1 else -1
+            nav.landAux(rowKeys[(cur + step + rowKeys.size) % rowKeys.size])
+        }
         fun onLeftActive() {
-            val idx = fontButtonIndex()
-            if (idx != null) {
-                val n = fontButtonRing.size
-                if (n > 0) nav.landAux(fontButtonRing[(idx - 1 + n) % n].first)
+            if (fontButtonIndex() != null) {
+                stepFontButtonInRow(forward = false)
                 return
             }
             // 头部返回/关闭持有焦点时没有左右动作，不去改隐在行后的旧行。
@@ -865,10 +887,8 @@ fun ReaderSettingsPanel(
             nav.activeIdx?.let { keys.getOrNull(it)?.takeIf { k -> k.enabled }?.onLeft?.invoke() }
         }
         fun onRightActive() {
-            val idx = fontButtonIndex()
-            if (idx != null) {
-                val n = fontButtonRing.size
-                if (n > 0) nav.landAux(fontButtonRing[(idx + 1) % n].first)
+            if (fontButtonIndex() != null) {
+                stepFontButtonInRow(forward = true)
                 return
             }
             if (nav.auxKey != null) return

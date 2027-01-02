@@ -303,14 +303,6 @@ fun ShelfSettingsPanel(
     fun onEscape() {
         if (subpage) page = SettingsPage.Main else onDismiss()
     }
-    fun stepTheme(dir: Int) {
-        if (page != SettingsPage.Theme) return
-        val n = themeOptions.size
-        val next = ((nav.activeIdx ?: 0) + dir + n) % n
-        nav.land(next)
-        scope.ensureListVisible(listState, next, dir)
-        pick(next)
-    }
     fun stepCover(dir: Int) {
         if (page != SettingsPage.Main || nav.activeIdx != 1) return
         val next = coverSize + dir
@@ -360,17 +352,17 @@ fun ShelfSettingsPanel(
                 onLeft = {
                     if (nav.auxKey == null) when (page) {
                         SettingsPage.Main -> stepCover(-1)
-                        SettingsPage.Theme -> stepTheme(-1)
                         SettingsPage.Network -> stepToggle(-1)
                         SettingsPage.Export -> stepToggle(-1)
+                        else -> Unit
                     }
                 },
                 onRight = {
                     if (nav.auxKey == null) when (page) {
                         SettingsPage.Main -> stepCover(1)
-                        SettingsPage.Theme -> stepTheme(1)
                         SettingsPage.Network -> stepToggle(1)
                         SettingsPage.Export -> stepToggle(1)
+                        else -> Unit
                     }
                 },
                 onKeyHandled = { nav.kbHold = true },

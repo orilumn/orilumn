@@ -218,6 +218,7 @@ internal fun RemoteLibraryPage(
     onToggleSourceSelect: (Long) -> Unit,
     onLongPressSourceSelect: (Long) -> Unit,
     focusedKey: ShelfFocusKey? = null,
+    focusRevealToken: Int = 0,
     onFocusRowsChange: (List<List<ShelfFocusKey>>) -> Unit = {},
     onHoverFocus: (ShelfFocusKey) -> Unit = {},
     hold: Boolean = false,
@@ -753,6 +754,7 @@ internal fun RemoteLibraryPage(
                 onLongPressSelect = onLongPressSourceSelect,
                 onAdd = { savingSource = false; editor = SourceEditorState() },
                 focusedKey = focusedKey,
+                focusRevealToken = focusRevealToken,
                 onHoverFocus = onHoverFocus,
                 hold = hold,
                 p = p,
@@ -771,6 +773,7 @@ internal fun RemoteLibraryPage(
                 // 书籍条目（无导航链接）点按开详情弹窗，目录条目照旧进目录。
                 onOpenEntry = { openEntryOrDetail(it) },
                 focusedKey = focusedKey,
+                focusRevealToken = focusRevealToken,
                 onHoverFocus = onHoverFocus,
                 hold = hold,
                 p = p,
@@ -849,6 +852,7 @@ private fun SourceList(
     onLongPressSelect: (Long) -> Unit,
     onAdd: () -> Unit,
     focusedKey: ShelfFocusKey?,
+    focusRevealToken: Int = 0,
     onHoverFocus: (ShelfFocusKey) -> Unit = {},
     hold: Boolean = false,
     p: AppPalette,
@@ -894,7 +898,8 @@ private fun SourceList(
         val focusedSourceIdx = sources.indexOfFirst {
             focusedKey == ShelfFocusKey.RemoteSource(it.id) || focusedKey == ShelfFocusKey.RemoteSourceEdit(it.id)
         }
-        LaunchedEffect(focusedKey, sources) {
+        // 悬停只改高亮，不滚动列表；键盘/状态下去令牌递增才把焦点书库滚进视口。
+        LaunchedEffect(focusRevealToken, sources) {
             if (focusedSourceIdx >= 0 && gridState.layoutInfo.visibleItemsInfo.none { it.index == focusedSourceIdx }) {
                 gridState.scrollToItem(focusedSourceIdx)
             }
@@ -941,7 +946,7 @@ private fun SourceList(
         val focusedSourceIdx = sources.indexOfFirst {
             focusedKey == ShelfFocusKey.RemoteSource(it.id) || focusedKey == ShelfFocusKey.RemoteSourceEdit(it.id)
         }
-        LaunchedEffect(focusedKey, sources) {
+        LaunchedEffect(focusRevealToken, sources) {
             if (focusedSourceIdx >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == focusedSourceIdx }) {
                 listState.scrollToItem(focusedSourceIdx)
             }
@@ -1209,6 +1214,7 @@ private fun FeedBrowser(
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
     focusedKey: ShelfFocusKey?,
+    focusRevealToken: Int = 0,
     onHoverFocus: (ShelfFocusKey) -> Unit = {},
     hold: Boolean = false,
     p: AppPalette,
@@ -1299,7 +1305,7 @@ private fun FeedBrowser(
                 val gridState = remember(state.finalUrl) { LazyGridState() }
                 val listState = remember(state.finalUrl) { LazyListState() }
                 val focusedEntryIndex = (focusedKey as? ShelfFocusKey.RemoteEntry)?.index
-                LaunchedEffect(focusedKey, state.finalUrl, entries.size) {
+                LaunchedEffect(focusRevealToken, state.finalUrl, entries.size) {
                     val index = focusedEntryIndex ?: return@LaunchedEffect
                     if (index !in entries.indices) return@LaunchedEffect
                     val useGrid = state.feed.isSingleCharIndex || effectiveView == ShelfView.Grid

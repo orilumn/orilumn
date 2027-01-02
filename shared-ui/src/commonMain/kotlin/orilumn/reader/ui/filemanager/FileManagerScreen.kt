@@ -200,6 +200,8 @@ fun FileManagerScreen(
     // 列表焦点」两种状态间切换，两种状态共用 fmFocusKey 这一份焦点态。
     var fmFocusMode by remember { mutableStateOf(desktop && startInFocusSelection) }
     var fmFocusKey by remember { mutableStateOf<FmFocusKey?>(null) }
+    // 只有键盘移动或状态回落才递增；悬停只改高亮，不带动列表滚动。
+    var fmFocusRevealTick by remember { mutableStateOf(0) }
     var kbHold by remember { mutableStateOf(desktop) }
     val fmFocusRequester = remember { FocusRequester() }
     val density = LocalDensity.current
@@ -511,11 +513,14 @@ fun FileManagerScreen(
         if (!desktop || loading || fmDialogOpen) return@LaunchedEffect
         val cur = fmFocusKey
         if (cur != null && cur in fmValidTargets) return@LaunchedEffect
-        fmFocusKey = if (fmFocusMode) fmDefaultBarTarget else fmDefaultContentTarget
+        val next = if (fmFocusMode) fmDefaultBarTarget else fmDefaultContentTarget
+        fmFocusKey = next
+        if (next is FmFocusKey.Entry) fmFocusRevealTick++
     }
     val focusedEntryPath = (fmFocusKey as? FmFocusKey.Entry)?.path
     // 焦点落在视口外的目录/文件时滚进可见区（完整可见才不滚），与书架书目同口径。
-    LaunchedEffect(desktop, loading, focusedEntryPath, entries, iconView) {
+    // 只跟键盘/状态令牌与目录、视图变化走，不跟悬停焦点（focusedEntryPath）走。
+    LaunchedEffect(desktop, loading, fmFocusRevealTick, entries, iconView) {
         if (!desktop || loading) return@LaunchedEffect
         val path = focusedEntryPath ?: return@LaunchedEffect
         val index = entries.indexOfFirst { it.path == path }
@@ -560,6 +565,7 @@ fun FileManagerScreen(
             ?.takeIf { it >= 0 }
         if (cur == null) {
             fmFocusKey = FmFocusKey.Entry(entries.first().path)
+            fmFocusRevealTick++
             return true
         }
         val cols = if (iconView) fmGridColumnCount() else 1
@@ -596,7 +602,10 @@ fun FileManagerScreen(
             Key.MoveEnd -> entries.lastIndex
             else -> return false
         }
-        if (next != null && next in entries.indices) fmFocusKey = FmFocusKey.Entry(entries[next].path)
+        if (next != null && next in entries.indices) {
+            fmFocusKey = FmFocusKey.Entry(entries[next].path)
+            fmFocusRevealTick++
+        }
         return true
     }
     // 焦点夺回（与书架同款口径）：周期把焦点放回本页根容器，点按条目或底栏
@@ -625,6 +634,7 @@ fun FileManagerScreen(
                 if (onBar) {
                     fmFocusMode = false
                     fmFocusKey = fmDefaultContentTarget
+                    if (fmDefaultContentTarget is FmFocusKey.Entry) fmFocusRevealTick++
                 } else {
                     fmFocusMode = true
                     fmFocusKey = fmDefaultBarTarget

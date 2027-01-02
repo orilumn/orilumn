@@ -893,8 +893,17 @@ fun ShelfScreen(
         if (onShelfPage) books.map { ShelfFocusKey.Book(it.id) } else remoteFocusKeys
     val validFocusKeys = contentFocusKeys + focusKeys
     val focusedBookId = (focusedKey as? ShelfFocusKey.Book)?.id
+    // 键盘导航或状态回落要把焦点目标滚进视口时递增令牌；悬停只改高亮、不改令牌，不带动列表滚动。
+    var shelfFocusRevealTick by remember { mutableStateOf(0) }
+    var remoteFocusRevealTick by remember { mutableStateOf(0) }
 
     fun defaultContentKey(): ShelfFocusKey? = contentFocusKeys.firstOrNull()
+    fun requestFocusReveal(key: ShelfFocusKey?) {
+        when {
+            key is ShelfFocusKey.Book -> shelfFocusRevealTick++
+            key != null && !onShelfPage && key in remoteFocusKeys -> remoteFocusRevealTick++
+        }
+    }
 
     // 当前焦点目标被移除/隐藏时落到有效默认目标；非桌面端清空。
     LaunchedEffect(isDesktop, onShelfPage, focusedKey, validFocusKeys, defaultFocusKey, focusBlocked) {
@@ -902,10 +911,13 @@ fun ShelfScreen(
         if (focusBlocked) return@LaunchedEffect
         val cur = focusedKey
         if (cur != null && cur in validFocusKeys) return@LaunchedEffect
-        focusedKey = if (focusMode) defaultFocusKey else defaultContentKey()
+        val next = if (focusMode) defaultFocusKey else defaultContentKey()
+        focusedKey = next
+        requestFocusReveal(next)
     }
     // 焦点落在视口外的书目时把对应条目滚进可见区（完整可见才不滚）。
-    LaunchedEffect(isDesktop, onShelfPage, focusedBookId, books, view) {
+    // 只跟键盘/状态令牌与列表变化走，不跟悬停焦点（focusedBookId）走，避免鼠标扫到半露条目就滚列表。
+    LaunchedEffect(isDesktop, onShelfPage, shelfFocusRevealTick, books, view) {
         if (!isDesktop || !onShelfPage) return@LaunchedEffect
         val id = focusedBookId ?: return@LaunchedEffect
         val index = books.indexOfFirst { it.id == id }
@@ -953,7 +965,7 @@ fun ShelfScreen(
         val count = books.size
         val found = books.indexOfFirst { it.id == focusedBookId }
         if (found < 0) {
-            focusedKey = ShelfFocusKey.Book(books.first().id)
+            focusedKey = ShelfFocusKey.Book(books.first().id).also(::requestFocusReveal)
             return true
         }
         // 翻页只按整屏内完整可见的书目行算，露出一半的行不算（否则会一次跳过超过一屏）。
@@ -994,7 +1006,11 @@ fun ShelfScreen(
             Key.MoveEnd -> count - 1
             else -> return false
         }
-        if (next != null && next in 0 until count) focusedKey = ShelfFocusKey.Book(books[next].id)
+        if (next != null && next in 0 until count) {
+            val key = ShelfFocusKey.Book(books[next].id)
+            focusedKey = key
+            requestFocusReveal(key)
+        }
         return true
     }
 
@@ -1043,7 +1059,10 @@ fun ShelfScreen(
             Key.MoveEnd -> lastKey()
             else -> return false
         }
-        if (target != null) focusedKey = target
+        if (target != null) {
+            focusedKey = target
+            requestFocusReveal(target)
+        }
         return true
     }
 
@@ -1144,7 +1163,9 @@ fun ShelfScreen(
                             val handled = if (event.key == Key.Escape) {
                                 if (keyOnBar) {
                                     focusMode = false
-                                    focusedKey = defaultContentKey()
+                                    val next = defaultContentKey()
+                                    focusedKey = next
+                                    requestFocusReveal(next)
                                     remoteActivation = null
                                 } else {
                                     focusMode = true
@@ -1803,6 +1824,7 @@ fun ShelfScreen(
                             },
                             onLongPressSourceSelect = { id -> remoteSelectedIds = remoteSelectedIds + id },
                             focusedKey = focusedKey,
+                            focusRevealToken = remoteFocusRevealTick,
                             onFocusRowsChange = { remoteFocusRows = it },
                             onHoverFocus = { key ->
                                 focusMode = false
@@ -2809,6 +2831,8 @@ private fun ShelfTagDropdown(
     var rowIndex by remember { mutableStateOf(0) }
     var actionIndex by remember { mutableStateOf(0) }
     var kbHold by remember { mutableStateOf(false) }
+    // 只有键盘移动焦点行才递增；悬停只改高亮，不带动列表滚动。
+    var revealTick by remember { mutableStateOf(0) }
     val contentFr = remember { FocusRequester() }
     val bringFr = remember { BringIntoViewRequester() }
 
@@ -2824,6 +2848,7 @@ private fun ShelfTagDropdown(
         if (expanded) {
             rowIndex = 0
             actionIndex = 0
+            revealTick = 0
             // 打开先由键盘焦点态持有，静止鼠标不得抢走默认高亮，指针真动才交还。
             kbHold = true
             // 等下拉弹层挂上焦点树后再接管按键，确保方向键落到菜单内部。
@@ -2831,8 +2856,8 @@ private fun ShelfTagDropdown(
             runCatching { contentFr.requestFocus() }
         }
     }
-    LaunchedEffect(rowIndex, expanded) {
-        if (expanded && rowIndex >= 1) {
+    LaunchedEffect(revealTick, expanded) {
+        if (expanded && revealTick > 0 && rowIndex >= 1) {
             withFrameNanos { }
             runCatching { bringFr.bringIntoView() }
         }
@@ -2853,6 +2878,7 @@ private fun ShelfTagDropdown(
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val lastRow = 1 + rows.size
+                    val prevRow = rowIndex
                     val handled = when (event.key) {
                         Key.DirectionLeft -> {
                             if (rowIndex != 0) false else {
@@ -2906,7 +2932,10 @@ private fun ShelfTagDropdown(
                         }
                         else -> false
                     }
-                    if (handled) kbHold = true
+                    if (handled) {
+                        if (rowIndex != prevRow) revealTick++
+                        kbHold = true
+                    }
                     handled
                 },
         ) {

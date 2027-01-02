@@ -1,6 +1,7 @@
 package orilumn.reader.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -30,9 +31,11 @@ class SystemHighlightTest {
     }
 
     @Test
-    fun `light system selection color is used as is when already readable`() {
+    fun `light mode softens the highlight toward the light surface`() {
         val base = Color(0xFFB299EC)
-        assertEquals(base.toArgb(), readableHighlight(base, dark = false).toArgb())
+        val light = readableHighlight(base, dark = false)
+        assertTrue("light highlight should be lighter than the raw selection color", light.luminance() > base.luminance())
+        assertTrue(contrastRatio(light, Color(0xFF2B2B2B)) >= 4.5)
     }
 
     @Test

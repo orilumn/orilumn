@@ -19,27 +19,36 @@ private val FallbackHighlight = Color(0xFF0078D4)
 /** 焦点 / 按压底色与界面文字的最低对比度（WCAG AA 正文口径）。 */
 private const val MinHighlightContrast = 4.5
 
+/** 浅色模式下把底色再往浅底方向收一点，避免系统强调色直接铺满时过重。 */
+private const val LightSurfaceMix = 0.25f
+
 /**
  * 当前主题下的焦点 / 按压底色：优先用系统高亮色，再按深浅模式保证文字可读。
- * 浅色模式往浅底方向提亮、深色模式往深底方向压暗，只改明度不改色相走向。
+ * 浅色模式往浅底方向提亮（并额外向浅底收一点）、深色模式往深底方向压暗，只改明度不改色相走向。
  */
 internal fun focusHighlightColor(dark: Boolean): Color {
     val base = platformHighlightColor(dark) ?: FallbackHighlight
     return readableHighlight(base, dark)
 }
 
-/** 把任意系统高亮基色调到与当前界面文字对比度 ≥ [MinHighlightContrast]。纯函数，可单测。 */
+/** 把任意系统高亮基色调到与当前界面文字对比度 ≥ [MinHighlightContrast]；浅色模式再适当调浅。纯函数，可单测。 */
 internal fun readableHighlight(base: Color, dark: Boolean): Color {
     val fg = if (dark) Color(0xFFE8E8E8) else Color(0xFF2B2B2B)
     val surface = if (dark) Color(0xFF1C1C1E) else Color(0xFFFAF9F6)
-    if (contrastRatio(base, fg) >= MinHighlightContrast) {
-        return Color(base.red, base.green, base.blue, alpha = 1f)
+    val readable = if (contrastRatio(base, fg) >= MinHighlightContrast) {
+        Color(base.red, base.green, base.blue, alpha = 1f)
+    } else {
+        var adjusted = surface
+        for (step in 1..20) {
+            val mixed = mixColor(base, surface, step / 20f)
+            if (contrastRatio(mixed, fg) >= MinHighlightContrast) {
+                adjusted = mixed
+                break
+            }
+        }
+        adjusted
     }
-    for (step in 1..20) {
-        val mixed = mixColor(base, surface, step / 20f)
-        if (contrastRatio(mixed, fg) >= MinHighlightContrast) return mixed
-    }
-    return surface
+    return if (dark) readable else mixColor(readable, surface, LightSurfaceMix)
 }
 
 /** WCAG 相对亮度对比度（两个颜色都按 sRGB 解析）。 */

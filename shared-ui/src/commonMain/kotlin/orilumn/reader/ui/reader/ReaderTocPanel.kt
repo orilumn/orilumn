@@ -137,7 +137,7 @@ fun ReaderTocBody(
         // 等新表重排后把它滚进视口；不能拿折叠前的 layoutInfo 判断。
         if (nextActive != null && (activeHidden || nextActive != oldActive)) pendingFocusScroll = nextActive
     }
-    /** 空格：有父级目录时折叠父级（焦点回到父项目）；顶层目录项折叠/展开自己。 */
+    /** 空格：有子项的目录项折叠/展开自己；叶子项挂在父目录下则折叠父目录并把焦点回到父项目。 */
     fun spaceVisibleRow(i: Int) {
         val target = tocSpaceToggleIndex(rows, visibleRows, i) ?: return
         toggleVisibleRow(target)
@@ -332,8 +332,8 @@ internal fun tocVisibleRows(rows: List<TocRowData>, collapsed: Set<Int>): List<I
 
 /**
  * 空格键在目录当前可见行上的折叠目标（可见下标，纯逻辑）：
- * - 当前项挂在父目录下 → 折叠父目录（折叠后当前项隐藏，焦点回到父项目）；
- * - 当前项是顶层目录且含子项 → 折叠/展开它自己；
+ * - 当前项含子项（不论层级）→ 折叠/展开它自己（嵌套章/卷也先管自己的内容）；
+ * - 当前项是叶子且挂在父目录下 → 折叠父目录（折叠后当前项隐藏，焦点回到父项目）；
  * - 顶层叶子 / 非法下标 → 无动作。
  */
 internal fun tocSpaceToggleIndex(
@@ -343,10 +343,9 @@ internal fun tocSpaceToggleIndex(
 ): Int? {
     val flat = visibleRows.getOrNull(activeVisibleIdx) ?: return null
     val row = rows.getOrNull(flat) ?: return null
-    if (row.parentIndex >= 0) {
-        return visibleRows.indexOf(row.parentIndex).takeIf { it >= 0 }
-    }
-    return if (row.item.children.isNotEmpty()) activeVisibleIdx else null
+    if (row.item.children.isNotEmpty()) return activeVisibleIdx
+    if (row.parentIndex < 0) return null
+    return visibleRows.indexOf(row.parentIndex).takeIf { it >= 0 }
 }
 
 /**

@@ -308,13 +308,13 @@ class ReaderTocMathTest {
     }
 
     @Test
-    fun tocSpaceTargetsParentOrTogglesRoot() {
+    fun tocSpaceTogglesSelfWithChildrenOrParentForLeaf() {
         val rows = flattenToc(chapterToc())
         val visible = tocVisibleRows(rows, emptySet())
         // 顶层目录项：空格折叠/展开自己。
         assertEquals(0, tocSpaceToggleIndex(rows, visible, 0)) // c1
         assertEquals(3, tocSpaceToggleIndex(rows, visible, 3)) // c2
-        // 任一子项（无论有没有自己的子项）：空格折叠父目录，焦点回到父项目。
+        // 叶子子项：空格折叠父目录，焦点回到父项目。
         assertEquals(0, tocSpaceToggleIndex(rows, visible, 1)) // c1.1 → c1
         assertEquals(0, tocSpaceToggleIndex(rows, visible, 2)) // c1.2 → c1
         assertEquals(3, tocSpaceToggleIndex(rows, visible, 4)) // c2.1 → c2
@@ -323,12 +323,14 @@ class ReaderTocMathTest {
         assertEquals(null, tocSpaceToggleIndex(rows, visible, 99))
 
         val nested = flattenToc(
-            listOf(node("卷", 0, children = listOf(node("章", 0, children = listOf(node("节", 0)))))),
+            listOf(node("卷III", 0, children = listOf(
+                node("第15章", 0, children = listOf(node("15.1", 0))),
+            ))),
         )
         val nestedVisible = tocVisibleRows(nested, emptySet())
-        // 卷(0) 顶层→自己；章(1) → 卷(0)；节(2) → 章(1)。
+        // 卷(0) 顶层→自己；第15章(1) 自己也有子项→自己，不能折叠上级卷；叶节(2) → 父章(1)。
         assertEquals(0, tocSpaceToggleIndex(nested, nestedVisible, 0))
-        assertEquals(0, tocSpaceToggleIndex(nested, nestedVisible, 1))
+        assertEquals(1, tocSpaceToggleIndex(nested, nestedVisible, 1))
         assertEquals(1, tocSpaceToggleIndex(nested, nestedVisible, 2))
     }
 

@@ -217,11 +217,24 @@ fun ReaderBars(
                     .background(p.barBg)
                     .onSizeChanged(onBottomBarSize),
             ) {
+                val progressFocusShape = RoundedCornerShape(6.dp)
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .then(
+                            if (isFocused(ReaderMath.BarControl.Progress)) {
+                                Modifier
+                                    .background(p.pressed, progressFocusShape)
+                                    .border(1.dp, p.accent, progressFocusShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BarTextBtn("上一章", onPrev, focused = isFocused(ReaderMath.BarControl.PrevChapter))
+                    BarTextBtn("上一章", onPrev)
                     // 拖动中显示手指位置；松手后与圆点同口径：等外部进度追到附近再交还。
                     val shown = seekPreview?.takeIf { abs(it - fraction) > 0.02f } ?: fraction
                     ThinSlider(
@@ -241,7 +254,7 @@ fun ReaderBars(
                         textAlign = TextAlign.End,
                         modifier = Modifier.widthIn(min = 42.dp),
                     )
-                    BarTextBtn("下一章", onNext, focused = isFocused(ReaderMath.BarControl.NextChapter))
+                    BarTextBtn("下一章", onNext)
                 }
                 Row(
                     modifier = Modifier

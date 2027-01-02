@@ -83,8 +83,7 @@ class ReaderLogicTest {
         assertEquals(
             listOf(
                 ReaderMath.BarControl.Back,
-                ReaderMath.BarControl.PrevChapter,
-                ReaderMath.BarControl.NextChapter,
+                ReaderMath.BarControl.Progress,
                 ReaderMath.BarControl.Toc,
                 ReaderMath.BarControl.Bookmark,
                 ReaderMath.BarControl.Note,
@@ -103,8 +102,7 @@ class ReaderLogicTest {
         assertEquals(
             listOf(
                 ReaderMath.BarControl.Back,
-                ReaderMath.BarControl.PrevChapter,
-                ReaderMath.BarControl.NextChapter,
+                ReaderMath.BarControl.Progress,
                 ReaderMath.BarControl.Toc,
                 ReaderMath.BarControl.Settings,
             ),
@@ -129,6 +127,50 @@ class ReaderLogicTest {
         assertEquals(3, ReaderMath.stepBarFocus(0, count = 4, forward = false))
         assertEquals(2, ReaderMath.stepBarFocus(3, count = 4, forward = false))
         assertEquals(null, ReaderMath.stepBarFocus(0, count = 0, forward = true))
+    }
+
+    @Test
+    fun stepBarFocusInRow_cyclesOnlyWithinCurrentRow() {
+        val controls = ReaderMath.barControls(
+            showBookmark = true, showNote = true, showRevision = true,
+            showReview = true, showNight = true,
+        )
+        // 顶栏只有返回：左右键停在原地。
+        val back = controls.indexOf(ReaderMath.BarControl.Back)
+        assertEquals(back, ReaderMath.stepBarFocusInRow(back, controls, forward = true))
+        assertEquals(back, ReaderMath.stepBarFocusInRow(back, controls, forward = false))
+        // 进度行整体算一个焦点控件：左右键在行内循环仍停在同一项（动作由界面层换成上一章/下一章）。
+        val progress = controls.indexOf(ReaderMath.BarControl.Progress)
+        assertEquals(progress, ReaderMath.stepBarFocusInRow(progress, controls, forward = true))
+        assertEquals(progress, ReaderMath.stepBarFocusInRow(progress, controls, forward = false))
+        // 工具行：首尾循环，不越到其它行。
+        val toc = controls.indexOf(ReaderMath.BarControl.Toc)
+        val settings = controls.indexOf(ReaderMath.BarControl.Settings)
+        assertEquals(settings, ReaderMath.stepBarFocusInRow(toc, controls, forward = false))
+        assertEquals(toc, ReaderMath.stepBarFocusInRow(settings, controls, forward = true))
+    }
+
+    @Test
+    fun stepBarFocusAcrossRows_cyclesThreeRowsAndClampsColumn() {
+        val controls = ReaderMath.barControls(
+            showBookmark = true, showNote = true, showRevision = true,
+            showReview = true, showNight = true,
+        )
+        val back = controls.indexOf(ReaderMath.BarControl.Back)
+        val progress = controls.indexOf(ReaderMath.BarControl.Progress)
+        val toc = controls.indexOf(ReaderMath.BarControl.Toc)
+        val note = controls.indexOf(ReaderMath.BarControl.Note)
+        // 顶栏 → 进度行 → 工具行 → 顶栏。
+        assertEquals(progress, ReaderMath.stepBarFocusAcrossRows(back, controls, down = true))
+        assertEquals(toc, ReaderMath.stepBarFocusAcrossRows(progress, controls, down = true))
+        assertEquals(back, ReaderMath.stepBarFocusAcrossRows(toc, controls, down = true))
+        // 向上反向循环。
+        assertEquals(toc, ReaderMath.stepBarFocusAcrossRows(back, controls, down = false))
+        assertEquals(progress, ReaderMath.stepBarFocusAcrossRows(toc, controls, down = false))
+        assertEquals(back, ReaderMath.stepBarFocusAcrossRows(progress, controls, down = false))
+        // 同列切换：进度行唯一项落到工具行首项；工具行较右的列升到进度行也钳到唯一项。
+        assertEquals(toc, ReaderMath.stepBarFocusAcrossRows(progress, controls, down = true))
+        assertEquals(progress, ReaderMath.stepBarFocusAcrossRows(note, controls, down = false))
     }
 
     @Test

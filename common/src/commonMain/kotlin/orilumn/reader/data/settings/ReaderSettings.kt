@@ -176,11 +176,11 @@ data class ReaderSettings(
     val useUserScripts: Boolean = false,
     /**
      * 翻页模式（设置 → 翻页模式）：`"none"` 无动画 / `"slide"` 滑动 / `"curl"` 卷曲。
-     * 默认「滑动」。
+     * 平台默认：桌面「无动画」，安卓「滑动」（见 [defaultPageAnimationMode]）。
      *
      * 旧档只有「翻页动画」开关 + 模式两个字段，开关关掉的那份迁成 `"none"`（见 [fromJson]）。
      */
-    val pageAnimationMode: String = "slide",
+    val pageAnimationMode: String = defaultPageAnimationMode(),
     /** Auto-continue reading on open (resume at last position). */
     val autoContinue: Boolean = true,
     /** Show page numbers. */
@@ -801,10 +801,12 @@ data class ReaderSettings(
                     // 旧档的「翻页动画」总开关只有开/关两态：关掉的那份迁成「无动画」，
                     // 开着的（或从没写过这个键的）照它存的模式读。旧面板允许「关掉动画」与
                     // 「卷曲模式」并存，那种存档按读者当时的实际观感（没有动画）迁。
-                    pageAnimationMode = if (o.containsKey("pageAnim") && !SettingsJson.optBoolean(o, "pageAnim", true)) {
-                        "none"
-                    } else {
-                        SettingsJson.optString(o, "pageAnimationMode", d.pageAnimationMode)
+                    pageAnimationMode = when {
+                        o.containsKey("pageAnim") && !SettingsJson.optBoolean(o, "pageAnim", true) -> "none"
+                        o.containsKey("pageAnimationMode") -> SettingsJson.optString(o, "pageAnimationMode", d.pageAnimationMode)
+                        // 旧开关打开但没存模式：当年就是滑动模式，不能因平台预设改成无动画而变没。
+                        o.containsKey("pageAnim") -> "slide"
+                        else -> d.pageAnimationMode
                     },
                     autoContinue = SettingsJson.optBoolean(o, "autoContinue", d.autoContinue),
                     pageNum = SettingsJson.optBoolean(o, "pageNum", d.pageNum),
@@ -887,6 +889,12 @@ data class ReaderSettings(
         }
     }
 }
+/**
+ * 翻页模式的平台预设：桌面默认无动画（键盘/滚动式翻页不必承担动画开销），安卓默认滑动。
+ * 真正的平台差异只放在各平台 actual；共享设置逻辑一律读 [ReaderSettings.DEFAULT]。
+ */
+expect fun defaultPageAnimationMode(): String
+
 /**
  * 宋体横画增强幅度读档：新语义只有 `songtiHorizontalEmboldenStrength`（0..3，0 = 关闭）。
  * 旧实验格式还带独立开关 `songtiHorizontalEmbolden`：整组作废，回到新默认（0），避免旧档

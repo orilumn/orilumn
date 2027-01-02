@@ -4317,8 +4317,7 @@ fun ReaderScreen(
         fun activateBarControl(control: ReaderMath.BarControl) {
             when (control) {
                 ReaderMath.BarControl.Back -> currentOnBack()
-                ReaderMath.BarControl.PrevChapter -> jumpChapter(-1)
-                ReaderMath.BarControl.NextChapter -> jumpChapter(1)
+                ReaderMath.BarControl.Progress -> Unit
                 ReaderMath.BarControl.Toc -> collapseBarsThen { currentOnToc() }
                 ReaderMath.BarControl.Bookmark -> {
                     val cb = currentOnBookmark
@@ -4336,7 +4335,9 @@ fun ReaderScreen(
         }
 
         // 键盘入口（内层盒载焦点）：上下栏收起时左右/上下/空格/PgUp/PgDn 翻页，Esc 等效中部点按；
-        // 上下栏打开时方向键与 Tab 在栏按钮间循环空间焦点，Enter/空格激活当前按钮。
+        // 上下栏打开时上下键在返回/进度行/工具栏三行间循环，左右键在行内循环
+        // （进度行整体一个焦点，左右分别触发上一章/下一章），Tab 跨三行按控件顺序循环，
+        // Enter/空格激活当前控件。
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -4354,14 +4355,35 @@ fun ReaderScreen(
                     if (!barsVisible || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val count = barControls.size
                     if (count == 0) return@onPreviewKeyEvent false
-                    fun move(forward: Boolean): Boolean {
-                        barFocusIdx = ReaderMath.stepBarFocus(barFocusIdx, count, forward)
-                        return true
-                    }
                     when (event.key) {
-                        Key.DirectionLeft, Key.DirectionUp -> move(forward = false)
-                        Key.DirectionRight, Key.DirectionDown -> move(forward = true)
-                        Key.Tab -> move(forward = !event.isShiftPressed)
+                        Key.DirectionLeft -> {
+                            if (activeBarControl() == ReaderMath.BarControl.Progress) {
+                                jumpChapter(-1)
+                            } else {
+                                barFocusIdx = ReaderMath.stepBarFocusInRow(barFocusIdx, barControls, forward = false)
+                            }
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            if (activeBarControl() == ReaderMath.BarControl.Progress) {
+                                jumpChapter(1)
+                            } else {
+                                barFocusIdx = ReaderMath.stepBarFocusInRow(barFocusIdx, barControls, forward = true)
+                            }
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            barFocusIdx = ReaderMath.stepBarFocusAcrossRows(barFocusIdx, barControls, down = false)
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            barFocusIdx = ReaderMath.stepBarFocusAcrossRows(barFocusIdx, barControls, down = true)
+                            true
+                        }
+                        Key.Tab -> {
+                            barFocusIdx = ReaderMath.stepBarFocus(barFocusIdx, count, forward = !event.isShiftPressed)
+                            true
+                        }
                         Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
                             val control = activeBarControl()
                             if (control != null) {
@@ -4385,7 +4407,13 @@ fun ReaderScreen(
                     when (action) {
                         ReaderMath.ReaderKeyAction.Prev -> { currentFlipWithAnimation(-1); true }
                         ReaderMath.ReaderKeyAction.Next -> { currentFlipWithAnimation(1); true }
-                        ReaderMath.ReaderKeyAction.MiddleTap -> { onTap(pxWidth / 2f, pxHeight / 2f, pxWidth); true }
+                        ReaderMath.ReaderKeyAction.MiddleTap -> {
+                            // Esc 开栏与书架同口径：立即把焦点落在顶栏最左的活动控件（返回），
+                            // 不等方向键才出现焦点高亮。
+                            if (event.key == Key.Escape && !barsVisible) barFocusIdx = 0
+                            onTap(pxWidth / 2f, pxHeight / 2f, pxWidth)
+                            true
+                        }
                         null -> false
                     }
                 },

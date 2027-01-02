@@ -400,10 +400,13 @@ class ReaderSettingsTest {
 
     @Test
     fun `legacy page animation switch migrates into the flip mode`() {
+        // 桌面默认无动画；缺省键跟着平台预设走。
+        assertEquals("none", ReaderSettings.DEFAULT.pageAnimationMode)
+        assertEquals("none", ReaderSettings.fromJson("""{"fontSize":20}""").pageAnimationMode)
         // 旧档的「翻页动画」总开关只有开/关：关掉 ⇒ 无动画（哪怕当时选的是卷曲）。
         assertEquals("none", ReaderSettings.fromJson("""{"pageAnim":false}""").pageAnimationMode)
         assertEquals("none", ReaderSettings.fromJson("""{"pageAnim":false,"pageAnimationMode":"curl"}""").pageAnimationMode)
-        // 开着 ⇒ 照它存的模式；没存过模式就是默认的滑动。
+        // 开着 ⇒ 照它存的模式；没存过模式时旧开关开 = 当年的滑动模式。
         assertEquals("slide", ReaderSettings.fromJson("""{"pageAnim":true}""").pageAnimationMode)
         assertEquals("curl", ReaderSettings.fromJson("""{"pageAnim":true,"pageAnimationMode":"curl"}""").pageAnimationMode)
         // 新档三个模式原样往返。

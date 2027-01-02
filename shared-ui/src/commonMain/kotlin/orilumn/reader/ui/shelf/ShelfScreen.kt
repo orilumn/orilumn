@@ -1123,20 +1123,9 @@ fun ShelfScreen(
                                     Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
                                         val key = focusedKey
                                         if (activateFocusedKey()) {
-                                            // 回车确认后回到内容焦点（遮罩撤掉）；网格/列表切换、
-                                            // 分类选择与排序切换只调整展示，留在栏焦点继续操作。
-                                            val keepsFocusMode = when (key) {
-                                                ShelfFocusKey.BottomView,
-                                                ShelfFocusKey.TopTagFilter,
-                                                ShelfFocusKey.TopSort -> true
-                                                else -> false
-                                            }
-                                            if (keepsFocusMode) {
-                                                focusMode = true
-                                            } else {
-                                                focusMode = false
-                                                focusedKey = defaultContentKey()
-                                            }
+                                            // 确认栏上控件后保持焦点切换状态：切换界面（导入、导出、
+                                            // 远程书库、编辑等）或调整展示都不撤掉遮罩与栏焦点。
+                                            focusMode = true
                                             true
                                         } else {
                                             false
@@ -1640,20 +1629,18 @@ fun ShelfScreen(
                                             loadCover = host::loadCover,
                                             dragModifier = dragModifier,
                                             onClick = {
+                                                // 焦点选择状态下点按不撤掉该状态：栏上焦点继续留在原处，
+                                                // 进编辑、开书或回到书架后都还能接着用。
+                                                if (!focusMode) focusedKey = ShelfFocusKey.Book(book.id)
                                                 if (editMode) {
-                                                    focusMode = false
-                                                    focusedKey = ShelfFocusKey.Book(book.id)
                                                     selected = if (sel) selected - book.id else selected + book.id
                                                 } else {
-                                                    focusMode = false
-                                                    focusedKey = ShelfFocusKey.Book(book.id)
                                                     // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
                                                     host.openBook(book)
                                                 }
                                             },
                                             onLongClick = {
-                                                focusMode = false
-                                                focusedKey = ShelfFocusKey.Book(book.id)
+                                                if (!focusMode) focusedKey = ShelfFocusKey.Book(book.id)
                                                 selected = selected + book.id
                                             },
                                         )
@@ -1698,20 +1685,18 @@ fun ShelfScreen(
                                             loadCover = host::loadCover,
                                             dragModifier = dragModifier,
                                             onClick = {
+                                                // 焦点选择状态下点按不撤掉该状态：栏上焦点继续留在原处，
+                                                // 进编辑、开书或回到书架后都还能接着用。
+                                                if (!focusMode) focusedKey = ShelfFocusKey.Book(book.id)
                                                 if (editMode) {
-                                                    focusMode = false
-                                                    focusedKey = ShelfFocusKey.Book(book.id)
                                                     selected = if (sel) selected - book.id else selected + book.id
                                                 } else {
-                                                    focusMode = false
-                                                    focusedKey = ShelfFocusKey.Book(book.id)
                                                     // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
                                                     host.openBook(book)
                                                 }
                                             },
                                             onLongClick = {
-                                                focusMode = false
-                                                focusedKey = ShelfFocusKey.Book(book.id)
+                                                if (!focusMode) focusedKey = ShelfFocusKey.Book(book.id)
                                                 selected = selected + book.id
                                             },
                                         )

@@ -343,6 +343,8 @@ fun ReaderScreen(
     var barsVisible by remember { mutableStateOf(false) }
     // 上下栏的键盘空间焦点（null = 未进入栏导航）；栏收起 / 面板打开 / 卡片打开即清空。
     var barFocusIdx by remember { mutableStateOf<Int?>(null) }
+    // 键盘操作栏期间屏蔽静止悬停抢占；鼠标真动即交还。
+    var barKbHold by remember { mutableStateOf(false) }
     // 开面板前的收栏不走滑出动画；标记只在这一帧为真，宿主同步系统栏后立刻清掉，
     // 下次点屏幕中间收栏仍是原来的整体滑出。
     var instantBarsExit by remember { mutableStateOf(false) }
@@ -2402,7 +2404,10 @@ fun ReaderScreen(
     }
     // 栏收起、面板打开或卡片打开时不留栏焦点，下次开栏从首/尾重新进入。
     LaunchedEffect(barsVisible, currentNoteBarOpen, keysEnabled) {
-        if (!barsVisible || currentNoteBarOpen || !keysEnabled) barFocusIdx = null
+        if (!barsVisible || currentNoteBarOpen || !keysEnabled) {
+            barFocusIdx = null
+            barKbHold = false
+        }
     }
 
     // L1 滑动的引用包装（必须在上面几个局部函数声明之后——Kotlin 局部函数不可前向引用）。
@@ -2560,7 +2565,7 @@ fun ReaderScreen(
      * 取消（点卡片外 / 返回键 / Esc）：**什么都不改**。
      *
      * 写了一半的批注、刚选的颜色与线型全部丢掉；编辑态不动原记录；新选区连同选区一起清掉
-     * （卡片都关了就没人再引用这块蓝底）。与 [commitNote] 的分工是硬的：这几条路都不是「保存后退出」，
+     * （卡片都关了就没人再引用这块橙底）。与 [commitNote] 的分工是硬的：这几条路都不是「保存后退出」，
      * 落笔只认操作栏的 `确定`。
      */
     fun cancelNote() {
@@ -2984,7 +2989,7 @@ fun ReaderScreen(
     /**
      * 提交正文修改：纯计算 + 落库 + 单章重排都在宿主里完成；这里只管卡片、提示与选区收尾。
      *
-     * 成功：关卡片、落位到修改起点、**收掉选区**（改已落库，蓝底与手柄不再留在正文上）。
+     * 成功：关卡片、落位到修改起点、**收掉选区**（改已落库，橙底与手柄不再留在正文上）。
      * 失败 / 校验拒绝：**卡片不关、正文不动**，就地提示。
      *
      * [cardOverride] 非空 = 这次提交的正文不是输入区里的字，而是调用方直接给的一段（点纠错候选词：
@@ -3161,7 +3166,7 @@ fun ReaderScreen(
                     textEditRowScope = null
                     textEditTableRange = null
                     textEditRevision++
-                    // 确认即收选区：改后的字已经落库，再留一圈蓝底只会挡住刚改过的正文。
+                    // 确认即收选区：改后的字已经落库，再留一圈橙底只会挡住刚改过的正文。
                     selection.clear()
                     selectionMenuVisible = false
                     // 正文变了，本章标注的渲染坐标要按新修订表重算（落库仍是原书坐标）。
@@ -4317,8 +4322,7 @@ fun ReaderScreen(
         fun activateBarControl(control: ReaderMath.BarControl) {
             when (control) {
                 ReaderMath.BarControl.Back -> currentOnBack()
-                ReaderMath.BarControl.PrevChapter -> jumpChapter(-1)
-                ReaderMath.BarControl.NextChapter -> jumpChapter(1)
+                ReaderMath.BarControl.Progress -> Unit
                 ReaderMath.BarControl.Toc -> collapseBarsThen { currentOnToc() }
                 ReaderMath.BarControl.Bookmark -> {
                     val cb = currentOnBookmark
@@ -4336,12 +4340,15 @@ fun ReaderScreen(
         }
 
         // 键盘入口（内层盒载焦点）：上下栏收起时左右/上下/空格/PgUp/PgDn 翻页，Esc 等效中部点按；
-        // 上下栏打开时方向键与 Tab 在栏按钮间循环空间焦点，Enter/空格激活当前按钮。
+        // 上下栏打开时上下键在返回/进度行/工具栏三行间循环，左右键在行内循环
+        // （进度行整体一个焦点，左右分别触发上一章/下一章），Tab 跨三行按控件顺序循环，
+        // Enter/空格激活当前控件。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .focusRequester(focusRequester)
                 .focusTarget()
+                .clearKbHoldOnMove { barKbHold = false }
                 .onPreviewKeyEvent { event ->
                     // 阅读浮窗优先：Esc 关闭；其余按键也一并吞掉，不让底下翻页/切栏。
                     if (currentReaderPopup != null) {
@@ -4354,17 +4361,44 @@ fun ReaderScreen(
                     if (!barsVisible || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val count = barControls.size
                     if (count == 0) return@onPreviewKeyEvent false
-                    fun move(forward: Boolean): Boolean {
-                        barFocusIdx = ReaderMath.stepBarFocus(barFocusIdx, count, forward)
-                        return true
-                    }
                     when (event.key) {
-                        Key.DirectionLeft, Key.DirectionUp -> move(forward = false)
-                        Key.DirectionRight, Key.DirectionDown -> move(forward = true)
-                        Key.Tab -> move(forward = !event.isShiftPressed)
+                        Key.DirectionLeft -> {
+                            barKbHold = true
+                            if (activeBarControl() == ReaderMath.BarControl.Progress) {
+                                jumpChapter(-1)
+                            } else {
+                                barFocusIdx = ReaderMath.stepBarFocusInRow(barFocusIdx, barControls, forward = false)
+                            }
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            barKbHold = true
+                            if (activeBarControl() == ReaderMath.BarControl.Progress) {
+                                jumpChapter(1)
+                            } else {
+                                barFocusIdx = ReaderMath.stepBarFocusInRow(barFocusIdx, barControls, forward = true)
+                            }
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            barKbHold = true
+                            barFocusIdx = ReaderMath.stepBarFocusAcrossRows(barFocusIdx, barControls, down = false)
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            barKbHold = true
+                            barFocusIdx = ReaderMath.stepBarFocusAcrossRows(barFocusIdx, barControls, down = true)
+                            true
+                        }
+                        Key.Tab -> {
+                            barKbHold = true
+                            barFocusIdx = ReaderMath.stepBarFocus(barFocusIdx, count, forward = !event.isShiftPressed)
+                            true
+                        }
                         Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
                             val control = activeBarControl()
                             if (control != null) {
+                                barKbHold = true
                                 activateBarControl(control)
                                 true
                             } else {
@@ -4385,7 +4419,16 @@ fun ReaderScreen(
                     when (action) {
                         ReaderMath.ReaderKeyAction.Prev -> { currentFlipWithAnimation(-1); true }
                         ReaderMath.ReaderKeyAction.Next -> { currentFlipWithAnimation(1); true }
-                        ReaderMath.ReaderKeyAction.MiddleTap -> { onTap(pxWidth / 2f, pxHeight / 2f, pxWidth); true }
+                        ReaderMath.ReaderKeyAction.MiddleTap -> {
+                            // Esc 开栏与书架同口径：立即把焦点落在顶栏最左的活动控件（返回），
+                            // 不等方向键才出现焦点高亮。
+                            if (event.key == Key.Escape && !barsVisible) {
+                                barFocusIdx = 0
+                                barKbHold = true
+                            }
+                            onTap(pxWidth / 2f, pxHeight / 2f, pxWidth)
+                            true
+                        }
                         null -> false
                     }
                 },
@@ -4444,6 +4487,8 @@ fun ReaderScreen(
                 showReview = settings.showToolbarReview,
                 showNight = settings.showToolbarNight,
                 focusIndex = barFocusIdx,
+                hold = barKbHold,
+                onHoverFocus = { barFocusIdx = it },
                 onTopBarSize = { topBarH = it.height },
                 onBottomBarSize = { botBarH = it.height },
             )
@@ -5458,6 +5503,8 @@ fun ReaderScreen(
                 showReview = settings.showToolbarReview,
                 showNight = settings.showToolbarNight,
                 focusIndex = barFocusIdx,
+                hold = barKbHold,
+                onHoverFocus = { barFocusIdx = it },
                 onTopBarSize = { topBarH = it.height },
                 onBottomBarSize = { botBarH = it.height },
             )

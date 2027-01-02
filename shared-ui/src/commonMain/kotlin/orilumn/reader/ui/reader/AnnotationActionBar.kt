@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,9 +21,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -382,7 +385,7 @@ private fun BarLayout(
  * 点一格即用该格颜色（回调带槽下标）。
  *
  * 「正在用」= 编辑时那条记录的颜色（能对上某一格时），否则是上次用的那一格。
- * 全栏只有这一种选中标记——不再有金边那种第二套画法。
+ * 全栏只有这一种选中标记——不再有橙边那种第二套画法。
  */
 @Composable
 private fun ColorSlots(
@@ -395,15 +398,15 @@ private fun ColorSlots(
         .takeIf { it >= 0 } ?: defaultSlot
     // 色槽不要点按水波纹：默认那层是方形、还会在圆外闪一下灰块。
     // 选中与否已经由双圈说清楚了，点下去不必再补一个动效。
-    val noRipple = remember { MutableInteractionSource() }
     Row(verticalAlignment = Alignment.CenterVertically) {
         colors.forEachIndexed { index, argb ->
             if (index > 0) Spacer(Modifier.width(COLOR_SLOT_GAP))
             Box(
                 modifier = Modifier
                     .size(COLOR_SLOT_BOX)
+                    .systemHover(active = false, shape = CircleShape)
                     .inUseRing(argb, inUse = index == inUseSlot)
-                    .clickable(interactionSource = noRipple, indication = null) { onPick(index) },
+                    .plainClickable { onPick(index) },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -421,7 +424,7 @@ private fun ColorSlots(
  * 正在用的那一格：颜色圆外先一圈互补色、再一圈灰色半透明。
  *
  * 色槽本身常常很浅（高亮默认约 20% 透明度），单描一道边在浅色卡片上看不出来；互补色圈跟这格
- * 自己的颜色形成强对比，灰圈再把两圈与卡片底色隔开。不用金边，免得同一件事出现两种画法。
+ * 自己的颜色形成强对比，灰圈再把两圈与卡片底色隔开。不用橙边，免得同一件事出现两种画法。
  */
 private fun Modifier.inUseRing(argb: Int, inUse: Boolean): Modifier = drawBehind {
     if (!inUse) return@drawBehind
@@ -462,7 +465,7 @@ private val SlotOuterRing = Color(0xFF9A9A9A).copy(alpha = 0.45f)
 
 /**
  * 划线线型行：只画线、不写字（实线 / 波浪 / 虚线），线色 = 当前划线色。
- * 选中的那条垫一层 [Palette.rowActive]：点它只是**选中**，落笔还要点色槽或 `确定`（D-28）。
+ * 选中的那条垫一层浅强调色底：点它只是**选中**，落笔还要点色槽或 `确定`（D-28）。
  */
 @Composable
 private fun LineStyleRow(
@@ -476,14 +479,13 @@ private fun LineStyleRow(
         AnnotationLineStyle.entries.forEachIndexed { index, style ->
             if (index > 0) Spacer(Modifier.width(6.dp))
             val selected = style == current
+            val shape = RoundedCornerShape(8.dp)
             Box(
                 modifier = Modifier
                     .size(width = 40.dp, height = 26.dp)
-                    .background(
-                        if (selected) palette.rowActive else Color.Transparent,
-                        RoundedCornerShape(8.dp),
-                    )
-                    .clickable { onPick(style) }
+                    .background(if (selected) actionActiveBg(palette) else Color.Transparent, shape)
+                    .systemHover(active = false, shape = shape)
+                    .plainClickable { onPick(style) }
                     .drawBehind { drawLineStyleGlyph(style, color) },
             )
         }
@@ -553,13 +555,19 @@ private fun CorrectionRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .widthIn(max = CORRECTION_LABEL_MAX_WIDTH)
-                        .clickable { onPick(word.value) }
+                        .clip(RoundedCornerShape(6.dp))
+                        .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+                        .plainClickable { onPick(word.value) }
                         .padding(horizontal = CORRECTION_LABEL_PADDING, vertical = 7.dp),
                 )
             }
         }
     }
 }
+
+/** 标注操作栏当前项 / 选中线型的底色：浅强调色蒙层，比整块系统高亮底更轻。 */
+private fun actionActiveBg(palette: Palette): Color =
+    palette.focusAccent.copy(alpha = 0.18f)
 
 /** 单条候选词的显示宽度上限（超长候选只影响显示，提交的仍是完整文字）。 */
 private val CORRECTION_LABEL_MAX_WIDTH = 220.dp
@@ -662,15 +670,20 @@ private fun MenuAction(
     // 虚掉的项仍是操作栏的一部分：点它**吞掉**本次点按，只显「不可用」，
     // 不能漏到下面去关卡片或翻页（点了没反应 ≠ 卡片自己消失）。
     val eatenInteraction = remember { MutableInteractionSource() }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier
-            .background(
-                if (active) palette.rowActive else Color.Transparent,
-                RoundedCornerShape(8.dp),
-            )
+            .background(if (active) actionActiveBg(palette) else Color.Transparent, shape)
+            .systemHover(active = false, shape = shape, enabled = enabled, pressed = pressed && enabled)
             .then(
                 if (enabled) {
-                    Modifier.clickable(onClick = onClick)
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = onClick,
+                    )
                 } else {
                     Modifier.clickable(interactionSource = eatenInteraction, indication = null) {}
                 },

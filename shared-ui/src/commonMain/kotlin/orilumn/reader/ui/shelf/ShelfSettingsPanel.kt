@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
@@ -54,13 +55,18 @@ import orilumn.reader.ui.panel.SetRow
 import orilumn.reader.ui.panel.SetSwitch
 import orilumn.reader.ui.panel.ThemeOpt
 import orilumn.reader.ui.reader.Palette
-import orilumn.reader.ui.reader.PanelGold
+import orilumn.reader.ui.reader.PanelAccent
 import orilumn.reader.ui.reader.PanelNav
 import orilumn.reader.ui.reader.UiSliderRow
 import orilumn.reader.ui.reader.clearKbHoldOnMove
 import orilumn.reader.ui.reader.ensureListVisible
+import orilumn.reader.ui.reader.panelFocus
+import orilumn.reader.ui.reader.panelHover
 import orilumn.reader.ui.reader.panelKeyEvents
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.reader.readerPanelPalette
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.appPalette
 import kotlinx.coroutines.launch
@@ -73,6 +79,17 @@ private val themeOptions = listOf(
 
 /** 设置抽屉里的四页：主页、外观模式、网络服务、书籍导出子页。 */
 private enum class SettingsPage { Main, Theme, Network, Export }
+
+/**
+ * 网络服务页焦点项：两行开关 + 端口行里左右并排的两个控件（端口输入框、随机按钮）。
+ * 上下键在行间移动，左右键在端口行内切换这两个控件；运行中时访问地址与「打开应用设置」
+ * 也纳入上下导航（各自是一个辅助焦点项）。
+ */
+private const val NetRunning = 0
+private const val NetAutoStart = 1
+private const val NetPort = 2
+private const val NetRandom = 3
+private const val NetRowCount = 3
 
 /**
  * 书架设置面板（用户层·共享 UI）：直接复用阅读设置的抽屉外壳、头部与行组件，
@@ -117,9 +134,15 @@ fun ShelfSettingsPanel(
     }
 
     var page by remember { mutableStateOf(SettingsPage.Main) }
+    // 从子页退回主页面时把焦点还给进入子页的那一行（默认首行）。
+    var mainReturnIndex by remember { mutableStateOf(0) }
     val subpage = page != SettingsPage.Main
     val listState = remember(page) { LazyListState() }
-    val nav = remember(page) { PanelNav().apply { activeIdx = 0 } }
+    // 键盘持有态跨子页保留：切页重建 PanelNav 但共用 kbHold，静止悬停不能抢占新页焦点。
+    val kbHoldState = remember { mutableStateOf(false) }
+    val nav = remember(page) {
+        PanelNav(kbHoldState).apply { activeIdx = if (page == SettingsPage.Main) mainReturnIndex else 0 }
+    }
     val scope = rememberCoroutineScope()
     val drawerFr = remember { FocusRequester() }
     val portFr = remember { FocusRequester() }
@@ -149,11 +172,31 @@ fun ShelfSettingsPanel(
             }
         }
     }
+    fun randomPort() {
+        val host = networkServiceHost ?: return
+        portText = host.randomPort().toString()
+        portError = null
+    }
 
     LaunchedEffect(visible) {
         if (!visible) {
             page = SettingsPage.Main
+            kbHoldState.value = false
         } else {
+            // 新开抽屉先由键盘焦点态持有，静止鼠标不得借挂载/重排抢走高亮，指针真动才交还。
+            kbHoldState.value = true
+            drawerFr.requestFocus()
+        }
+    }
+    LaunchedEffect(page) {
+        if (visible) drawerFr.requestFocus()
+        if (page == SettingsPage.Main && mainReturnIndex > 0) {
+            scope.ensureListVisible(listState, mainReturnIndex, 0)
+        }
+    }
+    // 焦点从端口输入框移走（箭头/悬停切到别的控件）时把键盘焦点还给抽屉并提交端口。
+    LaunchedEffect(page, nav.activeIdx, portFocused) {
+        if (page == SettingsPage.Network && portFocused && nav.activeIdx != NetPort) {
             drawerFr.requestFocus()
         }
     }
@@ -161,15 +204,54 @@ fun ShelfSettingsPanel(
     val exportEnabledCount = listOf(
         exportBookSettings, exportNotes, exportBookmarks, exportRevisions,
     ).count { it }
+    // 网络页额外可导航项：访问地址（运行中才有链接）与「打开应用设置」（宿主支持时）。
+    val netAddressIndex = if (networkState?.running == true && !networkState.address.isNullOrBlank()) 4 else null
+    val netOpenSettingsIndex = if (networkServiceHost?.showsBackgroundSettings == true) 5 else null
     val rowCount = when (page) {
         // Main 页可导航行：外观模式、封面尺寸、书籍导出入口，有网络服务宿主再加一行入口。
         SettingsPage.Main -> if (networkServiceHost != null) 4 else 3
         SettingsPage.Theme -> themeOptions.size
-        SettingsPage.Network -> 4
-        SettingsPage.Export -> 4
+        SettingsPage.Network -> NetRandom + 1
+        SettingsPage.Export -> 5
+    }
+    fun netLogicalRows(): List<Int> = buildList {
+        add(NetRunning)
+        add(NetAutoStart)
+        if (portEnabled) add(NetPort)
+        netAddressIndex?.let(::add)
+        netOpenSettingsIndex?.let(::add)
+    }
+    /** 网络页导航下标 → LazyColumn item 下标（端口/随机同一 item，提示行条件占一项）。 */
+    fun netScrollPos(index: Int): Int = when {
+        index <= 1 -> index
+        index <= NetRandom -> 2
+        index == netAddressIndex -> 3
+        else -> if ((portError ?: networkState?.error) != null) 5 else 4
+    }
+    // 端口行禁用（地址链接常随运行态消失）时把焦点从已失效导航项挪回仍有效的行。
+    LaunchedEffect(page, portEnabled, networkState?.running, networkState?.address, networkServiceHost?.showsBackgroundSettings) {
+        if (page != SettingsPage.Network) return@LaunchedEffect
+        val rows = netLogicalRows()
+        if (rows.isEmpty()) return@LaunchedEffect
+        val a = nav.activeIdx
+        if (a == null || a !in rows) nav.activeIdx = rows.first()
     }
     fun move(dir: Int) {
-        nav.move(dir, count = rowCount, isValid = { true }) { idx ->
+        if (page == SettingsPage.Network) {
+            // 端口行（端口输入框与随机按钮并排）算一行：上下键只换行；禁用时整行跳过。
+            // 行内左右切换走 stepToggle。
+            val rows = netLogicalRows()
+            if (rows.isEmpty()) return
+            val a = nav.activeIdx ?: rows.first()
+            val cur = rows.indexOfFirst { it == a || (it == NetPort && a == NetRandom) }
+            val pos = if (cur >= 0) cur else 0
+            val nextPos = ((pos + dir) % rows.size + rows.size) % rows.size
+            val next = rows[nextPos]
+            nav.land(next)
+            scope.ensureListVisible(listState, netScrollPos(next), dir)
+            return
+        }
+        nav.move(dir, count = rowCount, isValid = { true }, wrap = true) { idx ->
             scope.ensureListVisible(listState, idx, dir)
         }
     }
@@ -178,40 +260,49 @@ fun ShelfSettingsPanel(
     fun toggleBookSettings() = onExportBookSettingsChange(!exportBookSettings)
     fun toggleBookmarks() = onExportBookmarksChange(!exportBookmarks)
     fun toggleRevisions() = onExportRevisionsChange(!exportRevisions)
+    fun toggleRevisionsIntoText() = onExportRevisionsIntoTextChange(!exportRevisionsIntoText)
     fun toggleRunning() = networkServiceHost?.setRunning(!(networkState?.running ?: false))
     fun toggleAutoStart() = networkServiceHost?.setAutoStart(!(networkState?.autoStart ?: false))
+    val openAddress: (() -> Unit)? = networkState?.address
+        ?.takeIf { networkState.running }
+        ?.let { address -> { networkServiceHost?.openInBrowser("http://$address") } }
     fun onEnter() {
+        when (nav.auxKey) {
+            "back" -> { if (subpage) page = SettingsPage.Main; return }
+            "close" -> { onDismiss(); return }
+        }
         val idx = nav.activeIdx ?: 0
         when (page) {
             SettingsPage.Main -> when (idx) {
-                0 -> page = SettingsPage.Theme
-                2 -> page = SettingsPage.Export
-                3 -> if (networkServiceHost != null) page = SettingsPage.Network
+                0 -> { mainReturnIndex = 0; page = SettingsPage.Theme }
+                2 -> { mainReturnIndex = 2; page = SettingsPage.Export }
+                3 -> if (networkServiceHost != null) {
+                    mainReturnIndex = 3
+                    page = SettingsPage.Network
+                }
             }
             SettingsPage.Theme -> pick(idx)
             SettingsPage.Network -> when (idx) {
-                0 -> toggleRunning()
-                1 -> toggleAutoStart()
-                2 -> if (portEnabled) portFr.requestFocus()
+                NetRunning -> toggleRunning()
+                NetAutoStart -> toggleAutoStart()
+                NetPort -> if (portEnabled) portFr.requestFocus()
+                NetRandom -> if (portEnabled) randomPort()
+                else -> when {
+                    idx == netAddressIndex -> openAddress?.invoke()
+                    idx == netOpenSettingsIndex -> networkServiceHost?.openBackgroundSettings()
+                }
             }
             SettingsPage.Export -> when (idx) {
                 0 -> toggleBookSettings()
                 1 -> toggleNotes()
                 2 -> toggleBookmarks()
                 3 -> toggleRevisions()
+                4 -> toggleRevisionsIntoText()
             }
         }
     }
     fun onEscape() {
         if (subpage) page = SettingsPage.Main else onDismiss()
-    }
-    fun stepTheme(dir: Int) {
-        if (page != SettingsPage.Theme) return
-        val next = (nav.activeIdx ?: 0) + dir
-        if (next !in themeOptions.indices) return
-        nav.land(next)
-        scope.ensureListVisible(listState, next, dir)
-        pick(next)
     }
     fun stepCover(dir: Int) {
         if (page != SettingsPage.Main || nav.activeIdx != 1) return
@@ -223,8 +314,10 @@ fun ShelfSettingsPanel(
     fun stepToggle(dir: Int) {
         if (page == SettingsPage.Network) {
             when (nav.activeIdx) {
-                0 -> if (dir != 0) toggleRunning()
-                1 -> if (dir != 0) toggleAutoStart()
+                NetRunning -> if (dir != 0) toggleRunning()
+                NetAutoStart -> if (dir != 0) toggleAutoStart()
+                NetPort -> if (dir != 0 && portEnabled) nav.land(NetRandom)
+                NetRandom -> if (dir != 0 && portEnabled) nav.land(NetPort)
             }
         } else if (page == SettingsPage.Export && dir != 0) {
             when (nav.activeIdx) {
@@ -232,6 +325,7 @@ fun ShelfSettingsPanel(
                 1 -> toggleNotes()
                 2 -> toggleBookmarks()
                 3 -> toggleRevisions()
+                4 -> toggleRevisionsIntoText()
             }
         }
     }
@@ -249,27 +343,30 @@ fun ShelfSettingsPanel(
         drawerModifier = Modifier
             .focusRequester(drawerFr)
             .focusTarget()
+            .clearKbHoldOnMove { nav.releaseHold() }
             .panelKeyEvents(
                 onUp = { move(-1) },
                 onDown = { move(1) },
                 onEnter = ::onEnter,
+                onSpace = ::onEnter,
                 onEscape = ::onEscape,
                 onLeft = {
-                    when (page) {
+                    if (nav.auxKey == null) when (page) {
                         SettingsPage.Main -> stepCover(-1)
-                        SettingsPage.Theme -> stepTheme(-1)
                         SettingsPage.Network -> stepToggle(-1)
                         SettingsPage.Export -> stepToggle(-1)
+                        else -> Unit
                     }
                 },
                 onRight = {
-                    when (page) {
+                    if (nav.auxKey == null) when (page) {
                         SettingsPage.Main -> stepCover(1)
-                        SettingsPage.Theme -> stepTheme(1)
                         SettingsPage.Network -> stepToggle(1)
                         SettingsPage.Export -> stepToggle(1)
+                        else -> Unit
                     }
                 },
+                onKeyHandled = { nav.kbHold = true },
             ),
         header = {
             PanelHeader(
@@ -284,9 +381,11 @@ fun ShelfSettingsPanel(
                 onBack = if (subpage) {
                     { page = SettingsPage.Main }
                 } else null,
+                nav = nav,
             )
         },
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().clearKbHoldOnMove { nav.releaseHold() },
@@ -297,7 +396,7 @@ fun ShelfSettingsPanel(
                         SetRow(
                             label = "外观模式",
                             value = currentLabel,
-                            onTap = { page = SettingsPage.Theme },
+                            onTap = { mainReturnIndex = 0; page = SettingsPage.Theme },
                             p = p,
                             nav = nav,
                             index = 0,
@@ -323,7 +422,7 @@ fun ShelfSettingsPanel(
                         SetRow(
                             label = "书籍导出",
                             value = if (exportEnabledCount == 4) "全部开启" else "$exportEnabledCount/4 项",
-                            onTap = { page = SettingsPage.Export },
+                            onTap = { mainReturnIndex = 2; page = SettingsPage.Export },
                             p = p,
                             nav = nav,
                             index = 2,
@@ -338,7 +437,7 @@ fun ShelfSettingsPanel(
                                     networkState?.starting == true -> "启动中"
                                     else -> "已停止"
                                 },
-                                onTap = { page = SettingsPage.Network },
+                                onTap = { mainReturnIndex = 3; page = SettingsPage.Network },
                                 p = p,
                                 nav = nav,
                                 index = 3,
@@ -450,30 +549,25 @@ fun ShelfSettingsPanel(
                             onFocusChange = { focused ->
                                 val was = portFocused
                                 portFocused = focused
+                                if (focused) nav.land(NetPort)
                                 if (was && !focused) commitPort()
                             },
                             focusRequester = portFr,
-                            onRandom = {
-                                val host = networkServiceHost ?: return@PortRow
-                                portText = host.randomPort().toString()
-                                portError = null
-                            },
+                            onRandom = { randomPort() },
                             p = p,
                             nav = nav,
-                            index = 2,
+                            portIndex = NetPort,
+                            randomIndex = NetRandom,
                         )
                     }
                     item {
                         AddressRow(
                             address = networkState?.address,
                             running = running,
-                            onOpen = {
-                                val address = networkState?.address ?: return@AddressRow
-                                networkServiceHost?.openInBrowser("http://$address")
-                            },
+                            onOpen = openAddress ?: {},
                             p = p,
                             nav = nav,
-                            index = 3,
+                            index = netAddressIndex,
                         )
                     }
                     val hint = portError ?: networkState?.error
@@ -500,11 +594,16 @@ fun ShelfSettingsPanel(
                                 val host = networkServiceHost
                                 if (host != null && host.showsBackgroundSettings) {
                                     Spacer(Modifier.height(10.dp))
+                                    val buttonShape = RoundedCornerShape(6.dp)
+                                    val openIdx = netOpenSettingsIndex
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.CenterHorizontally)
-                                            .border(1.dp, p.borderSoft, RoundedCornerShape(6.dp))
-                                            .clickable { host.openBackgroundSettings() }
+                                            .panelFocus(openIdx != null && nav.isRowActive(openIdx), buttonShape)
+                                            .then(if (openIdx != null) Modifier.panelHover(nav, openIdx) else Modifier)
+                                            .border(1.dp, p.borderSoft, buttonShape)
+                                            .focusProperties { canFocus = false }
+                                            .plainClickable { host.openBackgroundSettings() }
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                     ) {
                                         Text("打开应用设置", color = p.text, fontSize = 13.sp)
@@ -517,10 +616,16 @@ fun ShelfSettingsPanel(
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+        OverlayScrollbar(
+            listState = listState,
+            color = p.text.copy(alpha = 0.30f),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+        )
+        }
     }
 }
 
-/** 端口行：与 SetRow 同一行高与分隔线，右侧是输入框和“随机”。 */
+/** 端口行：与 SetRow 同一行高与分隔线，右侧的输入框与“随机”按钮是两个独立控件。 */
 @Composable
 private fun PortRow(
     portText: String,
@@ -532,14 +637,19 @@ private fun PortRow(
     onRandom: () -> Unit,
     p: Palette,
     nav: PanelNav,
-    index: Int,
+    portIndex: Int,
+    randomIndex: Int,
 ) {
+    val app = appPalette()
+    val shape = RoundedCornerShape(6.dp)
+    val baseBorder = if (enabled) p.borderSoft else p.borderSoft.copy(alpha = 0.4f)
+    val portActive = enabled && nav.isRowActive(portIndex)
+    val randomActive = enabled && nav.isRowActive(randomIndex)
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -549,15 +659,14 @@ private fun PortRow(
             Box(
                 modifier = Modifier
                     .width(96.dp)
+                    .clip(shape)
                     .background(
                         if (enabled) p.cardBg else p.cardBg.copy(alpha = 0.4f),
-                        RoundedCornerShape(6.dp),
+                        shape,
                     )
-                    .border(
-                        1.dp,
-                        if (enabled) p.borderSoft else p.borderSoft.copy(alpha = 0.4f),
-                        RoundedCornerShape(6.dp),
-                    )
+                    .panelFocus(portActive, shape)
+                    .border(1.dp, baseBorder, shape)
+                    .then(if (enabled) Modifier.panelHover(nav, portIndex) else Modifier)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -585,12 +694,11 @@ private fun PortRow(
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .border(
-                        1.dp,
-                        if (enabled) p.borderSoft else p.borderSoft.copy(alpha = 0.4f),
-                        RoundedCornerShape(6.dp),
-                    )
-                    .clickable(enabled = enabled, onClick = onRandom)
+                    .clip(shape)
+                    .panelFocus(randomActive, shape)
+                    .border(1.dp, baseBorder, shape)
+                    .then(if (enabled) Modifier.panelHover(nav, randomIndex) else Modifier)
+                    .plainClickable(enabled = enabled, onClick = onRandom)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
             ) {
                 Text(
@@ -604,7 +712,7 @@ private fun PortRow(
     }
 }
 
-/** 访问地址行：运行中显示可点击的链接，点击用系统浏览器打开。 */
+/** 访问地址行：只展示当前访问地址，鼠标可点链接；不是可导航控件。 */
 @Composable
 private fun AddressRow(
     address: String?,
@@ -612,7 +720,7 @@ private fun AddressRow(
     onOpen: () -> Unit,
     p: Palette,
     nav: PanelNav,
-    index: Int,
+    index: Int?,
 ) {
     val link = address?.takeIf { running }
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -620,14 +728,13 @@ private fun AddressRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("访问地址", color = p.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
             Text(
                 text = if (link != null) "http://$link" else "服务未启动",
-                color = if (link != null) PanelGold else p.muted2,
+                color = if (link != null) PanelAccent else p.muted2,
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -635,10 +742,13 @@ private fun AddressRow(
                 modifier = Modifier
                     .widthIn(max = 220.dp)
                     .then(
-                        if (link != null) {
+                        if (link != null && index != null) {
                             Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable(onClick = onOpen)
+                                .panelFocus(nav.isRowActive(index), RoundedCornerShape(4.dp))
+                                .panelHover(nav, index)
+                                .focusProperties { canFocus = false }
+                                .plainClickable(onClick = onOpen)
                                 .padding(horizontal = 6.dp, vertical = 4.dp)
                         } else {
                             Modifier

@@ -6,9 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,10 +55,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.font.FontEntry
 import orilumn.reader.data.font.SubfamilyMetric
 import orilumn.reader.data.font.cssWeight
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlin.math.exp
@@ -239,7 +239,7 @@ fun FontLibraryPanel(
     // 按钮区（导入行/独立开关）固定在列表上方，不进滚动区：翻页/滚动只走字体行。
     // LazyColumn 只装字体行；懒索引 = 行号 - fixedCount，两处换算（本文件跟随效应 +
     // 调用方 listPosOf）各自加减，键盘 activeIdx 仍用行号。
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(modifier = modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
         rows.take(fixedCount).forEachIndexed { i, row ->
             when (row) {
                 // 首行开关（书架同口径：标当前态——列出中标"显示"，未列出标"隐藏"）。
@@ -263,15 +263,16 @@ fun FontLibraryPanel(
         if (scanProgress != null && scanProgress.total > 0) {
             FontScanProgressBar(scanProgress, p)
         }
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
-            items(rows.size - fixedCount) { i ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
+                items(rows.size - fixedCount) { i ->
                 val rowIndex = i + fixedCount
                 when (val row = rows[rowIndex]) {
                         is FontPanelRow.Toggle -> Unit
                         is FontPanelRow.Import -> Unit
                         is FontPanelRow.FollowOriginal ->
                             // 跟随项（用户层）：当作一个字体行——与 Entry 同规格（名字行 + 副标题 +
-                            // 选中金点），稳坐导入区之下；不是字体，无左滑。
+                            // 选中系统高亮点），稳坐导入区之下；不是字体，无左滑。
                             FontManageRow(followLabel, null, row.selected, null, null, nav, rowIndex, p,
                                 subtitle = followSubtitle, swipeEnabled = false, sourceLabel = null,
                                 onTap = { openKey = null; onSelect("") }, openKey = openKey,
@@ -328,6 +329,12 @@ fun FontLibraryPanel(
                     }
                 }
             }
+            }
+            OverlayScrollbar(
+                listState = listState,
+                color = p.text.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
         }
     }
 }
@@ -349,7 +356,7 @@ private fun FontScanProgressBar(progress: FontScanProgress, p: Palette) {
         )
         Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().height(2.dp).background(p.borderSoft)) {
-            Box(Modifier.fillMaxWidth(frac).height(2.dp).background(PanelGold))
+            Box(Modifier.fillMaxWidth(frac).height(2.dp).background(PanelAccent))
         }
     }
 }
@@ -371,8 +378,8 @@ internal fun chineseFirstComparator(cmp: Comparator<String>): Comparator<String>
  * 斜体面不进列表（渲染按数值就近选面、斜体自然匹配，另见
  * `SkParagraphFactory.anchoredWeight`；斜体只在字体列表副标题出现）；点即提交
  * （族写入槽位 + 锚点落库）并停留本页，‹/Esc 返回字体列表。行复用无左滑 [FontManageRow]
- * （名字行 + 选中金点）；键盘键由调用方按同一顺序配（首档即键 0）。
- * 选中金色仅由调用方按"该族是否为本槽位当前字体"决定（非当前族传 null，即只留高亮）。
+ * （名字行 + 选中系统高亮点）；键盘键由调用方按同一顺序配（首档即键 0）。
+ * 选中系统强调色仅由调用方按"该族是否为本槽位当前字体"决定（非当前族传 null，即只留高亮）。
  */
 @Composable
 internal fun WeightPickerPage(
@@ -385,7 +392,7 @@ internal fun WeightPickerPage(
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
             items(options.size) { i ->
                 val (w, name) = options[i]
@@ -398,6 +405,12 @@ internal fun WeightPickerPage(
                 )
             }
         }
+        OverlayScrollbar(
+            listState = listState,
+            itemCount = options.size,
+            color = p.text.copy(alpha = 0.30f),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+        )
     }
 }
 
@@ -529,7 +542,7 @@ fun subtitleGapPx(nameHeightPx: Int, minPx: Float, maxPx: Float): Float =
     (nameHeightPx * 0.08f).coerceIn(minPx, maxPx)
 
 /**
- * 管理行：真字形族名 + 副标题 + 选中金点 + iOS 式左滑（物理与手感见 [SwipeRevealRow]）：
+ * 管理行：真字形族名 + 副标题 + 选中系统高亮点 + iOS 式左滑（物理与手感见 [SwipeRevealRow]）：
  * 文本与按钮一起滑，左滑至多露出按钮宽（橡皮筋超限），松手按方向惯性吸附开/合；
  * 同时只展开一行（[openKey] 仲裁，切换即弹簧收回）。
  * 点行 = 选择（隐藏组点行 = 取消隐藏）；鼠标拖拽同式。
@@ -563,7 +576,7 @@ private fun FontManageRow(
         openKey = openKey,
         onOpenChange = onOpenChange,
         modifier = Modifier
-            .background(if (nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(nav.isRowActive(index))
             .panelHover(nav, index),
         action = if (swipeEnabled) actionLabel?.let { label ->
             tone?.let {
@@ -579,7 +592,6 @@ private fun FontManageRow(
                 // 点过的行若留着焦点，回车会被行当"再点一次"吃掉，抽屉导航就再也收不到回车。
                 .focusProperties { canFocus = false }
                 .clickable(onClick = onTap, interactionSource = clickSrc, indication = null)
-                .kbRing()
                 .padding(horizontal = 16.dp)
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -603,7 +615,7 @@ private fun FontManageRow(
                     // 常规行 2dp 贴紧，高字形行最多 5dp，名/重聚拢成一体。
                     var nameH by remember { mutableIntStateOf(0) }
                     Box(modifier = Modifier.fillMaxWidth().onSizeChanged { nameH = it.height }) {
-                        FontPreviewText(entry, if (selected) PanelGold else p.text, 15.sp, Modifier.fillMaxWidth())
+                        FontPreviewText(entry, if (selected) p.focusAccent else p.text, 15.sp, Modifier.fillMaxWidth())
                     }
                     if (subtitle != null) {
                         val density = LocalDensity.current
@@ -613,7 +625,7 @@ private fun FontManageRow(
                         Text(subtitle, color = p.muted, fontSize = 12.sp, lineHeight = 16.sp)
                     }
                 } else {
-                    Text(family, color = if (selected) PanelGold else p.text, fontSize = 15.sp,
+                    Text(family, color = if (selected) p.focusAccent else p.text, fontSize = 15.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                     // 无字形条目（如跟随项）同样走副标题行，与 Entry 行同规格；
                     // 间隙取 2dp（与字形行 subtitleGapPx 下限一致）。
@@ -623,7 +635,7 @@ private fun FontManageRow(
                     }
                 }
             }
-            if (selected) Text("●", color = PanelGold, fontSize = 12.sp,
+            if (selected) Text("●", color = p.focusAccent, fontSize = 12.sp,
                 modifier = Modifier.padding(start = 8.dp))
         }
     }
@@ -632,7 +644,7 @@ private fun FontManageRow(
 /**
  * 导入区：沿旧 `FontManagerPanel` 样式——图标上、文字下两个按钮（本地导入 +
  * 显示/隐藏开关），按下衬底高亮；下方 16dp 内缩分隔线。能力位关闭时只留开关；
- * 键盘 active 高亮走行级 rowActive（与其他行同源），悬停认领同 [panelHover]。
+ * 键盘 active 高亮走行级统一焦点画法（与其他行同源），悬停认领同 [panelHover]。
  */
 @Composable
 private fun FontImportPair(
@@ -654,8 +666,16 @@ private fun FontImportPair(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (showLocal) FontImportAction(AppIcons.Add, "本地导入", p, onClick = onLocal, focused = focusedKey == "local")
-            FontImportAction(EyeIcon, if (hiddenShown) "显示" else "隐藏", p, onClick = onToggleHidden, focused = focusedKey == "toggle")
+            if (showLocal) {
+                FontImportAction(
+                    AppIcons.Add, "本地导入", p, onClick = onLocal, focused = focusedKey == "local",
+                    hold = nav.kbHold, onHover = { nav.hoverAux("local") },
+                )
+            }
+            FontImportAction(
+                EyeIcon, if (hiddenShown) "显示" else "隐藏", p, onClick = onToggleHidden, focused = focusedKey == "toggle",
+                hold = nav.kbHold, onHover = { nav.hoverAux("toggle") },
+            )
         }
         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(p.borderSoft))
     }
@@ -678,20 +698,34 @@ private val EyeIcon: ImageVector = ImageVector.Builder(
 ).build()
 
 @Composable
-private fun FontImportAction(icon: ImageVector, label: String, p: Palette, onClick: () -> Unit, focused: Boolean = false) {
+private fun FontImportAction(
+    icon: ImageVector,
+    label: String,
+    p: Palette,
+    onClick: () -> Unit,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val hovered by interaction.collectIsHoveredAsState()
+    val active = focused
+    val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            // 高亮只到按钮：悬停/Tab 聚焦亮本钮，不整行背底。
-            .background(if (focused || hovered) p.rowActive else if (pressed) Color(0x12000000) else Color.Transparent)
-            .hoverable(interaction)
+            // 高亮只到按钮：悬停与 Tab 聚焦共用同一焦点态（auxKey），不整行背底。
+            .panelFocus(active, shape)
+            .then(
+                if (pressed && !(active && LocalPanelFocusVisible.current)) {
+                    Modifier.background(Color(0x12000000), shape)
+                } else {
+                    Modifier
+                },
+            )
+            .focusHover(hold = hold, onHover = onHover)
             // 按钮不抢焦点（同管理行：回车留给抽屉导航，不被按钮当"再点一次"吃掉）。
             .focusProperties { canFocus = false }
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .kbRing()
             .padding(horizontal = 20.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -704,7 +738,7 @@ private fun FontImportAction(icon: ImageVector, label: String, p: Palette, onCli
 }
 
 /**
- * 首行开关：整行点按，键鼠共用同一回调；键盘 active 高亮走行级 rowActive（与其他行同源）。
+ * 首行开关：整行点按，键鼠共用同一回调；键盘 active 高亮走行级统一焦点画法（与其他行同源）。
  */
 @Composable
 private fun FontToggleRow(
@@ -719,12 +753,11 @@ private fun FontToggleRow(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (focused || nav.activeIdx == index) p.rowActive else Color.Transparent)
+            .panelFocus(focused || nav.isRowActive(index))
             .panelHover(nav, index)
             // 开关不抢焦点（同管理行：焦点永远留在抽屉容器，回车才到得了导航）。
             .focusProperties { canFocus = false }
             .clickable(onClick = onTap, interactionSource = remember { MutableInteractionSource() }, indication = null)
-            .kbRing()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {

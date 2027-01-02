@@ -31,9 +31,11 @@ fun Modifier.panelKeyEvents(
     onHome: () -> Unit = {},
     onEnd: () -> Unit = {},
     onSpace: (() -> Unit)? = null,
+    /** 任一按键被面板接管时回调（面板借此置 kbHold，屏蔽静止悬停抢占）。 */
+    onKeyHandled: () -> Unit = {},
 ): Modifier = this.onPreviewKeyEvent { event ->
     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-    when (event.key) {
+    val handled = when (event.key) {
         Key.Escape -> { onEscape(); true }
         Key.DirectionUp -> { onUp(); true }
         Key.DirectionDown -> { onDown(); true }
@@ -48,4 +50,6 @@ fun Modifier.panelKeyEvents(
         Key.MoveEnd -> { onEnd(); true }
         else -> false
     }
+    if (handled) onKeyHandled()
+    handled
 }

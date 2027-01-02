@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -38,7 +40,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,15 +50,25 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +99,7 @@ import orilumn.reader.data.opds.acquisitionLinks
 import orilumn.reader.data.opds.authorText
 import orilumn.reader.data.opds.availableFormats
 import orilumn.reader.data.opds.buildSearchUrl
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.data.opds.coverHref
 import orilumn.reader.data.opds.epubAcquisition
 import orilumn.reader.data.opds.nextHref
@@ -102,11 +114,21 @@ import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.imageBitmapOf
+import orilumn.reader.ui.panel.ConfirmAlertDialog
+import orilumn.reader.ui.panel.DialogTextButton
+import orilumn.reader.ui.panel.rememberDialogKeys
+import orilumn.reader.ui.LocalPanelFocusVisible
+import orilumn.reader.ui.reader.panelFocus
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.plainCombinedClickable
+import orilumn.reader.ui.reader.systemHover
+import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.sampledImageBitmapOf
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.SelectedScrim
-import orilumn.reader.ui.theme.SelectionGold
+import orilumn.reader.ui.theme.SelectionOrange
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.selectionFrame
 
@@ -128,6 +150,18 @@ private sealed interface OpdsUiState {
     data object Loading : OpdsUiState
     data class Loaded(val feed: OpdsFeed, val finalUrl: String) : OpdsUiState
     data class Failed(val message: String) : OpdsUiState
+}
+
+/** 自适应网格在当前可用宽度下的列数（与 GridCells.Adaptive 同口径）。 */
+private fun adaptiveGridColumnCount(
+    availableWidth: Dp,
+    minCell: Dp,
+    horizontalPadding: Dp,
+    gap: Dp,
+): Int {
+    if (!availableWidth.value.isFinite()) return 1
+    val usable = availableWidth - horizontalPadding * 2
+    return ((usable + gap) / (minCell + gap)).toInt().coerceAtLeast(1)
 }
 
 /** 目录内容判定：条目里有导航链接（进子目录）即视为非图书分类目录——仅列表模式呈现。 */
@@ -156,7 +190,7 @@ internal val OpdsFeed.isDirectoryFeed: Boolean
  * （书籍/作者/分类按字母排，混着「全部」这类个别条目也算）改画成围绕单个字的小网格、
  * 不出右箭头；网格瓦片宽度沿用书架封面宽。
  * 书库链接的删除与书架同款：长按卡片进选中态（选中态由宿主持有并镜像书架编辑态的
- * 底栏与确认弹窗），本页只渲染选中金框并把点按/长按交回宿主。
+ * 底栏与确认弹窗），本页只渲染选中橙框并把点按/长按交回宿主。
  * 不修改本地书架的筛选/排序/多选状态，也不触碰排版或渲染层。
  */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -184,6 +218,13 @@ internal fun RemoteLibraryPage(
     onSourceListChange: (List<BookSource>) -> Unit,
     onToggleSourceSelect: (Long) -> Unit,
     onLongPressSourceSelect: (Long) -> Unit,
+    focusedKey: ShelfFocusKey? = null,
+    focusRevealToken: Int = 0,
+    onFocusRowsChange: (List<List<ShelfFocusKey>>) -> Unit = {},
+    onHoverFocus: (ShelfFocusKey) -> Unit = {},
+    hold: Boolean = false,
+    activation: ShelfFocusActivation? = null,
+    onOverlayChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = appPalette()
@@ -510,7 +551,7 @@ internal fun RemoteLibraryPage(
     }
 
     /**
-     * 下载一本远程书进本地书架：详情弹窗的格式按钮（EPUB 金色）点按启动，下载中再点即取消。
+     * 下载一本远程书进本地书架：详情弹窗的格式按钮（EPUB 橙色）点按启动，下载中再点即取消。
      * 只有带条目 id 且有 EPUB 下载链接的条目可下（首期只收 EPUB）；进度写
      * [downloads]（弹窗格式按钮显百分比），结果经 snackbar 反馈；临时文件由编排器负责清理。
      */
@@ -583,6 +624,42 @@ internal fun RemoteLibraryPage(
 
     BackHandler(enabled = pageActive && enabled && activeSource != null) { goBackToSources() }
 
+    // 弹窗打开时向宿主报备：焦点导航暂停并清空，Esc 交给弹窗自己处理。
+    val overlayOpen = editor != null || searchQuery != null || detailEntry != null || dupQueue.isNotEmpty()
+    LaunchedEffect(overlayOpen) { onOverlayChange(overlayOpen) }
+
+    // 宿主顶栏/底栏之外的当前页可聚焦目标（书库列表/目录条目）；按实际渲染行分组，
+    // 宿主左右键只在同一行内循环、上下键跨行。
+    val visibleFeedState = if (feedState is OpdsUiState.Loading) lastLoaded ?: feedState else feedState
+
+    LaunchedEffect(activation?.token) {
+        val act = activation ?: return@LaunchedEffect
+        if (!enabled) return@LaunchedEffect
+        when (val key = act.key) {
+            is ShelfFocusKey.RemoteSource -> {
+                sources.firstOrNull { it.id == key.id }?.let { source ->
+                    if (selectedSourceIds.isNotEmpty()) onToggleSourceSelect(source.id) else openSource(source)
+                }
+            }
+            is ShelfFocusKey.RemoteSourceEdit -> {
+                sources.firstOrNull { it.id == key.id }?.let { source ->
+                    savingSource = false
+                    editor = source.toEditorState()
+                }
+            }
+            ShelfFocusKey.RemoteAdd -> {
+                savingSource = false
+                editor = SourceEditorState()
+            }
+            ShelfFocusKey.RemoteRetry -> reloadToken++
+            is ShelfFocusKey.RemoteEntry -> {
+                val entries = (visibleFeedState as? OpdsUiState.Loaded)?.feed?.entries
+                entries?.getOrNull(key.index)?.let { openEntryOrDetail(it) }
+            }
+            else -> Unit
+        }
+    }
+
     fun saveEditor() {
         val state = editor ?: return
         if (savingSource) return
@@ -616,7 +693,53 @@ internal fun RemoteLibraryPage(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val focusRows: List<List<ShelfFocusKey>> = when {
+            activeSource == null && sources.isEmpty() ->
+                if (enabled) listOf(listOf(ShelfFocusKey.RemoteAdd)) else emptyList()
+            activeSource == null -> {
+                val selecting = selectedSourceIds.isNotEmpty()
+                fun sourceRowKeys(source: BookSource): List<ShelfFocusKey> = buildList {
+                    add(ShelfFocusKey.RemoteSource(source.id))
+                    // 选中态下整行点按是勾选，编辑入口先收起（列表行隐藏编辑）。
+                    if (!selecting) add(ShelfFocusKey.RemoteSourceEdit(source.id))
+                }
+                if (view == ShelfView.Grid) {
+                    val cols = adaptiveGridColumnCount(maxWidth, coverWidth, 16.dp, 16.dp)
+                    sources.chunked(cols).map { row -> row.flatMap(::sourceRowKeys) }
+                } else {
+                    sources.map(::sourceRowKeys)
+                }
+            }
+            !enabled -> emptyList()
+            visibleFeedState is OpdsUiState.Failed -> listOf(listOf(ShelfFocusKey.RemoteRetry))
+            visibleFeedState is OpdsUiState.Loaded -> {
+                val feed = visibleFeedState.feed
+                val entries = feed.entries
+                when {
+                    feed.isSingleCharIndex -> {
+                        val cols = adaptiveGridColumnCount(maxWidth, 80.dp, 16.dp, 16.dp)
+                        val rows = List((entries.size + cols - 1) / cols) { mutableListOf<ShelfFocusKey>() }
+                        entries.forEachIndexed { index, entry ->
+                            // 单字索引用独立小网格，无导航链接的字格不可点，跳过以免焦点落在死格上。
+                            if (entry.navigationHref != null) {
+                                rows.getOrNull(index / cols)?.add(ShelfFocusKey.RemoteEntry(index))
+                            }
+                        }
+                        rows.filter { it.isNotEmpty() }
+                    }
+                    (if (feed.isDirectoryFeed) ShelfView.CoverList else view) == ShelfView.Grid -> {
+                        val cols = adaptiveGridColumnCount(maxWidth, coverWidth, 16.dp, 16.dp)
+                        entries.withIndex().chunked(cols).map { row ->
+                            row.map { (index, _) -> ShelfFocusKey.RemoteEntry(index) }
+                        }
+                    }
+                    else -> entries.indices.map { index -> listOf(ShelfFocusKey.RemoteEntry(index)) }
+                }
+            }
+            else -> emptyList()
+        }
+        LaunchedEffect(focusRows) { onFocusRowsChange(focusRows) }
         val source = activeSource
         if (source == null) {
             SourceList(
@@ -631,6 +754,10 @@ internal fun RemoteLibraryPage(
                 onToggleSelect = onToggleSourceSelect,
                 onLongPressSelect = onLongPressSourceSelect,
                 onAdd = { savingSource = false; editor = SourceEditorState() },
+                focusedKey = focusedKey,
+                focusRevealToken = focusRevealToken,
+                onHoverFocus = onHoverFocus,
+                hold = hold,
                 p = p,
             )
         } else {
@@ -646,6 +773,10 @@ internal fun RemoteLibraryPage(
                 onRefresh = { reloadToken++ },
                 // 书籍条目（无导航链接）点按开详情弹窗，目录条目照旧进目录。
                 onOpenEntry = { openEntryOrDetail(it) },
+                focusedKey = focusedKey,
+                focusRevealToken = focusRevealToken,
+                onHoverFocus = onHoverFocus,
+                hold = hold,
                 p = p,
             )
         }
@@ -686,23 +817,15 @@ internal fun RemoteLibraryPage(
 
         // 重复书确认：队列头一个上屏，其余排队（文案与书架本地导入的重复弹窗同款）。
         dupQueue.firstOrNull()?.let { prompt ->
-            AlertDialog(
-                onDismissRequest = { dupQueue.remove(prompt); prompt.deferred.complete(false) },
+            ConfirmAlertDialog(
+                title = "重复图书",
+                text = "《${prompt.title}》已存在，覆盖吗？",
+                confirmLabel = "覆盖",
+                dismissLabel = "跳过",
+                onConfirm = { dupQueue.remove(prompt); prompt.deferred.complete(true) },
+                onDismiss = { dupQueue.remove(prompt); prompt.deferred.complete(false) },
                 containerColor = p.panelBg,
-                titleContentColor = p.panelFg,
-                textContentColor = p.panelFg,
-                title = { Text("重复图书") },
-                text = { Text("《${prompt.title}》已存在，覆盖吗？") },
-                confirmButton = {
-                    TextButton(onClick = { dupQueue.remove(prompt); prompt.deferred.complete(true) }) {
-                        Text("覆盖")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { dupQueue.remove(prompt); prompt.deferred.complete(false) }) {
-                        Text("跳过")
-                    }
-                },
+                contentColor = p.panelFg,
             )
         }
     }
@@ -729,6 +852,10 @@ private fun SourceList(
     onToggleSelect: (Long) -> Unit,
     onLongPressSelect: (Long) -> Unit,
     onAdd: () -> Unit,
+    focusedKey: ShelfFocusKey?,
+    focusRevealToken: Int = 0,
+    onHoverFocus: (ShelfFocusKey) -> Unit = {},
+    hold: Boolean = false,
     p: AppPalette,
 ) {
     if (sources.isEmpty()) {
@@ -746,11 +873,19 @@ private fun SourceList(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
+                val addFocused = focusedKey == ShelfFocusKey.RemoteAdd
+                val addShape = RoundedCornerShape(8.dp)
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
-                        .clickable(enabled = enabled, onClick = onAdd)
+                        .systemHover(
+                            active = addFocused,
+                            shape = addShape,
+                            enabled = enabled,
+                            hold = hold,
+                            onHover = { onHoverFocus(ShelfFocusKey.RemoteAdd) },
+                        )
+                        .border(1.dp, p.panelBorder, addShape)
+                        .plainClickable(enabled = enabled, onClick = onAdd)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text("添加书库", color = p.barFg, fontSize = 14.sp)
@@ -760,121 +895,180 @@ private fun SourceList(
         return
     }
     if (view == ShelfView.Grid) {
-        // 与书架网格、目录网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽。
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = coverWidth),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            items(sources, key = { it.id }) { source ->
-                SourceGridItem(
-                    source = source,
-                    selected = source.id in selectedSourceIds,
-                    enabled = enabled,
-                    logo = logoOf(source),
-                    tileWidth = coverWidth,
-                    onClick = {
-                        if (selectedSourceIds.isNotEmpty()) onToggleSelect(source.id) else onOpen(source)
-                    },
-                    onLongClick = { onLongPressSelect(source.id) },
-                    onEdit = { onEdit(source) },
-                    p = p,
-                )
+        val gridState = remember { LazyGridState() }
+        val focusedSourceIdx = sources.indexOfFirst {
+            focusedKey == ShelfFocusKey.RemoteSource(it.id) || focusedKey == ShelfFocusKey.RemoteSourceEdit(it.id)
+        }
+        // 悬停只改高亮，不滚动列表；键盘/状态下去令牌递增才把焦点书库滚进视口。
+        LaunchedEffect(focusRevealToken, sources) {
+            if (focusedSourceIdx >= 0 && gridState.layoutInfo.visibleItemsInfo.none { it.index == focusedSourceIdx }) {
+                gridState.scrollToItem(focusedSourceIdx)
             }
         }
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 与书架网格、目录网格同款结构：列数随可用宽度增减，瓦片宽固定为书架封面宽。
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Adaptive(minSize = coverWidth),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                items(sources, key = { it.id }) { source ->
+                    SourceGridItem(
+                        source = source,
+                        selected = source.id in selectedSourceIds,
+                        enabled = enabled,
+                        logo = logoOf(source),
+                        tileWidth = coverWidth,
+                        onClick = {
+                            if (selectedSourceIds.isNotEmpty()) onToggleSelect(source.id) else onOpen(source)
+                        },
+                        onLongClick = { onLongPressSelect(source.id) },
+                        onEdit = { onEdit(source) },
+                        focused = focusedKey == ShelfFocusKey.RemoteSource(source.id),
+                        editFocused = focusedKey == ShelfFocusKey.RemoteSourceEdit(source.id),
+                        onHoverFocus = onHoverFocus,
+                        hold = hold,
+                        p = p,
+                    )
+                }
+            }
+            OverlayScrollbar(
+                gridState = gridState,
+                itemCount = sources.size,
+                color = p.panelFg.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
+        }
     } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(sources, key = { it.id }) { source ->
-                val sel = source.id in selectedSourceIds
-                val selecting = selectedSourceIds.isNotEmpty()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            if (sel) p.pressed else p.panelCardBg,
-                            RoundedCornerShape(10.dp),
-                        )
-                        .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
-                        // 选中金框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
-                        .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
-                        .combinedClickable(
-                            enabled = enabled,
-                            onClick = {
-                                if (selecting) onToggleSelect(source.id) else onOpen(source)
-                            },
-                            onLongClick = { onLongPressSelect(source.id) },
-                        )
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 有 logo 时行首加小图标；没有就保持原样（书库名本身就是行首文字）。
-                        val logo = logoOf(source)
-                        if (logo != null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(p.panelCardBg)
-                                    .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(
-                                    bitmap = logo,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Inside,
-                                    modifier = Modifier.fillMaxSize().padding(4.dp),
-                                )
+        val listState = remember { LazyListState() }
+        val focusedSourceIdx = sources.indexOfFirst {
+            focusedKey == ShelfFocusKey.RemoteSource(it.id) || focusedKey == ShelfFocusKey.RemoteSourceEdit(it.id)
+        }
+        LaunchedEffect(focusRevealToken, sources) {
+            if (focusedSourceIdx >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == focusedSourceIdx }) {
+                listState.scrollToItem(focusedSourceIdx)
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(sources, key = { it.id }) { source ->
+                    val sel = source.id in selectedSourceIds
+                    val selecting = selectedSourceIds.isNotEmpty()
+                    val rowFocused = focusedKey == ShelfFocusKey.RemoteSource(source.id)
+                    val rowShape = RoundedCornerShape(10.dp)
+                    var editHovered by remember { mutableStateOf(false) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .systemHover(
+                                active = rowFocused,
+                                shape = rowShape,
+                                rest = if (sel) p.pressed else p.panelCardBg,
+                                enabled = enabled,
+                                hold = hold,
+                                hoverKey = editHovered,
+                                onHover = { if (!editHovered) onHoverFocus(ShelfFocusKey.RemoteSource(source.id)) },
+                            )
+                            .border(1.dp, p.panelBorder, rowShape)
+                            // 选中橙框画在卡片边界外（与书架列表行同款），卡片自身不做 clip，避免切掉描边。
+                            .then(if (sel) Modifier.selectionFrame(cornerRadius = 10.dp) else Modifier)
+                            .plainCombinedClickable(
+                                enabled = enabled,
+                                onClick = {
+                                    if (selecting) onToggleSelect(source.id) else onOpen(source)
+                                },
+                                onLongClick = { onLongPressSelect(source.id) },
+                            )
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 有 logo 时行首加小图标；没有就保持原样（书库名本身就是行首文字）。
+                            val logo = logoOf(source)
+                            if (logo != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(p.panelCardBg)
+                                        .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        bitmap = logo,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Inside,
+                                        modifier = Modifier.fillMaxSize().padding(4.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
                             }
-                            Spacer(Modifier.width(10.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = source.name,
-                                color = p.barFg,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = source.baseUrl,
-                                color = p.panelMuted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!source.username.isNullOrBlank()) {
-                                Spacer(Modifier.height(2.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "已设置登录账号",
+                                    text = source.name,
+                                    color = p.barFg,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = source.baseUrl,
                                     color = p.panelMuted,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!source.username.isNullOrBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "已设置登录账号",
+                                        color = p.panelMuted,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
+                            if (!selecting) {
+                                val editFocused = focusedKey == ShelfFocusKey.RemoteSourceEdit(source.id)
+                                val editShape = RoundedCornerShape(6.dp)
+                                Text(
+                                    text = "编辑",
+                                    color = p.accent,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .systemHover(
+                                            active = editFocused,
+                                            shape = editShape,
+                                            enabled = enabled,
+                                            hold = hold,
+                                            hoverKey = editHovered,
+                                            onHover = { onHoverFocus(ShelfFocusKey.RemoteSourceEdit(source.id)) },
+                                            onHoverChange = { editHovered = it },
+                                        )
+                                        .plainClickable(enabled = enabled) { onEdit(source) }
+                                        .padding(horizontal = 7.dp, vertical = 6.dp),
                                 )
                             }
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        // 选中态下整行点按是勾选，编辑入口先收起；删除改走宿主底栏（与书架同款）。
-                        if (!selecting) {
-                            Text(
-                                text = "编辑",
-                                color = p.accent,
-                                fontSize = 13.sp,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable(enabled = enabled) { onEdit(source) }
-                                    .padding(horizontal = 7.dp, vertical = 6.dp),
-                            )
                         }
                     }
                 }
             }
+            OverlayScrollbar(
+                listState = listState,
+                itemCount = sources.size,
+                color = p.panelFg.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
         }
     }
 }
@@ -882,7 +1076,7 @@ private fun SourceList(
 /**
  * 网格条目：2:3 占位瓦片——有 logo 显示 logo，缺失时书库名居中当图标；
  * 瓦片下方书库名与地址；瓦片右下角编辑按钮（独立点击点，与整瓦片勾选/进入不冲突）。
- * 选中样式与书架网格条目完全一致：金色粗框套整格（8dp）+ 约 38% 黑遮罩盖整格，无底色变化。
+ * 选中样式与书架网格条目完全一致：橙色粗框套整格（8dp）+ 约 38% 黑遮罩盖整格，无底色变化。
  */
 @Composable
 private fun SourceGridItem(
@@ -894,22 +1088,35 @@ private fun SourceGridItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onEdit: () -> Unit,
+    focused: Boolean = false,
+    editFocused: Boolean = false,
+    onHoverFocus: (ShelfFocusKey) -> Unit = {},
+    hold: Boolean = false,
     p: AppPalette,
 ) {
+    var editHovered by remember { mutableStateOf(false) }
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
                 .width(tileWidth)
-                // 金框套整格（瓦片+书库名+地址），与书架网格条目同款位置、颜色与圆角。
+                // 橙框套整格（瓦片+书库名+地址），与书架网格条目同款位置、颜色与圆角。
                 .then(
                     if (selected) {
-                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionGold)
+                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionOrange)
                     } else {
                         Modifier
                     }
                 )
-                .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
+                .systemHoverTint(
+                    active = focused,
+                    shape = RoundedCornerShape(8.dp),
+                    enabled = enabled,
+                    hold = hold,
+                    hoverKey = editHovered,
+                    onHover = { if (!editHovered) onHoverFocus(ShelfFocusKey.RemoteSource(source.id)) },
+                )
+                .plainCombinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(modifier = Modifier.width(tileWidth)) {
                 Box(
@@ -941,14 +1148,23 @@ private fun SourceGridItem(
                     )
                 }
                 // 右下角编辑按钮：独立点击点，与整瓦片的勾选/进入互不干扰。
+                val editShape = RoundedCornerShape(6.dp)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(p.barBg)
-                        .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
-                        .clickable(enabled = enabled, onClick = onEdit)
+                        .systemHover(
+                            active = editFocused,
+                            shape = editShape,
+                            rest = p.barBg,
+                            enabled = enabled,
+                            hold = hold,
+                            hoverKey = editHovered,
+                            onHover = { onHoverFocus(ShelfFocusKey.RemoteSourceEdit(source.id)) },
+                            onHoverChange = { editHovered = it },
+                        )
+                        .border(1.dp, p.panelBorder, editShape)
+                        .plainClickable(enabled = enabled, onClick = onEdit)
                         .padding(4.dp),
                 ) {
                     Icon(
@@ -975,7 +1191,7 @@ private fun SourceGridItem(
                 overflow = TextOverflow.Ellipsis,
             )
             }
-            // 选中遮罩：整格压暗（瓦片+书库名+地址），与书架网格条目同款；金框已由 selectionFrame 画在格子边界外。
+            // 选中遮罩：整格压暗（瓦片+书库名+地址），与书架网格条目同款；橙框已由 selectionFrame 画在格子边界外。
             if (selected) {
                 Box(
                     modifier = Modifier
@@ -998,6 +1214,10 @@ private fun FeedBrowser(
     coverWidth: Dp,
     onRefresh: () -> Unit,
     onOpenEntry: (OpdsEntry) -> Unit,
+    focusedKey: ShelfFocusKey?,
+    focusRevealToken: Int = 0,
+    onHoverFocus: (ShelfFocusKey) -> Unit = {},
+    hold: Boolean = false,
     p: AppPalette,
 ) {
     val scope = rememberCoroutineScope()
@@ -1054,11 +1274,19 @@ private fun FeedBrowser(
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(16.dp))
+                        val retryFocused = focusedKey == ShelfFocusKey.RemoteRetry
+                        val retryShape = RoundedCornerShape(8.dp)
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
-                                .clickable(enabled = enabled, onClick = onRefresh)
+                                .systemHover(
+                                    active = retryFocused,
+                                    shape = retryShape,
+                                    enabled = enabled,
+                                    hold = hold,
+                                    onHover = { onHoverFocus(ShelfFocusKey.RemoteRetry) },
+                                )
+                                .border(1.dp, p.panelBorder, retryShape)
+                                .plainClickable(enabled = enabled, onClick = onRefresh)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
                             Text("重试", color = p.barFg, fontSize = 14.sp)
@@ -1077,6 +1305,19 @@ private fun FeedBrowser(
                 // 不用另控滚动位置；切换视图也各回顶部，与既往行为一致。
                 val gridState = remember(state.finalUrl) { LazyGridState() }
                 val listState = remember(state.finalUrl) { LazyListState() }
+                val focusedEntryIndex = (focusedKey as? ShelfFocusKey.RemoteEntry)?.index
+                LaunchedEffect(focusRevealToken, state.finalUrl, entries.size) {
+                    val index = focusedEntryIndex ?: return@LaunchedEffect
+                    if (index !in entries.indices) return@LaunchedEffect
+                    val useGrid = state.feed.isSingleCharIndex || effectiveView == ShelfView.Grid
+                    if (useGrid) {
+                        if (gridState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                            gridState.scrollToItem(index)
+                        }
+                    } else if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                        listState.scrollToItem(index)
+                    }
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (entries.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1094,10 +1335,13 @@ private fun FeedBrowser(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            items(entries) { entry ->
+                            itemsIndexed(entries) { index, entry ->
                                 OpdsCharCell(
                                     entry = entry,
                                     enabled = enabled,
+                                    focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
+                                    hold = hold,
+                                    onHover = { onHoverFocus(ShelfFocusKey.RemoteEntry(index)) },
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
@@ -1113,7 +1357,7 @@ private fun FeedBrowser(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            items(entries) { entry ->
+                            itemsIndexed(entries) { index, entry ->
                                 val coverHref = entry.coverHref
                                 if (coverHref != null) {
                                     // 可见条目组合即触发抓取（内存→磁盘→网络）；Lazy 只组合可见屏，天然限流。
@@ -1124,6 +1368,9 @@ private fun FeedBrowser(
                                     enabled = enabled,
                                     tileWidth = coverWidth,
                                     cover = coverHref?.let { coverCache.peek(it) },
+                                    focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
+                                    hold = hold,
+                                    onHover = { onHoverFocus(ShelfFocusKey.RemoteEntry(index)) },
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
@@ -1136,7 +1383,7 @@ private fun FeedBrowser(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            itemsIndexed(entries) { _, entry ->
+                            itemsIndexed(entries) { index, entry ->
                                 val coverHref = entry.coverHref
                                 if (coverHref != null) {
                                     LaunchedEffect(coverHref) { ensureCover(coverHref) }
@@ -1145,11 +1392,29 @@ private fun FeedBrowser(
                                     entry = entry,
                                     enabled = enabled,
                                     cover = coverHref?.let { coverCache.peek(it) },
+                                    focused = focusedKey == ShelfFocusKey.RemoteEntry(index),
+                                    hold = hold,
+                                    onHover = { onHoverFocus(ShelfFocusKey.RemoteEntry(index)) },
                                     onClick = { onOpenEntry(entry) },
                                     p = p,
                                 )
                             }
                         }
+                    }
+                    if (state.feed.isSingleCharIndex || effectiveView == ShelfView.Grid) {
+                        OverlayScrollbar(
+                            gridState = gridState,
+                            itemCount = entries.size,
+                            color = p.panelFg.copy(alpha = 0.30f),
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                        )
+                    } else {
+                        OverlayScrollbar(
+                            listState = listState,
+                            itemCount = entries.size,
+                            color = p.panelFg.copy(alpha = 0.30f),
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                        )
                     }
                 }
             }
@@ -1163,19 +1428,22 @@ private fun OpdsEntryRow(
     enabled: Boolean,
     cover: ImageBitmap?,
     onClick: () -> Unit,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
     p: AppPalette,
 ) {
     val hasNavigation = entry.navigationHref != null
     val formats = entry.availableFormats
     // 整行可点：目录条目进目录、书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
     val canClick = enabled
+    val rowShape = RoundedCornerShape(10.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(p.panelCardBg)
-            .border(1.dp, p.panelBorder, RoundedCornerShape(10.dp))
-            .clickable(enabled = canClick, onClick = onClick)
+            .systemHover(active = focused, shape = rowShape, rest = p.panelCardBg, enabled = canClick, hold = hold, onHover = onHover)
+            .border(1.dp, p.panelBorder, rowShape)
+            .plainClickable(enabled = canClick, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1275,17 +1543,22 @@ private fun OpdsEntryGridItem(
     tileWidth: Dp,
     cover: ImageBitmap?,
     onClick: () -> Unit,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
     p: AppPalette,
 ) {
     // 整格可点：书籍条目开详情弹窗（见宿主 openEntryOrDetail）。
     val canClick = enabled
     val monogram = entry.title.firstOrNull { !it.isWhitespace() }?.toString().orEmpty()
+    val itemShape = RoundedCornerShape(8.dp)
     // 列宽由可用空间决定，瓦片宽固定；在格子里居中，窗口变宽时不会一路往左贴。
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
                 .width(tileWidth)
-                .clickable(enabled = canClick, onClick = onClick),
+                .systemHoverTint(active = focused, shape = itemShape, enabled = canClick, hold = hold, onHover = onHover)
+                .plainClickable(enabled = canClick, onClick = onClick),
         ) {
             Box(
                 modifier = Modifier
@@ -1328,13 +1601,13 @@ private fun OpdsEntryGridItem(
 /** 详情弹窗封面显示宽（2:3，解码目标宽同值）。 */
 private val DetailCoverWidth = 180.dp
 
-/** 金色填充格式按钮上的文字/勾色：金色与明暗主题无关（定值），深色字两主题都成立。 */
-private val GoldChipFg = Color(0xFF232323)
+/** 橙色填充格式按钮上的文字/勾色：橙色与明暗主题无关（定值），深色字两主题都成立。 */
+private val OrangeChipFg = Color(0xFF232323)
 
 /**
  * 书籍条目详情弹窗（用户层）：列表/网格点书籍条目（无导航链接）打开；目录条目保持点按进目录。
  * 显示标题、大封面、作者、标签与完整简介（不限行数）；弹窗下方的格式标签兼作下载按钮：
- * 目前只有 EPUB 金色填充可点（点按下载、下载中点按取消、已在本地置灰显勾），其余格式
+ * 目前只有 EPUB 橙色填充可点（点按下载、下载中点按取消、已在本地置灰显勾），其余格式
  * 虚显不可点——将来接入多格式下载后各格式在这里逐个出点击动作。
  * 封面按弹窗尺寸单独解码：内存缓存里是按网格档位采的小图、放大发糊；字节与网格共用
  * 同一份磁盘缓存（[OpdsCoverStore]），有盘直读、没盘走网络并落盘。
@@ -1361,17 +1634,58 @@ private fun OpdsEntryDetailDialog(
         val bytes = disk ?: fetched.getOrNull()?.also { OpdsCoverStore.save(source.id, href, it) }
         bytes?.let { cover = sampledImageBitmapOf(it, coverTargetPx) }
     }
+    val local = downloadState is EntryDownloadState.Local
+    val downloadActionable = entry.availableFormats.any { it == "EPUB" } && !local
+    val scrollState = rememberScrollState()
+    val controls = buildList {
+        if (downloadActionable) add("download")
+        add("close")
+    }
+    val keys = rememberDialogKeys(initialIndex = 0)
+    val current = keys.activeIndex.coerceIn(0, controls.lastIndex)
+    val downloadFocused = controls[current] == "download"
+    val closeFocused = controls[current] == "close"
+    keys.keyHandler = { event ->
+        when (event.key) {
+            Key.Escape -> {
+                onDismiss()
+                true
+            }
+            Key.DirectionLeft, Key.DirectionUp -> {
+                if (controls.size > 1) keys.move(-1, controls.size)
+                true
+            }
+            Key.DirectionRight, Key.DirectionDown -> {
+                if (controls.size > 1) keys.move(1, controls.size)
+                true
+            }
+            Key.Tab -> {
+                if (controls.size > 1) keys.move(if (event.isShiftPressed) -1 else 1, controls.size)
+                true
+            }
+            Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                if (downloadFocused) onDownloadClick() else onDismiss()
+                true
+            }
+            else -> false
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = keys.rootModifier(),
         containerColor = p.panelBg,
         titleContentColor = p.panelFg,
         textContentColor = p.panelFg,
         text = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = AppDialogMaxWidth),
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = AppDialogMaxWidth)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scrollState),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -1412,10 +1726,16 @@ private fun OpdsEntryDetailDialog(
                     Spacer(Modifier.height(8.dp))
                 }
             }
+            OverlayScrollbar(
+                scrollState = scrollState,
+                color = p.panelFg.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
+            }
         },
         // 格式标签兼作下载按钮，放在 dismissButton 槽（AlertDialog 源码先调 dismiss、后调
         // confirm，行尾对齐）：标签在左、「关闭」在右。confirmButton 必传，这里留空。
-        // 只有 EPUB 金色填充可点（点按下载、下载中点按取消、已在本地置灰显勾）；其余格式虚显不可点。
+        // 只有 EPUB 橙色填充可点（点按下载、下载中点按取消、已在本地置灰显勾）；其余格式虚显不可点。
         confirmButton = {},
         dismissButton = {
             Row(
@@ -1423,46 +1743,66 @@ private fun OpdsEntryDetailDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 entry.availableFormats.forEach { format ->
-                    val gold = format == "EPUB"
-                    val local = downloadState is EntryDownloadState.Local
+                    val orange = format == "EPUB"
+                    val chipFocused = orange && downloadActionable && downloadFocused
+                    val chipShape = RoundedCornerShape(6.dp)
+                    val chipClickable = orange && !local
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (gold) SelectionGold else Color.Transparent)
+                            .clip(chipShape)
+                            .systemHover(
+                                active = chipFocused && LocalPanelFocusVisible.current,
+                                shape = chipShape,
+                                rest = if (orange) SelectionOrange else Color.Transparent,
+                                enabled = chipClickable && orange && downloadActionable,
+                                hold = keys.kbHold,
+                                onHover = if (orange && downloadActionable) {
+                                    { keys.hoverAt(0) }
+                                } else {
+                                    null
+                                },
+                            )
                             .border(
                                 1.dp,
-                                if (gold) SelectionGold else p.panelBorder,
-                                RoundedCornerShape(6.dp),
+                                if (orange) SelectionOrange else p.panelBorder,
+                                chipShape,
                             )
                             .then(
-                                if (gold && !local) Modifier.clickable(onClick = onDownloadClick) else Modifier
+                                if (chipClickable) Modifier.plainClickable(onClick = onDownloadClick) else Modifier
                             )
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
-                        if (gold && local) {
+                        if (orange && local) {
                             Icon(
                                 AppIcons.Check,
                                 contentDescription = "已在本地",
-                                tint = GoldChipFg,
+                                tint = OrangeChipFg,
                                 modifier = Modifier.size(14.dp),
                             )
                         } else {
                             val progress = (downloadState as? EntryDownloadState.Downloading)?.progress
                             val total = progress?.total
                             Text(
-                                text = if (gold && progress != null && total != null && total > 0) {
+                                text = if (orange && progress != null && total != null && total > 0) {
                                     "$format ${(progress.written * 100) / total}%"
                                 } else {
                                     format
                                 },
-                                color = if (gold) GoldChipFg else p.placeholderFg,
+                                color = if (orange) OrangeChipFg else p.placeholderFg,
                                 fontSize = 12.sp,
-                                fontWeight = if (gold) FontWeight.Medium else FontWeight.Normal,
+                                fontWeight = if (orange) FontWeight.Medium else FontWeight.Normal,
                             )
                         }
                     }
                 }
-                TextButton(onClick = onDismiss) { Text("关闭") }
+                DialogTextButton(
+                    label = "关闭",
+                    onClick = onDismiss,
+                    active = closeFocused,
+                    p = p,
+                    hold = keys.kbHold,
+                    onHover = { keys.hoverAt(controls.indexOf("close")) },
+                )
             }
         },
     )
@@ -1477,17 +1817,20 @@ private fun OpdsCharCell(
     entry: OpdsEntry,
     enabled: Boolean,
     onClick: () -> Unit,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
     p: AppPalette,
 ) {
     val canClick = enabled && entry.navigationHref != null
+    val cellShape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(p.panelCardBg)
-            .border(1.dp, p.panelBorder, RoundedCornerShape(8.dp))
-            .clickable(enabled = canClick, onClick = onClick),
+            .systemHover(active = focused, shape = cellShape, rest = p.panelCardBg, enabled = canClick, hold = hold, onHover = onHover)
+            .border(1.dp, p.panelBorder, cellShape)
+            .plainClickable(enabled = canClick, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1532,8 +1875,85 @@ private fun SourceEditorDialog(
     onConfirm: () -> Unit,
 ) {
     val p = appPalette()
+    val fieldFrs = remember { List(4) { FocusRequester() } }
+    val cancelIndex = 4
+    val confirmIndex = 5
+    val keys = rememberDialogKeys(initialIndex = 0, autoFocus = false)
+    fun focusActive() {
+        val index = keys.activeIndex
+        if (index in fieldFrs.indices) {
+            runCatching { fieldFrs[index].requestFocus() }
+        } else {
+            keys.requestFocus()
+        }
+    }
+    LaunchedEffect(Unit) {
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { fieldFrs[0].requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    keys.keyHandler = { event ->
+        if (saving) {
+            event.key == Key.Escape
+        } else {
+            when (event.key) {
+                Key.Escape -> {
+                    onDismiss()
+                    true
+                }
+                Key.Tab -> {
+                    keys.move(if (event.isShiftPressed) -1 else 1, 6)
+                    focusActive()
+                    true
+                }
+                Key.DirectionUp, Key.DirectionDown -> {
+                    val forward = event.key == Key.DirectionDown
+                    val a = keys.activeIndex
+                    keys.activeIndex = if (a in fieldFrs.indices) {
+                        val next = a + if (forward) 1 else -1
+                        when {
+                            next in fieldFrs.indices -> next
+                            forward -> cancelIndex
+                            else -> confirmIndex
+                        }
+                    } else {
+                        if (forward) 0 else fieldFrs.lastIndex
+                    }
+                    focusActive()
+                    true
+                }
+                Key.DirectionLeft, Key.DirectionRight -> {
+                    if (keys.activeIndex >= cancelIndex) {
+                        keys.activeIndex = if (keys.activeIndex == cancelIndex) confirmIndex else cancelIndex
+                        focusActive()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key.Enter, Key.NumPadEnter -> {
+                    if (keys.activeIndex == cancelIndex) onDismiss() else onConfirm()
+                    true
+                }
+                Key.Spacebar -> {
+                    if (keys.activeIndex == cancelIndex) {
+                        onDismiss()
+                        true
+                    } else if (keys.activeIndex == confirmIndex) {
+                        onConfirm()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = keys.rootModifier(),
         containerColor = p.panelBg,
         titleContentColor = p.panelFg,
         textContentColor = p.panelFg,
@@ -1550,6 +1970,9 @@ private fun SourceEditorDialog(
                     enabled = !saving,
                     p = p,
                     onValueChange = { onChange(state.copy(name = it)) },
+                    focusRequester = fieldFrs[0],
+                    active = keys.activeIndex == 0,
+                    onFocus = { if (it) keys.activeIndex = 0 },
                 )
                 SourceField(
                     label = "地址",
@@ -1559,6 +1982,9 @@ private fun SourceEditorDialog(
                     p = p,
                     keyboardType = KeyboardType.Uri,
                     onValueChange = { onChange(state.copy(url = it)) },
+                    focusRequester = fieldFrs[1],
+                    active = keys.activeIndex == 1,
+                    onFocus = { if (it) keys.activeIndex = 1 },
                 )
                 SourceField(
                     label = "用户名（可选）",
@@ -1567,6 +1993,9 @@ private fun SourceEditorDialog(
                     enabled = !saving,
                     p = p,
                     onValueChange = { onChange(state.copy(username = it)) },
+                    focusRequester = fieldFrs[2],
+                    active = keys.activeIndex == 2,
+                    onFocus = { if (it) keys.activeIndex = 2 },
                 )
                 SourceField(
                     label = "密码（可选）",
@@ -1578,6 +2007,9 @@ private fun SourceEditorDialog(
                     imeAction = ImeAction.Done,
                     onValueChange = { onChange(state.copy(password = it)) },
                     onDone = { if (!saving) onConfirm() },
+                    focusRequester = fieldFrs[3],
+                    active = keys.activeIndex == 3,
+                    onFocus = { if (it) keys.activeIndex = 3 },
                 )
                 state.error?.let { error ->
                     Text(error, color = Color(0xFFC0392B), fontSize = 13.sp)
@@ -1590,12 +2022,26 @@ private fun SourceEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = !saving) {
-                Text(if (state.id == null) "添加" else "保存")
-            }
+            DialogTextButton(
+                label = if (state.id == null) "添加" else "保存",
+                onClick = onConfirm,
+                active = keys.activeIndex == confirmIndex,
+                enabled = !saving,
+                p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(confirmIndex) },
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") }
+            DialogTextButton(
+                label = "取消",
+                onClick = onDismiss,
+                active = keys.activeIndex == cancelIndex,
+                enabled = !saving,
+                p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(cancelIndex) },
+            )
         },
     )
 }
@@ -1609,8 +2055,91 @@ private fun SearchDialog(
     onConfirm: () -> Unit,
 ) {
     val p = appPalette()
+    val fieldFr = remember { FocusRequester() }
+    val cancelIndex = 1
+    val confirmIndex = 2
+    val keys = rememberDialogKeys(initialIndex = 0, autoFocus = false)
+    fun focusActive() {
+        val index = keys.activeIndex
+        if (index == 0) {
+            runCatching { fieldFr.requestFocus() }
+        } else {
+            keys.requestFocus()
+        }
+    }
+    val canConfirm = query.isNotBlank()
+    fun move(dir: Int) = keys.move(dir, 3, isValid = { it != confirmIndex || canConfirm })
+    LaunchedEffect(Unit) {
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { fieldFr.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    keys.keyHandler = { event ->
+        when (event.key) {
+            Key.Escape -> {
+                onDismiss()
+                true
+            }
+            Key.Tab -> {
+                if (keys.activeIndex == confirmIndex && !canConfirm) {
+                    keys.activeIndex = if (event.isShiftPressed) cancelIndex else 0
+                } else {
+                    move(if (event.isShiftPressed) -1 else 1)
+                }
+                focusActive()
+                true
+            }
+            Key.DirectionUp, Key.DirectionDown -> {
+                keys.activeIndex = if (keys.activeIndex == 0) {
+                    if (event.key == Key.DirectionDown) cancelIndex
+                    else if (canConfirm) confirmIndex else cancelIndex
+                } else {
+                    0
+                }
+                focusActive()
+                true
+            }
+            Key.DirectionLeft, Key.DirectionRight -> {
+                if (keys.activeIndex >= cancelIndex) {
+                    val buttons = buildList {
+                        add(cancelIndex)
+                        if (canConfirm) add(confirmIndex)
+                    }
+                    val cur = buttons.indexOf(keys.activeIndex)
+                    val step = if (event.key == Key.DirectionLeft) -1 else 1
+                    keys.activeIndex = if (cur < 0) buttons.first() else buttons[(cur + step + buttons.size) % buttons.size]
+                    focusActive()
+                    true
+                } else {
+                    false
+                }
+            }
+            Key.Enter, Key.NumPadEnter -> {
+                when (keys.activeIndex) {
+                    cancelIndex -> onDismiss()
+                    confirmIndex -> if (canConfirm) onConfirm()
+                    else -> if (canConfirm) onConfirm()
+                }
+                true
+            }
+            Key.Spacebar -> {
+                if (keys.activeIndex == cancelIndex) {
+                    onDismiss()
+                    true
+                } else if (keys.activeIndex == confirmIndex) {
+                    if (canConfirm) onConfirm()
+                    true
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = keys.rootModifier(),
         containerColor = p.panelBg,
         titleContentColor = p.panelFg,
         textContentColor = p.panelFg,
@@ -1626,14 +2155,32 @@ private fun SearchDialog(
                     imeAction = ImeAction.Done,
                     onValueChange = onChange,
                     onDone = { if (query.isNotBlank()) onConfirm() },
+                    focusRequester = fieldFr,
+                    active = keys.activeIndex == 0,
+                    onFocus = { if (it) keys.activeIndex = 0 },
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = query.isNotBlank()) { Text("搜索") }
+            DialogTextButton(
+                label = "搜索",
+                onClick = onConfirm,
+                active = keys.activeIndex == confirmIndex,
+                enabled = canConfirm,
+                p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(confirmIndex) },
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            DialogTextButton(
+                label = "取消",
+                onClick = onDismiss,
+                active = keys.activeIndex == cancelIndex,
+                p = p,
+                hold = keys.kbHold,
+                onHover = { keys.hoverAt(cancelIndex) },
+            )
         },
     )
 }
@@ -1650,7 +2197,11 @@ private fun SourceField(
     password: Boolean = false,
     imeAction: ImeAction = ImeAction.Next,
     onDone: () -> Unit = {},
+    focusRequester: FocusRequester? = null,
+    active: Boolean = false,
+    onFocus: (Boolean) -> Unit = {},
 ) {
+    val shape = RoundedCornerShape(6.dp)
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(label, color = p.panelMuted, fontSize = 12.sp)
         Spacer(Modifier.height(4.dp))
@@ -1669,8 +2220,12 @@ private fun SourceField(
             keyboardActions = KeyboardActions(onDone = { onDone() }),
             modifier = Modifier
                 .fillMaxWidth()
-                .background(p.panelCardBg, RoundedCornerShape(6.dp))
-                .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
+                .clip(shape)
+                .background(p.panelCardBg, shape)
+                .panelFocus(active, shape)
+                .border(1.dp, p.panelBorder, shape)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .onFocusChanged { onFocus(it.isFocused) }
                 .padding(horizontal = 10.dp, vertical = 9.dp),
             decorationBox = { innerTextField ->
                 Box(contentAlignment = Alignment.CenterStart) {

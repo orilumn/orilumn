@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,8 +39,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
 
 /** 书签面板键盘焦点：添加书签按钮位于列表行号之外，用 -1 表示。 */
@@ -133,13 +134,18 @@ fun ReaderBookmarkPanel(
         LazyListState(firstVisibleItemIndex = (firstInChapter - 1).coerceAtLeast(0))
     }
     val scope = rememberCoroutineScope()
-    val nav = remember { PanelNav() }
+    val navFallback = remember { PanelNav() }
+    val nav = LocalPanelNav.current ?: navFallback
     val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
     var positioned by remember { mutableStateOf(false) }
 
     /** 上下箭头循环：添加书签按钮 ↔ 书签列表（行内移动与首尾回绕同一环）。 */
     fun moveFocus(forward: Boolean) {
+        if (loadFailed && loaded == null) {
+            if (nav.isAuxActive("retry")) nav.land(BookmarkAddFocus) else nav.landAux("retry")
+            return
+        }
         val target = stepBookmarkFocus(nav.activeIdx, itemCount, forward)
         nav.land(target)
         if (target >= 0) scope.ensureListVisible(listState, target, if (forward) 1 else -1)
@@ -172,7 +178,6 @@ fun ReaderBookmarkPanel(
             val idx = next.indexOfFirst { it.id == saved.id }
             if (idx >= 0) {
                 nav.activeIdx = idx
-                nav.releaseHold()
                 listState.animateScrollToItem(idx)
             }
             notice = if (existed) "这一页已经加过书签了" else "已添加书签"
@@ -210,15 +215,24 @@ fun ReaderBookmarkPanel(
         }
     }
 
+    fun enterHeader() = nav.landAux(panelTabKeyOf(ReaderPanelPage.Bookmarks))
+
+    // 顶栏页签行按 ↓ 回到书签内容最上面的「添加书签」按钮行。
+    rememberPanelEnterBelowHeader(nav) {
+        nav.land(BookmarkAddFocus)
+        true
+    }
+
     // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
     LaunchedEffect(Unit) { bodyFr.requestFocus() }
     // 打开时把高亮落到当前阅读章的第一条（滚动位置已由初始下标就位）。
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
         positioned = true
+        // 读取完成时可能已把焦点移到顶栏，不能把头部焦点抢回清单；重试失败态已消失则正常清掉。
+        if (!isPanelHeaderKey(nav.auxKey)) nav.clearAux()
         nav.activeIdx = if (firstInChapter >= 0) firstInChapter
         else all.indices.firstOrNull() ?: BookmarkAddFocus
-        nav.releaseHold()
         bodyFr.requestFocus()
     }
 
@@ -228,15 +242,43 @@ fun ReaderBookmarkPanel(
             .focusRequester(bodyFr)
             .focusTarget()
             .panelKeyEvents(
-                onUp = { moveFocus(false) },
-                onDown = { moveFocus(true) },
+                onUp = {
+                    if (loadFailed && loaded == null) {
+                        when {
+                            nav.isAuxActive("retry") -> nav.land(BookmarkAddFocus)
+                            else -> enterHeader()
+                        }
+                    } else if (nav.isRowActive(BookmarkAddFocus)) {
+                        // 添加书签按钮行再向上进入顶栏页签行。
+                        enterHeader()
+                    } else {
+                        moveFocus(false)
+                    }
+                },
+                onDown = {
+                    if (loadFailed && loaded == null) {
+                        if (!nav.isAuxActive("retry")) nav.landAux("retry")
+                    } else {
+                        moveFocus(true)
+                    }
+                },
                 onEnter = {
-                    if (nav.activeIdx == BookmarkAddFocus) addCurrent()
+                    if (loadFailed && loaded == null && nav.isAuxActive("retry")) reloadTick++
+                    else if (nav.isRowActive(BookmarkAddFocus)) addCurrent()
                     else activeBookmark()?.let(onJump)
                 },
                 onEscape = onDismiss,
-                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
-                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onPgUp = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle)
+                    }
+                },
+                onPgDn = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle)
+                    }
+                },
+                onKeyHandled = { nav.kbHold = true },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -251,33 +293,34 @@ fun ReaderBookmarkPanel(
             // 焦点高亮与清单行同走 rowActive；按钮本身不抢 Compose 焦点，键盘事件仍由面板容器接。
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
                     .background(
-                        if (nav.activeIdx == BookmarkAddFocus) p.rowActive else Color.Transparent,
+                        if (nav.isRowActive(BookmarkAddFocus) && LocalPanelFocusVisible.current) p.rowActive else Color.Transparent,
                         RoundedCornerShape(8.dp),
                     )
                     .panelHover(nav, BookmarkAddFocus),
             ) {
-                TextButton(
-                    onClick = {
-                        nav.land(BookmarkAddFocus)
-                        addCurrent()
-                    },
-                    enabled = !adding,
-                    modifier = Modifier.focusProperties { canFocus = false },
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .focusProperties { canFocus = false }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = !adding,
+                        ) {
+                            nav.land(BookmarkAddFocus)
+                            addCurrent()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            AppIcons.AddCircle,
-                            contentDescription = null,
-                            tint = if (adding) p.muted2 else p.text,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text("添加书签", color = if (adding) p.muted2 else p.text)
-                    }
+                    Icon(
+                        AppIcons.AddCircle,
+                        contentDescription = null,
+                        tint = if (adding) p.muted2 else p.text,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text("添加书签", color = if (adding) p.muted2 else p.text)
                 }
             }
         }
@@ -285,13 +328,20 @@ fun ReaderBookmarkPanel(
             when {
                 loadFailed && loaded == null -> Column(modifier = Modifier.padding(24.dp)) {
                     Text("读取失败", color = p.muted, fontSize = 14.sp)
+                    val retryShape = RoundedCornerShape(4.dp)
                     Text(
                         "点这里重试",
-                        color = PanelGold,
+                        color = p.focusAccent,
                         fontSize = 14.sp,
                         modifier = Modifier
                             .padding(top = 8.dp)
-                            .clickable { reloadTick++ },
+                            .panelFocus(nav.isAuxActive("retry"), retryShape)
+                            .focusHover(hold = nav.kbHold, onHover = { nav.hoverAux("retry") })
+                            .focusProperties { canFocus = false }
+                            .plainClickable {
+                                reloadTick++
+                                bodyFr.requestFocus()
+                            },
                     )
                 }
 
@@ -317,7 +367,7 @@ fun ReaderBookmarkPanel(
                             bookmark = bookmark,
                             chapterTitle = chapterTitles[bookmark.chapter]
                                 ?: "第 ${bookmark.chapter + 1} 章",
-                            active = nav.activeIdx == i,
+                            active = nav.isRowActive(i),
                             palette = p,
                             nav = nav,
                             index = i,
@@ -332,8 +382,8 @@ fun ReaderBookmarkPanel(
                     }
                 }
             }
-            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
-            PanelScrollbar(
+            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [OverlayScrollbar]）。
+            OverlayScrollbar(
                 listState = listState,
                 itemCount = all.size,
                 color = p.text.copy(alpha = 0.30f),
@@ -387,7 +437,7 @@ private fun BookmarkListRow(
         openKey = openKey,
         onOpenChange = onOpenChange,
         modifier = Modifier
-            .background(if (active) palette.rowActive else Color.Transparent)
+            .background(if (active && LocalPanelFocusVisible.current) palette.rowActive else Color.Transparent)
             .panelHover(nav, index),
         action = SwipeAction("删除", SwipeActionTone.Delete, onDelete),
     ) {

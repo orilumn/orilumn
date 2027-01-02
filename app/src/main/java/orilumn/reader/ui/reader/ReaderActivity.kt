@@ -566,7 +566,6 @@ class ReaderActivity : ComponentActivity() {
                         // 目录页码：每个目录项按自己的锚点算；磁盘表逐章补齐时代际变化，目录跟着刷新。
                         tocItemStartPages = { tabletHost?.tocItemStartPages() ?: IntArray(0) },
                         pageNumberRevision = { tabletHost?.pageNumberRevision() ?: 0 },
-                        hasKeyboard = resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS,
                     )
                 },
                 bookmarksContent = {
@@ -667,8 +666,6 @@ class ReaderActivity : ComponentActivity() {
                     if (next != customThemes) { persistCustomThemes(next); customThemes = next }
                 },
                 readSystemBrightness = { readSystemBrightnessPercent().roundToInt() },
-                // 无物理键盘不画焦点行背景（蓝牙键盘接上即恢复，configuration 活查）。
-                hasKeyboard = resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS,
                 onFontHide = { ids ->
                     lifecycleScope.launch {
                         val fam = familyOfFontIds(ids)

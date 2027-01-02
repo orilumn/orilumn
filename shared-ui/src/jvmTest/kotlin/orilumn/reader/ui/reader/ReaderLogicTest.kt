@@ -83,8 +83,7 @@ class ReaderLogicTest {
         assertEquals(
             listOf(
                 ReaderMath.BarControl.Back,
-                ReaderMath.BarControl.PrevChapter,
-                ReaderMath.BarControl.NextChapter,
+                ReaderMath.BarControl.Progress,
                 ReaderMath.BarControl.Toc,
                 ReaderMath.BarControl.Bookmark,
                 ReaderMath.BarControl.Note,
@@ -103,8 +102,7 @@ class ReaderLogicTest {
         assertEquals(
             listOf(
                 ReaderMath.BarControl.Back,
-                ReaderMath.BarControl.PrevChapter,
-                ReaderMath.BarControl.NextChapter,
+                ReaderMath.BarControl.Progress,
                 ReaderMath.BarControl.Toc,
                 ReaderMath.BarControl.Settings,
             ),
@@ -132,6 +130,50 @@ class ReaderLogicTest {
     }
 
     @Test
+    fun stepBarFocusInRow_cyclesOnlyWithinCurrentRow() {
+        val controls = ReaderMath.barControls(
+            showBookmark = true, showNote = true, showRevision = true,
+            showReview = true, showNight = true,
+        )
+        // 顶栏只有返回：左右键停在原地。
+        val back = controls.indexOf(ReaderMath.BarControl.Back)
+        assertEquals(back, ReaderMath.stepBarFocusInRow(back, controls, forward = true))
+        assertEquals(back, ReaderMath.stepBarFocusInRow(back, controls, forward = false))
+        // 进度行整体算一个焦点控件：左右键在行内循环仍停在同一项（动作由界面层换成上一章/下一章）。
+        val progress = controls.indexOf(ReaderMath.BarControl.Progress)
+        assertEquals(progress, ReaderMath.stepBarFocusInRow(progress, controls, forward = true))
+        assertEquals(progress, ReaderMath.stepBarFocusInRow(progress, controls, forward = false))
+        // 工具行：首尾循环，不越到其它行。
+        val toc = controls.indexOf(ReaderMath.BarControl.Toc)
+        val settings = controls.indexOf(ReaderMath.BarControl.Settings)
+        assertEquals(settings, ReaderMath.stepBarFocusInRow(toc, controls, forward = false))
+        assertEquals(toc, ReaderMath.stepBarFocusInRow(settings, controls, forward = true))
+    }
+
+    @Test
+    fun stepBarFocusAcrossRows_cyclesThreeRowsAndClampsColumn() {
+        val controls = ReaderMath.barControls(
+            showBookmark = true, showNote = true, showRevision = true,
+            showReview = true, showNight = true,
+        )
+        val back = controls.indexOf(ReaderMath.BarControl.Back)
+        val progress = controls.indexOf(ReaderMath.BarControl.Progress)
+        val toc = controls.indexOf(ReaderMath.BarControl.Toc)
+        val note = controls.indexOf(ReaderMath.BarControl.Note)
+        // 顶栏 → 进度行 → 工具行 → 顶栏。
+        assertEquals(progress, ReaderMath.stepBarFocusAcrossRows(back, controls, down = true))
+        assertEquals(toc, ReaderMath.stepBarFocusAcrossRows(progress, controls, down = true))
+        assertEquals(back, ReaderMath.stepBarFocusAcrossRows(toc, controls, down = true))
+        // 向上反向循环。
+        assertEquals(toc, ReaderMath.stepBarFocusAcrossRows(back, controls, down = false))
+        assertEquals(progress, ReaderMath.stepBarFocusAcrossRows(toc, controls, down = false))
+        assertEquals(back, ReaderMath.stepBarFocusAcrossRows(progress, controls, down = false))
+        // 同列切换：进度行唯一项落到工具行首项；工具行较右的列升到进度行也钳到唯一项。
+        assertEquals(toc, ReaderMath.stepBarFocusAcrossRows(progress, controls, down = true))
+        assertEquals(progress, ReaderMath.stepBarFocusAcrossRows(note, controls, down = false))
+    }
+
+    @Test
     fun cyclePanelPage_wrapsAcrossTabs() {
         assertEquals(ReaderPanelPage.Bookmarks, cyclePanelPage(ReaderPanelPage.Toc, forward = true))
         assertEquals(ReaderPanelPage.Annotations, cyclePanelPage(ReaderPanelPage.Bookmarks, forward = true))
@@ -141,6 +183,29 @@ class ReaderLogicTest {
         assertEquals(ReaderPanelPage.Toc, cyclePanelPage(ReaderPanelPage.Bookmarks, forward = false))
         assertEquals(ReaderPanelPage.Bookmarks, cyclePanelPage(ReaderPanelPage.Annotations, forward = false))
         assertEquals(ReaderPanelPage.Annotations, cyclePanelPage(ReaderPanelPage.Revisions, forward = false))
+    }
+
+    @Test
+    fun stepPanelHeaderFocus_cyclesTabsAndCloseWithinRow() {
+        val toc = panelTabKeyOf(ReaderPanelPage.Toc)
+        val bm = panelTabKeyOf(ReaderPanelPage.Bookmarks)
+        val note = panelTabKeyOf(ReaderPanelPage.Annotations)
+        val rev = panelTabKeyOf(ReaderPanelPage.Revisions)
+        assertEquals(bm, stepPanelHeaderFocus(toc, forward = true))
+        assertEquals(note, stepPanelHeaderFocus(bm, forward = true))
+        assertEquals(rev, stepPanelHeaderFocus(note, forward = true))
+        assertEquals("close", stepPanelHeaderFocus(rev, forward = true))
+        // 行内首尾回绕，不跨出顶栏这一行。
+        assertEquals(toc, stepPanelHeaderFocus("close", forward = true))
+        assertEquals("close", stepPanelHeaderFocus(toc, forward = false))
+        assertEquals(bm, stepPanelHeaderFocus(note, forward = false))
+        assertEquals(rev, stepPanelHeaderFocus("close", forward = false))
+        assertEquals(toc, stepPanelHeaderFocus(null, forward = true))
+        assertEquals("close", stepPanelHeaderFocus(null, forward = false))
+        assertEquals(true, isPanelHeaderKey("close"))
+        assertEquals(true, isPanelHeaderKey(note))
+        assertEquals(false, isPanelHeaderKey("filter:All"))
+        assertEquals(false, isPanelHeaderKey(null))
     }
 
     @Test

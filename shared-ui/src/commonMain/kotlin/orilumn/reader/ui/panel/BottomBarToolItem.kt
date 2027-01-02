@@ -22,12 +22,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.theme.appPalette
 
 /**
@@ -40,11 +40,15 @@ internal fun RowScope.BottomBarToolItem(
     label: String,
     enabled: Boolean = true,
     busy: Boolean = false,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
             .weight(1f)
@@ -54,8 +58,7 @@ internal fun RowScope.BottomBarToolItem(
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (pressed && enabled) p.pressed else Color.Transparent)
+                .systemHover(active = focused, pressed = pressed && enabled, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
                 .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,

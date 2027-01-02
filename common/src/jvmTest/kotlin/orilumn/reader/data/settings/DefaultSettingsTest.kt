@@ -127,6 +127,50 @@ class DefaultSettingsTest {
     }
 
     @Test
+    fun `legacy factory template upgrades while custom template keeps its flip mode`() {
+        val legacy = """
+            {
+              "layoutTheme": "original",
+              "fontSize": 18,
+              "fontScale": 51.39,
+              "paragraphGap": 100,
+              "cjkLatinSpacing": 25.0,
+              "marginTop": 100,
+              "marginBottom": 60,
+              "marginLeft": 50,
+              "marginRight": 50,
+              "fontBody": "",
+              "fontTitle": "",
+              "useUserScripts": false,
+              "pageAnimationMode": "slide",
+              "coverStretch": true,
+              "reviewMode": false
+            }
+        """.trimIndent()
+        val dir = tempDir()
+        try {
+            // 旧出厂模板（页动画 slide）→ 自动换成现行随包模板，走平台默认（桌面无动画）。
+            File(dir, "defaults.json").writeText(legacy)
+            val upgraded = DefaultSettingsStore(dir.absolutePath).load()
+            assertEquals(
+                ReaderSettings.DEFAULT.pageAnimationMode,
+                ReaderSettings.DEFAULT.applyOverlay(upgraded).pageAnimationMode,
+            )
+            assertTrue(!File(dir, "defaults.json").readText().contains("pageAnimationMode"))
+
+            // 读者保存过的模板（哪怕含滑动的页动画）原样保留，不得被迁移冲掉。
+            val custom = legacy.replace("\"fontSize\": 18", "\"fontSize\": 22")
+            File(dir, "defaults.json").writeText(custom)
+            val kept = DefaultSettingsStore(dir.absolutePath).load()
+            assertEquals("slide", kept.pageAnimationMode)
+            assertEquals(22, kept.fontSize)
+            assertEquals(custom, File(dir, "defaults.json").readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `corrupt template reads empty and is not overwritten`() {
         val dir = tempDir()
         try {

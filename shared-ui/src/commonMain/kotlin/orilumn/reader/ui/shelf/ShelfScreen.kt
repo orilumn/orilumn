@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,16 +41,18 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +61,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,8 +87,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -108,6 +112,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.ui.filemanager.FileManagerCopy
 import orilumn.reader.data.opds.OpdsCoverStore
 import orilumn.reader.data.opds.OpdsLogoStore
@@ -117,10 +122,17 @@ import orilumn.reader.ui.filemanager.FileManagerKind
 import orilumn.reader.ui.filemanager.FileManagerMode
 import orilumn.reader.ui.filemanager.FileManagerRequest
 import orilumn.reader.ui.filemanager.FileManagerScreen
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.reader.BackChip
+import orilumn.reader.ui.reader.clearKbHoldOnMove
+import orilumn.reader.ui.reader.ensureListVisible
+import orilumn.reader.ui.reader.focusHover
 import orilumn.reader.ui.panel.BottomBarToolItem
+import orilumn.reader.ui.panel.ConfirmAlertDialog
+import orilumn.reader.ui.panel.DialogButton
+import orilumn.reader.ui.panel.rememberDialogKeys
 import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_RADIUS_DP
@@ -128,18 +140,22 @@ import orilumn.reader.ui.reader.familyNameComparator
 import orilumn.reader.ui.reader.BarIcons
 import orilumn.reader.ui.reader.LightFieldBg
 import orilumn.reader.ui.reader.readerPanelPalette
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.plainCombinedClickable
+import orilumn.reader.ui.reader.systemHover
+import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.reader.SwipeAction
 import orilumn.reader.ui.reader.SwipeActionTone
 import orilumn.reader.ui.reader.SwipeRevealRow
+import orilumn.reader.ui.theme.AccentOrange
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.ColorThemeMode
-import orilumn.reader.ui.theme.SelectionGold
+import orilumn.reader.ui.theme.SelectionOrange
 import orilumn.reader.ui.theme.SelectedScrim
+import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.selectionFrame
-
-/** 页码圆点当前页色：用户定的鲜橙，浅深主题同色（主题 accent 偏青铜、不够橙）。 */
-private val PageDotOrange = Color(0xFFFF9800)
+import orilumn.reader.ui.theme.uiScrimColor
 
 /** 桌面书架焦点夺回间隔：点中节点卸载后方向键失效的死窗要短于人的反应时间；根盒已持焦点时 requestFocus 是空操作，空转开销可忽略。 */
 private val ShelfFocusReclaimTickMs = 100L
@@ -205,12 +221,16 @@ fun ShelfScreen(
     externalDropActive: Boolean = false,
 ) {
     val p = appPalette()
+    val density = LocalDensity.current
     // 分类列表框和弹窗跟「外观模式」面板配色；只有分类管理里的输入框用统一浅灰底。
     val shelfPanelPalette = readerPanelPalette(p.dark)
     val tagInputBg = LightFieldBg
     val shelfPanelBg = shelfPanelPalette.bg
     // 书架（本地）↔ 远程书库（书库链接与 OPDS 目录）左右滑动分页。
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    // 书架网格/列表滚动状态提到顶层：桌面焦点导航落到视口外的书时要把对应条目滚进可见区。
+    val shelfGridState = rememberLazyGridState()
+    val shelfListState = rememberLazyListState()
     val currentPage = pagerState.currentPage
     val onShelfPage = currentPage == 0
     var remoteAddToken by remember { mutableStateOf(0) }
@@ -237,7 +257,7 @@ fun ShelfScreen(
     var remoteBackToken by remember { mutableStateOf(0) }
     var remoteRefreshToken by remember { mutableStateOf(0) }
     // 远程书库首页的选中态：与书架编辑态同一套交互（长按进选中、底栏全选/反选/删除、确认弹窗）。
-    // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染金框与回传点按。
+    // 选中态由宿主持有：底栏按钮、顶栏退出、禁翻页都在宿主这边，页面只渲染橙框与回传点按。
     var remoteSelectedIds by remember { mutableStateOf(emptySet<Long>()) }
     var remoteSources by remember { mutableStateOf(emptyList<BookSource>()) }
     var remoteDeleteConfirm by remember { mutableStateOf(false) }
@@ -275,6 +295,7 @@ fun ShelfScreen(
     // 可用条件与滑动（userScrollEnabled）同一套禁用口径（设置抽屉 / 编辑态 / 远程选中态），
     // 再排掉文件管理器整屏覆盖与分类菜单展开：这两种状态页面正被别的事占着，不许在底下切页。
     val isDesktop = screenClass == ShelfScreenClass.Desktop
+    val focusVisible = LocalPanelFocusVisible.current
     val canSwitchPages = shelfInteractive && !editMode && !remoteSelecting &&
         fileManagerRequest == null && !tagMenuExpanded
     // 导入中（逐本导入时驱动顶部进度提示；多选导入不再“首本无响应”）
@@ -292,7 +313,7 @@ fun ShelfScreen(
     // 新增分类和左滑改名都在列表行里就地输入，共用一份选区与焦点请求。
     var tagInputSelection by remember { mutableStateOf(TextRange.Zero) }
     val renameFocusRequester = remember { FocusRequester() }
-    // 选区底色用批注输入框的半透明蓝；系统水滴手柄隐形，圆点按同一份文本布局自绘。
+    // 选区底色用批注输入框的半透明橙；系统水滴手柄隐形，圆点按同一份文本布局自绘。
     var tagInputLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var tagInputFocused by remember { mutableStateOf(false) }
     val tagListScrollState = rememberLazyListState()
@@ -711,19 +732,40 @@ fun ShelfScreen(
         }
     }
 
-    // 桌面键鼠切页（与阅读面同款口径）：书架常驻焦点，←/→ 在书架与远程书库间切换。
-    // 处理器挂最外层盒：焦点落在底栏按钮、书目条目还是外盒自身，按键都冒泡到这里；
-    // 弹窗是独立窗口、文本框先消费方向键，都轮不到这里。Android 不挂焦点也不接按键。
+    // 桌面书架统一焦点：focusedKey 是唯一焦点态（书目 / 顶底栏控件 / 远程内容项共用同一份），
+    // 悬停只认领它；kbHold 在键盘操作期间屏蔽静止悬停，鼠标坐标真动才交还。
+    // focusMode 只表示键盘进入了顶/底栏导航（内容遮罩与上下栏切换语义），高亮只看 focusedKey。
     val shelfFocusRequester = remember { FocusRequester() }
+    var focusedKey by remember { mutableStateOf<ShelfFocusKey?>(null) }
+    var focusMode by remember { mutableStateOf(false) }
+    var kbHold by remember { mutableStateOf(false) }
+    var remoteFocusRows by remember { mutableStateOf<List<List<ShelfFocusKey>>>(emptyList()) }
+    var remoteOverlayOpen by remember { mutableStateOf(false) }
+    var activationSeq by remember { mutableStateOf(0) }
+    var remoteActivation by remember { mutableStateOf<ShelfFocusActivation?>(null) }
+    val focusBlocked = !shelfInteractive || fileManagerRequest != null || tagMenuExpanded ||
+        dupPrompt != null || deleteConfirm || remoteDeleteConfirm || tagAssignOpen || remoteOverlayOpen
+    LaunchedEffect(isDesktop, focusBlocked) {
+        if (!isDesktop) {
+            focusMode = false
+            focusedKey = null
+            kbHold = false
+            remoteActivation = null
+        } else if (focusBlocked) {
+            // 弹窗/抽屉打开时只清掉还没消费的远程激活令牌；焦点态本身保留，
+            // 关掉覆盖层后回来继续同一焦点（与阅读面栏焦点在面板关闭后可继续使用同口径）。
+            remoteActivation = null
+        }
+    }
     // 焦点夺回（与阅读面同款口径）：点按底栏/顶栏按钮、书目条目或开关抽屉、文件管理器会把焦点带走，
     // 被点节点卸载后焦点落空、方向键就静默失效。只在「可切页状态变化」时夺回不够——远程书库浏览目录，
     // 点中目录瓦片随列表换底被卸载，可切页状态却始终没变；换底又发生在页面内部，宿主的回报回调
-    // 常写回同值、书架屏根本不重组，任何状态键都兜不住。故改为周期夺回：只要允许切页，就每隔
-    // [ShelfFocusReclaimTickMs] 把焦点放回根盒；根盒已持焦点时 requestFocus 是空操作，启动首圈立即执行
-    //（启动首帧同样走这里）。抽屉/分类菜单/文件管理器/编辑态/远程选中态都经 canSwitchPages 排掉，
-    // 不抢焦点；不可切页时循环停下，按键留给抽屉与弹窗。
-    LaunchedEffect(isDesktop, canSwitchPages) {
-        if (isDesktop && canSwitchPages) {
+    // 常写回同值、书架屏根本不重组，任何状态键都兜不住。故改为周期夺回：只要允许切页或处于焦点模式，
+    // 就每隔 [ShelfFocusReclaimTickMs] 把焦点放回根盒；根盒已持焦点时 requestFocus 是空操作，
+    // 启动首圈立即执行（启动首帧同样走这里）。抽屉/分类菜单/文件管理器/弹窗都经 focusBlocked 排掉，
+    // 不抢焦点；不可切页且未进焦点模式时循环停下，按键留给抽屉与弹窗。
+    LaunchedEffect(isDesktop, canSwitchPages, focusMode, focusBlocked) {
+        if (isDesktop && !focusBlocked && (canSwitchPages || focusMode)) {
             while (true) {
                 shelfFocusRequester.requestFocus()
                 delay(ShelfFocusReclaimTickMs)
@@ -737,6 +779,374 @@ fun ShelfScreen(
         scope.launch { pagerState.animateScrollToPage(target) }
     }
 
+    // 顶栏/底栏焦点目标与对应动作同表生成：顶栏按实际空间位置从左到右排列——左侧控件、
+    // 居中的切页按钮、右侧控件（分类/排序/刷新），与布局顺序一致；激活即走原点击回调。
+    val topFocusActions: List<Pair<ShelfFocusKey, () -> Unit>> = buildList {
+        // 左侧控件
+        if (!onShelfPage) {
+            if (remoteSelecting) {
+                add(ShelfFocusKey.TopBack to { remoteSelectedIds = emptySet() })
+            } else if (remoteAtFeed) {
+                add(ShelfFocusKey.TopBack to { remoteBackToken++ })
+            }
+        } else if (editMode) {
+            if (shelfInteractive) {
+                add(ShelfFocusKey.TopBack to { selected = emptySet() })
+            }
+        }
+        // 居中切页按钮（压在顶栏同一行正中，空间上位于左右控件之间）
+        if (isDesktop) {
+            if (canSwitchPages && !onShelfPage) add(ShelfFocusKey.PageSwitchLeft to { switchToPage(0) })
+            if (canSwitchPages && onShelfPage) add(ShelfFocusKey.PageSwitchRight to { switchToPage(1) })
+        }
+        // 右侧控件
+        if (!onShelfPage) {
+            if (!remoteSelecting && remoteAtFeed && shelfInteractive) {
+                add(ShelfFocusKey.TopRefresh to { remoteRefreshToken++ })
+            }
+        } else if (editMode) {
+            if (shelfInteractive) {
+                add(ShelfFocusKey.TopTagFilter to { tagMenuExpanded = true })
+            }
+        } else if (shelfInteractive) {
+            add(ShelfFocusKey.TopTagFilter to { tagMenuExpanded = true })
+            add(ShelfFocusKey.TopSort to {
+                val next = sort.next()
+                sortName = next.name
+                onPersistSort(next)
+            })
+        }
+    }
+    val bottomFocusActions: List<Pair<ShelfFocusKey, () -> Unit>> = buildList {
+        if (!onShelfPage) {
+            if (remoteSelecting) {
+                if (shelfInteractive) {
+                    add(ShelfFocusKey.BottomSelectAll to {
+                        if (remoteSelectedIds.size != remoteSources.size) {
+                            remoteSelectedIds = remoteSources.mapTo(mutableSetOf()) { it.id }
+                        }
+                    })
+                    add(ShelfFocusKey.BottomInvert to {
+                        remoteSources.forEach { s ->
+                            remoteSelectedIds =
+                                if (s.id in remoteSelectedIds) remoteSelectedIds - s.id
+                                else remoteSelectedIds + s.id
+                        }
+                    })
+                }
+                if (shelfInteractive && remoteSelectedIds.isNotEmpty()) {
+                    add(ShelfFocusKey.BottomDelete to { remoteDeleteConfirm = true })
+                }
+            } else {
+                if (shelfInteractive && !remoteFeedIsDirectories) {
+                    add(ShelfFocusKey.BottomView to {
+                        remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
+                    })
+                }
+                if (remoteAtFeed) {
+                    if (shelfInteractive && remoteCanGoBack) add(ShelfFocusKey.BottomPrevPage to { remotePrevPageToken++ })
+                    if (shelfInteractive && remoteSearchAvailable) add(ShelfFocusKey.BottomSearch to { remoteSearchToken++ })
+                    if (shelfInteractive && remoteCanGoForward) add(ShelfFocusKey.BottomNextPage to { remoteNextPageToken++ })
+                } else if (shelfInteractive) {
+                    add(ShelfFocusKey.BottomAddSource to { remoteAddToken++ })
+                }
+            }
+            if (shelfInteractive) add(ShelfFocusKey.BottomSettings to { settingsOpen = true })
+        } else if (editMode) {
+            if (shelfInteractive) {
+                add(ShelfFocusKey.BottomSelectAll to {
+                    if (selected.size != books.size) selected = books.mapTo(mutableSetOf()) { it.id }
+                })
+                add(ShelfFocusKey.BottomInvert to {
+                    books.forEach { b -> selected = if (b.id in selected) selected - b.id else selected + b.id }
+                })
+                add(ShelfFocusKey.BottomTagManage to { openTagManageDialog() })
+                add(ShelfFocusKey.BottomDelete to { deleteConfirm = true })
+                if (fileManagerHost != null) {
+                    add(ShelfFocusKey.BottomExport to {
+                        val ids = selected.toList()
+                        if (ids.isNotEmpty()) openFileManager(exportRequest(ids))
+                    })
+                }
+            }
+        } else if (shelfInteractive) {
+            add(ShelfFocusKey.BottomView to {
+                val next = if (view == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
+                viewName = next.name
+                onPersistView(next)
+            })
+            add(ShelfFocusKey.BottomImport to {
+                if (fileManagerHost != null) {
+                    openFileManager(FileManagerRequest(FileManagerMode.Import, FileManagerKind.Book))
+                } else {
+                    picker.launch()
+                }
+            })
+            add(ShelfFocusKey.BottomSettings to { settingsOpen = true })
+        }
+    }
+    val topFocusKeys = topFocusActions.map { it.first }
+    val bottomFocusKeys = bottomFocusActions.map { it.first }
+    val focusKeys = topFocusKeys + bottomFocusKeys
+    // 默认焦点落在顶栏最左侧的活动控件；顶栏无可聚焦控件时才退到底栏。
+    val defaultFocusKey = topFocusKeys.firstOrNull() ?: bottomFocusKeys.firstOrNull()
+    val remoteFocusKeys = remoteFocusRows.flatten()
+    val contentFocusKeys: List<ShelfFocusKey> =
+        if (onShelfPage) books.map { ShelfFocusKey.Book(it.id) } else remoteFocusKeys
+    val validFocusKeys = contentFocusKeys + focusKeys
+    val focusedBookId = (focusedKey as? ShelfFocusKey.Book)?.id
+    // 键盘导航或状态回落要把焦点目标滚进视口时递增令牌；悬停只改高亮、不改令牌，不带动列表滚动。
+    var shelfFocusRevealTick by remember { mutableStateOf(0) }
+    var remoteFocusRevealTick by remember { mutableStateOf(0) }
+
+    fun defaultContentKey(): ShelfFocusKey? = contentFocusKeys.firstOrNull()
+    fun requestFocusReveal(key: ShelfFocusKey?) {
+        when {
+            key is ShelfFocusKey.Book -> shelfFocusRevealTick++
+            key != null && !onShelfPage && key in remoteFocusKeys -> remoteFocusRevealTick++
+        }
+    }
+
+    // 当前焦点目标被移除/隐藏时落到有效默认目标；非桌面端清空。
+    LaunchedEffect(isDesktop, onShelfPage, focusedKey, validFocusKeys, defaultFocusKey, focusBlocked) {
+        if (!isDesktop) return@LaunchedEffect
+        if (focusBlocked) return@LaunchedEffect
+        val cur = focusedKey
+        if (cur != null && cur in validFocusKeys) return@LaunchedEffect
+        val next = if (focusMode) defaultFocusKey else defaultContentKey()
+        focusedKey = next
+        requestFocusReveal(next)
+    }
+    // 焦点落在视口外的书目时把对应条目滚进可见区（完整可见才不滚）。
+    // 只跟键盘/状态令牌与列表变化走，不跟悬停焦点（focusedBookId）走，避免鼠标扫到半露条目就滚列表。
+    LaunchedEffect(isDesktop, onShelfPage, shelfFocusRevealTick, books, view) {
+        if (!isDesktop || !onShelfPage) return@LaunchedEffect
+        val id = focusedBookId ?: return@LaunchedEffect
+        val index = books.indexOfFirst { it.id == id }
+        if (index < 0) return@LaunchedEffect
+        when (view) {
+            ShelfView.Grid -> {
+                val info = shelfGridState.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+                val fullyVisible = item != null && item.offset.y >= info.viewportStartOffset &&
+                    item.offset.y + item.size.height <= info.viewportEndOffset
+                if (!fullyVisible) shelfGridState.scrollToItem(index)
+            }
+            ShelfView.CoverList -> {
+                val info = shelfListState.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+                val fullyVisible = item != null && item.offset >= info.viewportStartOffset &&
+                    item.offset + item.size <= info.viewportEndOffset
+                if (!fullyVisible) shelfListState.scrollToItem(index)
+            }
+        }
+    }
+
+    /** 网格列数：按视口宽、左右 16dp 内边距与 16dp 列距换算；布局未出时退回可见首行列数。 */
+    fun gridColumnCount(): Int {
+        val info = shelfGridState.layoutInfo
+        val widthPx = info.viewportSize.width
+        if (widthPx > 0) {
+            val horizontalPad = with(density) { 32.dp.toPx() }
+            val gap = with(density) { 16.dp.toPx() }
+            val cell = with(density) { coverWidth.toPx() }
+            return ((widthPx - horizontalPad + gap) / (cell + gap)).toInt().coerceAtLeast(1)
+        }
+        val vis = info.visibleItemsInfo
+        if (vis.isNotEmpty()) {
+            val minY = vis.minOf { it.offset.y }
+            return vis.count { it.offset.y == minY }.coerceAtLeast(1)
+        }
+        return 1
+    }
+
+    /** 书目焦点方向键 / PgUp / PgDn 切换当前书；到边界停在当前书。 */
+    fun moveBrowseBookFocus(key: Key): Boolean {
+        if (!isDesktop || !onShelfPage || books.isEmpty()) return false
+        focusMode = false
+        val count = books.size
+        val found = books.indexOfFirst { it.id == focusedBookId }
+        if (found < 0) {
+            focusedKey = ShelfFocusKey.Book(books.first().id).also(::requestFocusReveal)
+            return true
+        }
+        // 翻页只按整屏内完整可见的书目行算，露出一半的行不算（否则会一次跳过超过一屏）。
+        val cols = if (view == ShelfView.Grid) gridColumnCount() else 1
+        val pageStep = when (view) {
+            ShelfView.Grid -> {
+                val info = shelfGridState.layoutInfo
+                val fullRows = info.visibleItemsInfo
+                    .filter { it.offset.y >= info.viewportStartOffset && it.offset.y + it.size.height <= info.viewportEndOffset }
+                    .map { it.offset.y }
+                    .distinct()
+                    .size
+                fullRows.coerceAtLeast(1) * cols
+            }
+            ShelfView.CoverList -> {
+                val info = shelfListState.layoutInfo
+                info.visibleItemsInfo
+                    .count { it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset }
+                    .coerceAtLeast(1)
+            }
+        }
+        val next = when (key) {
+            Key.DirectionLeft -> if (view == ShelfView.Grid) {
+                val rowStart = (found / cols) * cols
+                val rowEnd = minOf(rowStart + cols, count) - 1
+                if (found == rowStart) rowEnd else found - 1
+            } else null
+            Key.DirectionRight -> if (view == ShelfView.Grid) {
+                val rowStart = (found / cols) * cols
+                val rowEnd = minOf(rowStart + cols, count) - 1
+                if (found == rowEnd) rowStart else found + 1
+            } else null
+            Key.DirectionUp -> found - cols
+            Key.DirectionDown -> found + cols
+            Key.PageUp -> found - pageStep
+            Key.PageDown -> found + pageStep
+            Key.MoveHome -> 0
+            Key.MoveEnd -> count - 1
+            else -> return false
+        }
+        if (next != null && next in 0 until count) {
+            val key = ShelfFocusKey.Book(books[next].id)
+            focusedKey = key
+            requestFocusReveal(key)
+        }
+        return true
+    }
+
+    /** 远程内容区方向键按实际行布局移动：左右只在当前行内循环，上下跨行。 */
+    fun moveRemoteContentFocus(key: Key): Boolean {
+        if (!isDesktop || onShelfPage) return false
+        val rows = remoteFocusRows.filter { it.isNotEmpty() }
+        if (rows.isEmpty()) return false
+        focusMode = false
+        val curKey = focusedKey
+        val rowIndex = rows.indexOfFirst { curKey in it }
+        val colIndex = if (rowIndex >= 0) rows[rowIndex].indexOf(curKey) else -1
+        fun firstKey() = rows.first().firstOrNull()
+        fun lastKey() = rows.last().lastOrNull()
+        val target = when (key) {
+            Key.DirectionLeft, Key.DirectionRight -> {
+                if (rowIndex < 0) {
+                    if (key == Key.DirectionRight) firstKey() else null
+                } else {
+                    val row = rows[rowIndex]
+                    val step = if (key == Key.DirectionRight) 1 else -1
+                    row[((colIndex + step) % row.size + row.size) % row.size]
+                }
+            }
+            Key.DirectionUp, Key.DirectionDown -> {
+                val forward = key == Key.DirectionDown
+                if (rowIndex < 0) {
+                    if (forward) firstKey() else null
+                } else {
+                    val nextRow = if (forward) rowIndex + 1 else rowIndex - 1
+                    if (nextRow !in rows.indices) {
+                        null
+                    } else {
+                        val row = rows[nextRow]
+                        row[colIndex.coerceIn(0, row.lastIndex)]
+                    }
+                }
+            }
+            Key.PageUp, Key.PageDown -> {
+                val flat = rows.flatten()
+                val cur = curKey?.let { flat.indexOf(it) } ?: -1
+                if (cur < 0 && key == Key.PageUp) null
+                else flat.getOrNull(if (cur < 0) 0 else cur + if (key == Key.PageUp) -1 else 1)
+            }
+            Key.MoveHome -> firstKey()
+            Key.MoveEnd -> lastKey()
+            else -> return false
+        }
+        if (target != null) {
+            focusedKey = target
+            requestFocusReveal(target)
+        }
+        return true
+    }
+
+    /** 浏览态回车打开当前焦点书；编辑态不开书。 */
+    fun openBrowseFocusedBook(): Boolean {
+        if (editMode) return false
+        val book = books.firstOrNull { it.id == focusedBookId } ?: return false
+        focusMode = false
+        host.openBook(book)
+        return true
+    }
+
+    /** 浏览/编辑态空格选中或取消当前焦点书；取消掉最后一本自动退回浏览态。 */
+    fun toggleBrowseFocusedBookSelection(): Boolean {
+        val book = books.firstOrNull { it.id == focusedBookId } ?: return false
+        focusMode = false
+        selected = if (book.id in selected) selected - book.id else selected + book.id
+        return true
+    }
+
+    /** 上下在顶栏与底栏之间切换，落到另一栏对应位置（越界钳到末项）。 */
+    fun switchFocusBar() {
+        val fromTop = focusedKey != null && focusedKey in topFocusKeys
+        val fromBar = if (fromTop) topFocusKeys else bottomFocusKeys
+        val targetBar = if (fromTop) bottomFocusKeys else topFocusKeys
+        if (targetBar.isEmpty()) return
+        val currentIndex = focusedKey?.let { fromBar.indexOf(it) }?.coerceAtLeast(0) ?: 0
+        focusedKey = targetBar[currentIndex.coerceIn(0, targetBar.lastIndex)]
+    }
+
+    /** 左右方向键只在当前栏（顶栏或底栏）这一行内循环，不跨栏。 */
+    fun stepFocusInBar(forward: Boolean) {
+        val row = when {
+            focusedKey != null && focusedKey in topFocusKeys -> topFocusKeys
+            focusedKey != null && focusedKey in bottomFocusKeys -> bottomFocusKeys
+            else -> return
+        }
+        if (row.isEmpty()) return
+        val current = focusedKey?.let { row.indexOf(it).takeIf { i -> i >= 0 } }
+        val next = stepShelfFocusIndex(current, row.size, forward)
+        focusedKey = next?.let { row[it] }
+    }
+
+    /** Tab / Shift+Tab 在顶栏与底栏全部控件间循环。 */
+    fun stepFocusAcrossBars(forward: Boolean) {
+        if (focusKeys.isEmpty()) return
+        val current = focusedKey?.let { key -> focusKeys.indexOf(key).takeIf { it >= 0 } }
+        val next = stepShelfFocusIndex(current, focusKeys.size, forward)
+        focusedKey = next?.let { focusKeys[it] }
+    }
+
+    fun activateFocusedKey(): Boolean {
+        val key = focusedKey ?: return false
+        when (key) {
+            is ShelfFocusKey.Book -> {
+                val book = books.firstOrNull { it.id == key.id } ?: return false
+                if (editMode) {
+                    selected = if (book.id in selected) selected - book.id else selected + book.id
+                } else {
+                    host.openBook(book)
+                }
+                return true
+            }
+            ShelfFocusKey.RemoteAdd, ShelfFocusKey.RemoteRetry,
+            is ShelfFocusKey.RemoteSource, is ShelfFocusKey.RemoteSourceEdit,
+            is ShelfFocusKey.RemoteEntry -> {
+                activationSeq++
+                remoteActivation = ShelfFocusActivation(activationSeq, key)
+                return true
+            }
+            else -> {
+                val action = topFocusActions.firstOrNull { it.first == key }?.second
+                    ?: bottomFocusActions.firstOrNull { it.first == key }?.second
+                if (action != null) {
+                    action()
+                    return true
+                }
+                return false
+            }
+        }
+    }
+
     // 设置抽屉要盖住状态栏以下的应用顶栏和底栏，与阅读页的抽屉同一层级；
     // 因此 Scaffold 只画书架本体，遮罩与面板作为同级覆盖层最后绘制。
     Box(
@@ -747,14 +1157,88 @@ fun ShelfScreen(
                     Modifier
                         .focusRequester(shelfFocusRequester)
                         .focusTarget()
-                        .onKeyEvent { event ->
-                            if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                            when (event.key) {
-                                // 页序固定：0 = 书架（左）、1 = 远程书库（右），方向键按方位直达。
-                                Key.DirectionLeft -> { switchToPage(0); true }
-                                Key.DirectionRight -> { switchToPage(1); true }
-                                else -> false
+                        .clearKbHoldOnMove { kbHold = false }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            if (focusBlocked) return@onPreviewKeyEvent false
+                            val keyOnBar = focusedKey?.let { it in focusKeys } == true
+                            val handled = if (event.key == Key.Escape) {
+                                if (keyOnBar) {
+                                    focusMode = false
+                                    val next = defaultContentKey()
+                                    focusedKey = next
+                                    requestFocusReveal(next)
+                                    remoteActivation = null
+                                } else {
+                                    focusMode = true
+                                    focusedKey = defaultFocusKey
+                                    remoteActivation = null
+                                }
+                                true
+                            } else if (keyOnBar) {
+                                if (focusKeys.isEmpty()) {
+                                    false
+                                } else when (event.key) {
+                                    Key.DirectionLeft -> {
+                                        focusMode = true
+                                        stepFocusInBar(forward = false)
+                                        true
+                                    }
+                                    Key.DirectionRight -> {
+                                        focusMode = true
+                                        stepFocusInBar(forward = true)
+                                        true
+                                    }
+                                    Key.DirectionUp, Key.DirectionDown -> {
+                                        focusMode = true
+                                        switchFocusBar()
+                                        true
+                                    }
+                                    Key.Tab -> {
+                                        focusMode = true
+                                        stepFocusAcrossBars(forward = !event.isShiftPressed)
+                                        true
+                                    }
+                                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                                        val key = focusedKey
+                                        if (activateFocusedKey()) {
+                                            // 确认栏上控件后保持焦点切换状态：切换界面（导入、导出、
+                                            // 远程书库、编辑等）或调整展示都不撤掉遮罩与栏焦点。
+                                            focusMode = true
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    else -> false
+                                }
+                            } else {
+                                val isBook = focusedKey is ShelfFocusKey.Book
+                                val isRemote = !onShelfPage && focusedKey?.let { it in remoteFocusKeys } == true
+                                when (event.key) {
+                                    Key.DirectionLeft, Key.DirectionRight,
+                                    Key.DirectionUp, Key.DirectionDown,
+                                    Key.PageUp, Key.PageDown,
+                                    Key.MoveHome, Key.MoveEnd -> when {
+                                        isBook -> moveBrowseBookFocus(event.key)
+                                        isRemote -> moveRemoteContentFocus(event.key)
+                                        else -> false
+                                    }
+                                    Key.Enter, Key.NumPadEnter -> when {
+                                        isBook && !editMode -> openBrowseFocusedBook()
+                                        isBook || isRemote -> activateFocusedKey()
+                                        else -> false
+                                    }
+                                    Key.Spacebar -> when {
+                                        isBook -> toggleBrowseFocusedBookSelection()
+                                        isRemote -> activateFocusedKey()
+                                        else -> false
+                                    }
+                                    else -> false
+                                }
                             }
+                            if (handled) kbHold = true
+                            handled
                         }
                 } else {
                     Modifier
@@ -783,7 +1267,12 @@ fun ShelfScreen(
                             if (!onShelfPage) {
                                 if (remoteSelecting) {
                                     // 选中态顶栏与书架编辑态同款：返回帽退出选中（去向后仍是远程书库，文案随之一改），标题改「编辑书库」。
-                                    BackChip(label = "远程书库") { remoteSelectedIds = emptySet() }
+                                    BackChip(
+                                        label = "远程书库",
+                                        focused = focusedKey == ShelfFocusKey.TopBack,
+                                        hold = kbHold,
+                                        onHover = { focusedKey = ShelfFocusKey.TopBack },
+                                    ) { remoteSelectedIds = emptySet() }
                                     Text(
                                         text = "编辑书库",
                                         color = p.barFg,
@@ -796,7 +1285,12 @@ fun ShelfScreen(
                                     // 目录浏览顶栏与书架编辑态同款：返回帽恒显「远程书库」
                                     // （回书库列表），标题恒显服务器名，刷新在右。目录浏览
                                     // 没有额外的分类层——服务器给什么目录就呈现什么。
-                                    BackChip(label = "远程书库") { remoteBackToken++ }
+                                    BackChip(
+                                        label = "远程书库",
+                                        focused = focusedKey == ShelfFocusKey.TopBack,
+                                        hold = kbHold,
+                                        onHover = { focusedKey = ShelfFocusKey.TopBack },
+                                    ) { remoteBackToken++ }
                                     Text(
                                         text = remoteFeedTitle,
                                         color = p.barFg,
@@ -805,13 +1299,15 @@ fun ShelfScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f).padding(start = 8.dp),
                                     )
+                                    val refreshFocused = focusedKey == ShelfFocusKey.TopRefresh
+                                    val refreshShape = RoundedCornerShape(6.dp)
                                     Text(
                                         text = "刷新",
                                         color = if (shelfInteractive) p.accent else p.panelMuted,
                                         fontSize = 13.sp,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable(enabled = shelfInteractive) { remoteRefreshToken++ }
+                                            .systemHover(active = refreshFocused, shape = refreshShape, enabled = shelfInteractive, hold = kbHold, onHover = { focusedKey = ShelfFocusKey.TopRefresh })
+                                            .plainClickable(enabled = shelfInteractive) { remoteRefreshToken++ }
                                             .padding(horizontal = 8.dp, vertical = 6.dp),
                                     )
                                 } else {
@@ -824,7 +1320,11 @@ fun ShelfScreen(
                                     )
                                 }
                             } else if (editMode) {
-                                BackChip {
+                                BackChip(
+                                    focused = focusedKey == ShelfFocusKey.TopBack,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.TopBack },
+                                ) {
                                     if (shelfInteractive) selected = emptySet()
                                 }
                                 Text(
@@ -848,6 +1348,9 @@ fun ShelfScreen(
                                     selectedIds = tagFilterIds,
                                     expanded = tagMenuExpanded,
                                     enabled = shelfInteractive,
+                                    focused = focusedKey == ShelfFocusKey.TopTagFilter,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.TopTagFilter },
                                     onOpen = {
                                         tagMenuExpanded = true
                                     },
@@ -857,13 +1360,15 @@ fun ShelfScreen(
                                     onInvert = { invertTagFilters() },
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
+                                val sortFocused = focusedKey == ShelfFocusKey.TopSort
+                                val sortShape = RoundedCornerShape(8.dp)
                                 Text(
                                     text = sort.label() + " ▼",
                                     fontSize = 14.sp,
                                     color = p.barFg,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = shelfInteractive) {
+                                        .systemHover(active = sortFocused, shape = sortShape, enabled = shelfInteractive, hold = kbHold, onHover = { focusedKey = ShelfFocusKey.TopSort })
+                                        .plainClickable(enabled = shelfInteractive) {
                                             val next = sort.next()
                                             sortName = next.name
                                             onPersistSort(next)
@@ -879,6 +1384,9 @@ fun ShelfScreen(
                                     selectedIds = tagFilterIds,
                                     expanded = tagMenuExpanded,
                                     enabled = shelfInteractive,
+                                    focused = focusedKey == ShelfFocusKey.TopTagFilter,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.TopTagFilter },
                                     onOpen = {
                                         tagMenuExpanded = true
                                     },
@@ -910,6 +1418,9 @@ fun ShelfScreen(
                                     icon = AppIcons.ChevronLeft,
                                     label = "书架",
                                     enabled = canSwitchPages && !onShelfPage,
+                                    focused = focusedKey == ShelfFocusKey.PageSwitchLeft,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.PageSwitchLeft },
                                     onClick = { switchToPage(0) },
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -921,7 +1432,7 @@ fun ShelfScreen(
                                         .padding(horizontal = 3.dp)
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(if (current) PageDotOrange else p.panelMuted),
+                                        .background(if (current) AccentOrange else p.panelMuted),
                                 )
                             }
                             if (isDesktop) {
@@ -930,6 +1441,9 @@ fun ShelfScreen(
                                     icon = AppIcons.ChevronRight,
                                     label = "远程书库",
                                     enabled = canSwitchPages && onShelfPage,
+                                    focused = focusedKey == ShelfFocusKey.PageSwitchRight,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.PageSwitchRight },
                                     onClick = { switchToPage(1) },
                                 )
                             }
@@ -947,6 +1461,9 @@ fun ShelfScreen(
                                     icon = ShelfIcons.SelectAll,
                                     label = "全选",
                                     enabled = shelfInteractive,
+                                    focused = focusedKey == ShelfFocusKey.BottomSelectAll,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.BottomSelectAll },
                                     onClick = {
                                         if (remoteSelectedIds.size != remoteSources.size) {
                                             remoteSelectedIds = remoteSources.mapTo(mutableSetOf()) { it.id }
@@ -957,6 +1474,9 @@ fun ShelfScreen(
                                     icon = ShelfIcons.Invert,
                                     label = "反选",
                                     enabled = shelfInteractive,
+                                    focused = focusedKey == ShelfFocusKey.BottomInvert,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.BottomInvert },
                                     onClick = {
                                         remoteSources.forEach { s ->
                                             remoteSelectedIds =
@@ -968,6 +1488,9 @@ fun ShelfScreen(
                                 BottomBarToolItem(
                                     icon = ShelfIcons.Delete, label = "删除",
                                     enabled = shelfInteractive && remoteSelectedIds.isNotEmpty(),
+                                    focused = focusedKey == ShelfFocusKey.BottomDelete,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.BottomDelete },
                                     onClick = { remoteDeleteConfirm = true },
                                 )
                             } else {
@@ -980,6 +1503,9 @@ fun ShelfScreen(
                                     label = if (remoteEffectiveView == ShelfView.Grid) "网格" else "列表",
                                     // 非图书分类仅列表模式：切换禁用。
                                     enabled = shelfInteractive && !remoteFeedIsDirectories,
+                                    focused = focusedKey == ShelfFocusKey.BottomView,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.BottomView },
                                     onClick = {
                                         remoteView = if (remoteView == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
                                     },
@@ -988,28 +1514,43 @@ fun ShelfScreen(
                                     BottomBarToolItem(
                                         icon = ShelfIcons.ArrowBackIos, label = "上一页",
                                         enabled = shelfInteractive && remoteCanGoBack,
+                                        focused = focusedKey == ShelfFocusKey.BottomPrevPage,
+                                        hold = kbHold,
+                                        onHover = { focusedKey = ShelfFocusKey.BottomPrevPage },
                                         onClick = { remotePrevPageToken++ },
                                     )
                                     if (remoteSearchAvailable) {
                                         BottomBarToolItem(
                                             icon = ShelfIcons.Search, label = "搜索", enabled = shelfInteractive,
+                                            focused = focusedKey == ShelfFocusKey.BottomSearch,
+                                            hold = kbHold,
+                                            onHover = { focusedKey = ShelfFocusKey.BottomSearch },
                                             onClick = { remoteSearchToken++ },
                                         )
                                     }
                                     BottomBarToolItem(
                                         icon = ShelfIcons.ArrowForwardIos, label = "下一页",
                                         enabled = shelfInteractive && remoteCanGoForward,
+                                        focused = focusedKey == ShelfFocusKey.BottomNextPage,
+                                        hold = kbHold,
+                                        onHover = { focusedKey = ShelfFocusKey.BottomNextPage },
                                         onClick = { remoteNextPageToken++ },
                                     )
                                 } else {
                                     BottomBarToolItem(
                                         icon = ShelfIcons.Import, label = "添加书库", enabled = shelfInteractive,
+                                        focused = focusedKey == ShelfFocusKey.BottomAddSource,
+                                        hold = kbHold,
+                                        onHover = { focusedKey = ShelfFocusKey.BottomAddSource },
                                         onClick = { remoteAddToken++ },
                                     )
                                 }
                             }
                             BottomBarToolItem(
                                 icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
+                                focused = focusedKey == ShelfFocusKey.BottomSettings,
+                                hold = kbHold,
+                                onHover = { focusedKey = ShelfFocusKey.BottomSettings },
                                 onClick = { settingsOpen = true },
                             )
                         } else if (editMode) {
@@ -1017,6 +1558,9 @@ fun ShelfScreen(
                                 icon = ShelfIcons.SelectAll,
                                 label = "全选",
                                 enabled = shelfInteractive,
+                                focused = focusedKey == ShelfFocusKey.BottomSelectAll,
+                                hold = kbHold,
+                                onHover = { focusedKey = ShelfFocusKey.BottomSelectAll },
                                 onClick = {
                                     if (selected.size != books.size) {
                                         selected = books.mapTo(mutableSetOf()) { it.id }
@@ -1027,21 +1571,33 @@ fun ShelfScreen(
                                 icon = ShelfIcons.Invert,
                                 label = "反选",
                                 enabled = shelfInteractive,
+                                focused = focusedKey == ShelfFocusKey.BottomInvert,
+                                hold = kbHold,
+                                onHover = { focusedKey = ShelfFocusKey.BottomInvert },
                                 onClick = { books.forEach { b -> selected = if (b.id in selected) selected - b.id else selected + b.id } },
                             )
                             BottomBarToolItem(
                                 icon = ShelfIcons.Group, label = "分类", enabled = shelfInteractive,
+                                focused = focusedKey == ShelfFocusKey.BottomTagManage,
+                                hold = kbHold,
+                                onHover = { focusedKey = ShelfFocusKey.BottomTagManage },
                                 onClick = { openTagManageDialog() },
                             )
                             BottomBarToolItem(
                                 icon = ShelfIcons.Delete, label = "删除",
                                 enabled = shelfInteractive && selected.isNotEmpty(),
+                                focused = focusedKey == ShelfFocusKey.BottomDelete,
+                                hold = kbHold,
+                                onHover = { focusedKey = ShelfFocusKey.BottomDelete },
                                 onClick = { deleteConfirm = true },
                             )
                             if (fileManagerHost != null) {
                                 BottomBarToolItem(
                                     icon = ShelfIcons.Export, label = "导出",
                                     enabled = shelfInteractive && selected.isNotEmpty(),
+                                    focused = focusedKey == ShelfFocusKey.BottomExport,
+                                    hold = kbHold,
+                                    onHover = { focusedKey = ShelfFocusKey.BottomExport },
                                     onClick = {
                                         val ids = selected.toList()
                                         if (ids.isNotEmpty()) openFileManager(exportRequest(ids))
@@ -1053,6 +1609,9 @@ fun ShelfScreen(
                                 icon = if (view == ShelfView.Grid) ShelfIcons.GridView else ShelfIcons.ListView,
                                 label = if (view == ShelfView.Grid) "网格" else "列表",
                                 enabled = shelfInteractive,
+                                focused = focusedKey == ShelfFocusKey.BottomView,
+                                hold = kbHold,
+                                onHover = { focusedKey = ShelfFocusKey.BottomView },
                                 onClick = {
                                     val next = if (view == ShelfView.Grid) ShelfView.CoverList else ShelfView.Grid
                                     viewName = next.name
@@ -1061,6 +1620,9 @@ fun ShelfScreen(
                             )
                             BottomBarToolItem(
                                 icon = ShelfIcons.Import, label = "导入", enabled = shelfInteractive,
+                                focused = focusedKey == ShelfFocusKey.BottomImport,
+                                hold = kbHold,
+                                onHover = { focusedKey = ShelfFocusKey.BottomImport },
                                 onClick = {
                                     if (fileManagerHost != null) {
                                         openFileManager(
@@ -1073,6 +1635,9 @@ fun ShelfScreen(
                             )
                             BottomBarToolItem(
                                 icon = BarIcons.Gear, label = "设置", enabled = shelfInteractive,
+                                focused = focusedKey == ShelfFocusKey.BottomSettings,
+                                hold = kbHold,
+                                onHover = { focusedKey = ShelfFocusKey.BottomSettings },
                                 onClick = { settingsOpen = true },
                             )
                         }
@@ -1106,79 +1671,121 @@ fun ShelfScreen(
                     }
                 } else {
                     when (view) {
-                        ShelfView.Grid -> LazyVerticalGrid(
-                            // 列数跟着可用宽度增减；封面本身固定为档位换算出的宽度，窗口缩放不会改它。
-                            // 最小列宽就是封面宽，封面之间的间距下限由 horizontalArrangement 决定，
-                            // 沿用旧平板 4 列时的 16dp，不再把间距重复算进 minSize 撑出大空隙。
-                            columns = GridCells.Adaptive(minSize = coverWidth),
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            items(books, key = { it.id }) { book ->
-                                val sel = book.id in selected
-                                val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
-                                val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
-                                    shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
-                                } else {
-                                    Modifier
-                                }
-                                BookCoverGridItem(
-                                    book = book,
-                                    selected = sel,
-                                    editMode = editMode,
-                                    enabled = shelfInteractive,
-                                    coverWidth = coverWidth,
-                                    coverCache = coverCache,
-                                    loadCover = host::loadCover,
-                                    dragModifier = dragModifier,
-                                    onClick = {
-                                        if (editMode) {
-                                            selected = if (sel) selected - book.id else selected + book.id
+                        ShelfView.Grid -> {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyVerticalGrid(
+                                    // 列数跟着可用宽度增减；封面本身固定为档位换算出的宽度，窗口缩放不会改它。
+                                    // 最小列宽就是封面宽，封面之间的间距下限由 horizontalArrangement 决定，
+                                    // 沿用旧平板 4 列时的 16dp，不再把间距重复算进 minSize 撑出大空隙。
+                                    state = shelfGridState,
+                                    columns = GridCells.Adaptive(minSize = coverWidth),
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                                ) {
+                                    items(books, key = { it.id }) { book ->
+                                        val sel = book.id in selected
+                                        val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
+                                        val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
+                                            shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
                                         } else {
-                                            // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
-                                            host.openBook(book)
+                                            Modifier
                                         }
-                                    },
-                                    onLongClick = {
-                                        selected = selected + book.id
-                                    },
+                                        BookCoverGridItem(
+                                            book = book,
+                                            selected = sel,
+                                            editMode = editMode,
+                                            enabled = shelfInteractive,
+                                            focused = focusedKey == ShelfFocusKey.Book(book.id),
+                                            hold = kbHold,
+                                            onHover = {
+                                                focusMode = false
+                                                focusedKey = ShelfFocusKey.Book(book.id)
+                                            },
+                                            coverWidth = coverWidth,
+                                            coverCache = coverCache,
+                                            loadCover = host::loadCover,
+                                            dragModifier = dragModifier,
+                                            onClick = {
+                                                // 焦点选择状态下点按不撤掉该状态：栏上焦点继续留在原处，
+                                                // 进编辑、开书或回到书架后都还能接着用。
+                                                if (!focusMode) focusedKey = ShelfFocusKey.Book(book.id)
+                                                if (editMode) {
+                                                    selected = if (sel) selected - book.id else selected + book.id
+                                                } else {
+                                                    // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
+                                                    host.openBook(book)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (!focusMode) focusedKey = ShelfFocusKey.Book(book.id)
+                                                selected = selected + book.id
+                                            },
+                                        )
+                                    }
+                                }
+                                OverlayScrollbar(
+                                    gridState = shelfGridState,
+                                    itemCount = books.size,
+                                    color = p.panelFg.copy(alpha = 0.30f),
+                                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
                                 )
                             }
                         }
-                        ShelfView.CoverList -> LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(books, key = { it.id }) { book ->
-                                val sel = book.id in selected
-                                val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
-                                val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
-                                    shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
-                                } else {
-                                    Modifier
-                                }
-                                CoverListRow(
-                                    book = book,
-                                    selected = sel,
-                                    editMode = editMode,
-                                    enabled = shelfInteractive,
-                                    coverCache = coverCache,
-                                    loadCover = host::loadCover,
-                                    dragModifier = dragModifier,
-                                    onClick = {
-                                        if (editMode) {
-                                            selected = if (sel) selected - book.id else selected + book.id
+                        ShelfView.CoverList -> {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    state = shelfListState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    items(books, key = { it.id }) { book ->
+                                        val sel = book.id in selected
+                                        val dragBooks = if (editMode && sel) books.filter { it.id in selected } else listOf(book)
+                                        val dragModifier = if (shelfInteractive && fileManagerRequest == null && shelfDragHost != null) {
+                                            shelfDragHost.dragOutModifier(dragBooks, exportRequest(dragBooks.map { it.id }))
                                         } else {
-                                            // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
-                                            host.openBook(book)
+                                            Modifier
                                         }
-                                    },
-                                    onLongClick = {
-                                        selected = selected + book.id
-                                    },
+                                        CoverListRow(
+                                            book = book,
+                                            selected = sel,
+                                            editMode = editMode,
+                                            enabled = shelfInteractive,
+                                            focused = focusedKey == ShelfFocusKey.Book(book.id),
+                                            hold = kbHold,
+                                            onHover = {
+                                                focusMode = false
+                                                focusedKey = ShelfFocusKey.Book(book.id)
+                                            },
+                                            coverCache = coverCache,
+                                            loadCover = host::loadCover,
+                                            dragModifier = dragModifier,
+                                            onClick = {
+                                                // 焦点选择状态下点按不撤掉该状态：栏上焦点继续留在原处，
+                                                // 进编辑、开书或回到书架后都还能接着用。
+                                                if (!focusMode) focusedKey = ShelfFocusKey.Book(book.id)
+                                                if (editMode) {
+                                                    selected = if (sel) selected - book.id else selected + book.id
+                                                } else {
+                                                    // 先开书、后记时间：阅读排序不能在书页打开前挪动书架行。
+                                                    host.openBook(book)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (!focusMode) focusedKey = ShelfFocusKey.Book(book.id)
+                                                selected = selected + book.id
+                                            },
+                                        )
+                                    }
+                                }
+                                OverlayScrollbar(
+                                    listState = shelfListState,
+                                    itemCount = books.size,
+                                    color = p.panelFg.copy(alpha = 0.30f),
+                                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
                                 )
                             }
                         }
@@ -1218,9 +1825,30 @@ fun ShelfScreen(
                                     if (id in remoteSelectedIds) remoteSelectedIds - id else remoteSelectedIds + id
                             },
                             onLongPressSourceSelect = { id -> remoteSelectedIds = remoteSelectedIds + id },
+                            focusedKey = focusedKey,
+                            focusRevealToken = remoteFocusRevealTick,
+                            onFocusRowsChange = { remoteFocusRows = it },
+                            onHoverFocus = { key ->
+                                focusMode = false
+                                focusedKey = key
+                            },
+                            hold = kbHold,
+                            activation = remoteActivation,
+                            onOverlayChange = { remoteOverlayOpen = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                }
+
+                // 焦点选择状态才给中间内容区加遮罩（用户层·共享 UI）：与阅读页上下栏露出时的
+                // 书页遮罩同一口径，按界面配色深浅取反色（浅色界面压深、深色界面提亮），只盖
+                // 中间书架/远程书库，不盖顶栏与底栏；无指针处理，点按、拖动与滚动条照常穿透。
+                if (focusMode && focusVisible) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(uiScrimColor(p.dark).copy(alpha = UiScrimAlpha)),
+                    )
                 }
 
                 // 外部文件拖入书架页时的松手提示；覆盖整页但不拦截指针。
@@ -1258,73 +1886,300 @@ fun ShelfScreen(
 
                 // 重复图书弹窗
                 dupPrompt?.let { prompt ->
-                    AlertDialog(
-                        onDismissRequest = { skipOverwrite() },
+                    ConfirmAlertDialog(
+                        title = "重复图书",
+                        text = "${prompt.items.joinToString("、") { it.second }}已存在，覆盖吗？",
+                        confirmLabel = "覆盖",
+                        onConfirm = { confirmOverwrite() },
+                        onDismiss = { skipOverwrite() },
                         containerColor = shelfPanelBg,
-                        titleContentColor = shelfPanelPalette.text,
-                        textContentColor = shelfPanelPalette.text,
-                        title = { Text("重复图书") },
-                        text = { Text("${prompt.items.joinToString("、") { it.second }}已存在，覆盖吗？") },
-                        confirmButton = { TextButton(onClick = { confirmOverwrite() }) { Text("覆盖") } },
-                        dismissButton = { TextButton(onClick = { skipOverwrite() }) { Text("跳过") } },
+                        contentColor = shelfPanelPalette.text,
+                        dismissLabel = "跳过",
                     )
                 }
 
                 // 删除确认弹窗：删除书籍会连带清掉阅读进度与标注，先让读者确认一次。
                 if (deleteConfirm) {
-                    AlertDialog(
-                        onDismissRequest = { deleteConfirm = false },
-                        containerColor = shelfPanelBg,
-                        titleContentColor = shelfPanelPalette.text,
-                        textContentColor = shelfPanelPalette.text,
-                        title = { Text("删除书籍") },
-                        text = { Text("确定删除选中的 ${selected.size} 本吗？书籍及其阅读记录会一并删除，且无法恢复。") },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                deleteConfirm = false
-                                deleteSelected()
-                            }) { Text("删除") }
+                    ConfirmAlertDialog(
+                        title = "删除书籍",
+                        text = "确定删除选中的 ${selected.size} 本吗？书籍及其阅读记录会一并删除，且无法恢复。",
+                        confirmLabel = "删除",
+                        onConfirm = {
+                            deleteConfirm = false
+                            deleteSelected()
                         },
-                        dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } },
+                        onDismiss = { deleteConfirm = false },
+                        containerColor = shelfPanelBg,
+                        contentColor = shelfPanelPalette.text,
                     )
                 }
 
                 // 远程书库首页的删除确认弹窗：与书架删除弹窗同款排布，只删链接配置。
                 if (remoteDeleteConfirm) {
                     val one = remoteSources.firstOrNull { it.id in remoteSelectedIds }
-                    AlertDialog(
-                        onDismissRequest = { remoteDeleteConfirm = false },
+                    ConfirmAlertDialog(
+                        title = "删除书库链接",
+                        text = if (remoteSelectedIds.size == 1 && one != null)
+                            "确定删除「${one.name}」吗？只删除链接配置，不影响已下载到本地的书。"
+                        else
+                            "确定删除选中的 ${remoteSelectedIds.size} 个书库链接吗？只删除链接配置，不影响已下载到本地的书，且无法恢复。",
+                        confirmLabel = "删除",
+                        onConfirm = {
+                            remoteDeleteConfirm = false
+                            deleteRemoteSelected()
+                        },
+                        onDismiss = { remoteDeleteConfirm = false },
                         containerColor = shelfPanelBg,
-                        titleContentColor = shelfPanelPalette.text,
-                        textContentColor = shelfPanelPalette.text,
-                        title = { Text("删除书库链接") },
-                        text = {
-                            Text(
-                                if (remoteSelectedIds.size == 1 && one != null)
-                                    "确定删除「${one.name}」吗？只删除链接配置，不影响已下载到本地的书。"
-                                else
-                                    "确定删除选中的 ${remoteSelectedIds.size} 个书库链接吗？只删除链接配置，不影响已下载到本地的书，且无法恢复。",
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                remoteDeleteConfirm = false
-                                deleteRemoteSelected()
-                            }) { Text("删除") }
-                        },
-                        dismissButton = { TextButton(onClick = { remoteDeleteConfirm = false }) { Text("取消") } },
+                        contentColor = shelfPanelPalette.text,
                     )
                 }
 
                 // 分类弹窗：同一入口切「勾选」和「管理」两个模式，互不干扰。
                 if (tagAssignOpen) {
+                    val tagKeys = rememberDialogKeys()
+                    var tagFocusRow by remember {
+                        mutableStateOf(if (tagAssignRows.isNotEmpty()) 0 else -1)
+                    }
+                    var tagBottomFocus by remember { mutableStateOf(0) }
+
+                    fun revealTagRow(index: Int, dir: Int = 0) {
+                        if (index in tagAssignRows.indices) {
+                            scope.ensureListVisible(tagListScrollState, index, dir)
+                        }
+                    }
+
+                    fun clampTagFocus() {
+                        tagFocusRow = when {
+                            tagAssignRows.isEmpty() -> -1
+                            tagFocusRow < 0 -> -1
+                            tagFocusRow >= tagAssignRows.size -> tagAssignRows.lastIndex
+                            else -> tagFocusRow
+                        }
+                    }
+
+                    fun commitTagEdit(): Boolean {
+                        val id = renamingTagId ?: return true
+                        commitCurrentInlineEdit()
+                        if (renamingTagId != null) return false
+                        val idx = tagAssignRows.indexOfFirst { it.tagId == id }
+                        if (idx >= 0) {
+                            tagFocusRow = idx
+                            revealTagRow(idx)
+                        } else {
+                            clampTagFocus()
+                        }
+                        tagKeys.requestFocus()
+                        return true
+                    }
+
+                    fun addTagRow() {
+                        if (savingTagChanges) return
+                        val newIndex = tagAssignRows.size
+                        addNewTagRow()
+                        if (tagAssignRows.size > newIndex) tagFocusRow = newIndex
+                    }
+
+                    fun activateTagControl() {
+                        if (savingTagChanges) return
+                        if (tagFocusRow >= 0) {
+                            tagAssignRows.getOrNull(tagFocusRow)?.let { cycleTagRow(it.tagId) }
+                            return
+                        }
+                        when (tagBottomFocus) {
+                            0 -> addTagRow()
+                            1 -> cancelTagChanges()
+                            2 -> confirmTagChanges()
+                        }
+                    }
+
+                    fun moveTagLinear(dir: Int) {
+                        val total = tagAssignRows.size + 3
+                        if (total <= 0 || savingTagChanges) return
+                        var index = if (tagFocusRow >= 0) {
+                            tagFocusRow.coerceIn(0, tagAssignRows.lastIndex.coerceAtLeast(0))
+                        } else {
+                            tagAssignRows.size + tagBottomFocus
+                        }
+                        repeat(total) {
+                            index = ((index + dir) % total + total) % total
+                            if (index < tagAssignRows.size) {
+                                tagFocusRow = index
+                                revealTagRow(index, dir)
+                                return
+                            }
+                            tagFocusRow = -1
+                            tagBottomFocus = index - tagAssignRows.size
+                            return
+                        }
+                    }
+
+                    fun moveTagVertical(dir: Int) {
+                        val n = tagAssignRows.size
+                        if (n == 0) {
+                            tagFocusRow = -1
+                            return
+                        }
+                        if (tagFocusRow < 0) {
+                            val next = if (dir < 0) n - 1 else 0
+                            tagFocusRow = next
+                            revealTagRow(next, dir)
+                        } else {
+                            val next = tagFocusRow + dir
+                            if (next in 0 until n) {
+                                tagFocusRow = next
+                                revealTagRow(next, dir)
+                            } else {
+                                tagFocusRow = -1
+                            }
+                        }
+                    }
+
+                    fun moveTagHorizontal(dir: Int) {
+                        if (tagFocusRow < 0) {
+                            tagBottomFocus = ((tagBottomFocus + dir) % 3 + 3) % 3
+                        }
+                    }
+
+                    fun removeTagRow(index: Int, row: TagAssignment) {
+                        deleteTagRow(row)
+                        tagFocusRow = when {
+                            tagAssignRows.isEmpty() -> -1
+                            index >= tagAssignRows.size -> tagAssignRows.lastIndex
+                            else -> index
+                        }
+                        revealTagRow(tagFocusRow)
+                        tagKeys.requestFocus()
+                    }
+
+                    fun editTagRow(index: Int, row: TagAssignment) {
+                        tagFocusRow = index
+                        tagBottomFocus = 0
+                        tagRowOpenKey = null
+                        startInlineEdit(row)
+                        revealTagRow(index)
+                    }
+
+                    LaunchedEffect(renamingTagId) {
+                        if (renamingTagId == null) {
+                            withFrameNanos { }
+                            tagKeys.requestFocus()
+                        }
+                    }
+                    LaunchedEffect(tagAssignRows.size) {
+                        if (tagAssignRows.isEmpty()) {
+                            tagFocusRow = -1
+                        } else if (tagFocusRow >= tagAssignRows.size) {
+                            tagFocusRow = tagAssignRows.lastIndex
+                        }
+                    }
+
+                    tagKeys.keyHandler = { event ->
+                        if (savingTagChanges) {
+                            false
+                        } else if (renamingTagId != null) {
+                            when (event.key) {
+                                Key.Escape -> {
+                                    val editingIndex = tagAssignRows.indexOfFirst { it.tagId == renamingTagId }
+                                    val editingRow = tagAssignRows.getOrNull(editingIndex)
+                                    if (editingRow?.isNew == true) {
+                                        deleteTagRow(editingRow)
+                                        tagFocusRow = when {
+                                            tagAssignRows.isEmpty() -> -1
+                                            editingIndex >= tagAssignRows.size -> tagAssignRows.lastIndex
+                                            else -> editingIndex
+                                        }
+                                    } else {
+                                        cancelInlineEdit()
+                                    }
+                                    tagKeys.requestFocus()
+                                    true
+                                }
+                                Key.Tab -> {
+                                    if (commitTagEdit()) {
+                                        moveTagLinear(if (event.isShiftPressed) -1 else 1)
+                                        tagKeys.requestFocus()
+                                    }
+                                    true
+                                }
+                                Key.Enter, Key.NumPadEnter -> {
+                                    commitTagEdit()
+                                    true
+                                }
+                                Key.DirectionUp, Key.DirectionDown -> {
+                                    if (commitTagEdit()) {
+                                        moveTagVertical(if (event.key == Key.DirectionUp) -1 else 1)
+                                        tagKeys.requestFocus()
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else {
+                            when (event.key) {
+                                Key.Escape -> {
+                                    cancelTagChanges()
+                                    true
+                                }
+                                Key.DirectionUp -> {
+                                    moveTagVertical(-1)
+                                    true
+                                }
+                                Key.DirectionDown -> {
+                                    moveTagVertical(1)
+                                    true
+                                }
+                                Key.DirectionLeft -> {
+                                    moveTagHorizontal(-1)
+                                    true
+                                }
+                                Key.DirectionRight -> {
+                                    moveTagHorizontal(1)
+                                    true
+                                }
+                                Key.Tab -> {
+                                    moveTagLinear(if (event.isShiftPressed) -1 else 1)
+                                    true
+                                }
+                                Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                                    activateTagControl()
+                                    true
+                                }
+                                Key.Delete -> {
+                                    val index = tagFocusRow
+                                    if (index >= 0) {
+                                        tagAssignRows.getOrNull(index)?.let { row ->
+                                            removeTagRow(index, row)
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                Key.F2 -> {
+                                    val index = tagFocusRow
+                                    if (index >= 0) {
+                                        tagAssignRows.getOrNull(index)?.let { row ->
+                                            editTagRow(index, row)
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                else -> false
+                            }
+                        }
+                    }
+
                     AlertDialog(
                         onDismissRequest = { if (!savingTagChanges) cancelTagChanges() },
                     ) {
                         Surface(
                             color = shelfPanelBg,
                             shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.widthIn(max = AppDialogMaxWidth),
+                            modifier = Modifier
+                                .widthIn(max = AppDialogMaxWidth)
+                                .then(tagKeys.rootModifier()),
                         ) {
                             Column(modifier = Modifier.padding(vertical = 12.dp)) {
                                 // 就地编辑的那一行：新增和左滑改名都会把输入框放进这一行。
@@ -1346,10 +2201,13 @@ fun ShelfScreen(
                                             .fillMaxWidth()
                                             .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                                     )
-                                    LazyColumn(
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(max = 240.dp),
+                                    ) {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxWidth(),
                                         state = tagListScrollState,
                                     ) {
                                         if (tagAssignRows.isEmpty()) {
@@ -1362,14 +2220,15 @@ fun ShelfScreen(
                                                 )
                                             }
                                         }
-                                        items(tagAssignRows, key = { it.tagId }) { row ->
+                                        itemsIndexed(tagAssignRows, key = { _, row -> row.tagId }) { index, row ->
                                             val isEditing = editingRow?.tagId == row.tagId
+                                            val rowFocused = tagFocusRow == index && !isEditing
                                             SwipeRevealRow(
                                                 rowKey = "tag:${row.tagId}",
                                                 openKey = tagRowOpenKey,
                                                 onOpenChange = { tagRowOpenKey = it },
                                                 modifier = Modifier.background(
-                                                    if (isEditing) p.pressed else Color.Transparent,
+                                                    if (isEditing || (rowFocused && LocalPanelFocusVisible.current)) p.pressed else Color.Transparent,
                                                 ),
                                                 action = SwipeAction(
                                                     label = "删除",
@@ -1383,12 +2242,22 @@ fun ShelfScreen(
                                                     onClick = { startInlineEdit(row) },
                                                 ),
                                             ) {
+                                                val rowClickable = tagRowOpenKey != "tag:${row.tagId}" && !isEditing
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .clickable(
-                                                            enabled = tagRowOpenKey != "tag:${row.tagId}" && !isEditing,
-                                                        ) {
+                                                        .focusHover(
+                                                            enabled = rowClickable,
+                                                            hold = tagKeys.kbHold,
+                                                            hoverKey = index,
+                                                            onHover = {
+                                                                tagFocusRow = index
+                                                                tagBottomFocus = 0
+                                                            },
+                                                        )
+                                                        .plainClickable(enabled = rowClickable) {
+                                                            tagFocusRow = index
+                                                            tagBottomFocus = 0
                                                             cycleTagRow(row.tagId)
                                                         }
                                                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1492,13 +2361,31 @@ fun ShelfScreen(
                                             }
                                         }
                                     }
+                                    OverlayScrollbar(
+                                        listState = tagListScrollState,
+                                        color = p.panelFg.copy(alpha = 0.30f),
+                                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                                    )
+                                    }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    TextButton(onClick = { addNewTagRow() }, enabled = !savingTagChanges) {
+                                    val bottomActive = tagFocusRow < 0
+                                    DialogButton(
+                                        onClick = {
+                                            tagFocusRow = -1
+                                            tagBottomFocus = 0
+                                            addNewTagRow()
+                                        },
+                                        active = bottomActive && tagBottomFocus == 0,
+                                        enabled = !savingTagChanges,
+                                        p = p,
+                                        hold = tagKeys.kbHold,
+                                        onHover = { tagFocusRow = -1; tagBottomFocus = 0 },
+                                    ) {
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1513,7 +2400,18 @@ fun ShelfScreen(
                                         }
                                     }
                                     Row {
-                                        TextButton(onClick = { cancelTagChanges() }, enabled = !savingTagChanges) {
+                                        DialogButton(
+                                            onClick = {
+                                                tagFocusRow = -1
+                                                tagBottomFocus = 1
+                                                cancelTagChanges()
+                                            },
+                                            active = bottomActive && tagBottomFocus == 1,
+                                            enabled = !savingTagChanges,
+                                            p = p,
+                                            hold = tagKeys.kbHold,
+                                            onHover = { tagFocusRow = -1; tagBottomFocus = 1 },
+                                        ) {
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1527,7 +2425,18 @@ fun ShelfScreen(
                                                 Text("取消", color = p.panelFg)
                                             }
                                         }
-                                        TextButton(onClick = { confirmTagChanges() }, enabled = !savingTagChanges) {
+                                        DialogButton(
+                                            onClick = {
+                                                tagFocusRow = -1
+                                                tagBottomFocus = 2
+                                                confirmTagChanges()
+                                            },
+                                            active = bottomActive && tagBottomFocus == 2,
+                                            enabled = !savingTagChanges,
+                                            p = p,
+                                            hold = tagKeys.kbHold,
+                                            onHover = { tagFocusRow = -1; tagBottomFocus = 2 },
+                                        ) {
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1559,6 +2468,11 @@ fun ShelfScreen(
                 host = fmHost,
                 onClose = { _ -> fileManagerRequest = null },
                 modifier = Modifier.fillMaxSize(),
+                // 焦点选择状态延续（用户层·共享 UI）：离开书架时键盘正处于焦点选择，
+                // 本页就带中间遮罩开页、焦点落在返回书架；书架的 focusedKey/focusMode
+                // 被覆盖层挂起而不清除，用键盘或鼠标关掉本页回来仍是同一焦点。
+                desktop = isDesktop,
+                startInFocusSelection = focusMode,
             )
         }
         // 抽屉与遮罩从系统状态栏下方起算：状态栏继续显示书架顶栏配色，面板不与之重叠。
@@ -1605,15 +2519,18 @@ private fun PageSwitchButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
 ) {
     val p = appPalette()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = modifier
             .size(width = 24.dp, height = 32.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (pressed && enabled) p.pressed else Color.Transparent)
+            .systemHover(active = focused, pressed = pressed && enabled, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1685,7 +2602,7 @@ private fun CoverThumb(
     }
 }
 
-/** 网格条目：2:3 封面 + 下方书名；编辑态整格压暗并套金色粗框，不再用封面角落的圆圈。 */
+/** 网格条目：2:3 封面 + 下方书名；编辑态整格压暗并套橙色粗框，不再用封面角落的圆圈。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun BookCoverGridItem(
@@ -1693,6 +2610,9 @@ private fun BookCoverGridItem(
     selected: Boolean,
     editMode: Boolean,
     enabled: Boolean = true,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     coverWidth: Dp,
     coverCache: ShelfCoverCache,
     loadCover: suspend (coverRef: String?, targetWidthPx: Int) -> ImageBitmap?,
@@ -1711,12 +2631,13 @@ private fun BookCoverGridItem(
                 .then(dragModifier)
                 .then(
                     if (showSelected) {
-                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionGold)
+                        Modifier.selectionFrame(cornerRadius = 8.dp, color = SelectionOrange)
                     } else {
                         Modifier
                     }
                 )
-                .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
+                .systemHoverTint(active = focused, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
+                .plainCombinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
         ) {
             Column(
                 modifier = Modifier.width(coverWidth),
@@ -1760,7 +2681,7 @@ private fun BookCoverGridItem(
     }
 }
 
-/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑态整行套金色粗框、封面压暗。 */
+/** 图片列表行：左侧 2:3 封面缩略 + 右侧书名/作者；编辑态整行套橙色粗框、封面压暗。 */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun CoverListRow(
@@ -1768,6 +2689,9 @@ private fun CoverListRow(
     selected: Boolean,
     editMode: Boolean,
     enabled: Boolean = true,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     coverCache: ShelfCoverCache,
     loadCover: suspend (coverRef: String?, targetWidthPx: Int) -> ImageBitmap?,
     dragModifier: Modifier = Modifier,
@@ -1775,21 +2699,29 @@ private fun CoverListRow(
     onLongClick: () -> Unit,
 ) {
     val p = appPalette()
+    val focusVisible = LocalPanelFocusVisible.current
     val showSelected = editMode && selected
     val rowShape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(dragModifier)
-            .then(if (showSelected) Modifier.background(p.pressed, rowShape) else Modifier)
+            .systemHover(
+                active = focused,
+                shape = rowShape,
+                rest = if (showSelected) p.pressed else Color.Transparent,
+                enabled = enabled,
+                hold = hold,
+                onHover = onHover,
+            )
             .then(
                 if (showSelected) {
-                    Modifier.selectionFrame(cornerRadius = 10.dp, color = SelectionGold)
+                    Modifier.selectionFrame(cornerRadius = 10.dp, color = SelectionOrange)
                 } else {
                     Modifier
                 }
             )
-            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
+            .plainCombinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1806,7 +2738,7 @@ private fun CoverListRow(
                 loadCover = loadCover,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (showSelected) {
+            if (showSelected || (focused && focusVisible)) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()
@@ -1846,16 +2778,20 @@ private fun ShelfTagFilterControl(
     onToggle: (Long) -> Unit,
     onSelectAll: () -> Unit,
     onInvert: () -> Unit,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
 ) {
     val p = appPalette()
+    val shape = RoundedCornerShape(8.dp)
     Box {
         Text(
             text = "分类显示 ▼",
             fontSize = 14.sp,
             color = p.barFg,
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = enabled) { onOpen() }
+                .systemHover(active = focused, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
+                .plainClickable(enabled = enabled) { onOpen() }
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         )
         ShelfTagDropdown(
@@ -1908,94 +2844,268 @@ private fun ShelfTagDropdown(
 ) {
     val p = appPalette()
     val shelfPanelPalette = readerPanelPalette(p.dark)
+    val rows = remember(tags) { sortedShelfTags(tags) }
+    // 键盘焦点行：0 = 「全选 / 反选」同一行，1 = 未分类，2.. = 各分类。
+    // 左右只在第 0 行的两个控件间移动；上下按行移动，两个顶部控件算同一行。
+    var rowIndex by remember { mutableStateOf(0) }
+    var actionIndex by remember { mutableStateOf(0) }
+    var kbHold by remember { mutableStateOf(false) }
+    // 只有键盘移动焦点行才递增；悬停只改高亮，不带动列表滚动。
+    var revealTick by remember { mutableStateOf(0) }
+    val contentFr = remember { FocusRequester() }
+    val bringFr = remember { BringIntoViewRequester() }
+
+    fun activateRow() {
+        when (rowIndex) {
+            0 -> if (actionIndex == 0) onSelectAll() else onInvert()
+            1 -> onToggle(ShelfTagFilter.Untagged)
+            else -> rows.getOrNull(rowIndex - 2)?.let { onToggle(it.id) }
+        }
+    }
+
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            rowIndex = 0
+            actionIndex = 0
+            revealTick = 0
+            // 打开先由键盘焦点态持有，静止鼠标不得抢走默认高亮，指针真动才交还。
+            kbHold = true
+            // 等下拉弹层挂上焦点树后再接管按键，确保方向键落到菜单内部。
+            withFrameNanos { }
+            runCatching { contentFr.requestFocus() }
+        }
+    }
+    LaunchedEffect(revealTick, expanded) {
+        if (expanded && revealTick > 0 && rowIndex >= 1) {
+            withFrameNanos { }
+            runCatching { bringFr.bringIntoView() }
+        }
+    }
+
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         modifier = Modifier.width(220.dp),
         containerColor = shelfPanelPalette.bg,
     ) {
-        Column(modifier = Modifier.heightIn(max = 360.dp)) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 360.dp)
+                .focusRequester(contentFr)
+                .focusTarget()
+                .clearKbHoldOnMove { kbHold = false }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val lastRow = 1 + rows.size
+                    val prevRow = rowIndex
+                    val handled = when (event.key) {
+                        Key.DirectionLeft -> {
+                            if (rowIndex != 0) false else {
+                                actionIndex = if (actionIndex == 0) 1 else 0
+                                true
+                            }
+                        }
+                        Key.DirectionRight -> {
+                            if (rowIndex != 0) false else {
+                                actionIndex = if (actionIndex == 0) 1 else 0
+                                true
+                            }
+                        }
+                        Key.DirectionUp -> {
+                            rowIndex = if (rowIndex == 0) lastRow else rowIndex - 1
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            rowIndex = if (rowIndex == lastRow) 0 else rowIndex + 1
+                            true
+                        }
+                        Key.Tab -> {
+                            // Tab / Shift+Tab 走同一套高亮：按「全选 → 反选 → 未分类 → 各分类」
+                            // 的视觉顺序线性循环，不让系统焦点再另起一套。
+                            if (event.isShiftPressed) {
+                                when {
+                                    rowIndex == 0 && actionIndex > 0 -> actionIndex -= 1
+                                    rowIndex == 0 -> rowIndex = lastRow
+                                    else -> rowIndex -= 1
+                                }
+                            } else {
+                                when {
+                                    rowIndex == 0 && actionIndex == 0 -> actionIndex = 1
+                                    rowIndex == 0 -> rowIndex = 1
+                                    rowIndex < lastRow -> rowIndex += 1
+                                    else -> {
+                                        rowIndex = 0
+                                        actionIndex = 0
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                            activateRow()
+                            true
+                        }
+                        Key.Escape -> {
+                            onDismiss()
+                            true
+                        }
+                        else -> false
+                    }
+                    if (handled) {
+                        if (rowIndex != prevRow) revealTick++
+                        kbHold = true
+                    }
+                    handled
+                },
+        ) {
             // 全选 / 反选固定在顶部，不跟分类列表一起滚。
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                TextButton(
-                    onClick = onSelectAll,
+                val selectAllFocused = rowIndex == 0 && actionIndex == 0
+                TagMenuAction(
+                    focused = selectAllFocused,
+                    hold = kbHold,
+                    onHover = { rowIndex = 0; actionIndex = 0 },
+                    onClick = {
+                        rowIndex = 0
+                        actionIndex = 0
+                        onSelectAll()
+                    },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            ShelfIcons.SelectAll,
-                            contentDescription = null,
-                            tint = p.panelFg,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("全选", color = p.panelFg)
-                    }
+                    Icon(
+                        ShelfIcons.SelectAll,
+                        contentDescription = null,
+                        tint = p.panelFg,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("全选", color = p.panelFg)
                 }
-                TextButton(
-                    onClick = onInvert,
+                Spacer(Modifier.width(4.dp))
+                val invertFocused = rowIndex == 0 && actionIndex == 1
+                TagMenuAction(
+                    focused = invertFocused,
+                    hold = kbHold,
+                    onHover = { rowIndex = 0; actionIndex = 1 },
+                    onClick = {
+                        rowIndex = 0
+                        actionIndex = 1
+                        onInvert()
+                    },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            ShelfIcons.Invert,
-                            contentDescription = null,
-                            tint = p.panelFg,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("反选", color = p.panelFg)
-                    }
+                    Icon(
+                        ShelfIcons.Invert,
+                        contentDescription = null,
+                        tint = p.panelFg,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("反选", color = p.panelFg)
                 }
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 300.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-            DropdownMenuItem(
-                text = { Text("未分类", color = p.panelFg, fontSize = 15.sp) },
-                trailingIcon = {
-                    TagStateMark(
-                        if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
-                        else TagSelectState.Unchecked,
-                        size = 22.dp,
-                    )
-                },
-                onClick = { onToggle(ShelfTagFilter.Untagged) },
-            )
-            if (tags.isEmpty()) {
-                Text(
-                    text = "还没有分类",
-                    color = p.panelMuted,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            val scrollState = rememberScrollState()
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(vertical = 2.dp),
+                ) {
+                    val untaggedFocused = rowIndex == 1
+                    TagMenuAction(
+                        focused = untaggedFocused,
+                        hold = kbHold,
+                        onHover = { rowIndex = 1 },
+                        onClick = {
+                            rowIndex = 1
+                            onToggle(ShelfTagFilter.Untagged)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (untaggedFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("未分类", color = p.panelFg, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        TagStateMark(
+                            if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
+                            else TagSelectState.Unchecked,
+                            size = 22.dp,
+                        )
+                    }
+                    if (rows.isEmpty()) {
+                        Text(
+                            text = "还没有分类",
+                            color = p.panelMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    } else {
+                        rows.forEachIndexed { index, tag ->
+                            val row = index + 2
+                            val rowFocused = rowIndex == row
+                            TagMenuAction(
+                                focused = rowFocused,
+                                hold = kbHold,
+                                onHover = { rowIndex = row },
+                                onClick = {
+                                    rowIndex = row
+                                    onToggle(tag.id)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (rowFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    tag.name,
+                                    color = p.panelFg,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TagStateMark(
+                                    if (tag.id in selectedIds) TagSelectState.Checked
+                                    else TagSelectState.Unchecked,
+                                    size = 22.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+                OverlayScrollbar(
+                    scrollState = scrollState,
+                    color = p.panelFg.copy(alpha = 0.30f),
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
                 )
-            } else {
-                tags.forEach { tag ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                tag.name,
-                                color = p.panelFg,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        trailingIcon = {
-                            TagStateMark(
-                                if (tag.id in selectedIds) TagSelectState.Checked
-                                else TagSelectState.Unchecked,
-                                size = 22.dp,
-                            )
-                        },
-                        onClick = { onToggle(tag.id) },
-                    )
-                }
             }
-        }
     }
 }
+}
+
+/** 分类下拉的菜单行/顶端按钮：悬停与键盘焦点统一走系统高亮底色，不使用 Material 默认橙色悬停/涟漪。 */
+@Composable
+private fun TagMenuAction(
+    focused: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
+    content: @Composable RowScope.() -> Unit,
+) {
+    val p = appPalette()
+    val shape = RoundedCornerShape(8.dp)
+    val clickSrc = remember { MutableInteractionSource() }
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .systemHover(active = focused, shape = shape, hold = hold, onHover = onHover)
+            .clickable(interactionSource = clickSrc, indication = null, onClick = onClick)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        content = content,
+    )
 }

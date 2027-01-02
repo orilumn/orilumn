@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import orilumn.reader.engine.NoteAnchorMetrics
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import kotlin.math.roundToInt
 
 /**
@@ -243,10 +244,11 @@ internal fun ReaderPopup(
                     }
                 }
             }
+            Box(modifier = Modifier.weight(1f, fill = false)) {
+            val scrollState = rememberScrollState()
             Column(
                 modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(
                         start = 16.dp,
                         end = 16.dp,
@@ -328,6 +330,16 @@ internal fun ReaderPopup(
                     }
                 }
             }
+            // 滚动条只作覆盖层：matchParentSize 不参与外层 Box 定高，
+            // 否则 fillMaxHeight 会把短注文/批注也撑满最大高度，下方留一大块空白。
+            Box(modifier = Modifier.matchParentSize()) {
+                OverlayScrollbar(
+                    scrollState = scrollState,
+                    color = fgColor.copy(alpha = 0.30f),
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                )
+            }
+            }
         }
     }
 }
@@ -344,7 +356,8 @@ private fun PopupIconButton(
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .systemHover(active = false, shape = CircleShape)
+            .plainClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

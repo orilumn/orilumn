@@ -258,7 +258,7 @@ internal fun AnnotationSheet(
     // 两档颜色**必须分得开**（规格 §3.6）：成对的标记（真的会生效）淡化；
     // 没配上对的标记（解析时按字面落进正文）用强调色——读者一眼看出「这个写了不生效」。
     val markupDim = p.muted2
-    val markupWarn = PanelGold
+    val markupWarn = PanelAccent
     val visual = remember(dimMarkup, markupDim, markupWarn) {
         if (!dimMarkup) {
             VisualTransformation.None
@@ -452,7 +452,7 @@ internal fun AnnotationSheet(
                     CompositionLocalProvider(
                         LocalTextSelectionColors provides TextSelectionColors(
                             handleColor = if (selfCaret) Color.Transparent else baseSelection.handleColor,
-                            // 选中底色与正文同一块蓝（同常量，不做第二套配色）。
+                            // 选中底色与正文同一块橙（同常量，不做第二套配色）。
                             backgroundColor = Color(SELECTION_FILL_ARGB),
                         ),
                     ) {
@@ -488,7 +488,7 @@ internal fun AnnotationSheet(
                     }
                     // 自绘光标 / 选区手柄：只有「位置处在这一版里」时才画。
                     // 光标（选区收拢）走正文墨色；选中一段时改画两端圆点，位置与正文里的手柄同口径
-                    // （贴着行下缘、白边蓝芯），读者在输入区与正文看到的是同一套东西。
+                    // （贴着行下缘、白边橙芯），读者在输入区与正文看到的是同一套东西。
                     if (selfCaret && focused) {
                         Canvas(Modifier.matchParentSize()) {
                             val l = textLayout ?: return@Canvas

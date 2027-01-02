@@ -1,6 +1,8 @@
 package orilumn.reader.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -11,6 +13,8 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import orilumn.reader.ui.LocalPanelFocusVisible
+import orilumn.reader.ui.hasPhysicalKeyboard
 
 /** 界面配色偏好：跟随系统 / 固定浅色 / 固定深色。只管界面外壳，阅读页正文背景仍由阅读主题控制。 */
 enum class ColorThemeMode {
@@ -37,6 +41,15 @@ enum class ColorThemeMode {
         Dark -> "dark"
     }
 }
+
+/** 全应用统一强调色：最鲜艳的橙色，与书架 / 远程书库当前页圆点同色；浅深主题一致。 */
+val AccentOrange = Color(0xFFFF9800)
+
+/** 全应用统一的文本选区配色：橙色手柄 + 半透明橙底，与正文选区同一套配色。 */
+private val OrangeTextSelectionColors = TextSelectionColors(
+    handleColor = AccentOrange,
+    backgroundColor = AccentOrange.copy(alpha = 0.25f),
+)
 
 /** 界面外壳统一调色板；面板与工具栏共用，避免书架 / 阅读面各自硬编码一套颜色。 */
 data class AppPalette(
@@ -65,8 +78,8 @@ private val AppPaletteLight = AppPalette(
     panelBorder = Color(0xFFE2DED5),
     panelCardBg = Color(0xFFF2EFE8),
     divider = Color(0xFFE2DED5),
-    accent = Color(0xFFA87832),
-    pressed = Color(0x14A87832),
+    accent = AccentOrange,
+    pressed = focusHighlightColor(false),
     placeholderBg = Color(0xFFEDEAE2),
     placeholderFg = Color(0xFF8A8378),
 )
@@ -81,8 +94,8 @@ private val AppPaletteDark = AppPalette(
     panelBorder = Color(0xFF343438),
     panelCardBg = Color(0xFF2B2B2E),
     divider = Color(0xFF323236),
-    accent = Color(0xFFC8A15A),
-    pressed = Color(0x22C8A15A),
+    accent = AccentOrange,
+    pressed = focusHighlightColor(true),
     placeholderBg = Color(0xFF303034),
     placeholderFg = Color(0xFF8A8A8A),
 )
@@ -140,7 +153,11 @@ fun OrilumnAppTheme(
             outline = palette.panelBorder,
         )
     }
-    CompositionLocalProvider(LocalAppPalette provides palette) {
+    CompositionLocalProvider(
+        LocalAppPalette provides palette,
+        LocalPanelFocusVisible provides hasPhysicalKeyboard(),
+        LocalTextSelectionColors provides OrangeTextSelectionColors,
+    ) {
         if (uiFontFamily == null) {
             MaterialTheme(colorScheme = scheme, content = content)
         } else {

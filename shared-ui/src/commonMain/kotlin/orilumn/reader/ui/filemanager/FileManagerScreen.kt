@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items as listItems
@@ -37,12 +39,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,10 +59,19 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -74,20 +83,35 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.backhandler.BackHandler
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.panel.BottomBarToolItem
+import orilumn.reader.ui.panel.ConfirmAlertDialog
+import orilumn.reader.ui.panel.DialogButton
+import orilumn.reader.ui.panel.DialogTextButton
 import orilumn.reader.ui.panel.PanelHLine
+import orilumn.reader.ui.panel.rememberDialogKeys
 import orilumn.reader.ui.reader.BackChip
+import orilumn.reader.ui.reader.clearKbHoldOnMove
 import orilumn.reader.ui.reader.PageTab
 import orilumn.reader.ui.reader.Palette
+import orilumn.reader.ui.reader.panelFocus
+import orilumn.reader.ui.reader.plainClickable
+import orilumn.reader.ui.reader.focusHover
+import orilumn.reader.ui.reader.systemHover
+import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.reader.readerPanelPalette
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.shelf.ShelfIcons
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
-import orilumn.reader.ui.theme.SelectionGold
+import orilumn.reader.ui.theme.SelectionOrange
+import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
 import orilumn.reader.ui.theme.selectionFrame
+import orilumn.reader.ui.theme.uiScrimColor
 
 
 /** 导入前确认对话框的状态：本轮要导入的文件 + 与书库的对照结果。 */
@@ -108,12 +132,36 @@ private data class FileOperationProgress(
 )
 
 /**
+ * 文件管理器主页面的键盘焦点目标（用户层·共享 UI）：外围控件（返回书架、上级目录与
+ * 底栏工具）与中间目录/文件条目共用同一份焦点状态，与书架的焦点选择同口径。
+ */
+private sealed interface FmFocusKey {
+    data object Back : FmFocusKey
+    data object Up : FmFocusKey
+    data object ViewToggle : FmFocusKey
+    data object SelectAll : FmFocusKey
+    data object Invert : FmFocusKey
+    data object Action : FmFocusKey
+    data class Entry(val path: String) : FmFocusKey
+}
+
+/** 主页面周期夺回焦点的间隔（毫秒），与书架同一口径。 */
+private const val FmFocusReclaimTickMs = 100L
+
+/**
  * 应用内文件管理器（用户层·共享 UI）。
  *
  * 一次调用只做一件事：[request] 锁定的方向与类型在页面内不可切换；本页只负责
  * 目录浏览、导入多选与上次目录，导入/导出与持久化交给 [FileManagerHost]。
  * 导入只显示本次类型相关的文件与含相关内容的目录；导出只显示目录和可导出文件，目录直接作目标。
  * 调用方须先确认宿主权限已经取得，未取得时不得进入本页面。
+ *
+ * 桌面键盘焦点选择（[desktop]）：延续书架的焦点选择状态——[startInFocusSelection]
+ * 为真（从书架焦点选择进入）时进页即带中间遮罩、焦点落在返回书架；焦点选择内
+ * 方向键 / Tab 在外围控件间循环（上下按返回书架、上级目录、底栏三行切换），
+ * Esc 切回中间目录/文件列表；列表内方向键与
+ * PgUp/PgDn/Home/End 移动条目焦点，回车进目录或勾选文件，空格勾选/取消，Esc
+ * 再切回外围焦点选择。返回书架用键盘操作时书架的焦点选择状态保持不变。
  */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -122,6 +170,8 @@ fun FileManagerScreen(
     host: FileManagerHost,
     onClose: (completed: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    desktop: Boolean = false,
+    startInFocusSelection: Boolean = false,
 ) {
     val p = appPalette()
     // 开关与页签直接复用阅读设置面板的外观，避免文件管理器自成一套样式。
@@ -146,6 +196,19 @@ fun FileManagerScreen(
     var initialized by remember { mutableStateOf(false) }
     var roots by remember { mutableStateOf<List<FsEntry>>(emptyList()) }
     var iconView by remember { mutableStateOf(true) }
+
+    // 桌面键盘焦点选择（用户层·共享 UI）：延续书架的焦点选择状态——从书架焦点
+    // 选择进入时本页带遮罩与外围焦点高亮；Esc 在「外围焦点选择」与「中间目录/文件
+    // 列表焦点」两种状态间切换，两种状态共用 fmFocusKey 这一份焦点态。
+    var fmFocusMode by remember { mutableStateOf(desktop && startInFocusSelection) }
+    var fmFocusKey by remember { mutableStateOf<FmFocusKey?>(null) }
+    // 只有键盘移动或状态回落才递增；悬停只改高亮，不带动列表滚动。
+    var fmFocusRevealTick by remember { mutableStateOf(0) }
+    var kbHold by remember { mutableStateOf(desktop) }
+    val fmFocusRequester = remember { FocusRequester() }
+    val density = LocalDensity.current
+    val gridState = remember(stack) { LazyGridState() }
+    val listState = remember(stack) { LazyListState() }
 
     // 首次进入：该方向有上次目录且仍在系统根下就直达；只有一个系统根时直接进入它的内容，
     // 否则停在平台根列表。应用私有目录不再作为根，也不会从旧「上次目录」恢复进来。
@@ -409,10 +472,303 @@ fun FileManagerScreen(
         }
     }
 
+    val importMode = request.mode == FileManagerMode.Import
+    val selectedFileCount = countSelectedFiles(selected, entries, folderFiles)
+    val canGoUp = run {
+        val current = stack.lastOrNull()
+        stack.size > 1 || roots.size > 1 || (current != null && parentDirectoryPath(current)?.let { isUnderAnyRoot(it, roots) } == true)
+    }
+    val actionEnabled = if (importMode) {
+        selectedFileCount > 0
+    } else {
+        exportSourcesReady && stack.isNotEmpty() && exportSourceIds.size > 0
+    }
+    fun canToggleEntry(entry: FsEntry): Boolean =
+        isSelectable(entry, request) &&
+            (!entry.isDirectory || host.importFiltersDirectories || entry.path in tickableFolders)
+
+    // 焦点目标与控件显隐、可用性同源（用户层·共享 UI）：忙碌时外围目标全部排除；
+    // 导入模式多出全选/反选；导出模式底栏只有切换视图与导出。中间目录/文件与外围
+    // 控件共用同一份焦点态（[fmFocusKey]），Esc 在外围焦点选择与内容焦点两态间切换。
+    val fmBarTargets: List<FmFocusKey> = buildList {
+        if (desktop && !busy) {
+            add(FmFocusKey.Back)
+            if (canGoUp) add(FmFocusKey.Up)
+            add(FmFocusKey.ViewToggle)
+            if (importMode) {
+                add(FmFocusKey.SelectAll)
+                add(FmFocusKey.Invert)
+            }
+            if (actionEnabled) add(FmFocusKey.Action)
+        }
+    }
+    val fmContentTargets: List<FmFocusKey> = entries.map { FmFocusKey.Entry(it.path) }
+    val fmValidTargets: List<FmFocusKey> = fmContentTargets + fmBarTargets
+    val fmDefaultBarTarget = fmBarTargets.firstOrNull()
+    val fmDefaultContentTarget = fmContentTargets.firstOrNull()
+    val fmDialogOpen = overwriteConflicts.isNotEmpty() || importPrompt != null || operation != null
+
+    // 当前焦点目标因切目录、加入/移出条目或可用性变化消失时，按所处状态回退：
+    // 外围焦点选择回到第一个外围目标，内容焦点回到第一条目录/文件。弹窗打开期间
+    // 不改焦点态（与书架被弹窗挡住时保留原焦点同口径），关闭后仍接着用。
+    LaunchedEffect(desktop, loading, fmDialogOpen, fmFocusMode, fmFocusKey, fmValidTargets) {
+        if (!desktop || loading || fmDialogOpen) return@LaunchedEffect
+        val cur = fmFocusKey
+        if (cur != null && cur in fmValidTargets) return@LaunchedEffect
+        val next = if (fmFocusMode) fmDefaultBarTarget else fmDefaultContentTarget
+        fmFocusKey = next
+        if (next is FmFocusKey.Entry) fmFocusRevealTick++
+    }
+    val focusedEntryPath = (fmFocusKey as? FmFocusKey.Entry)?.path
+    // 焦点落在视口外的目录/文件时滚进可见区（完整可见才不滚），与书架书目同口径。
+    // 只跟键盘/状态令牌与目录、视图变化走，不跟悬停焦点（focusedEntryPath）走。
+    LaunchedEffect(desktop, loading, fmFocusRevealTick, entries, iconView) {
+        if (!desktop || loading) return@LaunchedEffect
+        val path = focusedEntryPath ?: return@LaunchedEffect
+        val index = entries.indexOfFirst { it.path == path }
+        if (index < 0) return@LaunchedEffect
+        if (iconView) {
+            val info = gridState.layoutInfo
+            val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+            val fullyVisible = item != null && item.offset.y >= info.viewportStartOffset &&
+                item.offset.y + item.size.height <= info.viewportEndOffset
+            if (!fullyVisible) gridState.scrollToItem(index)
+        } else {
+            val info = listState.layoutInfo
+            val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+            val fullyVisible = item != null && item.offset >= info.viewportStartOffset &&
+                item.offset + item.size <= info.viewportEndOffset
+            if (!fullyVisible) listState.scrollToItem(index)
+        }
+    }
+    // 图标网格列数：按视口宽、左右 12dp 内边距与 12dp 格距换算；布局未出时退回可见首行列数。
+    fun fmGridColumnCount(): Int {
+        val info = gridState.layoutInfo
+        val widthPx = info.viewportSize.width
+        if (widthPx > 0) {
+            val horizontalPad = with(density) { 24.dp.toPx() }
+            val gap = with(density) { 12.dp.toPx() }
+            val cell = with(density) { 96.dp.toPx() }
+            return ((widthPx - horizontalPad + gap) / (cell + gap)).toInt().coerceAtLeast(1)
+        }
+        val vis = info.visibleItemsInfo
+        if (vis.isNotEmpty()) {
+            val minY = vis.minOf { it.offset.y }
+            return vis.count { it.offset.y == minY }.coerceAtLeast(1)
+        }
+        return 1
+    }
+    /** 中间目录/文件焦点方向键 / PgUp / PgDn / Home / End 移动；到边界停在当前条目。 */
+    fun moveContentFocus(key: Key): Boolean {
+        if (!desktop || entries.isEmpty()) return false
+        fmFocusMode = false
+        val cur = (fmFocusKey as? FmFocusKey.Entry)?.path
+            ?.let { path -> entries.indexOfFirst { it.path == path } }
+            ?.takeIf { it >= 0 }
+        if (cur == null) {
+            fmFocusKey = FmFocusKey.Entry(entries.first().path)
+            fmFocusRevealTick++
+            return true
+        }
+        val cols = if (iconView) fmGridColumnCount() else 1
+        val pageStep = if (iconView) {
+            val info = gridState.layoutInfo
+            val fullRows = info.visibleItemsInfo
+                .filter { it.offset.y >= info.viewportStartOffset && it.offset.y + it.size.height <= info.viewportEndOffset }
+                .map { it.offset.y }
+                .distinct()
+                .size
+            fullRows.coerceAtLeast(1) * cols
+        } else {
+            val info = listState.layoutInfo
+            info.visibleItemsInfo
+                .count { it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset }
+                .coerceAtLeast(1)
+        }
+        val next = when (key) {
+            Key.DirectionLeft -> if (iconView) {
+                val rowStart = (cur / cols) * cols
+                val rowEnd = minOf(rowStart + cols, entries.size) - 1
+                if (cur == rowStart) rowEnd else cur - 1
+            } else null
+            Key.DirectionRight -> if (iconView) {
+                val rowStart = (cur / cols) * cols
+                val rowEnd = minOf(rowStart + cols, entries.size) - 1
+                if (cur == rowEnd) rowStart else cur + 1
+            } else null
+            Key.DirectionUp -> cur - cols
+            Key.DirectionDown -> cur + cols
+            Key.PageUp -> cur - pageStep
+            Key.PageDown -> cur + pageStep
+            Key.MoveHome -> 0
+            Key.MoveEnd -> entries.lastIndex
+            else -> return false
+        }
+        if (next != null && next in entries.indices) {
+            fmFocusKey = FmFocusKey.Entry(entries[next].path)
+            fmFocusRevealTick++
+        }
+        return true
+    }
+    // 焦点夺回（与书架同款口径）：周期把焦点放回本页根容器，点按条目或底栏
+    // 控件把焦点带走后方向键不至于静默失效；弹窗打开时停手，把按键让给弹窗。
+    LaunchedEffect(desktop, fmDialogOpen) {
+        if (!desktop || fmDialogOpen) return@LaunchedEffect
+        while (true) {
+            fmFocusRequester.requestFocus()
+            delay(FmFocusReclaimTickMs)
+        }
+    }
+    // 主界面按键处理（用户层·共享 UI，仅桌面）：弹窗自带焦点键，打开时让位。
+    // 外围焦点选择内外围控件间循环（左右行内、上下两行切换，Tab 全部循环），
+    // 内容焦点上方向键等移动条目、回车进目录/勾选文件、空格勾选/取消；Esc 切换两态。
+    fun fmHandleKey(event: KeyEvent): Boolean {
+        if (event.type != KeyEventType.KeyDown) return false
+        if (fmDialogOpen) return false
+        val barTargets = fmBarTargets
+        val keyIsEntry = fmFocusKey is FmFocusKey.Entry
+        val keyOnBar = fmFocusKey?.let { it in barTargets } == true
+        val onBar = keyOnBar || (!keyIsEntry && fmFocusMode)
+        var handled = false
+        when {
+            event.key == Key.Escape -> {
+                if (busy) return false
+                if (onBar) {
+                    fmFocusMode = false
+                    fmFocusKey = fmDefaultContentTarget
+                    if (fmDefaultContentTarget is FmFocusKey.Entry) fmFocusRevealTick++
+                } else {
+                    fmFocusMode = true
+                    fmFocusKey = fmDefaultBarTarget
+                }
+                handled = true
+            }
+            onBar -> {
+                val current = fmFocusKey?.takeIf { it in barTargets } ?: fmDefaultBarTarget ?: return false
+                // 外围控件按实际屏幕行分行（用户层·共享 UI）：顶栏的返回书架在最上一行，
+                // 上级目录单独一行，底栏工具一行；上下箭头跨行切换，左右只在当前行内循环。
+                val rows = listOf(
+                    barTargets.filter { it == FmFocusKey.Back },
+                    barTargets.filter { it == FmFocusKey.Up },
+                    barTargets.filter {
+                        it == FmFocusKey.ViewToggle || it == FmFocusKey.SelectAll ||
+                            it == FmFocusKey.Invert || it == FmFocusKey.Action
+                    },
+                ).filter { it.isNotEmpty() }
+                val allTargets = rows.flatten()
+                val currentRowIndex = rows.indexOfFirst { current in it }.coerceAtLeast(0)
+                val currentColumnIndex = rows.getOrNull(currentRowIndex)?.indexOf(current)?.coerceAtLeast(0) ?: 0
+                fun stepIn(row: List<FmFocusKey>, forward: Boolean): FmFocusKey {
+                    if (row.isEmpty()) return current
+                    val idx = row.indexOf(current)
+                    if (idx < 0) return row.first()
+                    return row[if (forward) (idx + 1) % row.size else (idx - 1 + row.size) % row.size]
+                }
+                fun land(key: FmFocusKey) {
+                    fmFocusMode = true
+                    fmFocusKey = key
+                    handled = true
+                }
+                when (event.key) {
+                    Key.DirectionLeft -> land(stepIn(rows[currentRowIndex], forward = false))
+                    Key.DirectionRight -> land(stepIn(rows[currentRowIndex], forward = true))
+                    Key.DirectionUp, Key.DirectionDown -> {
+                        val forward = event.key == Key.DirectionDown
+                        if (rows.size <= 1) {
+                            land(stepIn(rows.firstOrNull().orEmpty(), forward))
+                        } else {
+                            val nextRow = if (forward) {
+                                (currentRowIndex + 1) % rows.size
+                            } else {
+                                (currentRowIndex - 1 + rows.size) % rows.size
+                            }
+                            val target = rows[nextRow]
+                            land(target[currentColumnIndex.coerceIn(0, target.lastIndex)])
+                        }
+                    }
+                    Key.Tab -> land(stepIn(allTargets, forward = !event.isShiftPressed))
+                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> when (current) {
+                        FmFocusKey.Back -> if (!busy) {
+                            onClose(false)
+                            handled = true
+                        }
+                        FmFocusKey.Up -> {
+                            goUp()
+                            land(FmFocusKey.Up)
+                        }
+                        FmFocusKey.ViewToggle -> {
+                            iconView = !iconView
+                            land(FmFocusKey.ViewToggle)
+                        }
+                        FmFocusKey.SelectAll -> {
+                            selectAllCurrent()
+                            land(FmFocusKey.SelectAll)
+                        }
+                        FmFocusKey.Invert -> {
+                            invertCurrent()
+                            land(FmFocusKey.Invert)
+                        }
+                        FmFocusKey.Action -> {
+                            if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
+                            land(FmFocusKey.Action)
+                        }
+                        is FmFocusKey.Entry -> Unit
+                    }
+                    else -> Unit
+                }
+            }
+            else -> {
+                if (loading) return false
+                val entry = (fmFocusKey as? FmFocusKey.Entry)?.path
+                    ?.let { path -> entries.firstOrNull { it.path == path } }
+                when (event.key) {
+                    Key.DirectionLeft, Key.DirectionRight,
+                    Key.DirectionUp, Key.DirectionDown,
+                    Key.PageUp, Key.PageDown,
+                    Key.MoveHome, Key.MoveEnd -> {
+                        handled = moveContentFocus(event.key)
+                    }
+                    Key.Enter, Key.NumPadEnter -> if (entry != null) {
+                        if (entry.isDirectory) {
+                            fmFocusMode = false
+                            navigateTo(entry.path)
+                            handled = true
+                        } else if (canToggleEntry(entry)) {
+                            fmFocusMode = false
+                            toggle(entry)
+                            handled = true
+                        }
+                    }
+                    Key.Spacebar -> if (entry != null && canToggleEntry(entry)) {
+                        fmFocusMode = false
+                        toggle(entry)
+                        handled = true
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        if (handled) kbHold = true
+        return handled
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(p.panelBg)
+            .then(
+                // 桌面键盘入口（用户层·共享 UI）：根容器持焦点并接按键，与书架根盒
+                // 同款口径；非桌面不挂，返回键仍由 BackHandler 负责。
+                if (desktop) {
+                    Modifier
+                        .focusRequester(fmFocusRequester)
+                        .focusTarget()
+                        .clearKbHoldOnMove { kbHold = false }
+                        .onPreviewKeyEvent { event -> fmHandleKey(event) }
+                } else {
+                    Modifier
+                },
+            )
             // 整屏吞掉点击：本页是覆盖层，空白处不能把点击漏给后面的书架/阅读页，
             // 否则点面包屑或路径文字会误触并打开一本书。子项的可点击区域仍先于这里响应。
             .clickable(interactionSource = blocker, indication = null) {},
@@ -422,7 +778,11 @@ fun FileManagerScreen(
             modifier = Modifier.fillMaxWidth().background(p.barBg).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BackChip { if (!busy) onClose(false) }
+            BackChip(
+                focused = fmFocusKey == FmFocusKey.Back,
+                hold = kbHold,
+                onHover = if (desktop) ({ fmFocusKey = FmFocusKey.Back }) else null,
+            ) { if (!busy) onClose(false) }
             Text(
                 text = request.title,
                 color = p.barFg,
@@ -441,54 +801,60 @@ fun FileManagerScreen(
             entries = entries,
             loading = loading,
             selectStates = selectStates,
-            selectedCount = countSelectedFiles(selected, entries, folderFiles),
+            selectedCount = selectedFileCount,
             tickableFolders = tickableFolders,
             exportSourceCount = exportSourceIds.size,
             exportSourcesReady = exportSourcesReady,
             busy = busy,
-            canGoUp = run {
-                val current = stack.lastOrNull()
-                stack.size > 1 || roots.size > 1 || (current != null && parentDirectoryPath(current)?.let { isUnderAnyRoot(it, roots) } == true)
-            },
+            canGoUp = canGoUp,
             iconView = iconView,
+            gridState = gridState,
+            listState = listState,
+            hold = kbHold,
+            desktop = desktop,
             onToggleView = { iconView = !iconView },
             onUp = ::goUp,
-            onOpen = ::navigateTo,
-            onToggle = ::toggle,
+            onOpen = { path ->
+                // 焦点选择状态下点按不撤掉该状态：栏上焦点继续留在原处，与书架书目同口径。
+                if (!fmFocusMode) fmFocusKey = FmFocusKey.Entry(path)
+                navigateTo(path)
+            },
+            onToggle = { entry ->
+                if (!fmFocusMode) fmFocusKey = FmFocusKey.Entry(entry.path)
+                toggle(entry)
+            },
             onSelectAll = ::selectAllCurrent,
             onInvert = ::invertCurrent,
             onAction = {
                 if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
+            },
+            focusScrim = fmFocusMode && LocalPanelFocusVisible.current,
+            fmFocusKey = fmFocusKey,
+            onFocusBar = { key -> fmFocusKey = key },
+            onFocusEntry = { entry ->
+                fmFocusMode = false
+                fmFocusKey = FmFocusKey.Entry(entry.path)
             },
         )
         Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).background(p.barBg))
     }
 
     if (overwriteConflicts.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { overwriteConflicts = emptyList() },
-            // 与分类设置弹窗同一副样子：面板底色 + 中等圆角（Material 默认的 28dp 太圆）。
+        ConfirmAlertDialog(
+            title = FileManagerCopy.OVERWRITE_TITLE,
+            text = FileManagerCopy.OVERWRITE_MESSAGE + "\n" +
+                overwriteConflicts.take(6).joinToString("\n") +
+                if (overwriteConflicts.size > 6) "\n…" else "",
+            confirmLabel = FileManagerCopy.CONFIRM_OVERWRITE,
+            dismissLabel = FileManagerCopy.CANCEL,
+            onConfirm = {
+                overwriteConflicts = emptyList()
+                runExport(true)
+            },
+            onDismiss = { overwriteConflicts = emptyList() },
             containerColor = panel.bg,
-            titleContentColor = panel.text,
-            textContentColor = panel.text,
+            contentColor = panel.text,
             shape = MaterialTheme.shapes.medium,
-            title = { Text(FileManagerCopy.OVERWRITE_TITLE) },
-            text = {
-                Text(
-                    FileManagerCopy.OVERWRITE_MESSAGE + "\n" +
-                        overwriteConflicts.take(6).joinToString("\n") +
-                        if (overwriteConflicts.size > 6) "\n…" else "",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    overwriteConflicts = emptyList()
-                    runExport(true)
-                }) { Text(FileManagerCopy.CONFIRM_OVERWRITE) }
-            },
-            dismissButton = {
-                TextButton(onClick = { overwriteConflicts = emptyList() }) { Text(FileManagerCopy.CANCEL) }
-            },
         )
     }
 
@@ -545,6 +911,10 @@ private fun LocalPage(
     busy: Boolean,
     canGoUp: Boolean,
     iconView: Boolean,
+    gridState: LazyGridState,
+    listState: LazyListState,
+    hold: Boolean,
+    desktop: Boolean,
     onToggleView: () -> Unit,
     onUp: () -> Unit,
     onOpen: (String) -> Unit,
@@ -552,6 +922,10 @@ private fun LocalPage(
     onSelectAll: () -> Unit,
     onInvert: () -> Unit,
     onAction: () -> Unit,
+    focusScrim: Boolean = false,
+    fmFocusKey: FmFocusKey? = null,
+    onFocusBar: (FmFocusKey) -> Unit = {},
+    onFocusEntry: (FsEntry) -> Unit = {},
 ) {
     val current = stack.lastOrNull()
     val importMode = request.mode == FileManagerMode.Import
@@ -577,7 +951,23 @@ private fun LocalPage(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (canGoUp) {
-                IconButton(onClick = onUp) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .systemHover(
+                            active = fmFocusKey == FmFocusKey.Up,
+                            shape = RoundedCornerShape(6.dp),
+                            hold = hold,
+                            onHover = if (desktop) {
+                                ({ onFocusBar(FmFocusKey.Up) })
+                            } else {
+                                null
+                            },
+                        )
+                        .plainClickable(onClick = onUp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         AppIcons.ArrowUpward,
                         contentDescription = FileManagerCopy.UP,
@@ -627,6 +1017,7 @@ private fun LocalPage(
                     )
                 }
                 iconView -> LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 96.dp),
                     contentPadding = PaddingValues(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -642,12 +1033,19 @@ private fun LocalPage(
                             folderIcon = folderIcon,
                             host = host,
                             p = p,
+                            focused = fmFocusKey == FmFocusKey.Entry(entry.path),
+                            hold = hold,
+                            onHover = if (desktop) {
+                                ({ onFocusEntry(entry) })
+                            } else {
+                                null
+                            },
                             onToggle = { onToggle(entry) },
                             onOpen = { onOpen(entry.path) },
                         )
                     }
                 }
-                else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     listItems(entries, key = { it.path }) { entry ->
                         EntryRow(
                             entry = entry,
@@ -657,11 +1055,45 @@ private fun LocalPage(
                             folderIcon = folderIcon,
                             host = host,
                             p = p,
+                            focused = fmFocusKey == FmFocusKey.Entry(entry.path),
+                            hold = hold,
+                            onHover = if (desktop) {
+                                ({ onFocusEntry(entry) })
+                            } else {
+                                null
+                            },
                             onToggle = { onToggle(entry) },
                             onOpen = { onOpen(entry.path) },
                         )
                     }
                 }
+            }
+            if (!loading && entries.isNotEmpty()) {
+                if (iconView) {
+                    OverlayScrollbar(
+                        gridState = gridState,
+                        itemCount = entries.size,
+                        color = p.panelFg.copy(alpha = 0.30f),
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                    )
+                } else {
+                    OverlayScrollbar(
+                        listState = listState,
+                        itemCount = entries.size,
+                        color = p.panelFg.copy(alpha = 0.30f),
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                    )
+                }
+            }
+            // 焦点选择生效时给中间内容区加遮罩（用户层·共享 UI）：与书架、阅读页书页
+            // 遮罩同一口径，按界面配色深浅取反色，只盖中间文件列表，不盖上箭头行与
+            // 底栏；无指针处理，点按与滚动照常穿透。
+            if (focusScrim) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(uiScrimColor(p.dark).copy(alpha = UiScrimAlpha)),
+                )
             }
         }
 
@@ -671,6 +1103,13 @@ private fun LocalPage(
                     icon = if (iconView) ShelfIcons.GridView else ShelfIcons.ListView,
                     label = if (iconView) FileManagerCopy.VIEW_GRID else FileManagerCopy.VIEW_LIST,
                     enabled = !busy,
+                    focused = fmFocusKey == FmFocusKey.ViewToggle,
+                    hold = hold,
+                    onHover = if (desktop) {
+                        { onFocusBar(FmFocusKey.ViewToggle) }
+                    } else {
+                        null
+                    },
                     onClick = onToggleView,
                 )
                 if (importMode) {
@@ -678,12 +1117,26 @@ private fun LocalPage(
                         icon = ShelfIcons.SelectAll,
                         label = FileManagerCopy.SELECT_ALL,
                         enabled = !busy,
+                        focused = fmFocusKey == FmFocusKey.SelectAll,
+                        hold = hold,
+                        onHover = if (desktop) {
+                            { onFocusBar(FmFocusKey.SelectAll) }
+                        } else {
+                            null
+                        },
                         onClick = onSelectAll,
                     )
                     BottomBarToolItem(
                         icon = ShelfIcons.Invert,
                         label = FileManagerCopy.INVERT,
                         enabled = !busy,
+                        focused = fmFocusKey == FmFocusKey.Invert,
+                        hold = hold,
+                        onHover = if (desktop) {
+                            { onFocusBar(FmFocusKey.Invert) }
+                        } else {
+                            null
+                        },
                         onClick = onInvert,
                     )
                 }
@@ -697,6 +1150,13 @@ private fun LocalPage(
                         exportSourcesReady && stack.isNotEmpty() && exportSourceCount > 0
                     },
                     busy = busy,
+                    focused = fmFocusKey == FmFocusKey.Action,
+                    hold = hold,
+                    onHover = if (desktop) {
+                        { onFocusBar(FmFocusKey.Action) }
+                    } else {
+                        null
+                    },
                     onClick = onAction,
                 )
             }
@@ -713,22 +1173,25 @@ private fun EntryRow(
     folderIcon: ImageBitmap,
     host: FileManagerHost,
     p: AppPalette,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     onToggle: () -> Unit,
     onOpen: () -> Unit,
 ) {
     val cover by produceState<ImageBitmap?>(initialValue = null, entry.path) {
         value = if (entry.isDirectory) null else host.coverForPath(entry.path)
     }
-    // 目录行只负责进入下一级；文件行整行可切换选中。选中反馈是金色描边 + 封面遮罩。
+    // 目录行只负责进入下一级；文件行整行可切换选中。选中反馈是橙色描边 + 封面遮罩。
     // 点按不出 Material ripple：ripple 只会压一层慢半拍的动画（与面板各行一致，
     // 统一 indication = null）。目录仍保留一个方形勾选框作为选中入口，文件靠整行点按。
-    val rowSrc = remember { MutableInteractionSource() }
+    val rowEnabled = entry.isDirectory || selectable
     val rowClick = when {
-        entry.isDirectory -> Modifier.clickable(interactionSource = rowSrc, indication = null) { onOpen() }
-        selectable -> Modifier.clickable(interactionSource = rowSrc, indication = null) { onToggle() }
+        entry.isDirectory -> Modifier.plainClickable { onOpen() }
+        selectable -> Modifier.plainClickable { onToggle() }
         else -> Modifier
     }
-    // 选中反馈：整行套金色粗框，封面再压一层暗色遮罩；不再用「实心圆 + 打勾」，
+    // 选中反馈：整行套橙色粗框，封面再压一层暗色遮罩；不再用「实心圆 + 打勾」，
     // 封面本色与选中色接近时也一眼能看出。半选目录遮罩与描边都淡一档。
     val selectedVisual = showCheckbox && state != SelectState.None
     val partial = state == SelectState.Partial
@@ -737,12 +1200,19 @@ private fun EntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
-            .then(if (selectedVisual) Modifier.background(p.pressed, rowShape) else Modifier)
+            .systemHover(
+                active = focused,
+                shape = rowShape,
+                rest = if (selectedVisual) p.pressed else Color.Transparent,
+                enabled = rowEnabled,
+                hold = hold,
+                onHover = onHover,
+            )
             .then(
                 if (selectedVisual) {
                     Modifier.selectionFrame(
                         cornerRadius = 10.dp,
-                        color = if (partial) SelectionGold.copy(alpha = 0.55f) else SelectionGold,
+                        color = if (partial) SelectionOrange.copy(alpha = 0.55f) else SelectionOrange,
                     )
                 } else {
                     Modifier
@@ -797,10 +1267,17 @@ private fun EntryRow(
             }
         }
         if (entry.isDirectory && showCheckbox) {
-            FolderSelectToggle(state = state, p = p, onClick = onToggle)
+            FolderSelectToggle(state = state, p = p, onClick = onToggle, hold = hold, onHover = onHover)
         }
         if (entry.isDirectory) {
-            IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .systemHover(active = false, shape = RoundedCornerShape(6.dp), hold = hold, onHover = onHover)
+                    .plainClickable(onClick = onOpen),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(AppIcons.ChevronRight, contentDescription = FileManagerCopy.ENTER_FOLDER, tint = p.panelMuted)
             }
         }
@@ -810,7 +1287,7 @@ private fun EntryRow(
 /**
  * 图标模式：目录给大图标，文件给书籍封面（字体没有封面就回退文件图标）。
  * 交互规则与列表一致：目录点按进入下一级、左上角方形选框切换选中；文件整格切换选中。
- * 选中态统一为整格暗色遮罩 + 金色粗框，不再依赖封面上的圆形勾选标记。
+ * 选中态统一为整格暗色遮罩 + 橙色粗框，不再依赖封面上的圆形勾选标记。
  */
 @Composable
 private fun EntryGridCell(
@@ -821,6 +1298,9 @@ private fun EntryGridCell(
     folderIcon: ImageBitmap,
     host: FileManagerHost,
     p: AppPalette,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     onToggle: () -> Unit,
     onOpen: () -> Unit,
 ) {
@@ -828,13 +1308,13 @@ private fun EntryGridCell(
         value = if (entry.isDirectory) null else host.coverForPath(entry.path)
     }
     val coverImage = cover
-    val cellSrc = remember { MutableInteractionSource() }
+    val cellEnabled = entry.isDirectory || selectable
     val cellClick = when {
-        entry.isDirectory -> Modifier.clickable(interactionSource = cellSrc, indication = null) { onOpen() }
-        selectable -> Modifier.clickable(interactionSource = cellSrc, indication = null) { onToggle() }
+        entry.isDirectory -> Modifier.plainClickable { onOpen() }
+        selectable -> Modifier.plainClickable { onToggle() }
         else -> Modifier
     }
-    // 选中反馈：整格（封面 + 书名）压一层暗色遮罩，外面再套金色粗框；
+    // 选中反馈：整格（封面 + 书名）压一层暗色遮罩，外面再套橙色粗框；
     // 不再用「实心圆 + 打勾」，封面本色与选中色接近时也能一眼看出。
     // 半选目录（子树里只有部分文件被选中）遮罩与描边都淡一档，与全选区分。
     val selectedVisual = showCheckbox && state != SelectState.None
@@ -848,7 +1328,7 @@ private fun EntryGridCell(
                     Modifier
                         .selectionFrame(
                             cornerRadius = 8.dp,
-                            color = if (partial) SelectionGold.copy(alpha = 0.55f) else SelectionGold,
+                            color = if (partial) SelectionOrange.copy(alpha = 0.55f) else SelectionOrange,
                         )
                         .drawWithContent {
                             drawContent()
@@ -860,6 +1340,13 @@ private fun EntryGridCell(
                 } else {
                     Modifier
                 }
+            )
+            .systemHoverTint(
+                active = focused,
+                shape = shape,
+                enabled = cellEnabled,
+                hold = hold,
+                onHover = onHover,
             )
             .then(cellClick)
             .padding(2.dp),
@@ -896,6 +1383,8 @@ private fun EntryGridCell(
                     state = state,
                     p = p,
                     onClick = onToggle,
+                    hold = hold,
+                    onHover = onHover,
                     modifier = Modifier.align(Alignment.TopStart).padding(2.dp),
                 )
             }
@@ -925,15 +1414,15 @@ private fun FolderArt(folderIcon: ImageBitmap, size: Dp) {
     )
 }
 
-/** 全选遮罩：约 38% 黑，压暗封面与书名，封面本色和选中金色接近时也能分辨。 */
+/** 全选遮罩：约 38% 黑，压暗封面与书名，封面本色和选中橙色接近时也能分辨。 */
 private val SelectScrim = Color(0x61000000)
 
-/** 半选遮罩：约 24% 黑；配合半透明金色描边，与全选区分。 */
+/** 半选遮罩：约 24% 黑；配合半透明橙色描边，与全选区分。 */
 private val PartialSelectScrim = Color(0x3D000000)
 
 /**
  * 目录专用的方形勾选框：目录点按是进入下一级，需要一个单独的选中入口。
- * 用方形（而不是原来的实心圆 + 打勾）与书籍的「遮罩 + 金框」区分，且不盖在封面判色上。
+ * 用方形（而不是原来的实心圆 + 打勾）与书籍的「遮罩 + 橙框」区分，且不盖在封面判色上。
  * 外圈保留 40dp 触控范围，视觉方块 22dp。
  */
 @Composable
@@ -942,6 +1431,8 @@ private fun FolderSelectToggle(
     p: AppPalette,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
 ) {
     val fill = when (state) {
         SelectState.All -> p.accent
@@ -953,11 +1444,8 @@ private fun FolderSelectToggle(
         modifier = modifier
             .size(40.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            .systemHover(active = false, shape = RoundedCornerShape(10.dp), hold = hold, onHover = onHover)
+            .plainClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -994,8 +1482,24 @@ private fun FileOperationProgressDialog(
         state.total > 0 -> (state.done.toFloat() / state.total).coerceIn(0f, 1f)
         else -> 0f
     }
+    val done = state.result != null
+    val keys = rememberDialogKeys(initialIndex = 0)
+    keys.keyHandler = { event ->
+        if (!done) {
+            false
+        } else {
+            when (event.key) {
+                Key.Escape, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                    onDone()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
     AlertDialog(
-        onDismissRequest = { if (state.result != null) onDone() },
+        onDismissRequest = { if (done) onDone() },
+        modifier = keys.rootModifier(),
         containerColor = panel.bg,
         titleContentColor = panel.text,
         textContentColor = panel.text,
@@ -1036,8 +1540,15 @@ private fun FileOperationProgressDialog(
             }
         },
         confirmButton = {
-            if (state.result != null) {
-                TextButton(onClick = onDone) { Text(FileManagerCopy.DONE) }
+            if (done) {
+                DialogTextButton(
+                    label = FileManagerCopy.DONE,
+                    onClick = onDone,
+                    active = true,
+                    p = p,
+                    hold = keys.kbHold,
+                    onHover = { keys.hoverAt(0) },
+                )
             }
         },
     )
@@ -1064,15 +1575,72 @@ private fun ImportConfirmDialog(
     val inspection = prompt.inspection
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     val duplicates = inspection.newer + inspection.older
-    val cancelFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+    val fresh = inspection.fresh
+    val controls = buildList {
+        if (duplicates.isNotEmpty()) add("dup")
+        if (fresh.isNotEmpty()) add("fresh")
+        add("import")
+        add("cancel")
+    }
+    val keys = rememberDialogKeys(initialIndex = controls.lastIndex)
+    val current = controls[keys.activeIndex.coerceIn(0, controls.lastIndex)]
+    val scrollState = rememberScrollState()
+    // 实际屏幕行：重复组、新增组各占一行，底部「导入 / 取消」同一行。
+    val rows: List<List<String>> = buildList {
+        if (duplicates.isNotEmpty()) add(listOf("dup"))
+        if (fresh.isNotEmpty()) add(listOf("fresh"))
+        add(listOf("import", "cancel"))
+    }
+    keys.keyHandler = { event ->
+        when (event.key) {
+            Key.Escape -> {
+                onCancel()
+                true
+            }
+            Key.Tab -> {
+                keys.move(if (event.isShiftPressed) -1 else 1, controls.size)
+                true
+            }
+            Key.DirectionLeft, Key.DirectionRight -> {
+                val rowIndex = rows.indexOfFirst { current in it }.coerceAtLeast(0)
+                val row = rows.getOrNull(rowIndex).orEmpty()
+                if (row.size > 1) {
+                    val idx = row.indexOf(current).coerceAtLeast(0)
+                    val step = if (event.key == Key.DirectionLeft) -1 else 1
+                    keys.activeIndex = controls.indexOf(row[(idx + step + row.size) % row.size])
+                }
+                true
+            }
+            Key.DirectionUp, Key.DirectionDown -> {
+                val forward = event.key == Key.DirectionDown
+                val rowIndex = rows.indexOfFirst { current in it }.coerceAtLeast(0)
+                val col = rows.getOrNull(rowIndex)?.indexOf(current)?.coerceAtLeast(0) ?: 0
+                val nextRowIndex = ((rowIndex + if (forward) 1 else -1) + rows.size) % rows.size
+                val targetRow = rows[nextRowIndex]
+                keys.activeIndex = controls.indexOf(targetRow[col.coerceIn(0, targetRow.lastIndex)])
+                true
+            }
+            Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                when (current) {
+                    "dup" -> expanded = if ("dup" in expanded) expanded - "dup" else expanded + "dup"
+                    "fresh" -> expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
+                    "import" -> onImportAll()
+                    "cancel" -> onCancel()
+                }
+                true
+            }
+            else -> false
+        }
+    }
     AlertDialog(
         onDismissRequest = onCancel,
     ) {
         Surface(
             color = panel.bg,
             shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.widthIn(max = AppDialogMaxWidth),
+            modifier = Modifier
+                .widthIn(max = AppDialogMaxWidth)
+                .then(keys.rootModifier()),
         ) {
             Column(modifier = Modifier.padding(vertical = 12.dp)) {
                 Text(
@@ -1083,11 +1651,16 @@ private fun ImportConfirmDialog(
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Spacer(Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .heightIn(max = 320.dp),
+                ) {
                 Column(
                     modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState),
                 ) {
                     val paragraphs = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size)
                         .split("\n\n")
@@ -1102,31 +1675,58 @@ private fun ImportConfirmDialog(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
+                    val dupIndex = controls.indexOf("dup")
+                    val freshIndex = controls.indexOf("fresh")
                     ImportGroup(
                         label = FileManagerCopy.importDuplicateGroup(duplicates.size),
                         items = duplicates,
                         expanded = "dup" in expanded,
+                        focused = current == "dup",
                         p = p,
+                        hold = keys.kbHold,
+                        onHover = { keys.hoverAt(dupIndex) },
                         onToggle = {
+                            keys.activeIndex = dupIndex
                             expanded = if ("dup" in expanded) expanded - "dup" else expanded + "dup"
                         },
                     )
                     ImportGroup(
-                        label = FileManagerCopy.importFreshGroup(inspection.fresh.size),
-                        items = inspection.fresh,
+                        label = FileManagerCopy.importFreshGroup(fresh.size),
+                        items = fresh,
                         expanded = "fresh" in expanded,
+                        focused = current == "fresh",
                         p = p,
+                        hold = keys.kbHold,
+                        onHover = { keys.hoverAt(freshIndex) },
                         onToggle = {
+                            keys.activeIndex = freshIndex
                             expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
                         },
                     )
+                }
+                OverlayScrollbar(
+                    scrollState = scrollState,
+                    color = p.panelFg.copy(alpha = 0.30f),
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onImportAll) {
+                    val importIndex = controls.indexOf("import")
+                    val cancelIndex = controls.indexOf("cancel")
+                    DialogButton(
+                        onClick = {
+                            keys.activeIndex = importIndex
+                            onImportAll()
+                        },
+                        active = current == "import",
+                        p = p,
+                        hold = keys.kbHold,
+                        onHover = { keys.hoverAt(importIndex) },
+                    ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1135,7 +1735,16 @@ private fun ImportConfirmDialog(
                             Text(FileManagerCopy.IMPORT_CONFIRM, color = p.panelFg)
                         }
                     }
-                    TextButton(onClick = onCancel, modifier = Modifier.focusRequester(cancelFocus)) {
+                    DialogButton(
+                        onClick = {
+                            keys.activeIndex = cancelIndex
+                            onCancel()
+                        },
+                        active = current == "cancel",
+                        p = p,
+                        hold = keys.kbHold,
+                        onHover = { keys.hoverAt(cancelIndex) },
+                    ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1155,7 +1764,10 @@ private fun ImportGroup(
     label: String,
     items: List<ImportCandidate>,
     expanded: Boolean,
+    focused: Boolean,
     p: AppPalette,
+    hold: Boolean = false,
+    onHover: () -> Unit = {},
     onToggle: () -> Unit,
 ) {
     if (items.isEmpty()) return
@@ -1163,7 +1775,9 @@ private fun ImportGroup(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle)
+                .panelFocus(focused)
+                .focusHover(hold = hold, onHover = onHover)
+                .plainClickable(onClick = onToggle)
                 .padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

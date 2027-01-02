@@ -38,14 +38,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.epub.TocItem
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
 
 /**
  * S29 阅读目录抽屉的**列表体**（用户层）：由 [ReaderSidePanel] 的抽屉壳承载，
  * 与标注清单共用遮罩 + 滑入动画 + 顶部两页控件（D-23）。
  *
- * 列出书本层级（缩进/当前项金字/逐节点折叠展开），选中经 [onSelect] 跳转；
+ * 列出书本层级（缩进/当前项系统强调字/逐节点折叠展开），选中经 [onSelect] 跳转；
  * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn，空格展开 / 折叠当前目录项）；
  * 返回键不在 commonMain 承载（桌面无返回键，平板由 `ReaderActivity` 接）。
  */
@@ -66,15 +68,9 @@ fun ReaderTocBody(
     tocItemStartPages: () -> IntArray = { IntArray(0) },
     /** 页数数据代际：磁盘表逐章补齐时它会变，目录开着也能看着页码一个个填上（默认不变）。 */
     pageNumberRevision: () -> Int = { 0 },
-    /**
-     * 设备是否有物理键盘：无键盘时焦点行背景置透明——平板触摸落下的 active 底色会被误认成
-     * 第二个「当前项」，而唯一当前项只由金字标识。缺省 true（桌面恒有键盘，零改动）。
-     */
-    hasKeyboard: Boolean = true,
 ) {
     // scheme 保留在签名里兼容调用方；目录配色只跟界面外壳主题。
     val p = readerPanelPalette(appPalette().dark)
-        .let { if (hasKeyboard) it else it.copy(rowActive = Color.Transparent) }
     // 按键回调可能沿用较早组合的闭包；行表与可见行用 rememberUpdatedState 包一层，
     // 回调每次读取 .value 都是当前折叠状态对应的表。
     val rows by rememberUpdatedState(remember(toc) { flattenToc(toc) })
@@ -105,7 +101,8 @@ fun ReaderTocBody(
     val scope = rememberCoroutineScope()
     // 与设置共用同一套面板导航状态机（PanelNav）：activeIdx 共享高亮，kbHold 仲裁悬停。
     // 列表里都是可见行，导航直接用可见下标；移动/跟随滚动/悬停认领全部走共享实现。
-    val nav = remember { PanelNav() }
+    val navFallback = remember { PanelNav() }
+    val nav = LocalPanelNav.current ?: navFallback
     val pageThrottle = remember { PanelPageThrottle() }
     var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(visibleRows) {
@@ -135,7 +132,7 @@ fun ReaderTocBody(
         // 等新表重排后把它滚进视口；不能拿折叠前的 layoutInfo 判断。
         if (nextActive != null && (activeHidden || nextActive != oldActive)) pendingFocusScroll = nextActive
     }
-    /** 空格：有父级目录时折叠父级（焦点回到父项目）；顶层目录项折叠/展开自己。 */
+    /** 空格：有子项的目录项折叠/展开自己；叶子项挂在父目录下则折叠父目录并把焦点回到父项目。 */
     fun spaceVisibleRow(i: Int) {
         val target = tocSpaceToggleIndex(rows, visibleRows, i) ?: return
         toggleVisibleRow(target)
@@ -145,14 +142,24 @@ fun ReaderTocBody(
     // 列表体随抽屉打开而组合、随退场动画结束而卸载，所以打开时的初始化就是 LaunchedEffect(Unit)。
     val bodyFr = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        // 共享高亮起点：静置鼠标所在行优先认领（行 hover effect 在动画期间认领），
-        // 无鼠标才落当前项/首行——键盘从鼠标行或当前项接着走，不是从顶部重来。
+        // 打开落点：当前阅读位置所在项，无则首行；新开抽屉由键盘焦点态持有，
+        // 静止鼠标不抢这处落点，指针真动后才由悬停认领行。
         if (nav.activeIdx == null) {
+            nav.clearAux()
             nav.activeIdx = (if (targetVisible >= 0) targetVisible else null)
                 ?: visibleRows.indices.firstOrNull()
         }
-        nav.releaseHold()
         bodyFr.requestFocus()
+    }
+    // 顶栏页签行按 ↓ 回到目录列表：落在记得的有效行，没有就首行。
+    rememberPanelEnterBelowHeader(nav) {
+        if (visibleRows.isEmpty()) return@rememberPanelEnterBelowHeader false
+        val target = nav.activeIdx?.takeIf { it in visibleRows.indices }
+            ?: targetVisible.takeIf { it in visibleRows.indices }
+            ?: 0
+        nav.land(target)
+        scope.ensureListVisible(listState, target, 0)
+        true
     }
 
     Column(
@@ -161,7 +168,15 @@ fun ReaderTocBody(
             .focusRequester(bodyFr)
             .focusTarget()
             .panelKeyEvents(
-                onUp = { moveActive(-1) },
+                onUp = {
+                    val a = nav.activeIdx
+                    if (a == null || a <= 0) {
+                        // 列表首行（或空列表）向上进入顶栏页签行。
+                        nav.landAux(panelTabKeyOf(ReaderPanelPage.Toc))
+                    } else {
+                        moveActive(-1)
+                    }
+                },
                 onDown = { moveActive(1) },
                 onEnter = {
                     nav.activeIdx?.takeIf { it in visibleRows.indices }
@@ -169,16 +184,21 @@ fun ReaderTocBody(
                 },
                 onEscape = onDismiss,
                 onPgUp = {
-                    scope.pagePanelList(listState, nav, visibleRows.size, -1, pageThrottle)
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, visibleRows.size, -1, pageThrottle)
+                    }
                 },
                 onPgDn = {
-                    scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, visibleRows.size, 1, pageThrottle)
+                    }
                 },
                 onSpace = {
                     // 空格属于键盘导航：持有高亮，避免光标静止时悬停把焦点认领到别的行。
                     nav.kbHold = true
                     nav.activeIdx?.let(::spaceVisibleRow)
                 },
+                onKeyHandled = { nav.kbHold = true },
             )
             // 点按消费（不抢焦点）：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -214,8 +234,8 @@ fun ReaderTocBody(
                         )
                     }
                 }
-                // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
-                PanelScrollbar(
+                // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [OverlayScrollbar]）。
+                OverlayScrollbar(
                     listState = listState,
                     itemCount = visibleRows.size,
                     color = p.text.copy(alpha = 0.30f),
@@ -307,8 +327,8 @@ internal fun tocVisibleRows(rows: List<TocRowData>, collapsed: Set<Int>): List<I
 
 /**
  * 空格键在目录当前可见行上的折叠目标（可见下标，纯逻辑）：
- * - 当前项挂在父目录下 → 折叠父目录（折叠后当前项隐藏，焦点回到父项目）；
- * - 当前项是顶层目录且含子项 → 折叠/展开它自己；
+ * - 当前项含子项（不论层级）→ 折叠/展开它自己（嵌套章/卷也先管自己的内容）；
+ * - 当前项是叶子且挂在父目录下 → 折叠父目录（折叠后当前项隐藏，焦点回到父项目）；
  * - 顶层叶子 / 非法下标 → 无动作。
  */
 internal fun tocSpaceToggleIndex(
@@ -318,10 +338,9 @@ internal fun tocSpaceToggleIndex(
 ): Int? {
     val flat = visibleRows.getOrNull(activeVisibleIdx) ?: return null
     val row = rows.getOrNull(flat) ?: return null
-    if (row.parentIndex >= 0) {
-        return visibleRows.indexOf(row.parentIndex).takeIf { it >= 0 }
-    }
-    return if (row.item.children.isNotEmpty()) activeVisibleIdx else null
+    if (row.item.children.isNotEmpty()) return activeVisibleIdx
+    if (row.parentIndex < 0) return null
+    return visibleRows.indexOf(row.parentIndex).takeIf { it >= 0 }
 }
 
 /**
@@ -397,10 +416,9 @@ private fun TocRow(
     nav: PanelNav,
     index: Int,
 ) {
-    val gold = Color(0xFFC8A15A)
-    // 当前项只标前景（金字）：背景是焦点（悬停/键盘 activeIdx）的，两者各行其是、
-    // 互不冒充——焦点行才有底色，当前行只有金字。
-    val active = nav.activeIdx == index
+    // 当前项只标前景（系统强调字）：背景是焦点（悬停/键盘 activeIdx）的，两者各行其是、
+    // 互不冒充——焦点行才有底色，当前行只有系统强调字。
+    val active = nav.isRowActive(index)
     // 行点按禁默认 ripple：框架自带悬停灰会和 active 高亮各行其是（鼠标一套灰、
     // 键盘一套米黄），唯一高亮只走 activeIdx（悬停认领/键盘共用）。
     val clickSrc = remember { MutableInteractionSource() }
@@ -413,7 +431,7 @@ private fun TocRow(
                 // 折行只增加 20sp 行高，段间距不随折行变化。background 必须在 padding
                 // 之前——底色铺满整行带（含 padding 区），焦点背景框才和原来一样宽。
                 .fillMaxWidth()
-                .background(if (active) palette.rowActive else Color.Transparent)
+                .background(if (active && LocalPanelFocusVisible.current) palette.rowActive else Color.Transparent)
                 .padding(vertical = 14.dp)
                 .clickable(
                     interactionSource = clickSrc, indication = null,
@@ -435,7 +453,7 @@ private fun TocRow(
                         .width(36.dp)
                         .height(toggleH)
                         .clip(RoundedCornerShape(4.dp))
-                        .clickable(onClick = onToggle),
+                        .plainClickable(onClick = onToggle),
                 ) {
                     Text(
                         text = if (expanded) "▾" else "▸",
@@ -449,7 +467,7 @@ private fun TocRow(
             }
             Text(
                 text = row.item.label,
-                color = if (current) gold else palette.text,
+                color = if (current) palette.focusAccent else palette.text,
                 fontSize = 14.sp,
                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
                 // 长标题自动换行（不限行数）；行距定死 titleLine，不跟字体默认行高走。

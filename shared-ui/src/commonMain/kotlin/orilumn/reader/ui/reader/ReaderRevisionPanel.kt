@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.graphics.Color
@@ -38,10 +39,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.revision.CharDiff
 import orilumn.reader.engine.revision.ReviewOverlay
 import orilumn.reader.engine.revision.RevisionBlocks
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
 
 /**
@@ -133,7 +136,8 @@ fun ReaderRevisionPanel(
         LazyListState(firstVisibleItemIndex = (targetVisible - 1).coerceAtLeast(0))
     }
     val scope = rememberCoroutineScope()
-    val nav = remember { PanelNav() }
+    val navFallback = remember { PanelNav() }
+    val nav = LocalPanelNav.current ?: navFallback
     val pageThrottle = remember { PanelPageThrottle() }
     val bodyFr = remember { FocusRequester() }
     var pendingFocusScroll by remember { mutableStateOf<Int?>(null) }
@@ -144,8 +148,14 @@ fun ReaderRevisionPanel(
     }
     var positioned by remember { mutableStateOf(false) }
 
-    fun moveActive(dir: Int) = nav.move(dir, 1, itemCount, { true }) {
-        scope.ensureListVisible(listState, it, dir)
+    fun moveActive(dir: Int) {
+        if (loadFailed && loaded == null) {
+            nav.landAux("retry")
+            return
+        }
+        nav.move(dir, 1, itemCount, { true }) {
+            scope.ensureListVisible(listState, it, dir)
+        }
     }
 
     fun clampActive() {
@@ -198,14 +208,34 @@ fun ReaderRevisionPanel(
         }
     }
 
+    // 顶栏页签行按 ↓ 回到修订内容：失败落重试链接，有行时落记得的有效行否则首行。
+    rememberPanelEnterBelowHeader(nav) {
+        when {
+            loadFailed && loaded == null -> {
+                nav.landAux("retry")
+                true
+            }
+            itemCount == 0 -> false
+            else -> {
+                val target = nav.activeIdx?.takeIf { it in 0 until itemCount }
+                    ?: targetVisible.takeIf { it in 0 until itemCount }
+                    ?: 0
+                nav.land(target)
+                scope.ensureListVisible(listState, target, 0)
+                true
+            }
+        }
+    }
+
     // 首帧先抓住焦点：加载期间 Tab 切换页签与 Esc 关闭也要能接收，不能等清单回来才接键。
     LaunchedEffect(Unit) { bodyFr.requestFocus() }
     // 打开时把高亮落到当前阅读章的第一条修改（滚动位置已由初始下标就位，与笔记清单同口径）。
     LaunchedEffect(loaded) {
         if (loaded == null || positioned) return@LaunchedEffect
         positioned = true
+        // 读取完成时可能已把焦点移到顶栏，不能把头部焦点抢回清单；重试失败态已消失则正常清掉。
+        if (!isPanelHeaderKey(nav.auxKey)) nav.clearAux()
         nav.activeIdx = if (targetVisible >= 0) targetVisible else shownRows.indices.firstOrNull()
-        nav.releaseHold()
         bodyFr.requestFocus()
     }
 
@@ -215,26 +245,60 @@ fun ReaderRevisionPanel(
             .focusRequester(bodyFr)
             .focusTarget()
             .panelKeyEvents(
-                onUp = { moveActive(-1) },
-                onDown = { moveActive(1) },
+                onUp = {
+                    if (loadFailed && loaded == null) {
+                        // 重试链接上方就是顶栏页签行。
+                        nav.landAux(panelTabKeyOf(ReaderPanelPage.Revisions))
+                    } else {
+                        val a = nav.activeIdx
+                        if (a == null || a <= 0) {
+                            // 列表首行（或空列表）向上进入顶栏页签行。
+                            nav.landAux(panelTabKeyOf(ReaderPanelPage.Revisions))
+                        } else {
+                            moveActive(-1)
+                        }
+                    }
+                },
+                onDown = {
+                    if (loadFailed && loaded == null) {
+                        if (!nav.isAuxActive("retry")) nav.landAux("retry")
+                    } else {
+                        moveActive(1)
+                    }
+                },
                 onEnter = {
                     // 标题行回车 = 展开 / 折叠该章；修订行回车 = 跳转。
-                    when (val row = nav.activeIdx?.let { shownRows.getOrNull(it) }) {
-                        is RevisionPanelRow.Header -> toggleChapter(row.chapter)
-                        is RevisionPanelRow.Item -> onJump(row.revision)
-                        null -> {}
+                    if (loadFailed && loaded == null && nav.isAuxActive("retry")) {
+                        reloadTick++
+                    } else {
+                        when (val row = nav.activeIdx?.let { shownRows.getOrNull(it) }) {
+                            is RevisionPanelRow.Header -> toggleChapter(row.chapter)
+                            is RevisionPanelRow.Item -> onJump(row.revision)
+                            null -> {}
+                        }
                     }
                 },
                 onEscape = onDismiss,
-                onPgUp = { scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle) },
-                onPgDn = { scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle) },
+                onPgUp = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, -1, pageThrottle)
+                    }
+                },
+                onPgDn = {
+                    if (nav.auxKey == null) {
+                        scope.pagePanelList(listState, nav, itemCount, 1, pageThrottle)
+                    }
+                },
                 onSpace = {
                     // 章标题上按空格折叠/展开本卷；章内条目上按空格折叠所在章，
                     // 当前条目被隐藏，焦点回到它的父项目（章标题行）。
                     // 空格属于键盘导航：持有高亮，避免静止光标下的悬停抢走焦点。
-                    nav.kbHold = true
-                    nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
+                    if (nav.auxKey == null) {
+                        nav.kbHold = true
+                        nav.activeIdx?.let { shownRows.getOrNull(it) }?.chapter?.let(::toggleChapter)
+                    }
                 },
+                onKeyHandled = { nav.kbHold = true },
             )
             // 点按消费：杂散点按不穿透到遮罩关闭层。
             .pointerInput(Unit) { detectTapGestures(onTap = {}) },
@@ -243,13 +307,20 @@ fun ReaderRevisionPanel(
             when {
                 loadFailed && loaded == null -> Column(modifier = Modifier.padding(24.dp)) {
                     Text("读取失败", color = p.muted, fontSize = 14.sp)
+                    val retryShape = RoundedCornerShape(4.dp)
                     Text(
                         "点这里重试",
-                        color = PanelGold,
+                        color = p.focusAccent,
                         fontSize = 14.sp,
                         modifier = Modifier
                             .padding(top = 8.dp)
-                            .clickable { reloadTick++ },
+                            .panelFocus(nav.isAuxActive("retry"), retryShape)
+                            .focusHover(hold = nav.kbHold, onHover = { nav.hoverAux("retry") })
+                            .focusProperties { canFocus = false }
+                            .plainClickable {
+                                reloadTick++
+                                bodyFr.requestFocus()
+                            },
                     )
                 }
 
@@ -289,7 +360,7 @@ fun ReaderRevisionPanel(
                                 RevisionListRow(
                                     revision = revision,
                                     excerpt = excerptOf?.let { of -> remember(revision) { of(revision) } },
-                                    active = nav.activeIdx == i,
+                                    active = nav.isRowActive(i),
                                     palette = p,
                                     nav = nav,
                                     index = i,
@@ -306,8 +377,8 @@ fun ReaderRevisionPanel(
                     }
                 }
             }
-            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [PanelScrollbar]）。
-            PanelScrollbar(
+            // 内容超过一页才出现的滚动条（安卓常显 / 桌面滚动时显，见 [OverlayScrollbar]）。
+            OverlayScrollbar(
                 listState = listState,
                 itemCount = shownRows.size,
                 color = p.text.copy(alpha = 0.30f),
@@ -571,7 +642,7 @@ private fun RevisionListRow(
         openKey = openKey,
         onOpenChange = onOpenChange,
         modifier = Modifier
-            .background(if (active) palette.rowActive else Color.Transparent)
+            .background(if (active && LocalPanelFocusVisible.current) palette.rowActive else Color.Transparent)
             .panelHover(nav, index),
         action = SwipeAction("删除", SwipeActionTone.Delete, onDelete),
     ) {

@@ -70,6 +70,17 @@ class ShelfLogicTest {
     }
 
     @Test
+    fun shelfFocus_stepCyclesAndWraps() {
+        assertEquals(0, stepShelfFocusIndex(null, count = 4, forward = true))
+        assertEquals(3, stepShelfFocusIndex(null, count = 4, forward = false))
+        assertEquals(1, stepShelfFocusIndex(0, count = 4, forward = true))
+        assertEquals(0, stepShelfFocusIndex(3, count = 4, forward = true))
+        assertEquals(3, stepShelfFocusIndex(0, count = 4, forward = false))
+        assertEquals(2, stepShelfFocusIndex(3, count = 4, forward = false))
+        assertNull(stepShelfFocusIndex(0, count = 0, forward = true))
+    }
+
+    @Test
     fun shelfSort_labelAndCycle() {
         assertEquals("导入时间", ShelfSort.Added.label())
         assertEquals("阅读时间", ShelfSort.Read.label())

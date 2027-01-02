@@ -153,14 +153,26 @@ object ReaderMath {
     }
 
     /**
-     * 上下栏打开时可用键盘循环聚焦的按钮（顺序即标题栏→进度行→工具栏的阅读顺序）。
-     * 按钮显隐必须与 [ReaderBars] 和键盘激活表同源，避免焦点落到不存在的按钮上。
+     * 上下栏打开时可用键盘循环聚焦的控件（顺序即标题栏→进度行→工具栏的阅读顺序）。
+     * 进度行（上一章 / 进度条 / 下一章）整体算一个控件 [Progress]，选中即高亮整行，
+     * 左右键在该控件上分别触发上一章 / 下一章。
+     * 控件显隐必须与 [ReaderBars] 和键盘激活表同源，避免焦点落到不存在的控件上。
      */
     enum class BarControl {
-        Back, PrevChapter, NextChapter, Toc, Bookmark, Note, Revision, Review, Night, Settings
+        Back, Progress, Toc, Bookmark, Note, Revision, Review, Night, Settings
     }
 
-    /** 按当前工具栏配置与宿主能力列出实际渲染的栏按钮。 */
+    /** 上下栏的三行：顶栏返回、底栏进度行、底栏工具行。 */
+    enum class BarRow { Title, Progress, Tools }
+
+    /** 控件所属行：上下箭头的行切换、左右箭头的行内循环都按这份归属算。 */
+    fun barRowOf(control: BarControl): BarRow = when (control) {
+        BarControl.Back -> BarRow.Title
+        BarControl.Progress -> BarRow.Progress
+        else -> BarRow.Tools
+    }
+
+    /** 按当前工具栏配置与宿主能力列出实际渲染的栏控件。 */
     fun barControls(
         showBookmark: Boolean,
         showNote: Boolean,
@@ -171,8 +183,7 @@ object ReaderMath {
         hasReview: Boolean = true,
     ): List<BarControl> = buildList {
         add(BarControl.Back)
-        add(BarControl.PrevChapter)
-        add(BarControl.NextChapter)
+        add(BarControl.Progress)
         add(BarControl.Toc)
         if (showBookmark) add(BarControl.Bookmark)
         if (showNote) add(BarControl.Note)
@@ -182,12 +193,39 @@ object ReaderMath {
         add(BarControl.Settings)
     }
 
-    /** 栏按钮焦点步进：未聚焦时从首/尾进入，已聚焦时循环回绕。 */
+    /** 栏控件焦点步进（Tab / Shift+Tab 跨三行）：未聚焦时从首/尾进入，已聚焦时循环回绕。 */
     fun stepBarFocus(current: Int?, count: Int, forward: Boolean): Int? {
         if (count <= 0) return null
         if (current == null) return if (forward) 0 else count - 1
         val start = current.coerceIn(0, count - 1)
         return if (forward) (start + 1) % count else (start - 1 + count) % count
+    }
+
+    /** 左右箭头：只在当前控件所属行内循环；未聚焦时从全栏首/尾进入。 */
+    fun stepBarFocusInRow(current: Int?, controls: List<BarControl>, forward: Boolean): Int? {
+        if (controls.isEmpty()) return null
+        if (current == null || current !in controls.indices) {
+            return if (forward) 0 else controls.lastIndex
+        }
+        val row = barRowOf(controls[current])
+        val rowIndices = controls.indices.filter { barRowOf(controls[it]) == row }
+        val pos = rowIndices.indexOf(current).coerceAtLeast(0)
+        val next = if (forward) (pos + 1) % rowIndices.size else (pos - 1 + rowIndices.size) % rowIndices.size
+        return rowIndices[next]
+    }
+
+    /** 上下箭头：在三行之间循环，落到目标行与当前控件同列的位置（越界钳到该行末项）。 */
+    fun stepBarFocusAcrossRows(current: Int?, controls: List<BarControl>, down: Boolean): Int? {
+        if (controls.isEmpty()) return null
+        val rows = BarRow.entries.mapNotNull { row ->
+            controls.indices.filter { barRowOf(controls[it]) == row }.takeIf { it.isNotEmpty() }
+        }
+        if (rows.isEmpty()) return null
+        val curIdx = current?.takeIf { it in controls.indices } ?: 0
+        val rowPos = rows.indexOfFirst { curIdx in it }.coerceAtLeast(0)
+        val col = rows[rowPos].indexOf(curIdx).coerceAtLeast(0)
+        val targetRow = rows[if (down) (rowPos + 1) % rows.size else (rowPos - 1 + rows.size) % rows.size]
+        return targetRow[col.coerceIn(0, targetRow.lastIndex)]
     }
 
     /**

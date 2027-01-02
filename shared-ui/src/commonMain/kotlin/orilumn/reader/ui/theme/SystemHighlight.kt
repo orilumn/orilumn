@@ -31,6 +31,33 @@ internal fun focusHighlightColor(dark: Boolean): Color {
     return readableHighlight(base, dark)
 }
 
+/**
+ * 当前项 / 选中标记用的系统强调色（目录当前章、选中字体、筛选/页签当前项等）：
+ * 与界面底色及焦点高亮底都保持 ≥ [MinHighlightContrast] 的对比度，
+ * 保证同一套系统色相在普通行与焦点行上都读得清。
+ */
+internal fun focusAccentColor(dark: Boolean): Color {
+    val base = platformHighlightColor(dark) ?: FallbackHighlight
+    return readableAccent(base, dark)
+}
+
+/** 把任意系统强调色调到与界面底色和焦点高亮底都有足够对比度；纯函数，可单测。 */
+internal fun readableAccent(base: Color, dark: Boolean): Color {
+    val panel = if (dark) Color(0xFF1C1C1E) else Color(0xFFFAF9F6)
+    val highlight = focusHighlightColor(dark)
+    val opaque = Color(base.red, base.green, base.blue, alpha = 1f)
+    fun enough(c: Color): Boolean =
+        contrastRatio(c, panel) >= MinHighlightContrast &&
+            contrastRatio(c, highlight) >= MinHighlightContrast
+    if (enough(opaque)) return opaque
+    val target = if (dark) Color.White else Color.Black
+    for (step in 1..20) {
+        val mixed = mixColor(base, target, step / 20f)
+        if (enough(mixed)) return mixed
+    }
+    return target
+}
+
 /** 把任意系统高亮基色调到与当前界面文字对比度 ≥ [MinHighlightContrast]；浅色模式再适当调浅。纯函数，可单测。 */
 internal fun readableHighlight(base: Color, dark: Boolean): Color {
     val fg = if (dark) Color(0xFFE8E8E8) else Color(0xFF2B2B2B)

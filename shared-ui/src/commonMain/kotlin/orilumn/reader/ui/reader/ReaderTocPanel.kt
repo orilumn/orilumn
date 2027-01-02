@@ -46,7 +46,7 @@ import orilumn.reader.ui.theme.appPalette
  * S29 阅读目录抽屉的**列表体**（用户层）：由 [ReaderSidePanel] 的抽屉壳承载，
  * 与标注清单共用遮罩 + 滑入动画 + 顶部两页控件（D-23）。
  *
- * 列出书本层级（缩进/当前项橙字/逐节点折叠展开），选中经 [onSelect] 跳转；
+ * 列出书本层级（缩进/当前项系统强调字/逐节点折叠展开），选中经 [onSelect] 跳转；
  * 键盘沿用面板共享的 [PanelNav]（↑↓ + Enter + PgUp/PgDn，空格展开 / 折叠当前目录项）；
  * 返回键不在 commonMain 承载（桌面无返回键，平板由 `ReaderActivity` 接）。
  */
@@ -69,7 +69,7 @@ fun ReaderTocBody(
     pageNumberRevision: () -> Int = { 0 },
     /**
      * 设备是否有物理键盘：无键盘时焦点行背景置透明——平板触摸落下的 active 底色会被误认成
-     * 第二个「当前项」，而唯一当前项只由橙字标识。缺省 true（桌面恒有键盘，零改动）。
+     * 第二个「当前项」，而唯一当前项只由系统强调字标识。缺省 true（桌面恒有键盘，零改动）。
      */
     hasKeyboard: Boolean = true,
 ) {
@@ -398,8 +398,8 @@ private fun TocRow(
     nav: PanelNav,
     index: Int,
 ) {
-    // 当前项只标前景（橙字）：背景是焦点（悬停/键盘 activeIdx）的，两者各行其是、
-    // 互不冒充——焦点行才有底色，当前行只有橙字。
+    // 当前项只标前景（系统强调字）：背景是焦点（悬停/键盘 activeIdx）的，两者各行其是、
+    // 互不冒充——焦点行才有底色，当前行只有系统强调字。
     val active = nav.activeIdx == index
     // 行点按禁默认 ripple：框架自带悬停灰会和 active 高亮各行其是（鼠标一套灰、
     // 键盘一套米黄），唯一高亮只走 activeIdx（悬停认领/键盘共用）。
@@ -449,7 +449,7 @@ private fun TocRow(
             }
             Text(
                 text = row.item.label,
-                color = if (current) PanelAccent else palette.text,
+                color = if (current) palette.focusAccent else palette.text,
                 fontSize = 14.sp,
                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
                 // 长标题自动换行（不限行数）；行距定死 titleLine，不跟字体默认行高走。

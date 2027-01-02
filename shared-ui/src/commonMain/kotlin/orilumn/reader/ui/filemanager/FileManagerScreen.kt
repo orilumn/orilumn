@@ -42,7 +42,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,11 +56,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -77,10 +77,15 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.panel.BottomBarToolItem
+import orilumn.reader.ui.panel.ConfirmAlertDialog
+import orilumn.reader.ui.panel.DialogButton
+import orilumn.reader.ui.panel.DialogTextButton
 import orilumn.reader.ui.panel.PanelHLine
+import orilumn.reader.ui.panel.rememberDialogKeys
 import orilumn.reader.ui.reader.BackChip
 import orilumn.reader.ui.reader.PageTab
 import orilumn.reader.ui.reader.Palette
+import orilumn.reader.ui.reader.panelFocus
 import orilumn.reader.ui.reader.readerPanelPalette
 import orilumn.reader.ui.shelf.ShelfIcons
 import orilumn.reader.ui.theme.AppDialogMaxWidth
@@ -465,30 +470,21 @@ fun FileManagerScreen(
     }
 
     if (overwriteConflicts.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { overwriteConflicts = emptyList() },
-            // 与分类设置弹窗同一副样子：面板底色 + 中等圆角（Material 默认的 28dp 太圆）。
+        ConfirmAlertDialog(
+            title = FileManagerCopy.OVERWRITE_TITLE,
+            text = FileManagerCopy.OVERWRITE_MESSAGE + "\n" +
+                overwriteConflicts.take(6).joinToString("\n") +
+                if (overwriteConflicts.size > 6) "\n…" else "",
+            confirmLabel = FileManagerCopy.CONFIRM_OVERWRITE,
+            dismissLabel = FileManagerCopy.CANCEL,
+            onConfirm = {
+                overwriteConflicts = emptyList()
+                runExport(true)
+            },
+            onDismiss = { overwriteConflicts = emptyList() },
             containerColor = panel.bg,
-            titleContentColor = panel.text,
-            textContentColor = panel.text,
+            contentColor = panel.text,
             shape = MaterialTheme.shapes.medium,
-            title = { Text(FileManagerCopy.OVERWRITE_TITLE) },
-            text = {
-                Text(
-                    FileManagerCopy.OVERWRITE_MESSAGE + "\n" +
-                        overwriteConflicts.take(6).joinToString("\n") +
-                        if (overwriteConflicts.size > 6) "\n…" else "",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    overwriteConflicts = emptyList()
-                    runExport(true)
-                }) { Text(FileManagerCopy.CONFIRM_OVERWRITE) }
-            },
-            dismissButton = {
-                TextButton(onClick = { overwriteConflicts = emptyList() }) { Text(FileManagerCopy.CANCEL) }
-            },
         )
     }
 
@@ -994,8 +990,24 @@ private fun FileOperationProgressDialog(
         state.total > 0 -> (state.done.toFloat() / state.total).coerceIn(0f, 1f)
         else -> 0f
     }
+    val done = state.result != null
+    val keys = rememberDialogKeys(initialIndex = 0)
+    keys.keyHandler = { event ->
+        if (!done) {
+            false
+        } else {
+            when (event.key) {
+                Key.Escape, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                    onDone()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
     AlertDialog(
-        onDismissRequest = { if (state.result != null) onDone() },
+        onDismissRequest = { if (done) onDone() },
+        modifier = keys.rootModifier(),
         containerColor = panel.bg,
         titleContentColor = panel.text,
         textContentColor = panel.text,
@@ -1036,8 +1048,13 @@ private fun FileOperationProgressDialog(
             }
         },
         confirmButton = {
-            if (state.result != null) {
-                TextButton(onClick = onDone) { Text(FileManagerCopy.DONE) }
+            if (done) {
+                DialogTextButton(
+                    label = FileManagerCopy.DONE,
+                    onClick = onDone,
+                    active = true,
+                    p = p,
+                )
             }
         },
     )
@@ -1064,15 +1081,54 @@ private fun ImportConfirmDialog(
     val inspection = prompt.inspection
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     val duplicates = inspection.newer + inspection.older
-    val cancelFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+    val fresh = inspection.fresh
+    val controls = buildList {
+        if (duplicates.isNotEmpty()) add("dup")
+        if (fresh.isNotEmpty()) add("fresh")
+        add("import")
+        add("cancel")
+    }
+    val keys = rememberDialogKeys(initialIndex = controls.lastIndex)
+    val current = controls[keys.activeIndex.coerceIn(0, controls.lastIndex)]
+    keys.keyHandler = { event ->
+        when (event.key) {
+            Key.Escape -> {
+                onCancel()
+                true
+            }
+            Key.Tab -> {
+                keys.move(if (event.isShiftPressed) -1 else 1, controls.size)
+                true
+            }
+            Key.DirectionUp, Key.DirectionLeft -> {
+                keys.move(-1, controls.size)
+                true
+            }
+            Key.DirectionDown, Key.DirectionRight -> {
+                keys.move(1, controls.size)
+                true
+            }
+            Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                when (current) {
+                    "dup" -> expanded = if ("dup" in expanded) expanded - "dup" else expanded + "dup"
+                    "fresh" -> expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
+                    "import" -> onImportAll()
+                    "cancel" -> onCancel()
+                }
+                true
+            }
+            else -> false
+        }
+    }
     AlertDialog(
         onDismissRequest = onCancel,
     ) {
         Surface(
             color = panel.bg,
             shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.widthIn(max = AppDialogMaxWidth),
+            modifier = Modifier
+                .widthIn(max = AppDialogMaxWidth)
+                .then(keys.rootModifier()),
         ) {
             Column(modifier = Modifier.padding(vertical = 12.dp)) {
                 Text(
@@ -1106,17 +1162,21 @@ private fun ImportConfirmDialog(
                         label = FileManagerCopy.importDuplicateGroup(duplicates.size),
                         items = duplicates,
                         expanded = "dup" in expanded,
+                        focused = current == "dup",
                         p = p,
                         onToggle = {
+                            keys.activeIndex = controls.indexOf("dup")
                             expanded = if ("dup" in expanded) expanded - "dup" else expanded + "dup"
                         },
                     )
                     ImportGroup(
-                        label = FileManagerCopy.importFreshGroup(inspection.fresh.size),
-                        items = inspection.fresh,
+                        label = FileManagerCopy.importFreshGroup(fresh.size),
+                        items = fresh,
                         expanded = "fresh" in expanded,
+                        focused = current == "fresh",
                         p = p,
                         onToggle = {
+                            keys.activeIndex = controls.indexOf("fresh")
                             expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
                         },
                     )
@@ -1126,7 +1186,14 @@ private fun ImportConfirmDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onImportAll) {
+                    DialogButton(
+                        onClick = {
+                            keys.activeIndex = controls.indexOf("import")
+                            onImportAll()
+                        },
+                        active = current == "import",
+                        p = p,
+                    ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1135,7 +1202,14 @@ private fun ImportConfirmDialog(
                             Text(FileManagerCopy.IMPORT_CONFIRM, color = p.panelFg)
                         }
                     }
-                    TextButton(onClick = onCancel, modifier = Modifier.focusRequester(cancelFocus)) {
+                    DialogButton(
+                        onClick = {
+                            keys.activeIndex = controls.indexOf("cancel")
+                            onCancel()
+                        },
+                        active = current == "cancel",
+                        p = p,
+                    ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1155,6 +1229,7 @@ private fun ImportGroup(
     label: String,
     items: List<ImportCandidate>,
     expanded: Boolean,
+    focused: Boolean,
     p: AppPalette,
     onToggle: () -> Unit,
 ) {
@@ -1163,6 +1238,7 @@ private fun ImportGroup(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .panelFocus(focused)
                 .clickable(onClick = onToggle)
                 .padding(vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,

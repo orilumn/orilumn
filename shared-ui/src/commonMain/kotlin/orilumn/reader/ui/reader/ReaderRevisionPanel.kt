@@ -246,7 +246,7 @@ fun ReaderRevisionPanel(
                     Text("读取失败", color = p.muted, fontSize = 14.sp)
                     Text(
                         "点这里重试",
-                        color = PanelAccent,
+                        color = p.focusAccent,
                         fontSize = 14.sp,
                         modifier = Modifier
                             .padding(top = 8.dp)

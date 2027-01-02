@@ -31,6 +31,30 @@ class SystemHighlightTest {
     }
 
     @Test
+    fun `focus accent stays readable on panel and focus highlight backgrounds`() {
+        val probes = listOf(
+            Color(0xFF0078D4),
+            Color(0xFF007AFF),
+            Color(0xFFB2D7FF),
+            Color(0xFFB299EC),
+        )
+        val lightPanel = Color(0xFFFAF9F6)
+        val darkPanel = Color(0xFF1C1C1E)
+        for (base in probes) {
+            for (dark in listOf(false, true)) {
+                val accent = readableAccent(base, dark)
+                val panel = if (dark) darkPanel else lightPanel
+                assertTrue("accent on panel $base dark=$dark", contrastRatio(accent, panel) >= 4.5)
+                assertTrue(
+                    "accent on focus $base dark=$dark",
+                    contrastRatio(accent, focusHighlightColor(dark)) >= 4.5,
+                )
+                assertEquals(1f, accent.alpha)
+            }
+        }
+    }
+
+    @Test
     fun `light mode softens the highlight toward the light surface`() {
         val base = Color(0xFFB299EC)
         val light = readableHighlight(base, dark = false)

@@ -431,13 +431,16 @@ private fun AnnotationFilterRow(
             val on = entry == selected
             Text(
                 text = entry.label,
-                color = if (on) PanelAccent else palette.muted2,
+                color = if (on) palette.focusAccent else palette.muted2,
                 fontSize = 13.sp,
                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier
                     .clip(RoundedCornerShape(7.dp))
                     .background(if (on) palette.rowActive else Color.Transparent, RoundedCornerShape(7.dp))
-                    .clickable { onSelect(entry) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onSelect(entry) }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
         }

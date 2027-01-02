@@ -39,7 +39,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,15 +49,25 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +113,11 @@ import orilumn.reader.data.source.BookSource
 import orilumn.reader.data.source.normalizeBookSourceUrl
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.imageBitmapOf
+import orilumn.reader.ui.panel.ConfirmAlertDialog
+import orilumn.reader.ui.panel.DialogTextButton
+import orilumn.reader.ui.panel.rememberDialogKeys
+import orilumn.reader.ui.reader.LocalPanelFocusVisible
+import orilumn.reader.ui.reader.panelFocus
 import orilumn.reader.ui.sampledImageBitmapOf
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
@@ -757,23 +771,15 @@ internal fun RemoteLibraryPage(
 
         // 重复书确认：队列头一个上屏，其余排队（文案与书架本地导入的重复弹窗同款）。
         dupQueue.firstOrNull()?.let { prompt ->
-            AlertDialog(
-                onDismissRequest = { dupQueue.remove(prompt); prompt.deferred.complete(false) },
+            ConfirmAlertDialog(
+                title = "重复图书",
+                text = "《${prompt.title}》已存在，覆盖吗？",
+                confirmLabel = "覆盖",
+                dismissLabel = "跳过",
+                onConfirm = { dupQueue.remove(prompt); prompt.deferred.complete(true) },
+                onDismiss = { dupQueue.remove(prompt); prompt.deferred.complete(false) },
                 containerColor = p.panelBg,
-                titleContentColor = p.panelFg,
-                textContentColor = p.panelFg,
-                title = { Text("重复图书") },
-                text = { Text("《${prompt.title}》已存在，覆盖吗？") },
-                confirmButton = {
-                    TextButton(onClick = { dupQueue.remove(prompt); prompt.deferred.complete(true) }) {
-                        Text("覆盖")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { dupQueue.remove(prompt); prompt.deferred.complete(false) }) {
-                        Text("跳过")
-                    }
-                },
+                contentColor = p.panelFg,
             )
         }
     }
@@ -1518,8 +1524,44 @@ private fun OpdsEntryDetailDialog(
         val bytes = disk ?: fetched.getOrNull()?.also { OpdsCoverStore.save(source.id, href, it) }
         bytes?.let { cover = sampledImageBitmapOf(it, coverTargetPx) }
     }
+    val local = downloadState is EntryDownloadState.Local
+    val downloadActionable = entry.availableFormats.any { it == "EPUB" } && !local
+    val controls = buildList {
+        if (downloadActionable) add("download")
+        add("close")
+    }
+    val keys = rememberDialogKeys(initialIndex = 0)
+    val current = keys.activeIndex.coerceIn(0, controls.lastIndex)
+    val downloadFocused = controls[current] == "download"
+    val closeFocused = controls[current] == "close"
+    keys.keyHandler = { event ->
+        when (event.key) {
+            Key.Escape -> {
+                onDismiss()
+                true
+            }
+            Key.DirectionLeft, Key.DirectionUp -> {
+                if (controls.size > 1) keys.move(-1, controls.size)
+                true
+            }
+            Key.DirectionRight, Key.DirectionDown -> {
+                if (controls.size > 1) keys.move(1, controls.size)
+                true
+            }
+            Key.Tab -> {
+                if (controls.size > 1) keys.move(if (event.isShiftPressed) -1 else 1, controls.size)
+                true
+            }
+            Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                if (downloadFocused) onDownloadClick() else onDismiss()
+                true
+            }
+            else -> false
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = keys.rootModifier(),
         containerColor = p.panelBg,
         titleContentColor = p.panelFg,
         textContentColor = p.panelFg,
@@ -1581,11 +1623,17 @@ private fun OpdsEntryDetailDialog(
             ) {
                 entry.availableFormats.forEach { format ->
                     val orange = format == "EPUB"
-                    val local = downloadState is EntryDownloadState.Local
+                    val chipFocused = orange && downloadActionable && downloadFocused
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (orange) SelectionOrange else Color.Transparent)
+                            .background(
+                                when {
+                                    chipFocused && LocalPanelFocusVisible.current -> p.pressed
+                                    orange -> SelectionOrange
+                                    else -> Color.Transparent
+                                },
+                            )
                             .border(
                                 1.dp,
                                 if (orange) SelectionOrange else p.panelBorder,
@@ -1619,7 +1667,12 @@ private fun OpdsEntryDetailDialog(
                         }
                     }
                 }
-                TextButton(onClick = onDismiss) { Text("关闭") }
+                DialogTextButton(
+                    label = "关闭",
+                    onClick = onDismiss,
+                    active = closeFocused,
+                    p = p,
+                )
             }
         },
     )
@@ -1690,8 +1743,79 @@ private fun SourceEditorDialog(
     onConfirm: () -> Unit,
 ) {
     val p = appPalette()
+    val fieldFrs = remember { List(4) { FocusRequester() } }
+    val cancelIndex = 4
+    val confirmIndex = 5
+    val keys = rememberDialogKeys(initialIndex = 0, autoFocus = false)
+    fun focusActive() {
+        val index = keys.activeIndex
+        if (index in fieldFrs.indices) {
+            runCatching { fieldFrs[index].requestFocus() }
+        } else {
+            keys.requestFocus()
+        }
+    }
+    LaunchedEffect(Unit) {
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { fieldFrs[0].requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    keys.keyHandler = { event ->
+        if (saving) {
+            event.key == Key.Escape
+        } else {
+            when (event.key) {
+                Key.Escape -> {
+                    onDismiss()
+                    true
+                }
+                Key.Tab -> {
+                    keys.move(if (event.isShiftPressed) -1 else 1, 6)
+                    focusActive()
+                    true
+                }
+                Key.DirectionUp -> {
+                    keys.move(-1, 6)
+                    focusActive()
+                    true
+                }
+                Key.DirectionDown -> {
+                    keys.move(1, 6)
+                    focusActive()
+                    true
+                }
+                Key.DirectionLeft, Key.DirectionRight -> {
+                    if (keys.activeIndex >= cancelIndex) {
+                        keys.move(if (event.key == Key.DirectionLeft) -1 else 1, 6)
+                        focusActive()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key.Enter, Key.NumPadEnter -> {
+                    if (keys.activeIndex == cancelIndex) onDismiss() else onConfirm()
+                    true
+                }
+                Key.Spacebar -> {
+                    if (keys.activeIndex == cancelIndex) {
+                        onDismiss()
+                        true
+                    } else if (keys.activeIndex == confirmIndex) {
+                        onConfirm()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = keys.rootModifier(),
         containerColor = p.panelBg,
         titleContentColor = p.panelFg,
         textContentColor = p.panelFg,
@@ -1708,6 +1832,9 @@ private fun SourceEditorDialog(
                     enabled = !saving,
                     p = p,
                     onValueChange = { onChange(state.copy(name = it)) },
+                    focusRequester = fieldFrs[0],
+                    active = keys.activeIndex == 0,
+                    onFocus = { if (it) keys.activeIndex = 0 },
                 )
                 SourceField(
                     label = "地址",
@@ -1717,6 +1844,9 @@ private fun SourceEditorDialog(
                     p = p,
                     keyboardType = KeyboardType.Uri,
                     onValueChange = { onChange(state.copy(url = it)) },
+                    focusRequester = fieldFrs[1],
+                    active = keys.activeIndex == 1,
+                    onFocus = { if (it) keys.activeIndex = 1 },
                 )
                 SourceField(
                     label = "用户名（可选）",
@@ -1725,6 +1855,9 @@ private fun SourceEditorDialog(
                     enabled = !saving,
                     p = p,
                     onValueChange = { onChange(state.copy(username = it)) },
+                    focusRequester = fieldFrs[2],
+                    active = keys.activeIndex == 2,
+                    onFocus = { if (it) keys.activeIndex = 2 },
                 )
                 SourceField(
                     label = "密码（可选）",
@@ -1736,6 +1869,9 @@ private fun SourceEditorDialog(
                     imeAction = ImeAction.Done,
                     onValueChange = { onChange(state.copy(password = it)) },
                     onDone = { if (!saving) onConfirm() },
+                    focusRequester = fieldFrs[3],
+                    active = keys.activeIndex == 3,
+                    onFocus = { if (it) keys.activeIndex = 3 },
                 )
                 state.error?.let { error ->
                     Text(error, color = Color(0xFFC0392B), fontSize = 13.sp)
@@ -1748,12 +1884,22 @@ private fun SourceEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = !saving) {
-                Text(if (state.id == null) "添加" else "保存")
-            }
+            DialogTextButton(
+                label = if (state.id == null) "添加" else "保存",
+                onClick = onConfirm,
+                active = keys.activeIndex == confirmIndex,
+                enabled = !saving,
+                p = p,
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") }
+            DialogTextButton(
+                label = "取消",
+                onClick = onDismiss,
+                active = keys.activeIndex == cancelIndex,
+                enabled = !saving,
+                p = p,
+            )
         },
     )
 }
@@ -1767,8 +1913,80 @@ private fun SearchDialog(
     onConfirm: () -> Unit,
 ) {
     val p = appPalette()
+    val fieldFr = remember { FocusRequester() }
+    val cancelIndex = 1
+    val confirmIndex = 2
+    val keys = rememberDialogKeys(initialIndex = 0, autoFocus = false)
+    fun focusActive() {
+        val index = keys.activeIndex
+        if (index == 0) {
+            runCatching { fieldFr.requestFocus() }
+        } else {
+            keys.requestFocus()
+        }
+    }
+    val canConfirm = query.isNotBlank()
+    fun move(dir: Int) = keys.move(dir, 3, isValid = { it != confirmIndex || canConfirm })
+    LaunchedEffect(Unit) {
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { fieldFr.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    keys.keyHandler = { event ->
+        when (event.key) {
+            Key.Escape -> {
+                onDismiss()
+                true
+            }
+            Key.Tab -> {
+                if (keys.activeIndex == confirmIndex && !canConfirm) {
+                    keys.activeIndex = if (event.isShiftPressed) cancelIndex else 0
+                } else {
+                    move(if (event.isShiftPressed) -1 else 1)
+                }
+                focusActive()
+                true
+            }
+            Key.DirectionUp, Key.DirectionDown -> {
+                move(if (event.key == Key.DirectionUp) -1 else 1)
+                focusActive()
+                true
+            }
+            Key.DirectionLeft, Key.DirectionRight -> {
+                if (keys.activeIndex > 0) {
+                    move(if (event.key == Key.DirectionLeft) -1 else 1)
+                    focusActive()
+                    true
+                } else {
+                    false
+                }
+            }
+            Key.Enter, Key.NumPadEnter -> {
+                when (keys.activeIndex) {
+                    cancelIndex -> onDismiss()
+                    confirmIndex -> if (canConfirm) onConfirm()
+                    else -> if (canConfirm) onConfirm()
+                }
+                true
+            }
+            Key.Spacebar -> {
+                if (keys.activeIndex == cancelIndex) {
+                    onDismiss()
+                    true
+                } else if (keys.activeIndex == confirmIndex) {
+                    if (canConfirm) onConfirm()
+                    true
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = keys.rootModifier(),
         containerColor = p.panelBg,
         titleContentColor = p.panelFg,
         textContentColor = p.panelFg,
@@ -1784,14 +2002,28 @@ private fun SearchDialog(
                     imeAction = ImeAction.Done,
                     onValueChange = onChange,
                     onDone = { if (query.isNotBlank()) onConfirm() },
+                    focusRequester = fieldFr,
+                    active = keys.activeIndex == 0,
+                    onFocus = { if (it) keys.activeIndex = 0 },
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = query.isNotBlank()) { Text("搜索") }
+            DialogTextButton(
+                label = "搜索",
+                onClick = onConfirm,
+                active = keys.activeIndex == confirmIndex,
+                enabled = canConfirm,
+                p = p,
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            DialogTextButton(
+                label = "取消",
+                onClick = onDismiss,
+                active = keys.activeIndex == cancelIndex,
+                p = p,
+            )
         },
     )
 }
@@ -1808,7 +2040,11 @@ private fun SourceField(
     password: Boolean = false,
     imeAction: ImeAction = ImeAction.Next,
     onDone: () -> Unit = {},
+    focusRequester: FocusRequester? = null,
+    active: Boolean = false,
+    onFocus: (Boolean) -> Unit = {},
 ) {
+    val shape = RoundedCornerShape(6.dp)
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(label, color = p.panelMuted, fontSize = 12.sp)
         Spacer(Modifier.height(4.dp))
@@ -1827,8 +2063,18 @@ private fun SourceField(
             keyboardActions = KeyboardActions(onDone = { onDone() }),
             modifier = Modifier
                 .fillMaxWidth()
-                .background(p.panelCardBg, RoundedCornerShape(6.dp))
-                .border(1.dp, p.panelBorder, RoundedCornerShape(6.dp))
+                .then(
+                    if (active) {
+                        Modifier.panelFocus(true, shape)
+                    } else {
+                        Modifier
+                            .clip(shape)
+                            .background(p.panelCardBg, shape)
+                            .border(1.dp, p.panelBorder, shape)
+                    },
+                )
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .onFocusChanged { onFocus(it.isFocused) }
                 .padding(horizontal = 10.dp, vertical = 9.dp),
             decorationBox = { innerTextField ->
                 Box(contentAlignment = Alignment.CenterStart) {

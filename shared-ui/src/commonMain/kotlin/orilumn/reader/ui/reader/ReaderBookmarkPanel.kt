@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -258,26 +257,28 @@ fun ReaderBookmarkPanel(
                     )
                     .panelHover(nav, BookmarkAddFocus),
             ) {
-                TextButton(
-                    onClick = {
-                        nav.land(BookmarkAddFocus)
-                        addCurrent()
-                    },
-                    enabled = !adding,
-                    modifier = Modifier.focusProperties { canFocus = false },
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .focusProperties { canFocus = false }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = !adding,
+                        ) {
+                            nav.land(BookmarkAddFocus)
+                            addCurrent()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            AppIcons.AddCircle,
-                            contentDescription = null,
-                            tint = if (adding) p.muted2 else p.text,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text("添加书签", color = if (adding) p.muted2 else p.text)
-                    }
+                    Icon(
+                        AppIcons.AddCircle,
+                        contentDescription = null,
+                        tint = if (adding) p.muted2 else p.text,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text("添加书签", color = if (adding) p.muted2 else p.text)
                 }
             }
         }
@@ -287,7 +288,7 @@ fun ReaderBookmarkPanel(
                     Text("读取失败", color = p.muted, fontSize = 14.sp)
                     Text(
                         "点这里重试",
-                        color = PanelAccent,
+                        color = p.focusAccent,
                         fontSize = 14.sp,
                         modifier = Modifier
                             .padding(top = 8.dp)

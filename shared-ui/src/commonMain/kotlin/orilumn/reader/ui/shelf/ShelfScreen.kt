@@ -6,7 +6,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,6 +44,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -52,7 +55,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,7 +63,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -127,6 +128,9 @@ import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.reader.BackChip
 import orilumn.reader.ui.panel.BottomBarToolItem
+import orilumn.reader.ui.panel.ConfirmAlertDialog
+import orilumn.reader.ui.panel.DialogButton
+import orilumn.reader.ui.panel.rememberDialogKeys
 import orilumn.reader.ui.reader.SELECTION_FILL_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_ARGB
 import orilumn.reader.ui.reader.SELECTION_HANDLE_RADIUS_DP
@@ -1713,73 +1717,284 @@ fun ShelfScreen(
 
                 // 重复图书弹窗
                 dupPrompt?.let { prompt ->
-                    AlertDialog(
-                        onDismissRequest = { skipOverwrite() },
+                    ConfirmAlertDialog(
+                        title = "重复图书",
+                        text = "${prompt.items.joinToString("、") { it.second }}已存在，覆盖吗？",
+                        confirmLabel = "覆盖",
+                        onConfirm = { confirmOverwrite() },
+                        onDismiss = { skipOverwrite() },
                         containerColor = shelfPanelBg,
-                        titleContentColor = shelfPanelPalette.text,
-                        textContentColor = shelfPanelPalette.text,
-                        title = { Text("重复图书") },
-                        text = { Text("${prompt.items.joinToString("、") { it.second }}已存在，覆盖吗？") },
-                        confirmButton = { TextButton(onClick = { confirmOverwrite() }) { Text("覆盖") } },
-                        dismissButton = { TextButton(onClick = { skipOverwrite() }) { Text("跳过") } },
+                        contentColor = shelfPanelPalette.text,
+                        dismissLabel = "跳过",
                     )
                 }
 
                 // 删除确认弹窗：删除书籍会连带清掉阅读进度与标注，先让读者确认一次。
                 if (deleteConfirm) {
-                    AlertDialog(
-                        onDismissRequest = { deleteConfirm = false },
-                        containerColor = shelfPanelBg,
-                        titleContentColor = shelfPanelPalette.text,
-                        textContentColor = shelfPanelPalette.text,
-                        title = { Text("删除书籍") },
-                        text = { Text("确定删除选中的 ${selected.size} 本吗？书籍及其阅读记录会一并删除，且无法恢复。") },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                deleteConfirm = false
-                                deleteSelected()
-                            }) { Text("删除") }
+                    ConfirmAlertDialog(
+                        title = "删除书籍",
+                        text = "确定删除选中的 ${selected.size} 本吗？书籍及其阅读记录会一并删除，且无法恢复。",
+                        confirmLabel = "删除",
+                        onConfirm = {
+                            deleteConfirm = false
+                            deleteSelected()
                         },
-                        dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("取消") } },
+                        onDismiss = { deleteConfirm = false },
+                        containerColor = shelfPanelBg,
+                        contentColor = shelfPanelPalette.text,
                     )
                 }
 
                 // 远程书库首页的删除确认弹窗：与书架删除弹窗同款排布，只删链接配置。
                 if (remoteDeleteConfirm) {
                     val one = remoteSources.firstOrNull { it.id in remoteSelectedIds }
-                    AlertDialog(
-                        onDismissRequest = { remoteDeleteConfirm = false },
+                    ConfirmAlertDialog(
+                        title = "删除书库链接",
+                        text = if (remoteSelectedIds.size == 1 && one != null)
+                            "确定删除「${one.name}」吗？只删除链接配置，不影响已下载到本地的书。"
+                        else
+                            "确定删除选中的 ${remoteSelectedIds.size} 个书库链接吗？只删除链接配置，不影响已下载到本地的书，且无法恢复。",
+                        confirmLabel = "删除",
+                        onConfirm = {
+                            remoteDeleteConfirm = false
+                            deleteRemoteSelected()
+                        },
+                        onDismiss = { remoteDeleteConfirm = false },
                         containerColor = shelfPanelBg,
-                        titleContentColor = shelfPanelPalette.text,
-                        textContentColor = shelfPanelPalette.text,
-                        title = { Text("删除书库链接") },
-                        text = {
-                            Text(
-                                if (remoteSelectedIds.size == 1 && one != null)
-                                    "确定删除「${one.name}」吗？只删除链接配置，不影响已下载到本地的书。"
-                                else
-                                    "确定删除选中的 ${remoteSelectedIds.size} 个书库链接吗？只删除链接配置，不影响已下载到本地的书，且无法恢复。",
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                remoteDeleteConfirm = false
-                                deleteRemoteSelected()
-                            }) { Text("删除") }
-                        },
-                        dismissButton = { TextButton(onClick = { remoteDeleteConfirm = false }) { Text("取消") } },
+                        contentColor = shelfPanelPalette.text,
                     )
                 }
 
                 // 分类弹窗：同一入口切「勾选」和「管理」两个模式，互不干扰。
                 if (tagAssignOpen) {
+                    val tagKeys = rememberDialogKeys()
+                    var tagFocusRow by remember {
+                        mutableStateOf(if (tagAssignRows.isNotEmpty()) 0 else -1)
+                    }
+                    var tagBottomFocus by remember { mutableStateOf(0) }
+
+                    fun clampTagFocus() {
+                        tagFocusRow = when {
+                            tagAssignRows.isEmpty() -> -1
+                            tagFocusRow < 0 -> -1
+                            tagFocusRow >= tagAssignRows.size -> tagAssignRows.lastIndex
+                            else -> tagFocusRow
+                        }
+                    }
+
+                    fun commitTagEdit(): Boolean {
+                        val id = renamingTagId ?: return true
+                        commitCurrentInlineEdit()
+                        if (renamingTagId != null) return false
+                        val idx = tagAssignRows.indexOfFirst { it.tagId == id }
+                        if (idx >= 0) tagFocusRow = idx else clampTagFocus()
+                        tagKeys.requestFocus()
+                        return true
+                    }
+
+                    fun addTagRow() {
+                        if (savingTagChanges) return
+                        val newIndex = tagAssignRows.size
+                        addNewTagRow()
+                        if (tagAssignRows.size > newIndex) tagFocusRow = newIndex
+                    }
+
+                    fun activateTagControl() {
+                        if (savingTagChanges) return
+                        if (tagFocusRow >= 0) {
+                            tagAssignRows.getOrNull(tagFocusRow)?.let { cycleTagRow(it.tagId) }
+                            return
+                        }
+                        when (tagBottomFocus) {
+                            0 -> addTagRow()
+                            1 -> cancelTagChanges()
+                            2 -> confirmTagChanges()
+                        }
+                    }
+
+                    fun moveTagLinear(dir: Int) {
+                        val total = tagAssignRows.size + 3
+                        if (total <= 0 || savingTagChanges) return
+                        var index = if (tagFocusRow >= 0) {
+                            tagFocusRow.coerceIn(0, tagAssignRows.lastIndex.coerceAtLeast(0))
+                        } else {
+                            tagAssignRows.size + tagBottomFocus
+                        }
+                        repeat(total) {
+                            index = ((index + dir) % total + total) % total
+                            if (index < tagAssignRows.size) {
+                                tagFocusRow = index
+                                return
+                            }
+                            tagFocusRow = -1
+                            tagBottomFocus = index - tagAssignRows.size
+                            return
+                        }
+                    }
+
+                    fun moveTagVertical(dir: Int) {
+                        val n = tagAssignRows.size
+                        if (n == 0) {
+                            tagFocusRow = -1
+                            return
+                        }
+                        if (tagFocusRow < 0) {
+                            tagFocusRow = if (dir < 0) n - 1 else 0
+                        } else {
+                            val next = tagFocusRow + dir
+                            tagFocusRow = if (next in 0 until n) next else -1
+                        }
+                    }
+
+                    fun moveTagHorizontal(dir: Int) {
+                        if (tagFocusRow < 0) {
+                            tagBottomFocus = ((tagBottomFocus + dir) % 3 + 3) % 3
+                        }
+                    }
+
+                    fun removeTagRow(index: Int, row: TagAssignment) {
+                        deleteTagRow(row)
+                        tagFocusRow = when {
+                            tagAssignRows.isEmpty() -> -1
+                            index >= tagAssignRows.size -> tagAssignRows.lastIndex
+                            else -> index
+                        }
+                        tagKeys.requestFocus()
+                    }
+
+                    fun editTagRow(index: Int, row: TagAssignment) {
+                        tagFocusRow = index
+                        tagBottomFocus = 0
+                        tagRowOpenKey = null
+                        startInlineEdit(row)
+                    }
+
+                    LaunchedEffect(renamingTagId) {
+                        if (renamingTagId == null) {
+                            withFrameNanos { }
+                            tagKeys.requestFocus()
+                        }
+                    }
+                    LaunchedEffect(tagAssignRows.size) {
+                        if (tagAssignRows.isEmpty()) {
+                            tagFocusRow = -1
+                        } else if (tagFocusRow >= tagAssignRows.size) {
+                            tagFocusRow = tagAssignRows.lastIndex
+                        }
+                    }
+                    LaunchedEffect(tagFocusRow, tagAssignRows.size) {
+                        if (tagFocusRow in tagAssignRows.indices) {
+                            tagListScrollState.animateScrollToItem(tagFocusRow)
+                        }
+                    }
+
+                    tagKeys.keyHandler = { event ->
+                        if (savingTagChanges) {
+                            false
+                        } else if (renamingTagId != null) {
+                            when (event.key) {
+                                Key.Escape -> {
+                                    val editingIndex = tagAssignRows.indexOfFirst { it.tagId == renamingTagId }
+                                    val editingRow = tagAssignRows.getOrNull(editingIndex)
+                                    if (editingRow?.isNew == true) {
+                                        deleteTagRow(editingRow)
+                                        tagFocusRow = when {
+                                            tagAssignRows.isEmpty() -> -1
+                                            editingIndex >= tagAssignRows.size -> tagAssignRows.lastIndex
+                                            else -> editingIndex
+                                        }
+                                    } else {
+                                        cancelInlineEdit()
+                                    }
+                                    tagKeys.requestFocus()
+                                    true
+                                }
+                                Key.Tab -> {
+                                    if (commitTagEdit()) {
+                                        moveTagLinear(if (event.isShiftPressed) -1 else 1)
+                                        tagKeys.requestFocus()
+                                    }
+                                    true
+                                }
+                                Key.Enter, Key.NumPadEnter -> {
+                                    commitTagEdit()
+                                    true
+                                }
+                                Key.DirectionUp, Key.DirectionDown -> {
+                                    if (commitTagEdit()) {
+                                        moveTagVertical(if (event.key == Key.DirectionUp) -1 else 1)
+                                        tagKeys.requestFocus()
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else {
+                            when (event.key) {
+                                Key.Escape -> {
+                                    cancelTagChanges()
+                                    true
+                                }
+                                Key.DirectionUp -> {
+                                    moveTagVertical(-1)
+                                    true
+                                }
+                                Key.DirectionDown -> {
+                                    moveTagVertical(1)
+                                    true
+                                }
+                                Key.DirectionLeft -> {
+                                    moveTagHorizontal(-1)
+                                    true
+                                }
+                                Key.DirectionRight -> {
+                                    moveTagHorizontal(1)
+                                    true
+                                }
+                                Key.Tab -> {
+                                    moveTagLinear(if (event.isShiftPressed) -1 else 1)
+                                    true
+                                }
+                                Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                                    activateTagControl()
+                                    true
+                                }
+                                Key.Delete -> {
+                                    val index = tagFocusRow
+                                    if (index >= 0) {
+                                        tagAssignRows.getOrNull(index)?.let { row ->
+                                            removeTagRow(index, row)
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                Key.F2 -> {
+                                    val index = tagFocusRow
+                                    if (index >= 0) {
+                                        tagAssignRows.getOrNull(index)?.let { row ->
+                                            editTagRow(index, row)
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                else -> false
+                            }
+                        }
+                    }
+
                     AlertDialog(
                         onDismissRequest = { if (!savingTagChanges) cancelTagChanges() },
                     ) {
                         Surface(
                             color = shelfPanelBg,
                             shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.widthIn(max = AppDialogMaxWidth),
+                            modifier = Modifier
+                                .widthIn(max = AppDialogMaxWidth)
+                                .then(tagKeys.rootModifier()),
                         ) {
                             Column(modifier = Modifier.padding(vertical = 12.dp)) {
                                 // 就地编辑的那一行：新增和左滑改名都会把输入框放进这一行。
@@ -1817,14 +2032,15 @@ fun ShelfScreen(
                                                 )
                                             }
                                         }
-                                        items(tagAssignRows, key = { it.tagId }) { row ->
+                                        itemsIndexed(tagAssignRows, key = { _, row -> row.tagId }) { index, row ->
                                             val isEditing = editingRow?.tagId == row.tagId
+                                            val rowFocused = tagFocusRow == index && !isEditing
                                             SwipeRevealRow(
                                                 rowKey = "tag:${row.tagId}",
                                                 openKey = tagRowOpenKey,
                                                 onOpenChange = { tagRowOpenKey = it },
                                                 modifier = Modifier.background(
-                                                    if (isEditing) p.pressed else Color.Transparent,
+                                                    if (isEditing || rowFocused) p.pressed else Color.Transparent,
                                                 ),
                                                 action = SwipeAction(
                                                     label = "删除",
@@ -1844,6 +2060,8 @@ fun ShelfScreen(
                                                         .clickable(
                                                             enabled = tagRowOpenKey != "tag:${row.tagId}" && !isEditing,
                                                         ) {
+                                                            tagFocusRow = index
+                                                            tagBottomFocus = 0
                                                             cycleTagRow(row.tagId)
                                                         }
                                                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1953,7 +2171,17 @@ fun ShelfScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    TextButton(onClick = { addNewTagRow() }, enabled = !savingTagChanges) {
+                                    val bottomActive = tagFocusRow < 0
+                                    DialogButton(
+                                        onClick = {
+                                            tagFocusRow = -1
+                                            tagBottomFocus = 0
+                                            addNewTagRow()
+                                        },
+                                        active = bottomActive && tagBottomFocus == 0,
+                                        enabled = !savingTagChanges,
+                                        p = p,
+                                    ) {
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1968,7 +2196,16 @@ fun ShelfScreen(
                                         }
                                     }
                                     Row {
-                                        TextButton(onClick = { cancelTagChanges() }, enabled = !savingTagChanges) {
+                                        DialogButton(
+                                            onClick = {
+                                                tagFocusRow = -1
+                                                tagBottomFocus = 1
+                                                cancelTagChanges()
+                                            },
+                                            active = bottomActive && tagBottomFocus == 1,
+                                            enabled = !savingTagChanges,
+                                            p = p,
+                                        ) {
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1982,7 +2219,16 @@ fun ShelfScreen(
                                                 Text("取消", color = p.panelFg)
                                             }
                                         }
-                                        TextButton(onClick = { confirmTagChanges() }, enabled = !savingTagChanges) {
+                                        DialogButton(
+                                            onClick = {
+                                                tagFocusRow = -1
+                                                tagBottomFocus = 2
+                                                confirmTagChanges()
+                                            },
+                                            active = bottomActive && tagBottomFocus == 2,
+                                            enabled = !savingTagChanges,
+                                            p = p,
+                                        ) {
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -2369,7 +2615,6 @@ private fun ShelfTagDropdown(
     val p = appPalette()
     val shelfPanelPalette = readerPanelPalette(p.dark)
     val rows = remember(tags) { sortedShelfTags(tags) }
-    val itemShape = RoundedCornerShape(8.dp)
     // 键盘焦点行：0 = 「全选 / 反选」同一行，1 = 未分类，2.. = 各分类。
     // 左右只在第 0 行的两个控件间移动；上下按行移动，两个顶部控件算同一行。
     var rowIndex by remember { mutableStateOf(0) }
@@ -2471,74 +2716,71 @@ private fun ShelfTagDropdown(
             // 全选 / 反选固定在顶部，不跟分类列表一起滚。
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 val selectAllFocused = rowIndex == 0 && actionIndex == 0
-                TextButton(
+                TagMenuAction(
+                    focused = selectAllFocused,
                     onClick = {
                         rowIndex = 0
                         actionIndex = 0
                         onSelectAll()
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(if (selectAllFocused) p.pressed else Color.Transparent, itemShape),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            ShelfIcons.SelectAll,
-                            contentDescription = null,
-                            tint = p.panelFg,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("全选", color = p.panelFg)
-                    }
+                    Icon(
+                        ShelfIcons.SelectAll,
+                        contentDescription = null,
+                        tint = p.panelFg,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("全选", color = p.panelFg)
                 }
+                Spacer(Modifier.width(4.dp))
                 val invertFocused = rowIndex == 0 && actionIndex == 1
-                TextButton(
+                TagMenuAction(
+                    focused = invertFocused,
                     onClick = {
                         rowIndex = 0
                         actionIndex = 1
                         onInvert()
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(if (invertFocused) p.pressed else Color.Transparent, itemShape),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            ShelfIcons.Invert,
-                            contentDescription = null,
-                            tint = p.panelFg,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("反选", color = p.panelFg)
-                    }
+                    Icon(
+                        ShelfIcons.Invert,
+                        contentDescription = null,
+                        tint = p.panelFg,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("反选", color = p.panelFg)
                 }
             }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 300.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
             ) {
             val untaggedFocused = rowIndex == 1
-            DropdownMenuItem(
-                text = { Text("未分类", color = p.panelFg, fontSize = 15.sp) },
-                trailingIcon = {
-                    TagStateMark(
-                        if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
-                        else TagSelectState.Unchecked,
-                        size = 22.dp,
-                    )
-                },
-                modifier = Modifier
-                    .then(if (untaggedFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
-                    .background(if (untaggedFocused) p.pressed else Color.Transparent, itemShape),
+            TagMenuAction(
+                focused = untaggedFocused,
                 onClick = {
                     rowIndex = 1
                     onToggle(ShelfTagFilter.Untagged)
                 },
-            )
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (untaggedFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text("未分类", color = p.panelFg, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                TagStateMark(
+                    if (ShelfTagFilter.Untagged in selectedIds) TagSelectState.Checked
+                    else TagSelectState.Unchecked,
+                    size = 22.dp,
+                )
+            }
             if (rows.isEmpty()) {
                 Text(
                     text = "还没有分类",
@@ -2550,34 +2792,61 @@ private fun ShelfTagDropdown(
                 rows.forEachIndexed { index, tag ->
                     val row = index + 2
                     val rowFocused = rowIndex == row
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                tag.name,
-                                color = p.panelFg,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        trailingIcon = {
-                            TagStateMark(
-                                if (tag.id in selectedIds) TagSelectState.Checked
-                                else TagSelectState.Unchecked,
-                                size = 22.dp,
-                            )
-                        },
-                        modifier = Modifier
-                            .then(if (rowFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
-                            .background(if (rowFocused) p.pressed else Color.Transparent, itemShape),
+                    TagMenuAction(
+                        focused = rowFocused,
                         onClick = {
                             rowIndex = row
                             onToggle(tag.id)
                         },
-                    )
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (rowFocused) Modifier.bringIntoViewRequester(bringFr) else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            tag.name,
+                            color = p.panelFg,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TagStateMark(
+                            if (tag.id in selectedIds) TagSelectState.Checked
+                            else TagSelectState.Unchecked,
+                            size = 22.dp,
+                        )
+                    }
                 }
             }
         }
     }
 }
+}
+
+/** 分类下拉的菜单行/顶端按钮：悬停与键盘焦点统一走系统高亮底色，不使用 Material 默认橙色悬停/涟漪。 */
+@Composable
+private fun TagMenuAction(
+    focused: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val p = appPalette()
+    val shape = RoundedCornerShape(8.dp)
+    val hoverSrc = remember { MutableInteractionSource() }
+    val clickSrc = remember { MutableInteractionSource() }
+    val hovered by hoverSrc.collectIsHoveredAsState()
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(if (focused || hovered) p.pressed else Color.Transparent, shape)
+            .hoverable(hoverSrc)
+            .clickable(interactionSource = clickSrc, indication = null, onClick = onClick)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        content = content,
+    )
 }

@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items as listItems
@@ -69,6 +71,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +93,7 @@ import orilumn.reader.ui.panel.DialogTextButton
 import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.panel.rememberDialogKeys
 import orilumn.reader.ui.reader.BackChip
+import orilumn.reader.ui.reader.clearKbHoldOnMove
 import orilumn.reader.ui.reader.PageTab
 import orilumn.reader.ui.reader.Palette
 import orilumn.reader.ui.reader.panelFocus
@@ -126,10 +130,18 @@ private data class FileOperationProgress(
 )
 
 /**
- * 文件管理器主页面的键盘焦点目标（用户层·共享 UI）：只含外围控件——上箭头（上级目录）
- * 与底栏工具；中间文件列表不是焦点目标，勾选与进目录仍用指针。
+ * 文件管理器主页面的键盘焦点目标（用户层·共享 UI）：外围控件（返回书架、上级目录与
+ * 底栏工具）与中间目录/文件条目共用同一份焦点状态，与书架的焦点选择同口径。
  */
-private enum class FmFocusKey { Up, ViewToggle, SelectAll, Invert, Action }
+private sealed interface FmFocusKey {
+    data object Back : FmFocusKey
+    data object Up : FmFocusKey
+    data object ViewToggle : FmFocusKey
+    data object SelectAll : FmFocusKey
+    data object Invert : FmFocusKey
+    data object Action : FmFocusKey
+    data class Entry(val path: String) : FmFocusKey
+}
 
 /** 主页面周期夺回焦点的间隔（毫秒），与书架同一口径。 */
 private const val FmFocusReclaimTickMs = 100L
@@ -143,8 +155,10 @@ private const val FmFocusReclaimTickMs = 100L
  * 调用方须先确认宿主权限已经取得，未取得时不得进入本页面。
  *
  * 桌面键盘焦点选择（[desktop]）：延续书架的焦点选择状态——[startInFocusSelection]
- * 为真（从书架焦点选择进入）时进页即带中间遮罩、焦点落在上箭头（上级目录）；
- * 方向键 / Tab 只在外围控件间循环，Esc 先退出焦点选择、再按一次关闭本页。
+ * 为真（从书架焦点选择进入）时进页即带中间遮罩、焦点落在返回书架；焦点选择内
+ * 方向键 / Tab 在外围控件间循环，Esc 切回中间目录/文件列表；列表内方向键与
+ * PgUp/PgDn/Home/End 移动条目焦点，回车进目录或勾选文件，空格勾选/取消，Esc
+ * 再切回外围焦点选择。返回书架用键盘操作时书架的焦点选择状态保持不变。
  */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -181,10 +195,15 @@ fun FileManagerScreen(
     var iconView by remember { mutableStateOf(true) }
 
     // 桌面键盘焦点选择（用户层·共享 UI）：延续书架的焦点选择状态——从书架焦点
-    // 选择进入时本页带遮罩与焦点高亮；Esc 先退出焦点选择、再按一次关闭本页。
+    // 选择进入时本页带遮罩与外围焦点高亮；Esc 在「外围焦点选择」与「中间目录/文件
+    // 列表焦点」两种状态间切换，两种状态共用 fmFocusKey 这一份焦点态。
     var fmFocusMode by remember { mutableStateOf(desktop && startInFocusSelection) }
     var fmFocusKey by remember { mutableStateOf<FmFocusKey?>(null) }
+    var kbHold by remember { mutableStateOf(desktop) }
     val fmFocusRequester = remember { FocusRequester() }
+    val density = LocalDensity.current
+    val gridState = remember(stack) { LazyGridState() }
+    val listState = remember(stack) { LazyListState() }
 
     // 首次进入：该方向有上次目录且仍在系统根下就直达；只有一个系统根时直接进入它的内容，
     // 否则停在平台根列表。应用私有目录不再作为根，也不会从旧「上次目录」恢复进来。
@@ -459,10 +478,16 @@ fun FileManagerScreen(
     } else {
         exportSourcesReady && stack.isNotEmpty() && exportSourceIds.size > 0
     }
-    // 焦点目标与控件显隐、可用性同源（用户层·共享 UI）：忙碌时全部排除；
-    // 导入模式多出全选/反选；导出模式底栏只有切换视图与导出。
-    val fmFocusTargets: List<FmFocusKey> = buildList {
+    fun canToggleEntry(entry: FsEntry): Boolean =
+        isSelectable(entry, request) &&
+            (!entry.isDirectory || host.importFiltersDirectories || entry.path in tickableFolders)
+
+    // 焦点目标与控件显隐、可用性同源（用户层·共享 UI）：忙碌时外围目标全部排除；
+    // 导入模式多出全选/反选；导出模式底栏只有切换视图与导出。中间目录/文件与外围
+    // 控件共用同一份焦点态（[fmFocusKey]），Esc 在外围焦点选择与内容焦点两态间切换。
+    val fmBarTargets: List<FmFocusKey> = buildList {
         if (desktop && !busy) {
+            add(FmFocusKey.Back)
             if (canGoUp) add(FmFocusKey.Up)
             add(FmFocusKey.ViewToggle)
             if (importMode) {
@@ -472,13 +497,98 @@ fun FileManagerScreen(
             if (actionEnabled) add(FmFocusKey.Action)
         }
     }
+    val fmContentTargets: List<FmFocusKey> = entries.map { FmFocusKey.Entry(it.path) }
+    val fmValidTargets: List<FmFocusKey> = fmContentTargets + fmBarTargets
+    val fmDefaultBarTarget = fmBarTargets.firstOrNull()
+    val fmDefaultContentTarget = fmContentTargets.firstOrNull()
     val fmDialogOpen = overwriteConflicts.isNotEmpty() || importPrompt != null || operation != null
-    // 焦点选择生效后放置焦点：上箭头（上级目录）可用时落在上箭头，否则落第一个
-    // 可用底栏控件；当前目标因切目录或可用性变化消失时回退到第一个可用目标。
-    LaunchedEffect(desktop, fmFocusMode, loading, fmFocusTargets) {
-        if (!desktop || !fmFocusMode || loading) return@LaunchedEffect
+
+    // 当前焦点目标因切目录、加入/移出条目或可用性变化消失时，按所处状态回退：
+    // 外围焦点选择回到第一个外围目标，内容焦点回到第一条目录/文件。弹窗打开期间
+    // 不改焦点态（与书架被弹窗挡住时保留原焦点同口径），关闭后仍接着用。
+    LaunchedEffect(desktop, loading, fmDialogOpen, fmFocusMode, fmFocusKey, fmValidTargets) {
+        if (!desktop || loading || fmDialogOpen) return@LaunchedEffect
         val cur = fmFocusKey
-        if (cur == null || !fmFocusTargets.contains(cur)) fmFocusKey = fmFocusTargets.firstOrNull()
+        if (cur != null && cur in fmValidTargets) return@LaunchedEffect
+        fmFocusKey = if (fmFocusMode) fmDefaultBarTarget else fmDefaultContentTarget
+    }
+    val focusedEntryPath = (fmFocusKey as? FmFocusKey.Entry)?.path
+    // 焦点落在视口外的目录/文件时滚进可见区（完整可见才不滚），与书架书目同口径。
+    LaunchedEffect(desktop, loading, focusedEntryPath, entries, iconView) {
+        if (!desktop || loading) return@LaunchedEffect
+        val path = focusedEntryPath ?: return@LaunchedEffect
+        val index = entries.indexOfFirst { it.path == path }
+        if (index < 0) return@LaunchedEffect
+        if (iconView) {
+            val info = gridState.layoutInfo
+            val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+            val fullyVisible = item != null && item.offset.y >= info.viewportStartOffset &&
+                item.offset.y + item.size.height <= info.viewportEndOffset
+            if (!fullyVisible) gridState.scrollToItem(index)
+        } else {
+            val info = listState.layoutInfo
+            val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+            val fullyVisible = item != null && item.offset >= info.viewportStartOffset &&
+                item.offset + item.size <= info.viewportEndOffset
+            if (!fullyVisible) listState.scrollToItem(index)
+        }
+    }
+    // 图标网格列数：按视口宽、左右 12dp 内边距与 12dp 格距换算；布局未出时退回可见首行列数。
+    fun fmGridColumnCount(): Int {
+        val info = gridState.layoutInfo
+        val widthPx = info.viewportSize.width
+        if (widthPx > 0) {
+            val horizontalPad = with(density) { 24.dp.toPx() }
+            val gap = with(density) { 12.dp.toPx() }
+            val cell = with(density) { 96.dp.toPx() }
+            return ((widthPx - horizontalPad + gap) / (cell + gap)).toInt().coerceAtLeast(1)
+        }
+        val vis = info.visibleItemsInfo
+        if (vis.isNotEmpty()) {
+            val minY = vis.minOf { it.offset.y }
+            return vis.count { it.offset.y == minY }.coerceAtLeast(1)
+        }
+        return 1
+    }
+    /** 中间目录/文件焦点方向键 / PgUp / PgDn / Home / End 移动；到边界停在当前条目。 */
+    fun moveContentFocus(key: Key): Boolean {
+        if (!desktop || entries.isEmpty()) return false
+        fmFocusMode = false
+        val cur = (fmFocusKey as? FmFocusKey.Entry)?.path
+            ?.let { path -> entries.indexOfFirst { it.path == path } }
+            ?.takeIf { it >= 0 }
+        if (cur == null) {
+            fmFocusKey = FmFocusKey.Entry(entries.first().path)
+            return true
+        }
+        val cols = if (iconView) fmGridColumnCount() else 1
+        val pageStep = if (iconView) {
+            val info = gridState.layoutInfo
+            val fullRows = info.visibleItemsInfo
+                .filter { it.offset.y >= info.viewportStartOffset && it.offset.y + it.size.height <= info.viewportEndOffset }
+                .map { it.offset.y }
+                .distinct()
+                .size
+            fullRows.coerceAtLeast(1) * cols
+        } else {
+            val info = listState.layoutInfo
+            info.visibleItemsInfo
+                .count { it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset }
+                .coerceAtLeast(1)
+        }
+        val next = when (key) {
+            Key.DirectionLeft -> cur - 1
+            Key.DirectionRight -> cur + 1
+            Key.DirectionUp -> cur - cols
+            Key.DirectionDown -> cur + cols
+            Key.PageUp -> cur - pageStep
+            Key.PageDown -> cur + pageStep
+            Key.MoveHome -> 0
+            Key.MoveEnd -> entries.lastIndex
+            else -> return false
+        }
+        if (next in entries.indices) fmFocusKey = FmFocusKey.Entry(entries[next].path)
+        return true
     }
     // 焦点夺回（与书架同款口径）：周期把焦点放回本页根容器，点按条目或底栏
     // 控件把焦点带走后方向键不至于静默失效；弹窗打开时停手，把按键让给弹窗。
@@ -489,76 +599,126 @@ fun FileManagerScreen(
             delay(FmFocusReclaimTickMs)
         }
     }
-    // 主界面按键处理（用户层·共享 UI，仅桌面）：弹窗自带焦点键，打开时让位；
-    // 未处于焦点选择时只保留 Esc 关闭本页。焦点选择内方向键/Tab 在外围控件间
-    // 循环（左右行内、上下两行切换），回车/空格触发当前控件。
+    // 主界面按键处理（用户层·共享 UI，仅桌面）：弹窗自带焦点键，打开时让位。
+    // 外围焦点选择内外围控件间循环（左右行内、上下两行切换，Tab 全部循环），
+    // 内容焦点上方向键等移动条目、回车进目录/勾选文件、空格勾选/取消；Esc 切换两态。
     fun fmHandleKey(event: KeyEvent): Boolean {
         if (event.type != KeyEventType.KeyDown) return false
         if (fmDialogOpen) return false
-        if (event.key == Key.Escape) {
-            if (busy) return false
-            if (fmFocusMode) {
-                // 与书架 Esc 退出焦点选择同口径：遮罩撤掉，栏上高亮一并清掉。
-                fmFocusMode = false
-                fmFocusKey = null
-                return true
-            }
-            onClose(false)
-            return true
-        }
-        if (!fmFocusMode) return false
-        val targets = fmFocusTargets
-        if (targets.isEmpty()) return false
-        val current = fmFocusKey ?: targets.first()
-        val header = targets.filter { it == FmFocusKey.Up }
-        val bottom = targets.filter {
-            it == FmFocusKey.ViewToggle || it == FmFocusKey.SelectAll ||
-                it == FmFocusKey.Invert || it == FmFocusKey.Action
-        }
-        fun stepIn(row: List<FmFocusKey>, forward: Boolean): FmFocusKey {
-            val idx = row.indexOf(current)
-            if (idx < 0) return row.first()
-            return row[if (forward) (idx + 1) % row.size else (idx - 1 + row.size) % row.size]
-        }
-        val onHeader = current == FmFocusKey.Up
-        return when (event.key) {
-            Key.DirectionLeft -> {
-                fmFocusKey = stepIn(if (onHeader) header else bottom, forward = false)
-                true
-            }
-            Key.DirectionRight -> {
-                fmFocusKey = stepIn(if (onHeader) header else bottom, forward = true)
-                true
-            }
-            Key.DirectionUp, Key.DirectionDown -> {
-                // 上下在「上箭头行」与「底栏行」之间切换（与书架上下栏同口径）；
-                // 没有上箭头行时底栏自成一行，上下也在其中循环。
-                val forward = event.key == Key.DirectionDown
-                fmFocusKey = if (header.isEmpty()) {
-                    stepIn(bottom, forward)
-                } else if (onHeader) {
-                    bottom.first()
+        val barTargets = fmBarTargets
+        val keyIsEntry = fmFocusKey is FmFocusKey.Entry
+        val keyOnBar = fmFocusKey?.let { it in barTargets } == true
+        val onBar = keyOnBar || (!keyIsEntry && fmFocusMode)
+        var handled = false
+        when {
+            event.key == Key.Escape -> {
+                if (busy) return false
+                if (onBar) {
+                    fmFocusMode = false
+                    fmFocusKey = fmDefaultContentTarget
                 } else {
-                    header.first()
+                    fmFocusMode = true
+                    fmFocusKey = fmDefaultBarTarget
                 }
-                true
+                handled = true
             }
-            Key.Tab -> {
-                fmFocusKey = stepIn(header + bottom, forward = !event.isShiftPressed)
-                true
-            }
-            Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
-                when (current) {
-                    FmFocusKey.Up -> goUp()
-                    FmFocusKey.ViewToggle -> iconView = !iconView
-                    FmFocusKey.SelectAll -> selectAllCurrent()
-                    FmFocusKey.Invert -> invertCurrent()
-                    FmFocusKey.Action -> if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
+            onBar -> {
+                val current = fmFocusKey?.takeIf { it in barTargets } ?: fmDefaultBarTarget ?: return false
+                val header = barTargets.filter { it == FmFocusKey.Back || it == FmFocusKey.Up }
+                val bottom = barTargets.filter {
+                    it == FmFocusKey.ViewToggle || it == FmFocusKey.SelectAll ||
+                        it == FmFocusKey.Invert || it == FmFocusKey.Action
                 }
-                true
+                fun stepIn(row: List<FmFocusKey>, forward: Boolean): FmFocusKey {
+                    if (row.isEmpty()) return current
+                    val idx = row.indexOf(current)
+                    if (idx < 0) return row.first()
+                    return row[if (forward) (idx + 1) % row.size else (idx - 1 + row.size) % row.size]
+                }
+                val onHeader = current == FmFocusKey.Back || current == FmFocusKey.Up
+                fun land(key: FmFocusKey) {
+                    fmFocusMode = true
+                    fmFocusKey = key
+                    handled = true
+                }
+                when (event.key) {
+                    Key.DirectionLeft -> land(stepIn(if (onHeader) header else bottom, forward = false))
+                    Key.DirectionRight -> land(stepIn(if (onHeader) header else bottom, forward = true))
+                    Key.DirectionUp, Key.DirectionDown -> {
+                        val forward = event.key == Key.DirectionDown
+                        land(
+                            when {
+                                header.isEmpty() -> stepIn(bottom, forward)
+                                bottom.isEmpty() -> stepIn(header, forward)
+                                onHeader -> bottom.first()
+                                else -> header.first()
+                            },
+                        )
+                    }
+                    Key.Tab -> land(stepIn(header + bottom, forward = !event.isShiftPressed))
+                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> when (current) {
+                        FmFocusKey.Back -> if (!busy) {
+                            onClose(false)
+                            handled = true
+                        }
+                        FmFocusKey.Up -> {
+                            goUp()
+                            land(FmFocusKey.Up)
+                        }
+                        FmFocusKey.ViewToggle -> {
+                            iconView = !iconView
+                            land(FmFocusKey.ViewToggle)
+                        }
+                        FmFocusKey.SelectAll -> {
+                            selectAllCurrent()
+                            land(FmFocusKey.SelectAll)
+                        }
+                        FmFocusKey.Invert -> {
+                            invertCurrent()
+                            land(FmFocusKey.Invert)
+                        }
+                        FmFocusKey.Action -> {
+                            if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
+                            land(FmFocusKey.Action)
+                        }
+                        is FmFocusKey.Entry -> Unit
+                    }
+                    else -> Unit
+                }
             }
-            else -> false
+            else -> {
+                if (loading) return false
+                val entry = (fmFocusKey as? FmFocusKey.Entry)?.path
+                    ?.let { path -> entries.firstOrNull { it.path == path } }
+                when (event.key) {
+                    Key.DirectionLeft, Key.DirectionRight,
+                    Key.DirectionUp, Key.DirectionDown,
+                    Key.PageUp, Key.PageDown,
+                    Key.MoveHome, Key.MoveEnd -> {
+                        handled = moveContentFocus(event.key)
+                    }
+                    Key.Enter, Key.NumPadEnter -> if (entry != null) {
+                        if (entry.isDirectory) {
+                            fmFocusMode = false
+                            navigateTo(entry.path)
+                            handled = true
+                        } else if (canToggleEntry(entry)) {
+                            fmFocusMode = false
+                            toggle(entry)
+                            handled = true
+                        }
+                    }
+                    Key.Spacebar -> if (entry != null && canToggleEntry(entry)) {
+                        fmFocusMode = false
+                        toggle(entry)
+                        handled = true
+                    }
+                    else -> Unit
+                }
+            }
         }
+        if (handled) kbHold = true
+        return handled
     }
 
     Column(
@@ -572,6 +732,7 @@ fun FileManagerScreen(
                     Modifier
                         .focusRequester(fmFocusRequester)
                         .focusTarget()
+                        .clearKbHoldOnMove { kbHold = false }
                         .onPreviewKeyEvent { event -> fmHandleKey(event) }
                 } else {
                     Modifier
@@ -586,7 +747,11 @@ fun FileManagerScreen(
             modifier = Modifier.fillMaxWidth().background(p.barBg).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BackChip { if (!busy) onClose(false) }
+            BackChip(
+                focused = fmFocusKey == FmFocusKey.Back,
+                hold = kbHold,
+                onHover = if (desktop) ({ fmFocusKey = FmFocusKey.Back }) else null,
+            ) { if (!busy) onClose(false) }
             Text(
                 text = request.title,
                 color = p.barFg,
@@ -612,10 +777,21 @@ fun FileManagerScreen(
             busy = busy,
             canGoUp = canGoUp,
             iconView = iconView,
+            gridState = gridState,
+            listState = listState,
+            hold = kbHold,
+            desktop = desktop,
             onToggleView = { iconView = !iconView },
             onUp = ::goUp,
-            onOpen = ::navigateTo,
-            onToggle = ::toggle,
+            onOpen = { path ->
+                // 焦点选择状态下点按不撤掉该状态：栏上焦点继续留在原处，与书架书目同口径。
+                if (!fmFocusMode) fmFocusKey = FmFocusKey.Entry(path)
+                navigateTo(path)
+            },
+            onToggle = { entry ->
+                if (!fmFocusMode) fmFocusKey = FmFocusKey.Entry(entry.path)
+                toggle(entry)
+            },
             onSelectAll = ::selectAllCurrent,
             onInvert = ::invertCurrent,
             onAction = {
@@ -623,7 +799,11 @@ fun FileManagerScreen(
             },
             focusScrim = fmFocusMode,
             fmFocusKey = fmFocusKey,
-            onFocusClaim = { fmFocusKey = it },
+            onFocusBar = { key -> fmFocusKey = key },
+            onFocusEntry = { entry ->
+                fmFocusMode = false
+                fmFocusKey = FmFocusKey.Entry(entry.path)
+            },
         )
         Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars).background(p.barBg))
     }
@@ -700,6 +880,10 @@ private fun LocalPage(
     busy: Boolean,
     canGoUp: Boolean,
     iconView: Boolean,
+    gridState: LazyGridState,
+    listState: LazyListState,
+    hold: Boolean,
+    desktop: Boolean,
     onToggleView: () -> Unit,
     onUp: () -> Unit,
     onOpen: (String) -> Unit,
@@ -709,7 +893,8 @@ private fun LocalPage(
     onAction: () -> Unit,
     focusScrim: Boolean = false,
     fmFocusKey: FmFocusKey? = null,
-    onFocusClaim: (FmFocusKey) -> Unit = {},
+    onFocusBar: (FmFocusKey) -> Unit = {},
+    onFocusEntry: (FsEntry) -> Unit = {},
 ) {
     val current = stack.lastOrNull()
     val importMode = request.mode == FileManagerMode.Import
@@ -742,7 +927,12 @@ private fun LocalPage(
                         .systemHover(
                             active = fmFocusKey == FmFocusKey.Up,
                             shape = RoundedCornerShape(6.dp),
-                            onHover = { onFocusClaim(FmFocusKey.Up) },
+                            hold = hold,
+                            onHover = if (desktop) {
+                                ({ onFocusBar(FmFocusKey.Up) })
+                            } else {
+                                null
+                            },
                         )
                         .plainClickable(onClick = onUp),
                     contentAlignment = Alignment.Center,
@@ -796,6 +986,7 @@ private fun LocalPage(
                     )
                 }
                 iconView -> LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 96.dp),
                     contentPadding = PaddingValues(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -811,12 +1002,19 @@ private fun LocalPage(
                             folderIcon = folderIcon,
                             host = host,
                             p = p,
+                            focused = fmFocusKey == FmFocusKey.Entry(entry.path),
+                            hold = hold,
+                            onHover = if (desktop) {
+                                ({ onFocusEntry(entry) })
+                            } else {
+                                null
+                            },
                             onToggle = { onToggle(entry) },
                             onOpen = { onOpen(entry.path) },
                         )
                     }
                 }
-                else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     listItems(entries, key = { it.path }) { entry ->
                         EntryRow(
                             entry = entry,
@@ -826,6 +1024,13 @@ private fun LocalPage(
                             folderIcon = folderIcon,
                             host = host,
                             p = p,
+                            focused = fmFocusKey == FmFocusKey.Entry(entry.path),
+                            hold = hold,
+                            onHover = if (desktop) {
+                                ({ onFocusEntry(entry) })
+                            } else {
+                                null
+                            },
                             onToggle = { onToggle(entry) },
                             onOpen = { onOpen(entry.path) },
                         )
@@ -851,7 +1056,12 @@ private fun LocalPage(
                     label = if (iconView) FileManagerCopy.VIEW_GRID else FileManagerCopy.VIEW_LIST,
                     enabled = !busy,
                     focused = fmFocusKey == FmFocusKey.ViewToggle,
-                    onHover = { onFocusClaim(FmFocusKey.ViewToggle) },
+                    hold = hold,
+                    onHover = if (desktop) {
+                        { onFocusBar(FmFocusKey.ViewToggle) }
+                    } else {
+                        null
+                    },
                     onClick = onToggleView,
                 )
                 if (importMode) {
@@ -860,7 +1070,12 @@ private fun LocalPage(
                         label = FileManagerCopy.SELECT_ALL,
                         enabled = !busy,
                         focused = fmFocusKey == FmFocusKey.SelectAll,
-                        onHover = { onFocusClaim(FmFocusKey.SelectAll) },
+                        hold = hold,
+                        onHover = if (desktop) {
+                            { onFocusBar(FmFocusKey.SelectAll) }
+                        } else {
+                            null
+                        },
                         onClick = onSelectAll,
                     )
                     BottomBarToolItem(
@@ -868,7 +1083,12 @@ private fun LocalPage(
                         label = FileManagerCopy.INVERT,
                         enabled = !busy,
                         focused = fmFocusKey == FmFocusKey.Invert,
-                        onHover = { onFocusClaim(FmFocusKey.Invert) },
+                        hold = hold,
+                        onHover = if (desktop) {
+                            { onFocusBar(FmFocusKey.Invert) }
+                        } else {
+                            null
+                        },
                         onClick = onInvert,
                     )
                 }
@@ -883,7 +1103,12 @@ private fun LocalPage(
                     },
                     busy = busy,
                     focused = fmFocusKey == FmFocusKey.Action,
-                    onHover = { onFocusClaim(FmFocusKey.Action) },
+                    hold = hold,
+                    onHover = if (desktop) {
+                        { onFocusBar(FmFocusKey.Action) }
+                    } else {
+                        null
+                    },
                     onClick = onAction,
                 )
             }
@@ -900,6 +1125,9 @@ private fun EntryRow(
     folderIcon: ImageBitmap,
     host: FileManagerHost,
     p: AppPalette,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     onToggle: () -> Unit,
     onOpen: () -> Unit,
 ) {
@@ -924,7 +1152,13 @@ private fun EntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
-            .systemHover(active = selectedVisual, shape = rowShape, enabled = rowEnabled)
+            .systemHover(
+                active = focused || selectedVisual,
+                shape = rowShape,
+                enabled = rowEnabled,
+                hold = hold,
+                onHover = onHover,
+            )
             .then(
                 if (selectedVisual) {
                     Modifier.selectionFrame(
@@ -984,14 +1218,14 @@ private fun EntryRow(
             }
         }
         if (entry.isDirectory && showCheckbox) {
-            FolderSelectToggle(state = state, p = p, onClick = onToggle)
+            FolderSelectToggle(state = state, p = p, onClick = onToggle, hold = hold, onHover = onHover)
         }
         if (entry.isDirectory) {
             Box(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .systemHover(active = false, shape = RoundedCornerShape(6.dp))
+                    .systemHover(active = false, shape = RoundedCornerShape(6.dp), hold = hold, onHover = onHover)
                     .plainClickable(onClick = onOpen),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1015,6 +1249,9 @@ private fun EntryGridCell(
     folderIcon: ImageBitmap,
     host: FileManagerHost,
     p: AppPalette,
+    focused: Boolean = false,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
     onToggle: () -> Unit,
     onOpen: () -> Unit,
 ) {
@@ -1055,7 +1292,13 @@ private fun EntryGridCell(
                     Modifier
                 }
             )
-            .systemHoverTint(active = false, shape = shape, enabled = cellEnabled)
+            .systemHoverTint(
+                active = focused,
+                shape = shape,
+                enabled = cellEnabled,
+                hold = hold,
+                onHover = onHover,
+            )
             .then(cellClick)
             .padding(2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1091,6 +1334,8 @@ private fun EntryGridCell(
                     state = state,
                     p = p,
                     onClick = onToggle,
+                    hold = hold,
+                    onHover = onHover,
                     modifier = Modifier.align(Alignment.TopStart).padding(2.dp),
                 )
             }
@@ -1137,6 +1382,8 @@ private fun FolderSelectToggle(
     p: AppPalette,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    hold: Boolean = false,
+    onHover: (() -> Unit)? = null,
 ) {
     val fill = when (state) {
         SelectState.All -> p.accent
@@ -1148,7 +1395,7 @@ private fun FolderSelectToggle(
         modifier = modifier
             .size(40.dp)
             .clip(RoundedCornerShape(10.dp))
-            .systemHover(active = false, shape = RoundedCornerShape(10.dp))
+            .systemHover(active = false, shape = RoundedCornerShape(10.dp), hold = hold, onHover = onHover)
             .plainClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

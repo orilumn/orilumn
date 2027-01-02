@@ -2364,8 +2364,8 @@ fun ShelfScreen(
                 onClose = { _ -> fileManagerRequest = null },
                 modifier = Modifier.fillMaxSize(),
                 // 焦点选择状态延续（用户层·共享 UI）：离开书架时键盘正处于焦点选择，
-                // 本页就带中间遮罩开页、焦点落在上箭头；书架的 focusedKey/focusMode
-                // 被覆盖层挂起而不清除，关掉本页回来仍是同一焦点。
+                // 本页就带中间遮罩开页、焦点落在返回书架；书架的 focusedKey/focusMode
+                // 被覆盖层挂起而不清除，用键盘或鼠标关掉本页回来仍是同一焦点。
                 desktop = isDesktop,
                 startInFocusSelection = focusMode,
             )

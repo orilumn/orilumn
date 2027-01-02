@@ -481,7 +481,8 @@ private fun LineStyleRow(
             Box(
                 modifier = Modifier
                     .size(width = 40.dp, height = 26.dp)
-                    .systemHover(active = selected, shape = shape)
+                    .background(if (selected) palette.rowActive else Color.Transparent, shape)
+                    .systemHover(active = false, shape = shape)
                     .plainClickable { onPick(style) }
                     .drawBehind { drawLineStyleGlyph(style, color) },
             )
@@ -666,7 +667,8 @@ private fun MenuAction(
     val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier
-            .systemHover(active = active, shape = shape, enabled = enabled)
+            .background(if (active) palette.rowActive else Color.Transparent, shape)
+            .systemHover(active = false, shape = shape, enabled = enabled)
             .then(
                 if (enabled) {
                     Modifier.plainClickable(onClick = onClick)

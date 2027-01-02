@@ -117,13 +117,14 @@ import orilumn.reader.ui.imageBitmapOf
 import orilumn.reader.ui.panel.ConfirmAlertDialog
 import orilumn.reader.ui.panel.DialogTextButton
 import orilumn.reader.ui.panel.rememberDialogKeys
-import orilumn.reader.ui.reader.LocalPanelFocusVisible
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.ui.reader.panelFocus
 import orilumn.reader.ui.reader.plainClickable
 import orilumn.reader.ui.reader.plainCombinedClickable
 import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.sampledImageBitmapOf
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.SelectedScrim
@@ -968,9 +969,9 @@ private fun SourceList(
                         modifier = Modifier
                             .fillMaxWidth()
                             .systemHover(
-                                active = sel || rowFocused,
+                                active = rowFocused,
                                 shape = rowShape,
-                                rest = p.panelCardBg,
+                                rest = if (sel) p.pressed else p.panelCardBg,
                                 enabled = enabled,
                                 hold = hold,
                                 hoverKey = editHovered,
@@ -1635,6 +1636,7 @@ private fun OpdsEntryDetailDialog(
     }
     val local = downloadState is EntryDownloadState.Local
     val downloadActionable = entry.availableFormats.any { it == "EPUB" } && !local
+    val scrollState = rememberScrollState()
     val controls = buildList {
         if (downloadActionable) add("download")
         add("close")
@@ -1675,11 +1677,15 @@ private fun OpdsEntryDetailDialog(
         titleContentColor = p.panelFg,
         textContentColor = p.panelFg,
         text = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = AppDialogMaxWidth),
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = AppDialogMaxWidth)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scrollState),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -1719,6 +1725,12 @@ private fun OpdsEntryDetailDialog(
                     Text(text = summary, color = p.panelMuted, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
                 }
+            }
+            OverlayScrollbar(
+                scrollState = scrollState,
+                color = p.panelFg.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
             }
         },
         // 格式标签兼作下载按钮，放在 dismissButton 槽（AlertDialog 源码先调 dismiss、后调
@@ -2208,16 +2220,10 @@ private fun SourceField(
             keyboardActions = KeyboardActions(onDone = { onDone() }),
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (active) {
-                        Modifier.panelFocus(true, shape)
-                    } else {
-                        Modifier
-                            .clip(shape)
-                            .background(p.panelCardBg, shape)
-                            .border(1.dp, p.panelBorder, shape)
-                    },
-                )
+                .clip(shape)
+                .background(p.panelCardBg, shape)
+                .panelFocus(active, shape)
+                .border(1.dp, p.panelBorder, shape)
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onFocusChanged { onFocus(it.isFocused) }
                 .padding(horizontal = 10.dp, vertical = 9.dp),

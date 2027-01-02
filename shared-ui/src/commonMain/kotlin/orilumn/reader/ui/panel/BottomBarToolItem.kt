@@ -58,7 +58,7 @@ internal fun RowScope.BottomBarToolItem(
     ) {
         Box(
             modifier = Modifier
-                .systemHover(active = (pressed && enabled) || focused, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
+                .systemHover(active = focused, pressed = pressed && enabled, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
                 .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,

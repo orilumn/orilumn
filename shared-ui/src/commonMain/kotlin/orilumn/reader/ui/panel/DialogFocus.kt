@@ -40,7 +40,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import orilumn.reader.ui.reader.LocalPanelFocusVisible
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.ui.reader.clearKbHoldOnMove
 import orilumn.reader.ui.theme.AppPalette
 import orilumn.reader.ui.theme.appPalette
@@ -151,9 +151,11 @@ internal fun DialogButton(
     LaunchedEffect(hovered, hold, enabled) {
         if (enabled && hovered && !hold) claim?.invoke()
     }
-    val showFocus = active && LocalPanelFocusVisible.current
+    val focusVisible = LocalPanelFocusVisible.current
+    val showFocus = active && focusVisible
     // 传入 onHover 即统一焦点模式，底色只由 active 决定；未传的独立按钮仍可自己回应悬停。
-    val activeVisual = enabled && ((showFocus && (onHover == null || active)) || pressed || (hovered && onHover == null))
+    val activeVisual = enabled && ((showFocus && (onHover == null || active)) || pressed ||
+        (hovered && onHover == null && focusVisible))
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 58.dp, minHeight = 40.dp)

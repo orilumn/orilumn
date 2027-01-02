@@ -85,6 +85,7 @@ import androidx.compose.ui.backhandler.BackHandler
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.panel.ConfirmAlertDialog
@@ -102,6 +103,7 @@ import orilumn.reader.ui.reader.focusHover
 import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.reader.systemHoverTint
 import orilumn.reader.ui.reader.readerPanelPalette
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.shelf.ShelfIcons
 import orilumn.reader.ui.theme.AppDialogMaxWidth
 import orilumn.reader.ui.theme.AppPalette
@@ -826,7 +828,7 @@ fun FileManagerScreen(
             onAction = {
                 if (request.mode == FileManagerMode.Import) runImport() else runExport(false)
             },
-            focusScrim = fmFocusMode,
+            focusScrim = fmFocusMode && LocalPanelFocusVisible.current,
             fmFocusKey = fmFocusKey,
             onFocusBar = { key -> fmFocusKey = key },
             onFocusEntry = { entry ->
@@ -1066,6 +1068,23 @@ private fun LocalPage(
                     }
                 }
             }
+            if (!loading && entries.isNotEmpty()) {
+                if (iconView) {
+                    OverlayScrollbar(
+                        gridState = gridState,
+                        itemCount = entries.size,
+                        color = p.panelFg.copy(alpha = 0.30f),
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                    )
+                } else {
+                    OverlayScrollbar(
+                        listState = listState,
+                        itemCount = entries.size,
+                        color = p.panelFg.copy(alpha = 0.30f),
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                    )
+                }
+            }
             // 焦点选择生效时给中间内容区加遮罩（用户层·共享 UI）：与书架、阅读页书页
             // 遮罩同一口径，按界面配色深浅取反色，只盖中间文件列表，不盖上箭头行与
             // 底栏；无指针处理，点按与滚动照常穿透。
@@ -1182,8 +1201,9 @@ private fun EntryRow(
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .systemHover(
-                active = focused || selectedVisual,
+                active = focused,
                 shape = rowShape,
+                rest = if (selectedVisual) p.pressed else Color.Transparent,
                 enabled = rowEnabled,
                 hold = hold,
                 onHover = onHover,
@@ -1564,6 +1584,7 @@ private fun ImportConfirmDialog(
     }
     val keys = rememberDialogKeys(initialIndex = controls.lastIndex)
     val current = controls[keys.activeIndex.coerceIn(0, controls.lastIndex)]
+    val scrollState = rememberScrollState()
     // 实际屏幕行：重复组、新增组各占一行，底部「导入 / 取消」同一行。
     val rows: List<List<String>> = buildList {
         if (duplicates.isNotEmpty()) add(listOf("dup"))
@@ -1630,11 +1651,16 @@ private fun ImportConfirmDialog(
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Spacer(Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .heightIn(max = 320.dp),
+                ) {
                 Column(
                     modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState),
                 ) {
                     val paragraphs = FileManagerCopy.importDuplicateSummary(prompt.files.size, duplicates.size)
                         .split("\n\n")
@@ -1677,6 +1703,12 @@ private fun ImportConfirmDialog(
                             expanded = if ("fresh" in expanded) expanded - "fresh" else expanded + "fresh"
                         },
                     )
+                }
+                OverlayScrollbar(
+                    scrollState = scrollState,
+                    color = p.panelFg.copy(alpha = 0.30f),
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),

@@ -55,10 +55,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.font.FontEntry
 import orilumn.reader.data.font.SubfamilyMetric
 import orilumn.reader.data.font.cssWeight
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlin.math.exp
@@ -261,8 +263,9 @@ fun FontLibraryPanel(
         if (scanProgress != null && scanProgress.total > 0) {
             FontScanProgressBar(scanProgress, p)
         }
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
-            items(rows.size - fixedCount) { i ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
+                items(rows.size - fixedCount) { i ->
                 val rowIndex = i + fixedCount
                 when (val row = rows[rowIndex]) {
                         is FontPanelRow.Toggle -> Unit
@@ -326,6 +329,12 @@ fun FontLibraryPanel(
                     }
                 }
             }
+            }
+            OverlayScrollbar(
+                listState = listState,
+                color = p.text.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
         }
     }
 }
@@ -383,7 +392,7 @@ internal fun WeightPickerPage(
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clearKbHoldOnMove(onMouseMove)) {
             items(options.size) { i ->
                 val (w, name) = options[i]
@@ -396,6 +405,12 @@ internal fun WeightPickerPage(
                 )
             }
         }
+        OverlayScrollbar(
+            listState = listState,
+            itemCount = options.size,
+            color = p.text.copy(alpha = 0.30f),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+        )
     }
 }
 
@@ -701,7 +716,11 @@ private fun FontImportAction(
             // 高亮只到按钮：悬停与 Tab 聚焦共用同一焦点态（auxKey），不整行背底。
             .panelFocus(active, shape)
             .then(
-                if (pressed && !active) Modifier.background(Color(0x12000000), shape) else Modifier,
+                if (pressed && !(active && LocalPanelFocusVisible.current)) {
+                    Modifier.background(Color(0x12000000), shape)
+                } else {
+                    Modifier
+                },
             )
             .focusHover(hold = hold, onHover = onHover)
             // 按钮不抢焦点（同管理行：回车留给抽屉导航，不被按钮当"再点一次"吃掉）。

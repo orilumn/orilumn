@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.revision.TextRevision
 import orilumn.reader.engine.revision.CharDiff
 import orilumn.reader.engine.revision.ReviewOverlay
@@ -641,7 +642,7 @@ private fun RevisionListRow(
         openKey = openKey,
         onOpenChange = onOpenChange,
         modifier = Modifier
-            .background(if (active) palette.rowActive else Color.Transparent)
+            .background(if (active && LocalPanelFocusVisible.current) palette.rowActive else Color.Transparent)
             .panelHover(nav, index),
         action = SwipeAction("删除", SwipeActionTone.Delete, onDelete),
     ) {

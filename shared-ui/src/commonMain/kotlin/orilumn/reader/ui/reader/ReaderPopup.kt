@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import orilumn.reader.engine.NoteAnchorMetrics
 import orilumn.reader.ui.icons.AppIcons
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import kotlin.math.roundToInt
 
 /**
@@ -243,10 +244,11 @@ internal fun ReaderPopup(
                     }
                 }
             }
+            Box(modifier = Modifier.weight(1f, fill = false)) {
+            val scrollState = rememberScrollState()
             Column(
                 modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(
                         start = 16.dp,
                         end = 16.dp,
@@ -327,6 +329,12 @@ internal fun ReaderPopup(
                         }
                     }
                 }
+            }
+            OverlayScrollbar(
+                scrollState = scrollState,
+                color = fgColor.copy(alpha = 0.30f),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            )
             }
         }
     }

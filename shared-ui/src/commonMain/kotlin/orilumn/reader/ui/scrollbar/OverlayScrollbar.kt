@@ -36,10 +36,8 @@ import kotlinx.coroutines.launch
 /**
  * 竖向懒清单/懒网格的浮层滚动条（用户层）：目录 / 书签 / 笔记 / 修订面板与书架的网格、列表共用。
  *
- * 平台口径两分（用户定口 2026-12-30）：
- * - 安卓：内容超过一页就常显（读者始终知道清单能滚）；
- * - 桌面：只在滚动时显示，停手片刻后淡出（平时隐藏，不占清单右缘）；
- *   鼠标悬停到滚动条列上露出并加宽滑块——不然空闲隐藏态根本抓不住它。
+ * 安卓与桌面统一口径（用户定口 2027-01-02）：只在滚动时显示，停手片刻后淡出，平时隐藏；
+ * 鼠标悬停到滚动条列上露出并加宽滑块——不然空闲隐藏态根本抓不住它；拖动期间保持可见。
  *
  * 滑块可以抓住拖动（用户定口 2026-12-31）：方向跟手（指针往下 = 内容往下），
  * 且滑块与指针 1:1 同行——滚动量按「可滚长度 / 滑块行程」换算，否则滑块行程短、
@@ -64,6 +62,27 @@ internal fun OverlayScrollbar(
         color = color,
         modifier = modifier,
         geometry = { minThumb -> listScrollbarGeometry(listState, itemCount, minThumb) },
+        onScroll = { delta -> listState.scroll { scrollBy(delta) } },
+    )
+}
+
+/** 条目数由懒列表自身（`layoutInfo.totalItemsCount`）提供：设置等条目随状态增减的清单用。 */
+@Composable
+internal fun OverlayScrollbar(
+    listState: LazyListState,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    OverlayScrollbar(
+        isScrollInProgress = listState.isScrollInProgress,
+        canScrollForward = listState.canScrollForward,
+        canScrollBackward = listState.canScrollBackward,
+        itemCount = 1,
+        color = color,
+        modifier = modifier,
+        geometry = { minThumb ->
+            listScrollbarGeometry(listState, listState.layoutInfo.totalItemsCount, minThumb)
+        },
         onScroll = { delta -> listState.scroll { scrollBy(delta) } },
     )
 }
@@ -122,10 +141,9 @@ private fun OverlayScrollbar(
     onScroll: suspend (Float) -> Unit,
 ) {
     val overflow = canScrollForward || canScrollBackward
-    // 桌面口径：只在滚动期间显示。安卓上这个 effect 直接退出（常显只看 overflow）。
+    // 只在滚动期间显示：停手片刻后淡出；悬停或拖动期间保持可见。
     var transientShown by remember { mutableStateOf(false) }
     LaunchedEffect(isScrollInProgress) {
-        if (!scrollbarHideWhenIdle) return@LaunchedEffect
         if (isScrollInProgress) {
             transientShown = true
         } else {
@@ -137,7 +155,7 @@ private fun OverlayScrollbar(
     val hoverSrc = remember { MutableInteractionSource() }
     val hovered by hoverSrc.collectIsHoveredAsState()
     var dragging by remember { mutableStateOf(false) }
-    val shown = overflow && (!scrollbarHideWhenIdle || transientShown || hovered || dragging)
+    val shown = overflow && (transientShown || hovered || dragging)
     val alpha by animateFloatAsState(
         targetValue = if (shown && itemCount > 0) 1f else 0f,
         animationSpec = tween(180),
@@ -286,11 +304,5 @@ private val ScrollbarThumbWidth = 3.dp
 private val ScrollbarThumbHoverWidth = 6.dp
 private val ScrollbarMinThumb = 24.dp
 
-/** 桌面滚动停止后等多久淡出滚动条（毫秒）。 */
+/** 滚动停止后等多久淡出滚动条（毫秒）。 */
 private const val ScrollbarFadeOutMs = 600L
-
-/**
- * 滚动条是否空闲即隐藏：桌面 true（滚动时才显示，平时隐藏），安卓 false
- * （内容超页常显）。平台口径差放平台源集，不散落在组件里判断。
- */
-internal expect val scrollbarHideWhenIdle: Boolean

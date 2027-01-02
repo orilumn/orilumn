@@ -66,6 +66,7 @@ import orilumn.reader.ui.reader.panelKeyEvents
 import orilumn.reader.ui.reader.plainClickable
 import orilumn.reader.ui.reader.systemHover
 import orilumn.reader.ui.reader.readerPanelPalette
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.ColorThemeMode
 import orilumn.reader.ui.theme.appPalette
 import kotlinx.coroutines.launch
@@ -384,6 +385,7 @@ fun ShelfSettingsPanel(
             )
         },
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().clearKbHoldOnMove { nav.releaseHold() },
@@ -614,6 +616,12 @@ fun ShelfSettingsPanel(
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+        OverlayScrollbar(
+            listState = listState,
+            color = p.text.copy(alpha = 0.30f),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+        )
+        }
     }
 }
 
@@ -651,16 +659,13 @@ private fun PortRow(
             Box(
                 modifier = Modifier
                     .width(96.dp)
-                    .then(
-                        if (portActive) Modifier.panelFocus(true, shape)
-                        else Modifier
-                            .clip(shape)
-                            .background(
-                                if (enabled) p.cardBg else p.cardBg.copy(alpha = 0.4f),
-                                shape,
-                            )
-                            .border(1.dp, baseBorder, shape),
+                    .clip(shape)
+                    .background(
+                        if (enabled) p.cardBg else p.cardBg.copy(alpha = 0.4f),
+                        shape,
                     )
+                    .panelFocus(portActive, shape)
+                    .border(1.dp, baseBorder, shape)
                     .then(if (enabled) Modifier.panelHover(nav, portIndex) else Modifier)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 contentAlignment = Alignment.CenterStart,
@@ -689,10 +694,9 @@ private fun PortRow(
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .then(
-                        if (randomActive) Modifier.panelFocus(true, shape)
-                        else Modifier.clip(shape).border(1.dp, baseBorder, shape),
-                    )
+                    .clip(shape)
+                    .panelFocus(randomActive, shape)
+                    .border(1.dp, baseBorder, shape)
                     .then(if (enabled) Modifier.panelHover(nav, randomIndex) else Modifier)
                     .plainClickable(enabled = enabled, onClick = onRandom)
                     .padding(horizontal = 10.dp, vertical = 7.dp),

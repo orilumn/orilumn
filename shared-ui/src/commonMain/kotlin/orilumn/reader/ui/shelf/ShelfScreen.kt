@@ -112,6 +112,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.ui.filemanager.FileManagerCopy
 import orilumn.reader.data.opds.OpdsCoverStore
 import orilumn.reader.data.opds.OpdsLogoStore
@@ -294,6 +295,7 @@ fun ShelfScreen(
     // 可用条件与滑动（userScrollEnabled）同一套禁用口径（设置抽屉 / 编辑态 / 远程选中态），
     // 再排掉文件管理器整屏覆盖与分类菜单展开：这两种状态页面正被别的事占着，不许在底下切页。
     val isDesktop = screenClass == ShelfScreenClass.Desktop
+    val focusVisible = LocalPanelFocusVisible.current
     val canSwitchPages = shelfInteractive && !editMode && !remoteSelecting &&
         fileManagerRequest == null && !tagMenuExpanded
     // 导入中（逐本导入时驱动顶部进度提示；多选导入不再“首本无响应”）
@@ -1841,7 +1843,7 @@ fun ShelfScreen(
                 // 焦点选择状态才给中间内容区加遮罩（用户层·共享 UI）：与阅读页上下栏露出时的
                 // 书页遮罩同一口径，按界面配色深浅取反色（浅色界面压深、深色界面提亮），只盖
                 // 中间书架/远程书库，不盖顶栏与底栏；无指针处理，点按、拖动与滚动条照常穿透。
-                if (focusMode) {
+                if (focusMode && focusVisible) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2199,10 +2201,13 @@ fun ShelfScreen(
                                             .fillMaxWidth()
                                             .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                                     )
-                                    LazyColumn(
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(max = 240.dp),
+                                    ) {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxWidth(),
                                         state = tagListScrollState,
                                     ) {
                                         if (tagAssignRows.isEmpty()) {
@@ -2223,7 +2228,7 @@ fun ShelfScreen(
                                                 openKey = tagRowOpenKey,
                                                 onOpenChange = { tagRowOpenKey = it },
                                                 modifier = Modifier.background(
-                                                    if (isEditing || rowFocused) p.pressed else Color.Transparent,
+                                                    if (isEditing || (rowFocused && LocalPanelFocusVisible.current)) p.pressed else Color.Transparent,
                                                 ),
                                                 action = SwipeAction(
                                                     label = "删除",
@@ -2355,6 +2360,12 @@ fun ShelfScreen(
                                                 }
                                             }
                                         }
+                                    }
+                                    OverlayScrollbar(
+                                        listState = tagListScrollState,
+                                        color = p.panelFg.copy(alpha = 0.30f),
+                                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                                    )
                                     }
                                 }
                                 Row(
@@ -2519,7 +2530,7 @@ private fun PageSwitchButton(
     Box(
         modifier = modifier
             .size(width = 24.dp, height = 32.dp)
-            .systemHover(active = (pressed && enabled) || focused, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
+            .systemHover(active = focused, pressed = pressed && enabled, shape = shape, enabled = enabled, hold = hold, onHover = onHover)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -2688,13 +2699,21 @@ private fun CoverListRow(
     onLongClick: () -> Unit,
 ) {
     val p = appPalette()
+    val focusVisible = LocalPanelFocusVisible.current
     val showSelected = editMode && selected
     val rowShape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(dragModifier)
-            .systemHover(active = focused || showSelected, shape = rowShape, enabled = enabled, hold = hold, onHover = onHover)
+            .systemHover(
+                active = focused,
+                shape = rowShape,
+                rest = if (showSelected) p.pressed else Color.Transparent,
+                enabled = enabled,
+                hold = hold,
+                onHover = onHover,
+            )
             .then(
                 if (showSelected) {
                     Modifier.selectionFrame(cornerRadius = 10.dp, color = SelectionOrange)
@@ -2719,7 +2738,7 @@ private fun CoverListRow(
                 loadCover = loadCover,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (showSelected || focused) {
+            if (showSelected || (focused && focusVisible)) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()

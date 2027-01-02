@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.abs
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.theme.UiScrimAlpha
 import orilumn.reader.ui.theme.appPalette
@@ -120,6 +121,7 @@ fun ReaderBars(
     onBottomBarSize: (androidx.compose.ui.unit.IntSize) -> Unit = {},
 ) {
     val p = appPalette()
+    val focusVisible = LocalPanelFocusVisible.current
     val controls = ReaderMath.barControls(
         showBookmark = showBookmark,
         showNote = showNote,
@@ -238,7 +240,7 @@ fun ReaderBars(
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                         .then(
-                            if (isFocused(ReaderMath.BarControl.Progress)) {
+                            if (focusVisible && isFocused(ReaderMath.BarControl.Progress)) {
                                 Modifier.background(p.pressed, progressFocusShape)
                             } else {
                                 Modifier
@@ -316,6 +318,7 @@ fun BackChip(
     onClick: () -> Unit,
 ) {
     val p = appPalette()
+    val focusVisible = LocalPanelFocusVisible.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(6.dp)
@@ -323,8 +326,8 @@ fun BackChip(
         modifier = Modifier
             .padding(end = 12.dp)
             .clip(shape)
-            .border(1.dp, if (focused) p.accent else p.barFg.copy(alpha = 0.35f), shape)
-            .systemHover(active = pressed || focused, shape = shape, hold = hold, onHover = onHover)
+            .border(1.dp, if (focused && focusVisible) p.accent else p.barFg.copy(alpha = 0.35f), shape)
+            .systemHover(active = focused, pressed = pressed, shape = shape, hold = hold, onHover = onHover)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -357,7 +360,7 @@ private fun BarTextBtn(
     Text(
         text = label, color = p.barFg, fontSize = 12.sp,
         modifier = Modifier
-            .systemHover(active = pressed || focused, shape = shape, hold = hold, onHover = onHover)
+            .systemHover(active = focused, pressed = pressed, shape = shape, hold = hold, onHover = onHover)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -386,7 +389,7 @@ private fun BarTool(
     val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
-            .systemHover(active = pressed || focused, shape = shape, hold = hold, onHover = onHover)
+            .systemHover(active = focused, pressed = pressed, shape = shape, hold = hold, onHover = onHover)
             .scale(if (pressed) 0.92f else 1f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),

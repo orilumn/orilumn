@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.annotation.Annotation
 import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.epub.TocItem
@@ -610,7 +611,7 @@ private fun AnnotationListRow(
         openKey = openKey,
         onOpenChange = onOpenChange,
         modifier = Modifier
-            .background(if (active) palette.rowActive else Color.Transparent)
+            .background(if (active && LocalPanelFocusVisible.current) palette.rowActive else Color.Transparent)
             .panelHover(nav, index),
         action = SwipeAction("删除", SwipeActionTone.Delete, onDelete),
     ) {

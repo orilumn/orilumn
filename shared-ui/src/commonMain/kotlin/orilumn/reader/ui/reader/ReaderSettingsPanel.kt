@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.annotation.AnnotationKind
 import orilumn.reader.data.font.FontEntry
 import orilumn.reader.data.settings.ReaderSettings
@@ -79,6 +80,7 @@ import orilumn.reader.ui.panel.PanelHLine
 import orilumn.reader.ui.panel.SetRow
 import orilumn.reader.ui.panel.SetSwitch
 import orilumn.reader.ui.panel.ThemeOpt
+import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -169,12 +171,6 @@ fun ReaderSettingsPanel(
      * 面板行始终显示并带说明；不支持的平台置灰不可切换，键位索引保持对齐。
      */
     cffStemDarkeningSupported: Boolean = true,
-    /**
-     * 设备是否有物理键盘：无键盘时不画焦点高亮（[LocalPanelFocusVisible]）——键盘/悬停
-     * 共用的 active 高亮只在有键盘时有意义。选中值指示（橙色边框/开关）不受影响。
-     * 缺省 true（桌面恒有键盘，零改动）。
-     */
-    hasKeyboard: Boolean = true,
 ) {
     // 面板是界面外壳：深浅取颜色主题，不取阅读页的 day/night。
     val p = readerPanelPalette(appPalette().dark)
@@ -962,7 +958,6 @@ fun ReaderSettingsPanel(
             moveActive(1)
         }
 
-        CompositionLocalProvider(LocalPanelFocusVisible provides hasKeyboard) {
         PanelDrawer(
             visible = visible,
             onDismiss = onDismiss,
@@ -1018,6 +1013,7 @@ fun ReaderSettingsPanel(
             },
         ) {
             val onMove: () -> Unit = { nav.releaseHold() }
+            Box(modifier = Modifier.fillMaxSize()) {
             when (current) {
                             Sub.Home -> HomePage(
                                 s, keys, nav, onMove, listState, onCommitTypography, onCommitLight,
@@ -1126,7 +1122,15 @@ fun ReaderSettingsPanel(
                                 p = p,
                             )
                         }
-                    }
+            // 字体管理与字重页自带滚动条；其余页整页可滚，滚动条贴整页右缘。
+            if (current != Sub.TextFont && current != Sub.WeightPicker) {
+                OverlayScrollbar(
+                    listState = listState,
+                    color = p.text.copy(alpha = 0.30f),
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+                )
+            }
+            }
         }
 }
 
@@ -1805,7 +1809,7 @@ private fun PingButton(
 ) {
     val clickSrc = remember { MutableInteractionSource() }
     val app = appPalette()
-    val active = nav.isRowActive(index)
+    val active = nav.isRowActive(index) && LocalPanelFocusVisible.current
     val shape = RoundedCornerShape(8.dp)
     Text(
         label, color = when {

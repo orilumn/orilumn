@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.LocalPanelFocusVisible
 
 /**
  * 按章分组清单行的公共标记（用户层）：笔记与修订清单各自的行类型都实现它，
@@ -115,7 +116,7 @@ internal fun PanelChapterHeaderRow(
         verticalAlignment = Alignment.Top,
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (active) palette.rowActive else Color.Transparent)
+            .background(if (active && LocalPanelFocusVisible.current) palette.rowActive else Color.Transparent)
             .clickable(interactionSource = clickSrc, indication = null, onClick = onToggle)
             .panelHover(nav, index)
             .padding(horizontal = HeaderSidePadding, vertical = 10.dp),

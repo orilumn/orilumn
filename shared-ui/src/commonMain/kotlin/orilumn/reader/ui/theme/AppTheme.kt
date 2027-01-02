@@ -11,6 +11,8 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import orilumn.reader.ui.LocalPanelFocusVisible
+import orilumn.reader.ui.hasPhysicalKeyboard
 
 /** 界面配色偏好：跟随系统 / 固定浅色 / 固定深色。只管界面外壳，阅读页正文背景仍由阅读主题控制。 */
 enum class ColorThemeMode {
@@ -143,7 +145,10 @@ fun OrilumnAppTheme(
             outline = palette.panelBorder,
         )
     }
-    CompositionLocalProvider(LocalAppPalette provides palette) {
+    CompositionLocalProvider(
+        LocalAppPalette provides palette,
+        LocalPanelFocusVisible provides hasPhysicalKeyboard(),
+    ) {
         if (uiFontFamily == null) {
             MaterialTheme(colorScheme = scheme, content = content)
         } else {

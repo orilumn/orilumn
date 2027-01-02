@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.bookmark.Bookmark
 import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.scrollbar.OverlayScrollbar
@@ -293,7 +294,7 @@ fun ReaderBookmarkPanel(
             Box(
                 modifier = Modifier
                     .background(
-                        if (nav.isRowActive(BookmarkAddFocus)) p.rowActive else Color.Transparent,
+                        if (nav.isRowActive(BookmarkAddFocus) && LocalPanelFocusVisible.current) p.rowActive else Color.Transparent,
                         RoundedCornerShape(8.dp),
                     )
                     .panelHover(nav, BookmarkAddFocus),
@@ -436,7 +437,7 @@ private fun BookmarkListRow(
         openKey = openKey,
         onOpenChange = onOpenChange,
         modifier = Modifier
-            .background(if (active) palette.rowActive else Color.Transparent)
+            .background(if (active && LocalPanelFocusVisible.current) palette.rowActive else Color.Transparent)
             .panelHover(nav, index),
         action = SwipeAction("删除", SwipeActionTone.Delete, onDelete),
     ) {

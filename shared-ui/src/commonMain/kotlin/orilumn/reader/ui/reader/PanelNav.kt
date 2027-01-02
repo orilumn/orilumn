@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.ui.theme.appPalette
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -368,6 +369,7 @@ fun Modifier.systemHover(
     onHover: (() -> Unit)? = null,
     hoverKey: Any? = null,
     onHoverChange: ((Boolean) -> Unit)? = null,
+    pressed: Boolean = false,
 ): Modifier {
     val app = appPalette()
     val src = remember { MutableInteractionSource() }
@@ -377,7 +379,10 @@ fun Modifier.systemHover(
     // 传入 onHover 即统一焦点模式：悬停只认领外部焦点，底色只由 active 决定；
     // 未传的纯鼠标控件（无键盘焦点系统）才自己吃这一层悬停底色。
     val unified = onHover != null
-    val highlighted = active || (enabled && hovered && !unified)
+    val focusVisible = LocalPanelFocusVisible.current
+    val highlighted = (active && focusVisible) ||
+        (enabled && hovered && !unified && focusVisible) ||
+        (pressed && enabled)
     LaunchedEffect(hovered) { hoverChange?.invoke(enabled && hovered) }
     LaunchedEffect(hovered, hold, hoverKey, enabled, unified) {
         if (enabled && hovered && !hold && unified) claim?.invoke()
@@ -408,7 +413,9 @@ fun Modifier.systemHoverTint(
     val claim by rememberUpdatedState(onHover)
     val hoverChange by rememberUpdatedState(onHoverChange)
     val unified = onHover != null
-    val highlighted = active || (enabled && hovered && !unified)
+    val focusVisible = LocalPanelFocusVisible.current
+    val highlighted = (active && focusVisible) ||
+        (enabled && hovered && !unified && focusVisible)
     LaunchedEffect(hovered) { hoverChange?.invoke(enabled && hovered) }
     LaunchedEffect(hovered, hold, hoverKey, enabled, unified) {
         if (enabled && hovered && !hold && unified) claim?.invoke()
@@ -442,12 +449,6 @@ fun Modifier.focusHover(
     }
     return this.then(if (enabled) Modifier.hoverable(src) else Modifier)
 }
-
-/**
- * 焦点画法是否可见：无物理键盘的设备（平板触摸）不画焦点行高亮，避免被误认成第二个选中项。
- * 由设置面板按 `hasKeyboard` 提供；缺省 true（桌面恒有键盘）。
- */
-internal val LocalPanelFocusVisible = compositionLocalOf { true }
 
 /**
  * 侧边抽屉头部（页签 / 关闭）与列表体共用的焦点状态：由 ReaderSidePanel 提供，

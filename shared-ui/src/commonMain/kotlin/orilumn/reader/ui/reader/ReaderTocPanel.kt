@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import orilumn.reader.ui.LocalPanelFocusVisible
 import orilumn.reader.data.epub.TocItem
 import orilumn.reader.ui.scrollbar.OverlayScrollbar
 import orilumn.reader.ui.theme.appPalette
@@ -67,15 +68,9 @@ fun ReaderTocBody(
     tocItemStartPages: () -> IntArray = { IntArray(0) },
     /** 页数数据代际：磁盘表逐章补齐时它会变，目录开着也能看着页码一个个填上（默认不变）。 */
     pageNumberRevision: () -> Int = { 0 },
-    /**
-     * 设备是否有物理键盘：无键盘时焦点行背景置透明——平板触摸落下的 active 底色会被误认成
-     * 第二个「当前项」，而唯一当前项只由系统强调字标识。缺省 true（桌面恒有键盘，零改动）。
-     */
-    hasKeyboard: Boolean = true,
 ) {
     // scheme 保留在签名里兼容调用方；目录配色只跟界面外壳主题。
     val p = readerPanelPalette(appPalette().dark)
-        .let { if (hasKeyboard) it else it.copy(rowActive = Color.Transparent) }
     // 按键回调可能沿用较早组合的闭包；行表与可见行用 rememberUpdatedState 包一层，
     // 回调每次读取 .value 都是当前折叠状态对应的表。
     val rows by rememberUpdatedState(remember(toc) { flattenToc(toc) })
@@ -436,7 +431,7 @@ private fun TocRow(
                 // 折行只增加 20sp 行高，段间距不随折行变化。background 必须在 padding
                 // 之前——底色铺满整行带（含 padding 区），焦点背景框才和原来一样宽。
                 .fillMaxWidth()
-                .background(if (active) palette.rowActive else Color.Transparent)
+                .background(if (active && LocalPanelFocusVisible.current) palette.rowActive else Color.Transparent)
                 .padding(vertical = 14.dp)
                 .clickable(
                     interactionSource = clickSrc, indication = null,

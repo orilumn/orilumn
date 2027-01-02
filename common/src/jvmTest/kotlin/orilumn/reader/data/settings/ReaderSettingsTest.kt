@@ -136,11 +136,11 @@ class ReaderSettingsTest {
         assertFalse(reread.cffStemDarkening)
         assertEquals(0.5f, reread.songtiHorizontalEmboldenStrength, 0f)
         assertEquals(ReaderSettings.CURRENT_SCHEMA_VERSION, reread.schemaVersion)
-        // 越界幅度夹回 0..1；非法值回落默认 0。
+        // 越界幅度夹回 0..2；非法值回落默认 0。
         val low = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":-0.2}""")
         assertEquals(ReaderSettings.MIN_SONGTI_EMBOLDEN_STRENGTH, low.songtiHorizontalEmboldenStrength, 0f)
         val high = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":99}""")
-        assertEquals(3f, high.songtiHorizontalEmboldenStrength, 0f)
+        assertEquals(2f, high.songtiHorizontalEmboldenStrength, 0f)
         val bad = ReaderSettings.fromJson("""{"songtiHorizontalEmboldenStrength":"NaN"}""")
         assertEquals(ReaderSettings.DEFAULT_SONGTI_EMBOLDEN_STRENGTH, bad.songtiHorizontalEmboldenStrength, 0f)
         // 旧实验格式带已删除的独立开关键：整组作废，回到新默认 0；新存档不再写该键。

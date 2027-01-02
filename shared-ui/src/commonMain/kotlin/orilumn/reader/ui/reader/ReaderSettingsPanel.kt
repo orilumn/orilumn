@@ -751,7 +751,7 @@ fun ReaderSettingsPanel(
         }
         // itemCount 变化（字体/预设增删）时钳制 active。
         LaunchedEffect(keys.size) { if (keys.isNotEmpty()) nav.activeIdx = (nav.activeIdx ?: 0).coerceIn(keys.indices) }
-        // 进字体页首落首字体行（按钮行不进上下序列）；从字重页退回时保留原字体行。
+        // 进字体页首落首字体行；↑ 可回到操作按钮行与头部行。从字重页退回时保留原字体行。
         LaunchedEffect(current, fontStartIdx) {
             if (current == Sub.TextFont && keys.isNotEmpty()) {
                 val a = nav.activeIdx
@@ -764,13 +764,16 @@ fun ReaderSettingsPanel(
         }
         fun isEnabled(i: Int) = keys.getOrNull(i)?.enabled == true
         fun visible(i: Int, dir: Int) = scope.ensureListVisible(listState, listPosOf(i), dir)
-        // ---- 字体页焦点区（仅 TextFont 页）：按钮环(null=字体区) ----
-        // 按钮不是字体：上下箭头够不着（首行下标见上），Tab 在环内循环，环内左右切换。
-        // 环顺序：‹返回/X/[本地/开关…]；下标即 Tab 顺序，null=字体区。
-        val fontButtonRing: List<Pair<String, () -> Unit>> =
+        // ---- 字体页焦点区（仅 TextFont 页）：头部行 + 操作按钮行 + 字体列表 ----
+        // 头部一行（返回/关闭）、操作一行（本地导入/隐藏）、下面是字体列表：
+        // 上下键跨行，左右键只在所在行内循环，Tab 按环顺序走全部控件（末位回字体区）。
+        val fontHeaderKeys: List<Pair<String, () -> Unit>> =
             if (current == Sub.TextFont) buildList {
-                add("back" to ::onEscape)
+                if (stack.size > 1) add("back" to ::onEscape)
                 add("close" to onDismiss)
+            } else emptyList()
+        val fontActionKeys: List<Pair<String, () -> Unit>> =
+            if (current == Sub.TextFont) buildList {
                 if (fontRows.any { it is FontPanelRow.Import }) {
                     if (canFontImport) add("local" to onFontImport)
                     add("toggle" to { onCommitLight(s.copy(showHiddenFonts = !s.showHiddenFonts)) })
@@ -778,10 +781,11 @@ fun ReaderSettingsPanel(
                     add("toggle" to { onCommitLight(s.copy(showHiddenFonts = !s.showHiddenFonts)) })
                 }
             } else emptyList()
+        val fontButtonRing: List<Pair<String, () -> Unit>> = fontHeaderKeys + fontActionKeys
         /** 按钮区环下标（由共享焦点态 auxKey 换算；不在环内为 null）。 */
         fun fontButtonIndex(): Int? = fontButtonRing.indexOfFirst { it.first == nav.auxKey }.takeIf { it >= 0 }
-        /** 在按钮区：true（上下/回车/左右走环，不碰字体行）。 */
-        fun inFontButtons() = current == Sub.TextFont && fontButtonIndex() != null
+        fun inFontHeader() = current == Sub.TextFont && fontHeaderKeys.any { it.first == nav.auxKey }
+        fun inFontActions() = current == Sub.TextFont && fontActionKeys.any { it.first == nav.auxKey }
         /** 回车/空格触发当前辅助焦点：字体页按钮环或面板头部返回/关闭（与悬停同一焦点态）。 */
         fun invokeAuxAction(key: String): Boolean {
             if (current == Sub.TextFont) {
@@ -866,16 +870,39 @@ fun ReaderSettingsPanel(
         }
         /** 字体页按钮按实际所在行（头部返回/关闭一行、导入/开关一行）只在本行循环。 */
         fun stepFontButtonInRow(forward: Boolean) {
-            val idx = fontButtonIndex() ?: return
-            val key = fontButtonRing[idx].first
-            val headerKeys = setOf("back", "close")
-            val rowKeys = fontButtonRing.map { it.first }.filter {
-                if (key in headerKeys) it in headerKeys else it !in headerKeys
-            }
-            if (rowKeys.size <= 1) return
-            val cur = rowKeys.indexOf(key).coerceAtLeast(0)
+            val key = nav.auxKey ?: return
+            val rowKeys = (if (inFontHeader()) fontHeaderKeys else fontActionKeys).map { it.first }
+            if (key !in rowKeys || rowKeys.size <= 1) return
+            val cur = rowKeys.indexOf(key)
             val step = if (forward) 1 else -1
             nav.landAux(rowKeys[(cur + step + rowKeys.size) % rowKeys.size])
+        }
+        /** 字体页 ↑：字体列表首行 → 操作按钮行 → 头部行；行内不动。 */
+        fun onFontUp() {
+            if (inFontHeader()) return
+            if (inFontActions()) {
+                fontHeaderKeys.firstOrNull()?.let { nav.landAux(it.first) }
+                return
+            }
+            val a = nav.activeIdx ?: return
+            if (a <= fontStartIdx) {
+                fontActionKeys.firstOrNull()?.let { nav.landAux(it.first) }
+                return
+            }
+            nav.move(-1, 1, keys.size, ::isEnabled, lo = fontStartIdx, wrap = true) { visible(it, -1) }
+        }
+        /** 字体页 ↓：头部行 → 操作按钮行 → 字体列表首行；列表内继续下移。 */
+        fun onFontDown() {
+            if (inFontHeader()) {
+                val firstAction = fontActionKeys.firstOrNull()?.first
+                if (firstAction != null) nav.landAux(firstAction) else jumpFontTo(fontStartIdx, fontStartIdx)
+                return
+            }
+            if (inFontActions()) {
+                jumpFontTo(fontStartIdx, fontStartIdx)
+                return
+            }
+            nav.move(1, 1, keys.size, ::isEnabled, lo = fontStartIdx, wrap = true) { visible(it, 1) }
         }
         fun onLeftActive() {
             if (fontButtonIndex() != null) {
@@ -952,12 +979,10 @@ fun ReaderSettingsPanel(
                 .clearKbHoldOnMove { nav.releaseHold() }
                 .panelKeyEvents(
                     onUp = {
-                        if (inFontButtons()) jumpFontTo(keys.lastIndex, keys.lastIndex)
-                        else onUpActive()
+                        if (current == Sub.TextFont) onFontUp() else onUpActive()
                     },
                     onDown = {
-                        if (inFontButtons()) jumpFontTo(fontStartIdx, fontStartIdx)
-                        else onDownActive()
+                        if (current == Sub.TextFont) onFontDown() else onDownActive()
                     },
                     onEnter = ::onEnterActive,
                     onSpace = ::onEnterActive,

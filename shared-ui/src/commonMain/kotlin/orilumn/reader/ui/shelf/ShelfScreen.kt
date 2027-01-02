@@ -2363,6 +2363,11 @@ fun ShelfScreen(
                 host = fmHost,
                 onClose = { _ -> fileManagerRequest = null },
                 modifier = Modifier.fillMaxSize(),
+                // 焦点选择状态延续（用户层·共享 UI）：离开书架时键盘正处于焦点选择，
+                // 本页就带中间遮罩开页、焦点落在上箭头；书架的 focusedKey/focusMode
+                // 被覆盖层挂起而不清除，关掉本页回来仍是同一焦点。
+                desktop = isDesktop,
+                startInFocusSelection = focusMode,
             )
         }
         // 抽屉与遮罩从系统状态栏下方起算：状态栏继续显示书架顶栏配色，面板不与之重叠。

@@ -126,6 +126,7 @@ import orilumn.reader.ui.icons.AppIcons
 import orilumn.reader.ui.network.NetworkServiceHost
 import orilumn.reader.ui.reader.BackChip
 import orilumn.reader.ui.reader.clearKbHoldOnMove
+import orilumn.reader.ui.reader.ensureListVisible
 import orilumn.reader.ui.reader.focusHover
 import orilumn.reader.ui.panel.BottomBarToolItem
 import orilumn.reader.ui.panel.ConfirmAlertDialog
@@ -1917,6 +1918,12 @@ fun ShelfScreen(
                     }
                     var tagBottomFocus by remember { mutableStateOf(0) }
 
+                    fun revealTagRow(index: Int, dir: Int = 0) {
+                        if (index in tagAssignRows.indices) {
+                            scope.ensureListVisible(tagListScrollState, index, dir)
+                        }
+                    }
+
                     fun clampTagFocus() {
                         tagFocusRow = when {
                             tagAssignRows.isEmpty() -> -1
@@ -1931,7 +1938,12 @@ fun ShelfScreen(
                         commitCurrentInlineEdit()
                         if (renamingTagId != null) return false
                         val idx = tagAssignRows.indexOfFirst { it.tagId == id }
-                        if (idx >= 0) tagFocusRow = idx else clampTagFocus()
+                        if (idx >= 0) {
+                            tagFocusRow = idx
+                            revealTagRow(idx)
+                        } else {
+                            clampTagFocus()
+                        }
                         tagKeys.requestFocus()
                         return true
                     }
@@ -1968,6 +1980,7 @@ fun ShelfScreen(
                             index = ((index + dir) % total + total) % total
                             if (index < tagAssignRows.size) {
                                 tagFocusRow = index
+                                revealTagRow(index, dir)
                                 return
                             }
                             tagFocusRow = -1
@@ -1983,10 +1996,17 @@ fun ShelfScreen(
                             return
                         }
                         if (tagFocusRow < 0) {
-                            tagFocusRow = if (dir < 0) n - 1 else 0
+                            val next = if (dir < 0) n - 1 else 0
+                            tagFocusRow = next
+                            revealTagRow(next, dir)
                         } else {
                             val next = tagFocusRow + dir
-                            tagFocusRow = if (next in 0 until n) next else -1
+                            if (next in 0 until n) {
+                                tagFocusRow = next
+                                revealTagRow(next, dir)
+                            } else {
+                                tagFocusRow = -1
+                            }
                         }
                     }
 
@@ -2003,6 +2023,7 @@ fun ShelfScreen(
                             index >= tagAssignRows.size -> tagAssignRows.lastIndex
                             else -> index
                         }
+                        revealTagRow(tagFocusRow)
                         tagKeys.requestFocus()
                     }
 
@@ -2011,6 +2032,7 @@ fun ShelfScreen(
                         tagBottomFocus = 0
                         tagRowOpenKey = null
                         startInlineEdit(row)
+                        revealTagRow(index)
                     }
 
                     LaunchedEffect(renamingTagId) {
@@ -2024,11 +2046,6 @@ fun ShelfScreen(
                             tagFocusRow = -1
                         } else if (tagFocusRow >= tagAssignRows.size) {
                             tagFocusRow = tagAssignRows.lastIndex
-                        }
-                    }
-                    LaunchedEffect(tagFocusRow, tagAssignRows.size) {
-                        if (tagFocusRow in tagAssignRows.indices) {
-                            tagListScrollState.animateScrollToItem(tagFocusRow)
                         }
                     }
 
